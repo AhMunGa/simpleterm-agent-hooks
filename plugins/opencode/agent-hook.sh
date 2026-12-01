@@ -1491,9 +1491,8 @@ END {
 
 V2=0 V2C=0 FACTS='' AT='' SPEC='' MSGF='' NOMSG='' WAITOV='' METAF='' ING_MT='' ING_RRID=''
 # The request-level ends of a decidable request that relays hear too, one list (SimpleTerm
-# if/relay-wait-ends#decidable): not applied nor other (a decision applied: hist/relay-resolved#d11),
-# not window.
-RELAY_OUTS='terminal gone'
+# if/relay-wait-ends#decidable): every one but window (the wait goes on in the agent window).
+RELAY_OUTS='applied other terminal gone'
 RAWSID='' TID='' PMODE='' DIRV='' SUBID='' SUBTYPE='' SUBPAR='' OCV='' CWD_BASEF='' T0=0 V2X=''
 
 # Adds the @-parameter $1 (JSON-escaped value $2, nothing if empty).
