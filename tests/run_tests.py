@@ -1752,6 +1752,8 @@ def t_service_shells(s):
     out = stop("sv-big", [shell("echo " + "x" * 70000 + "; npm run dev", "Run it")])
     s.check("service shell: a command over 64 KiB is not looked at", seqs(out).startswith("\x1b]9;simpleterm:state=background"), repr(out)[:200])
     s.settle("the Stop hooks' background work")
+    s.check("service shell: a command over 64 KiB sends no done (a pause)", not ingests(s, "done"),
+            str([(r["plain_json"] or {}).get("msg") for r in ingests(s, "done")])[:300] + why())
     # Mixes: only services (and the agent's own housekeeping) count as services.
     s.ctl("/_ctl/reset", {})
     out = stop("sv4", [shell("npm run dev"), shell("tail -f app.log", "Follow the log")])
@@ -1773,6 +1775,9 @@ def t_service_shells(s):
                           lastAssistantMessage="Serving on 8000.", backgroundTasks=[gt], sessionCrons=[])
     rc, gout, gerr, gel = s.run("claude", inp, env)
     rec = wait_for(lambda: ingests(s, "done"), 20)
+    # (Windows PowerShell 5.1: an earlier case's late send would come first; wait for this one too.)
+    mine = wait_for(lambda: [r for r in ingests(s, "done") if (r["plain_json"] or {}).get("msg", "").startswith("Serving")], 20)
+    rec = mine or rec
     hk[:] = [rc, gerr, gel]
     s.check("service shell: Grok Build", rec and rec[0]["plain_json"].get("msg")
             == "Serving on 8000. (still running in the background: shell: python3 -m http.server 8000)",
