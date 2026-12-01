@@ -5834,6 +5834,21 @@ def t_relay_wait_ends(s):
                 "http=000" in s.log_text() and len(by.get(LINK_A["id"], [])) == 1 and rid_a
                 and by[LINK_A["id"]][0]["body"].get("rrid") == rid_a[0] and len(by.get(LINK_B["id"], [])) == 1,
                 s.log_text()[-400:] + str({k[:8]: [res(r) for r in v] for k, v in by.items()}))
+        # Relay ends go out in parallel: a relay that takes the connection and never answers delays no other
+        # relay's end (two relays, the first hangs past the hook's time limit).
+        s.setup([(LINK_A, {"fmt": 2, "push": "sent", "ingest_delay": 23}), (LINK_B, {"fmt": 2, "push": "sent"})], conf={"claude_wait": 60})
+        p = s.start("claude", v2_perm(session="wi7"))
+        wait_for(lambda: "http=000" in s.log_text(), 30)
+        time.sleep(0.5)
+        t_sig = time.time()
+        p.send_signal(signal.SIGTERM)
+        s.finish(p)
+        wait_for(lambda: [r for r in ingests(s, "resolved") if r["link"] == LINK_B["id"]], 15)
+        b_end = [r for r in ingests(s, "resolved") if r["link"] == LINK_B["id"]]
+        s.check("wait ends: a hanging relay delays no other relay's end (the second's within ~1 s of the signal)",
+                len(b_end) == 1 and b_end[0]["received"] - t_sig < 2.5, str([round(r["received"] - t_sig, 2) for r in b_end]))
+        wait_for(lambda: [r for r in ingests(s, "resolved") if r["link"] == LINK_A["id"]], 40)
+        s.settle("the hanging relay's end")
         s.setup([(LINK_A, {"fmt": 2, "push": "sent", "refuse": {"permission": 400}}), (LINK_B, {"fmt": 2, "push": "sent"})], conf={"claude_wait": 40})
         p = s.start("claude", v2_perm(session="wi6"))
         wait_for(lambda: len(s.records("/v1/ingest")) >= 2, 15)

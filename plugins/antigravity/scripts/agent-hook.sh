@@ -3075,6 +3075,7 @@ rq_finish() { # out [i] [act]
   [ -n "${REQ_ID:-}" ] || return 0
   trap '' HUP
   (
+    FJOBS=''
     for fpass in tunnel relay; do
       i=0
       while [ "$i" -lt "$RQ_N" ]; do
@@ -3096,9 +3097,16 @@ rq_finish() { # out [i] [act]
         fo=$1 fa=${3:-}
         if [ "$1" = applied ] && [ "${2:-}" != "$i" ]; then fo=other fa=''; fi
         [ "$fo" = window ] && fa=$RQ_WIN
-        rq_result "$i" req "$fo" "$fr" "$fa"
+        if [ "$fpass" = tunnel ]; then
+          rq_result "$i" req "$fo" "$fr" "$fa"
+        else
+          # Relays in parallel: one that never answers delays no other's end.
+          rq_result "$i" req "$fo" "$fr" "$fa" &
+          FJOBS="$FJOBS $!"
+        fi
       done
     done
+    for p in $FJOBS; do wait "$p" 2>/dev/null; done
     rm -f "$RUN_DIR"/rq."$$".* "$RUN_DIR"/ing."$$".* "$RUN_DIR"/dec."$$".* 2>/dev/null
     trim_log f
   ) </dev/null >/dev/null 2>&1 &

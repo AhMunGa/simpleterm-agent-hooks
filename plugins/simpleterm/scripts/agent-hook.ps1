@@ -2055,11 +2055,19 @@ function Invoke-Child([string]$name) {
             if (Test-Once ([string]$job.key)) { Send-Now 'question' $Script:Rid 'all' '' '' }
         }
         'resolved' {
+            # Tunnels one by one (they come first), relays all started before any is completed: one that
+            # never answers delays no other's end.
+            $ops = New-Object 'System.Collections.Generic.List[object]'
             foreach ($item in ([string]$job.items).Split([char]10)) {
                 $x = $item.Split([char]9)
                 if ($x.Length -lt 5) { continue }
-                Send-Result (Read-Link (US $x[0])) $x[1] $x[2] $x[3] $x[4]
+                $lk = Read-Link (US $x[0])
+                if ($null -eq $lk) { continue }
+                if ($lk.kind -ceq 'tunnel') { Send-Result $lk $x[1] $x[2] $x[3] $x[4]; continue }
+                $op = Send-Result $lk $x[1] $x[2] $x[3] $x[4] -Start
+                if ($null -ne $op) { $ops.Add($op) }
             }
+            foreach ($op in $ops) { try { [void](Complete-Ingest $op) } catch { Write-Log 'ingest-failed' } }
         }
         'planwatch' { Invoke-PlanWatch $job }
         'ver' { Invoke-VerChild $job }
@@ -2847,7 +2855,8 @@ function Reset-StateTurn {
 # A result event (SimpleTerm if/ssh-tunnel-wait#resolved) to $link: scope, out, the request event's rid,
 # decision id or window kind. A relay hears only a request-level out of $RelayOuts, its body naming
 # $rrid in plain text (SimpleTerm if/relay-wait-ends#decidable). Sent and finished here.
-function Send-Result($link, [string]$scope, [string]$out, [string]$rrid, [string]$aw) {
+# -Start: the ingest is started and returned, not completed (the caller completes it: relays in parallel).
+function Send-Result($link, [string]$scope, [string]$out, [string]$rrid, [string]$aw, [switch]$Start) {
     if ($null -eq $link) { return }
     if ($link.kind -cne 'tunnel' -and ($scope -cne 'req' -or $Script:RelayOuts -cnotcontains $out)) { return }
     $rx = '@.res.scope' + $Tab + 's' + $Tab + $scope + $Nl + '@.res.req' + $Tab + 's' + $Tab + $Script:ReqId + $Nl +
@@ -2863,9 +2872,13 @@ function Send-Result($link, [string]$scope, [string]$out, [string]$rrid, [string
     $Script:IngRrid = $rrid
     $Script:IngApplied = ($scope -ceq 'req' -and $out -ceq 'applied')
     $Script:Ts = [string](Now-Epoch)
+    $op = $null
     try {
         $rr = New-RandomHex 8
-        if (Test-Hex $rr 16) { [void](Complete-Ingest (Start-Ingest $link $rr 'resolved' '')) }
+        if (Test-Hex $rr 16) {
+            $op = Start-Ingest $link $rr 'resolved' ''
+            if (-not $Start) { [void](Complete-Ingest $op); $op = $null }
+        }
     } catch { Write-Log 'ingest-failed' }
     $Script:Spec = $save[0]
     $Script:NoMsg = $save[1]
@@ -2874,6 +2887,7 @@ function Send-Result($link, [string]$scope, [string]$out, [string]$rrid, [string
     $Script:Ts = $save[4]
     $Script:IngRrid = $save[5]
     $Script:IngApplied = $save[6]
+    if ($Start) { return $op }
 }
 
 # --- session records (SimpleTerm if/session-record#files) --------------------------------------------
