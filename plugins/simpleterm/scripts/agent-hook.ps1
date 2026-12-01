@@ -6646,7 +6646,7 @@ function Get-SpecS([string]$p) {
 
 # Sends the request-level resolved $out for question $rrid (req.id $reqId) to every link, tunnels first; a
 # relay link's body carries rrid (New-Ingest). -Now: here (a detached child already), else from a child.
-function Send-PlanEnd([string]$rrid, [string]$reqId, [string]$out, [switch]$Now) {
+function Send-PlanEnd([string]$rrid, [string]$reqId, [string]$out, [switch]$Now, [switch]$Other) {
     if ($Script:LinkFiles.Count -eq 0) { return }
     $r = New-RandomHex 8
     if (-not (Test-Hex $r 16)) { return }
@@ -6654,7 +6654,10 @@ function Send-PlanEnd([string]$rrid, [string]$reqId, [string]$out, [switch]$Now)
     $rx = '@.res.scope' + $Tab + 's' + $Tab + 'req' + $Nl + '@.res.req' + $Tab + 's' + $Tab + $reqId + $Nl +
         '@.res.rrid' + $Tab + 's' + $Tab + $rrid + $Nl + '@.res.out' + $Tab + 's' + $Tab + $out + $Nl
     $save = @($Script:Spec, $Script:NoMsg, $Script:Ts, $Script:V2, $Script:IngRrid, $Script:WaitOv, $Script:IngMt)
-    $Script:Spec = Get-Spec ([string]$Script:FactsText + "`n" + $Script:AT + $rx)
+    $at = [string]$Script:AT
+    # A question of another session (rule 3): this hook's session and turn are not that question's.
+    if ($Other) { $at = (@($at.Split([char]10) | Where-Object { $_ -and -not $_.StartsWith('@.sid' + $Tab, $Ord) -and -not $_.StartsWith('@.tid' + $Tab, $Ord) }) -join $Nl) + $Nl }
+    $Script:Spec = Get-Spec ([string]$Script:FactsText + "`n" + $at + $rx)
     $Script:NoMsg = $true
     $Script:V2 = $true
     $Script:IngRrid = $rrid
@@ -6668,19 +6671,21 @@ function Send-PlanEnd([string]$rrid, [string]$reqId, [string]$out, [switch]$Now)
     $Script:IngRrid = $save[4]; $Script:WaitOv = $save[5]; $Script:IngMt = $save[6]
 }
 
-# Ends question $rid of this session with $out when nobody did yet; false when it was ended already.
-function Close-PlanQuestion([string]$rid, [string]$out, [switch]$Now) {
-    $f = Join-Path $RunDir ('pq.' + $Script:Sid + '.' + $rid)
+# Ends question $rid of this session (or of $Session) with $out when nobody did yet; false when it was ended
+# already. Record lines: req.id, plan fingerprint, cwd (JSON-escaped).
+function Close-PlanQuestion([string]$rid, [string]$out, [switch]$Now, [string]$Session = '') {
+    if (-not $Session) { $Session = $Script:Sid }
+    $f = Join-Path $RunDir ('pq.' + $Session + '.' + $rid)
     $x = $f + '.x' + $PID
     try { [IO.File]::Move($f, $x) } catch { return $false }
-    $q = [regex]::Replace([string](Read-HeadB $x 200), '[^A-Za-z0-9._:-]', '')
+    $q = [regex]::Replace(([string](Read-HeadB $x 200)).Split([char]10)[0], '[^A-Za-z0-9._:-]', '')
     # One the relay no longer keeps (1 hour, if/relay-http#limits) ends without a send.
     $old = $false
     try { $old = ([IO.File]::GetLastWriteTimeUtc($x) -lt [DateTime]::UtcNow.AddMinutes(-60)) } catch { }
     Remove-FileQ $x
     if ($old) { return $true }
     Write-Log ('plan-end rid=' + $rid + ' out=' + $out)
-    Send-PlanEnd $rid $q $out -Now:$Now
+    Send-PlanEnd $rid $q $out -Now:$Now -Other:($Session -cne $Script:Sid)
     return $true
 }
 
@@ -6695,6 +6700,81 @@ function Close-PlanQuestions([string]$out) {
             if ([IO.File]::GetLastWriteTimeUtc($f) -lt [DateTime]::UtcNow.AddMinutes(-60)) { Remove-FileQ $f; continue }
         } catch { continue }
         [void](Close-PlanQuestion $r $out)
+    }
+}
+
+# The plan fingerprint (SimpleTerm if/relay-resolved#sender rule 3, #vectors): SHA-256 hex of the UTF-8 bytes of the
+# JSON-escaped byte string $esc after JSON decoding (a lone surrogate becomes U+FFFD, as UTF-8 encodes it).
+function ConvertFrom-JsonText([string]$t) {
+    return [regex]::Replace($t, '\\(u[0-9A-Fa-f]{4}|[\s\S])', {
+            param($m)
+            $e = $m.Groups[1].Value
+            if ($e.Length -eq 5) { return [string][char][Convert]::ToInt32($e.Substring(1), 16) }
+            switch -CaseSensitive ($e) {
+                'n' { return [string][char]10 }
+                't' { return [string][char]9 }
+                'r' { return [string][char]13 }
+                'b' { return [string][char]8 }
+                'f' { return [string][char]12 }
+                default { return $e }
+            }
+        })
+}
+function Get-PlanFp([string]$esc) {
+    $text = ConvertFrom-JsonText (US $esc)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $hash = $sha.ComputeHash([Text.UTF8Encoding]::new($false).GetBytes($text))
+    $sha.Dispose()
+    return (ConvertTo-Hex $hash)
+}
+
+# Codex's answer 2 (rule 3): a prompt that reads the approved plan file ends every open plan question of this
+# user with the same fingerprint and cwd, whatever its session. The file is read only here, hashed and dropped.
+function Close-ApprovedPlan {
+    $pre = 'Read the approved plan at '
+    $suf = ' and implement it.'
+    $pr = [string]$Script:Prompt
+    if (-not $pr.StartsWith($pre, $Ord) -or -not $pr.EndsWith($suf, $Ord) -or $pr.Length -le $pre.Length + $suf.Length) { return }
+    if (-not $Script:Cwd) { return }
+    $p = ConvertFrom-JsonText (US $pr.Substring($pre.Length, $pr.Length - $pre.Length - $suf.Length))
+    $h = [string]$env:CODEX_HOME
+    if (-not $h) { $h = Join-Path $HOME '.codex' }
+    $seps = @('/')
+    $cmp = $Ord
+    if ($IsWin) { $seps = @('\', '/'); $cmp = [StringComparison]::OrdinalIgnoreCase }
+    $h = $h.TrimEnd([char[]]$seps)
+    if (-not $h) { return }
+    foreach ($seg in $h.Split([char[]]$seps)) { if ($seg -ceq '..' -or $seg -ceq '.') { return } }
+    $ok = $false
+    foreach ($s in $seps) {
+        $head = $h + $s + 'attachments' + $s
+        $tail = $s + 'approved-plan.md'
+        if (-not ($p.StartsWith($head, $cmp) -and $p.EndsWith($tail, $cmp) -and $p.Length -gt $head.Length + $tail.Length)) { continue }
+        $id = $p.Substring($head.Length, $p.Length - $head.Length - $tail.Length)
+        if ($id -ceq '.' -or $id -ceq '..' -or $id.IndexOfAny([char[]]@('/', '\')) -ge 0) { return }
+        $ok = $true
+    }
+    if (-not $ok) { return }
+    try {
+        $fi = New-Object IO.FileInfo($p)
+        if (-not $fi.Exists -or $fi.Length -gt 4194304) { return }
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        $fp = ConvertTo-Hex ($sha.ComputeHash([IO.File]::ReadAllBytes($p)))
+        $sha.Dispose()
+    } catch { return }
+    try { $files = @([IO.Directory]::GetFiles($RunDir, 'pq.*')) } catch { return }
+    foreach ($f in $files) {
+        $n = [IO.Path]::GetFileName($f)
+        $parts = $n.Split('.')
+        if ($parts.Length -ne 3 -or -not (Test-Hex $parts[2] 16)) { continue }
+        $t = Read-FileB $f
+        if ($null -eq $t) { continue }
+        $l = $t.Split([char]10)
+        if ($l.Length -lt 3 -or $l[1] -cne $fp -or $l[2] -cne [string]$Script:Cwd) { continue }
+        try {
+            if ([IO.File]::GetLastWriteTimeUtc($f) -lt [DateTime]::UtcNow.AddMinutes(-60)) { Remove-FileQ $f; continue }
+        } catch { continue }
+        [void](Close-PlanQuestion $parts[2] 'terminal' -Session $parts[1])
     }
 }
 
@@ -6729,9 +6809,9 @@ function Read-PlanPane([string]$mux, [string]$pane, [string]$sock) {
 # After the plan question $rid (req.id $reqId) went out: its record, and the screen watch (a detached
 # child) when the hook knows its own pane (tmux or herdr, not Codex's shared server, whose pane Get-Tab
 # clears).
-function Open-PlanQuestion([string]$rid, [string]$reqId) {
+function Open-PlanQuestion([string]$rid, [string]$reqId, [string]$fp, [string]$cwd) {
     if ($Script:LinkFiles.Count -eq 0 -or -not (Test-Hex $rid 16)) { return }
-    if (-not (Write-FileB (Join-Path $RunDir ('pq.' + $Script:Sid + '.' + $rid)) ($reqId + "`n"))) { return }
+    if (-not (Write-FileB (Join-Path $RunDir ('pq.' + $Script:Sid + '.' + $rid)) ($reqId + "`n" + $fp + "`n" + $cwd + "`n"))) { return }
     if (@('tmux', 'herdr') -cnotcontains $Script:MuxV -or -not $Script:PaneV) { return }
     $sock = ''
     if ($Script:MuxV -ceq 'tmux') {
@@ -7145,7 +7225,7 @@ function Invoke-Event {
                 Set-RkAt 'codex_plan' ('@.plan' + $Tab + 's' + $Tab + $plan + $Nl)
                 Initialize-V2 $Script:RkAt
                 Send-Background 'question'
-                Open-PlanQuestion $Script:Rid (Get-SpecS 'req.id')
+                Open-PlanQuestion $Script:Rid (Get-SpecS 'req.id') (Get-PlanFp $plan) ([string]$Script:Cwd)
                 Reset-StateTurn
                 Invoke-UsageReport
                 Invoke-TurnEnd
@@ -7323,6 +7403,12 @@ try {
     # Tests only (SIMPLETERM_HOOK_TEST=1): `agent-hook.ps1 <agent> __conf <key>`
     # prints what the hook does with key <key> of agent-hook.conf (the read
     # vectors of SimpleTerm if/hook-conf-vectors#read-vectors; as in agent-hook.sh).
+    # Tests only: `agent-hook.ps1 codex __planfp <JSON-escaped plan text>` prints its plan fingerprint
+    # (SimpleTerm if/relay-resolved#vectors; as in agent-hook.sh).
+    if ($env:SIMPLETERM_HOOK_TEST -eq '1' -and $Mode -ceq '__planfp' -and $ScriptArgs.Count -gt 2) {
+        Write-Out (Get-PlanFp (BS ([string]$ScriptArgs[2])))
+        exit 0
+    }
     if ($env:SIMPLETERM_HOOK_TEST -eq '1' -and $Mode -ceq '__conf' -and $ScriptArgs.Count -gt 2) {
         $k = [string]$ScriptArgs[2]
         $o = ''
@@ -7590,6 +7676,7 @@ try {
     # session went on, or ended. Not the Stop of Codex's title generation, which is no turn.
     if ($Agent -ceq 'codex' -and $Script:Sid) {
         if ($Script:HookEvent -ceq 'SessionEnd') { Close-PlanQuestions 'gone' }
+        elseif ($Script:HookEvent -ceq 'UserPromptSubmit') { Close-PlanQuestions 'terminal'; Close-ApprovedPlan }
         elseif (-not ($Script:HookEvent -ceq 'Stop' -and $Script:Last.StartsWith('{"title":', $Ord))) { Close-PlanQuestions 'terminal' }
     }
     # The heartbeat of the session's record (SimpleTerm if/session-record#files): every hook event.

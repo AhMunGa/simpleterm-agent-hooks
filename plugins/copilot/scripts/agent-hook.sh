@@ -331,6 +331,51 @@ sha256_hex() {
   printf '%s' "$1" | openssl dgst -sha256 2>/dev/null | awk '{ print $NF }'
 }
 
+# The plan fingerprint (SimpleTerm if/relay-resolved#sender rule 3, #vectors): SHA-256 hex of the UTF-8 bytes of the
+# JSON-escaped text $1 after JSON decoding. PQ_DEC turns the escaped text into a printf format of the same
+# bytes (escapes as octal, % doubled; a lone surrogate becomes U+FFFD); run with LC_ALL=C.
+PQ_DEC='
+function oct(b) { return sprintf("\\%03o", b) }
+function u8(c) {
+  if (c < 128) return oct(c)
+  if (c < 2048) return oct(192 + int(c / 64)) oct(128 + c % 64)
+  if (c < 65536) return oct(224 + int(c / 4096)) oct(128 + int(c / 64) % 64) oct(128 + c % 64)
+  return oct(240 + int(c / 262144)) oct(128 + int(c / 4096) % 64) oct(128 + int(c / 64) % 64) oct(128 + c % 64)
+}
+function hex4(h,   i, d, n) {
+  if (length(h) < 4) return -1
+  n = 0
+  for (i = 1; i <= 4; i++) { d = index("0123456789abcdef", tolower(substr(h, i, 1))); if (!d) return -1; n = n * 16 + d - 1 }
+  return n
+}
+{ s = s (NR > 1 ? "\n" : "") $0 }
+END {
+  o = ""
+  while ((p = index(s, "\\")) > 0) {
+    t = substr(s, 1, p - 1); gsub(/%/, "%%", t); o = o t
+    e = substr(s, p + 1, 1)
+    if (e == "u") {
+      c = hex4(substr(s, p + 2, 4)); s = substr(s, p + 6)
+      if (c >= 55296 && c < 56320 && substr(s, 1, 2) == "\\u" && (d = hex4(substr(s, 3, 4))) >= 56320 && d < 57344) {
+        c = 65536 + (c - 55296) * 1024 + (d - 56320); s = substr(s, 7)
+      } else if (c < 0 || (c >= 55296 && c < 57344)) c = 65533
+      o = o u8(c)
+      continue
+    }
+    s = substr(s, p + 2)
+    if (e == "n") o = o "\\012"; else if (e == "t") o = o "\\011"; else if (e == "r") o = o "\\015"
+    else if (e == "b") o = o "\\010"; else if (e == "f") o = o "\\014"; else if (e == "\\") o = o "\\134"
+    else if (e == "\"") o = o "\\042"; else if (e == "/") o = o "/"
+  }
+  gsub(/%/, "%%", s)
+  printf "%s", o s
+}'
+pq_fp() { # JSON-escaped text
+  pf_f=$(printf '%s' "$1" | LC_ALL=C awk "$PQ_DEC" 2>/dev/null) || return 0
+  # The format starts with %s (an empty argument) so that no text of it reads as an option.
+  printf "%s$pf_f" '' | openssl dgst -sha256 2>/dev/null | awk '{ print $NF }'
+}
+
 # printf format string with the 64-byte HMAC block (key ^ pad) as octal
 # escapes, so the key never appears on a command line.
 pad_fmt() { # key-hex(32 bytes) pad
@@ -5104,6 +5149,13 @@ if [ "${SIMPLETERM_HOOK_TEST:-}" = 1 ] && [ "${2:-}" = __conf ]; then
   esac
   exit 0
 fi
+# Tests only: `agent-hook.sh codex __planfp <JSON-escaped plan text>` prints its plan fingerprint
+# (SimpleTerm if/relay-resolved#vectors).
+if [ "${SIMPLETERM_HOOK_TEST:-}" = 1 ] && [ "${2:-}" = __planfp ]; then
+  pq_fp "${3:-}"
+  echo
+  exit 0
+fi
 # Tests only: `agent-hook.sh <claude|codex> __refresh <credentials-file> <now>`
 # prints skip or ask: whether a refresh is due at epoch <now> (the vectors of
 # SimpleTerm if/usage-ask-refresh#vectors).
@@ -6859,7 +6911,7 @@ facts_add() { # file max-age
 
 # Sends the request-level resolved `$3` for the question rid $1 (req.id $2) to every link in the
 # background, tunnels first; a relay link's body carries rrid (ingest_seal).
-pq_send() { # rrid req-id out
+pq_send() { # rrid req-id out [another session]
   [ -n "$LINKS" ] || return 0
   ps_r=$(rand_hex 8)
   is_hex "$ps_r" 16 || return 0
@@ -6867,7 +6919,10 @@ pq_send() { # rrid req-id out
   v2_facts
   ps_rx="@.res.scope${TAB}s${TAB}req$NL@.res.req${TAB}s$TAB$2$NL@.res.rrid${TAB}s$TAB$1$NL@.res.out${TAB}s$TAB$3$NL"
   ps_ss=$SPEC ps_sm=$NOMSG ps_ts=$TS
-  SPEC=$( { printf '%s\n' "$FACTS"; printf '%s' "$AT"; printf '%s' "$ps_rx"; } | awk "$NORM_FN$V2_SPEC" 2>/dev/null)
+  ps_at=$AT
+  # A question of another session (rule 3): this hook's session and turn are not that question's.
+  [ -n "${4:-}" ] && ps_at=$(printf '%s' "$AT" | awk -F"$TAB" '$1 != "@.sid" && $1 != "@.tid"' 2>/dev/null)$NL
+  SPEC=$( { printf '%s\n' "$FACTS"; printf '%s' "$ps_at"; printf '%s' "$ps_rx"; } | awk "$NORM_FN$V2_SPEC" 2>/dev/null)
   NOMSG=1 V2=1 ING_RRID=$1
   TS=$(date +%s)
   is_uint "$TS" || TS=0
@@ -6875,17 +6930,20 @@ pq_send() { # rrid req-id out
   SPEC=$ps_ss NOMSG=$ps_sm TS=$ps_ts ING_RRID=''
 }
 
-# Ends question rid $1 of this session with out $2 when nobody did yet; 1 when it was ended already.
-pq_end() { # rid out
-  pe_f=$RUN_DIR/pq.$SID.$1
+# Ends question rid $1 of this session (or of session $3) with out $2 when nobody did yet; 1 when it was
+# ended already. Record lines: req.id, plan fingerprint, cwd (JSON-escaped).
+pq_end() { # rid out [session]
+  pe_f=$RUN_DIR/pq.${3:-$SID}.$1
   mv "$pe_f" "$pe_f.x$$" 2>/dev/null || return 1
-  pe_q=$(head -c 200 "$pe_f.x$$" 2>/dev/null | tr -cd 'A-Za-z0-9._:-')
+  pe_q=$(head -n 1 "$pe_f.x$$" 2>/dev/null | head -c 200 | tr -cd 'A-Za-z0-9._:-')
   # One the relay no longer keeps (1 hour, if/relay-http#limits) ends without a send.
   pe_old=$(find "$pe_f.x$$" -mmin +60 2>/dev/null)
   rm -f "$pe_f.x$$" 2>/dev/null
   [ -z "$pe_old" ] || return 0
   log "plan-end rid=$1 out=$2"
-  pq_send "$1" "$pe_q" "$2"
+  pe_o=''
+  [ "${3:-$SID}" = "$SID" ] || pe_o=1
+  pq_send "$1" "$pe_q" "$2" "$pe_o"
 }
 
 # This session went on (out terminal) or ended (gone): every plan question of it still open ends.
@@ -6896,6 +6954,37 @@ pq_moved() { # out
     is_hex "$pm_r" 16 || continue
     [ -n "$(find "$pm_f" -mmin +60 2>/dev/null)" ] && { rm -f "$pm_f"; continue; }
     pq_end "$pm_r" "$1"
+  done
+}
+
+# Codex's answer 2 (SimpleTerm if/relay-resolved#sender rule 3): a prompt that reads the approved plan file ends
+# every open plan question of this user with the same fingerprint and cwd, whatever its session. The file
+# is read only here, hashed and dropped.
+pq_approved() {
+  case $PROMPT in 'Read the approved plan at '*' and implement it.') ;; *) return 0 ;; esac
+  [ -n "$CWD" ] || return 0
+  pa_p=${PROMPT#Read the approved plan at }
+  pa_p=${pa_p% and implement it.}
+  pa_h=${CODEX_HOME:-$HOME/.codex}
+  pa_h=${pa_h%/}
+  case $pa_h in '' | *\\* | *'/../'* | *'/..' | *'/./'* | *'/.') return 0 ;; esac
+  case $pa_p in "$pa_h"/attachments/*/approved-plan.md) ;; *) return 0 ;; esac
+  pa_id=${pa_p#"$pa_h"/attachments/}
+  pa_id=${pa_id%/approved-plan.md}
+  case $pa_id in '' | . | .. | */* | *\\*) return 0 ;; esac
+  [ -f "$pa_p" ] || return 0
+  [ "$(wc -c <"$pa_p" 2>/dev/null | tr -cd 0-9)" -le 4194304 ] 2>/dev/null || return 0
+  pa_fp=$(openssl dgst -sha256 <"$pa_p" 2>/dev/null | awk '{ print $NF }')
+  is_hex "$pa_fp" 64 || return 0
+  for pa_f in "$RUN_DIR"/pq.*.*; do
+    [ -f "$pa_f" ] || continue
+    pa_r=${pa_f##*.}
+    is_hex "$pa_r" 16 || continue
+    pa_s=${pa_f#"$RUN_DIR"/pq.}
+    pa_s=${pa_s%.*}
+    [ "$(sed -n 2p "$pa_f" 2>/dev/null)" = "$pa_fp" ] && [ "$(sed -n 3p "$pa_f" 2>/dev/null)" = "$CWD" ] || continue
+    [ -n "$(find "$pa_f" -mmin +60 2>/dev/null)" ] && { rm -f "$pa_f"; continue; }
+    pq_end "$pa_r" terminal "$pa_s"
   done
 }
 
@@ -6929,9 +7018,9 @@ pq_read() {
 
 # After the plan question rid $1 (req.id $2) went out: its record, and the screen watch when the hook
 # knows its own pane (tmux or herdr, not Codex's shared server, whose pane fields tab_detect clears).
-pq_open() { # rid req-id
+pq_open() { # rid req-id fingerprint cwd
   [ -n "$LINKS" ] && is_hex "$1" 16 || return 0
-  printf '%s\n' "$2" >"$RUN_DIR/pq.$SID.$1" 2>/dev/null || return 0
+  printf '%s\n%s\n%s\n' "$2" "$3" "$4" >"$RUN_DIR/pq.$SID.$1" 2>/dev/null || return 0
   case $MUXV in tmux | herdr) ;; *) return 0 ;; esac
   [ -n "$PANEV" ] || return 0
   [ "$MUXV" = tmux ] && [ "${TMUX_PANE:-}" != "$PANEV" ] && return 0
@@ -7323,6 +7412,7 @@ if [ "$AGENT" = codex ] && [ -n "$SID" ]; then
   case $EVENT:$LAST in
     'Stop:{\"title\":'*) ;;
     SessionEnd:*) pq_moved gone ;;
+    UserPromptSubmit:*) pq_moved terminal; pq_approved ;;
     *) pq_moved terminal ;;
   esac
 fi
@@ -7523,7 +7613,7 @@ case $AGENT:$EVENT in
       rk_at codex_plan "@.plan${TAB}s$TAB$plan$NL"
       v2_prep "$RK_AT"
       send_bg question
-      pq_open "$RID" "$(spec_s 'req\.id')"
+      pq_open "$RID" "$(spec_s 'req\.id')" "$(pq_fp "$plan")" "$CWD"
       st_end
       usage_report
       turn_end

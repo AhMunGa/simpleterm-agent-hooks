@@ -5770,7 +5770,10 @@ def t_plan_watch(s):
             return ([r for r in resolved(tctl) if res(r).get("rrid") == rid], [r for r in resolved() if res(r).get("rrid") == rid])
 
         def reads(root):
-            return int((root / "n").read_text()) if (root / "n").exists() else 0
+            try:
+                return int((root / "n").read_text())
+            except (OSError, ValueError):
+                return 0
 
         # --- tmux: seen, one redraw, then gone twice: terminal.
         setup()
@@ -5919,6 +5922,138 @@ def t_plan_watch(s):
                 and reads(root) == 0, s.log_text()[-300:])
         for k in range(8):
             (run_dir / ("pw.other-%d" % k)).unlink()
+    finally:
+        tun.terminate()
+        tun.wait(5)
+
+
+PA_V1 = "8f73d5f2a13369e004d6e7c16e5a244461b1a72a8eef10b7fa531336142334c6"
+PA_V2 = "c7fe5803af27e682192e9d97f6158826fe8c0e98466349cb562fe8968d89d01b"
+
+
+def t_plan_approved(s):
+    """SimpleTerm if/relay-resolved#sender rule 3 and #vectors "Plan fingerprint": Codex's answer 2 starts a new session whose
+    first prompt reads the approved plan file; that prompt ends, once and on every link, every open plan question of
+    the user with the same plan fingerprint and cwd, whatever its session. Another cwd or plan, a path outside the
+    Codex home's attachments or with .., and the fallback prompt end nothing; a question ended before is not ended
+    again. Nothing of the plan reaches the log."""
+    # The vectors, from the JSON-escaped form the rollout holds (with escapes of 4 hex digits and a surrogate pair too).
+    for esc, want in (("Step one.\\nStep two.", PA_V1), ("계획을 세운다.\\n- 테스트한다.\\n", PA_V2),
+                      ("\\uacc4\\ud68d\\uc744 \\uc138\\uc6b4\\ub2e4.\\n- \\ud14c\\uc2a4\\ud2b8\\ud55c\\ub2e4.\\n", PA_V2),
+                      ("100% \\\"q\\\" \\\\ \\/ \\ud83d\\ude80", hashlib.sha256('100% "q" \\ / \U0001F680'.encode()).hexdigest())):
+        rc, out, err, el = s.run("codex", "", {"SIMPLETERM_HOOK_TEST": "1"}, args=("__planfp", esc))
+        s.check("plan fingerprint vector %r" % esc[:24], out.strip() == want, out + err)
+    tun, tctl = s.spawn_mock()
+    try:
+        tid = "11111111-2222-4333-8444-555555555555"
+        home = s.tmp / "codex-home"
+        plan_esc = "1. Add the test \\u2014 caf\\u00e9\\n2. Ship it"
+        plan_raw = "1. Add the test \N{EM DASH} caf\N{LATIN SMALL LETTER E WITH ACUTE}\n2. Ship it"
+
+        def rollout(name, esc):
+            return write(s.tmp / ("rollout-%s.jsonl" % name), '{"type":"event_msg","payload":{"type":"item_completed","turn_id":"%s",'
+                         '"item":{"type":"Plan","id":"p1","text":"%s"}}}\n' % (tid, esc))
+
+        def approved(aid, text=plan_raw, base=None):
+            p = (base or home / "attachments" / aid) / "approved-plan.md"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(text.encode())
+            return str(p)
+
+        def setup():
+            s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url, "fmt": 2}), (LINK_A, {"fmt": 2, "push": "sent"})])
+            tctl("/_ctl/reset", {})
+            tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, push="sent", max_body=65536)}})
+
+        def env(rid, **kw):
+            return dict({"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_RID": rid, "CODEX_HOME": str(home)}, **kw)
+
+        def hook(sid, name, e, cwd="/w/repo", **kw):
+            return s.run("codex", json.dumps(dict({"session_id": sid, "cwd": cwd, "hook_event_name": name, "turn_id": tid}, **kw)), e)
+
+        def plan_stop(sid, rid, cwd="/w/repo", esc=plan_esc, e=None):
+            return hook(sid, "Stop", e or env(rid), cwd=cwd, last_assistant_message="Plan.", transcript_path=str(rollout(sid, esc)))
+
+        def prompt(sid, text, rid="b1b1b1b1b1b1b1b1", cwd="/w/repo"):
+            return hook(sid, "UserPromptSubmit", env(rid), cwd=cwd, prompt=text)
+
+        def read(path):
+            return "Read the approved plan at %s and implement it." % path
+
+        def res(r):
+            return ((r.get("plain_json") or {}).get("res")) or {}
+
+        def ends(rid):
+            got = []
+            for ctl in (tctl, s.ctl):
+                got.append([r for r in ctl("/_ctl/records")["records"] if r["path"] == "/v1/ingest"
+                            and (r.get("body") or {}).get("ev") == "resolved" and res(r).get("rrid") == rid])
+            return tuple(got)
+
+        # --- answer 2: the old session's question ends from the new session's prompt.
+        setup()
+        r_old, r_cwd, r_plan = "c1c1c1c1c1c1c1c1", "c1c1c1c1c1c1c1c2", "c1c1c1c1c1c1c1c3"
+        plan_stop("pa-old", r_old)
+        plan_stop("pa-cwd", r_cwd, cwd="/w/other")
+        plan_stop("pa-plan", r_plan, esc="1. Another plan")
+        s.settle("the questions' sends")
+        rf = s.home / ".simpleterm" / "run" / ("pq.pa-old." + r_old)
+        rec = rf.read_text() if rf.exists() else ""
+        s.check("plan approved: the record keeps req.id, the fingerprint and cwd, never the plan",
+                rec.split("\n")[1:3] == [hashlib.sha256(plan_raw.encode()).hexdigest(), "/w/repo"] and "Ship" not in rec, repr(rec))
+        path = approved("0199aaaa-bbbb-7ccc-8ddd-eeeeffff0001")
+        (home / "approved-plan.md").write_bytes(plan_raw.encode())
+        approved("x", base=home / "attachments" / "b")
+        # Not the approved plan's file: outside attachments, with .., the fallback prompt.
+        for name, text in (("outside", read(approved("x", base=s.tmp / "elsewhere"))),
+                           ("dot-dot id", read(str(home / "attachments" / "a" / ".." / "b" / "approved-plan.md"))),
+                           ("parent", read(str(home / "attachments" / ".." / "approved-plan.md"))),
+                           ("fallback", "Implement the plan.")):
+            prompt("pa-new-" + name.replace(" ", "-"), text)
+            s.settle("the prompt's sends (%s)" % name)
+            s.check("plan approved: %s ends nothing" % name, ends(r_old) == ([], []), str(ends(r_old))[:300])
+        prompt("pa-new", read(path))
+        s.settle("the approved prompt's sends")
+        t_end, r_end = ends(r_old)
+        s.check("plan approved: the old session's question ends once on every link, terminal",
+                len(t_end) == 1 and len(r_end) == 1 and res(r_end[0]).get("out") == "terminal" and r_end[0]["body"].get("rrid") == r_old,
+                str([res(r) for r in t_end + r_end]) + s.log_text()[-300:])
+        if r_end:
+            p = r_end[0].get("plain_json") or {}
+            s.check("plan approved: the end names no session (not the new one's)", "sid" not in p and "tid" not in p, str(p)[:300])
+        s.check("plan approved: another cwd or another plan stays open", ends(r_cwd) == ([], []) and ends(r_plan) == ([], []),
+                str(ends(r_cwd))[:200] + str(ends(r_plan))[:200])
+        s.check("plan approved: nothing of the plan or the path in the log", "Ship" not in s.log_text() and "approved-plan" not in s.log_text(),
+                s.log_text()[-300:])
+        prompt("pa-new2", read(path))
+        s.settle("the second approved prompt's sends")
+        t_end, r_end = ends(r_old)
+        s.check("plan approved: a second such prompt ends nothing more", len(t_end) == 1 and len(r_end) == 1, "%d %d" % (len(t_end), len(r_end)))
+        # The other questions still end by their own session.
+        hook("pa-cwd", "SessionEnd", env("b2b2b2b2b2b2b2b2"), cwd="/w/other", reason="other")
+        s.settle("the session end's sends")
+        t_end, r_end = ends(r_cwd)
+        s.check("plan approved: the other cwd's question still ends at its session's end", len(t_end) == 1 and len(r_end) == 1
+                and res(r_end[0]).get("out") == "gone", str([res(r) for r in t_end + r_end]))
+
+        # --- a question the screen watch ended first is not ended again.
+        setup()
+        rid = "c1c1c1c1c1c1c1d1"
+        root = s.tmp / "pa-watch"
+        tab_bin(root, procs={100: {"ppid": 90, "comm": "sh"}, 90: {"ppid": 80, "comm": "codex", "args": "codex --no-daemon -C /w"},
+                             80: {"ppid": 1, "comm": "-zsh"}})
+        for tool in ("tmux", "herdr"):
+            write(root / tool, PW_FAKE).chmod(0o755)
+        write(root / "screens" / "1", PW_DIALOG)
+        write(root / "screens" / "last", PW_IDLE)
+        plan_stop("pa-watch", rid, e=env(rid, TMUX=str(s.tmp / "sock") + ",1,0", TMUX_PANE="%5", SIMPLETERM_HOOK_TEST_IDBIN=str(root),
+                                          SIMPLETERM_HOOK_TEST_IDPPID="100", SIMPLETERM_HOOK_TEST_PW_EVERY="0.1"))
+        s.settle("the plan watch")
+        prompt("pa-watch-new", read(path))
+        s.settle("the approved prompt's sends")
+        t_end, r_end = ends(rid)
+        s.check("plan approved: after the watch's end, no second resolved", len(t_end) == 1 and len(r_end) == 1
+                and "plan-watch rid=%s closed" % rid in s.log_text(), "%d %d %s" % (len(t_end), len(r_end), s.log_text()[-300:]))
     finally:
         tun.terminate()
         tun.wait(5)
@@ -9219,7 +9354,7 @@ TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t
          t_usage_claude, t_usage_window, t_usage_claude_big, t_usage_claude_huge, t_usage_statusline, t_usage_relay_policy, t_usage_delivery, t_usage_codex, t_codex_hooks, t_gemini, t_notify,
          t_cli_wrapper, t_notify_no_tty, t_agy, t_agy_schedule, t_agy_paths, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
-         t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_plan_watch, t_v2_link_waits, t_v2_held, t_v2_held_bg, t_v2_not_sent,
+         t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_plan_watch, t_plan_approved, t_v2_link_waits, t_v2_held, t_v2_held_bg, t_v2_not_sent,
          t_v2_state, t_v2_state_turns, t_sub_sessions, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot_hooks, t_copilot, t_copilot_schedules,
          t_v2_versions, t_v2_claude_question_once, t_hooks_removed_plugin]
 
