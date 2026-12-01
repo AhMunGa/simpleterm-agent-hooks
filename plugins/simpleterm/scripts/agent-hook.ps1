@@ -1641,6 +1641,8 @@ function New-Ingest($link, [string]$rid, [string]$ev, [string]$nonce) {
     $body = '{"v":1,"rid":"' + $rid + '","ev":"' + $ev + '"'
     # A resolved to a relay names the request it ends in plain text (SimpleTerm if/relay-resolved#fields).
     if ($ev -ceq 'resolved' -and $Script:IngRrid -and $link.kind -cne 'tunnel') { $body += ',"rrid":"' + $Script:IngRrid + '"' }
+    # On the relay link whose decision was printed, so it sends no closing push there (SimpleTerm if/relay-resolved#fields).
+    if ($ev -ceq 'resolved' -and $Script:IngApplied -and $link.kind -cne 'tunnel') { $body += ',"applied":true' }
     if ($nh) { $body += ',"nh":"' + $nh + '"' }
     $body += ',"env":' + $envJson + '}'
     # A tunnel answers at once or not at all (a dead port may belong to
@@ -2327,7 +2329,7 @@ function Get-Mux {
 # The request-level ends of a decidable request that relays hear too, one list (SimpleTerm
 # if/relay-wait-ends#decidable): every one but window (the wait goes on in the agent window).
 $Script:RelayOuts = @('applied', 'other', 'terminal', 'gone')
-$Script:IngRrid = ''; $Script:IdHerdr = 'herdr'
+$Script:IngRrid = ''; $Script:IngApplied = $false; $Script:IdHerdr = 'herdr'
 $Script:IdPs = 'ps'; $Script:IdTmux = 'tmux'; $Script:IdProc = '/proc'; $Script:IdRoot = ''; $Script:IdOff = $false; $Script:IdStart = 0
 $Script:TabD = $false; $Script:IdDaemon = $false; $Script:IdJudged = $false; $Script:IdBound = $false; $Script:IdBMux = ''; $Script:IdTui = ''; $Script:IdSole = ''
 function Initialize-Id {
@@ -2853,12 +2855,13 @@ function Send-Result($link, [string]$scope, [string]$out, [string]$rrid, [string
     if ($out -ceq 'applied' -and $aw) { $rx += '@.res.act' + $Tab + 's' + $Tab + $aw + $Nl }
     if ($out -ceq 'window' -and $aw) { $rx += '@.res.win' + $Tab + 's' + $Tab + $aw + $Nl }
     $rs = Get-Spec ([string]$Script:FactsText + "`n" + $Script:AT + $rx)
-    $save = @($Script:Spec, $Script:NoMsg, $Script:WaitOv, $Script:IngMt, $Script:Ts, $Script:IngRrid)
+    $save = @($Script:Spec, $Script:NoMsg, $Script:WaitOv, $Script:IngMt, $Script:Ts, $Script:IngRrid, $Script:IngApplied)
     $Script:Spec = $rs
     $Script:NoMsg = $true
     $Script:WaitOv = ''
     $Script:IngMt = ''
     $Script:IngRrid = $rrid
+    $Script:IngApplied = ($scope -ceq 'req' -and $out -ceq 'applied')
     $Script:Ts = [string](Now-Epoch)
     try {
         $rr = New-RandomHex 8
@@ -2870,6 +2873,7 @@ function Send-Result($link, [string]$scope, [string]$out, [string]$rrid, [string
     $Script:IngMt = $save[3]
     $Script:Ts = $save[4]
     $Script:IngRrid = $save[5]
+    $Script:IngApplied = $save[6]
 }
 
 # --- session records (SimpleTerm if/session-record#files) --------------------------------------------

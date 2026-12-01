@@ -555,6 +555,8 @@ ingest_seal() { # rid ev nonce
   BODY_='{"v":1,"rid":"'$1'","ev":"'$2'"'
   # A resolved to a relay names the request it ends in plain text (SimpleTerm if/relay-resolved#fields).
   [ "$2" = resolved ] && [ -n "${ING_RRID:-}" ] && [ "$L_KIND" != tunnel ] && BODY_=$BODY_',"rrid":"'$ING_RRID'"'
+  # On the relay link whose decision was printed, so it sends no closing push there (SimpleTerm if/relay-resolved#fields).
+  [ "$2" = resolved ] && [ "${ING_APPLIED:-}" = 1 ] && [ "$L_KIND" != tunnel ] && BODY_=$BODY_',"applied":true'
   [ -n "$nh" ] && BODY_=$BODY_',"nh":"'$nh'"'
   BODY_=$BODY_',"env":'$ENV_JSON'}'
 }
@@ -1489,7 +1491,7 @@ END {
 }
 '
 
-V2=0 V2C=0 FACTS='' AT='' SPEC='' MSGF='' NOMSG='' WAITOV='' METAF='' ING_MT='' ING_RRID=''
+V2=0 V2C=0 FACTS='' AT='' SPEC='' MSGF='' NOMSG='' WAITOV='' METAF='' ING_MT='' ING_RRID='' ING_APPLIED=''
 # The request-level ends of a decidable request that relays hear too, one list (SimpleTerm
 # if/relay-wait-ends#decidable): every one but window (the wait goes on in the agent window).
 RELAY_OUTS='applied other terminal gone'
@@ -3049,7 +3051,8 @@ rq_result() { # i scope out rrid [act|win]
   [ "$3" = window ] && [ -n "${5:-}" ] && rx="$rx@.res.win${TAB}s$TAB$5$NL"
   rs=$( { printf '%s\n' "$FACTS"; printf '%s' "$AT"; printf '%s' "$rx"; } | awk "$NORM_FN$V2_SPEC" 2>/dev/null)
   (
-    SPEC=$rs NOMSG=1 METAF='' WAITOV='' ING_MT='' ING_RRID=$4
+    SPEC=$rs NOMSG=1 METAF='' WAITOV='' ING_MT='' ING_RRID=$4 ING_APPLIED=''
+    [ "$2" = req ] && [ "$3" = applied ] && ING_APPLIED=1
     TS=$(date +%s)
     is_uint "$TS" || TS=0
     rr=$(rand_hex 8)

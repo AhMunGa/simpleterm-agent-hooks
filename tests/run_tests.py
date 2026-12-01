@@ -5708,13 +5708,14 @@ def t_relay_wait_ends(s):
             r_rid = r_req[-1]["body"]["rid"] if r_req else None
             s.check("wait ends %s: tunnel gets resolved %s" % (what, want_tunnel),
                     len(t_end) == 1 and res(t_end[0]).get("scope") == "req" and res(t_end[0]).get("out") == want_tunnel
-                    and res(t_end[0]).get("rrid") == t_rid and "rrid" not in t_end[0]["body"],
+                    and res(t_end[0]).get("rrid") == t_rid and "rrid" not in t_end[0]["body"] and "applied" not in t_end[0]["body"],
                     str([(res(r), r["body"].get("rrid")) for r in t_end])[:400])
             if want_relay:
                 s.check("wait ends %s: relay gets resolved %s naming its rid in plain rrid" % (what, want_relay),
                         len(r_end) == 1 and r_rid and r_end[0]["body"].get("rrid") == r_rid and res(r_end[0]).get("scope") == "req"
                         and res(r_end[0]).get("out") == want_relay and res(r_end[0]).get("rrid") == r_rid
                         and (want_relay != "applied" or res(r_end[0]).get("act") == "allow")
+                        and r_end[0]["body"].get("applied", None) is (True if want_relay == "applied" else None)
                         and r_end[0]["received"] >= max(r["received"] for r in t_end),
                         str([(res(r), r["body"].get("rrid"), r_rid) for r in r_end])[:400])
             else:
@@ -5740,6 +5741,7 @@ def t_relay_wait_ends(s):
         s.check("wait ends two relays: deciding link applied (act), the other link other, each naming its rid",
                 behavior(out).get("behavior") == "allow" and len(ingests(s, "resolved")) == 2 and a and b
                 and res(a).get("out") == "applied" and res(a).get("act") == "allow" and a["body"].get("rrid") == rid2.get(LINK_A["id"])
+                and a["body"].get("applied") is True and "applied" not in b["body"]
                 and res(b).get("out") == "other" and b["body"].get("rrid") == rid2.get(LINK_B["id"]),
                 str([(r["link"][:8], res(r), r["body"].get("rrid")) for r in ingests(s, "resolved")])[:400])
         # Nobody decides within the limit -> window: tunnels only.
@@ -5767,7 +5769,8 @@ def t_relay_wait_ends(s):
         t_end, r_end = ends("codex hidden")
         s.check("wait ends codex hidden: tunnel applied, the relay's alert gets other naming its rid",
                 len(t_end) == 1 and res(t_end[0]).get("out") == "applied" and len(r_end) == 1 and r_q
-                and r_end[0]["body"].get("rrid") == r_q[0]["body"]["rid"] == t_req[0]["body"]["rid"] and res(r_end[0]).get("out") == "other",
+                and r_end[0]["body"].get("rrid") == r_q[0]["body"]["rid"] == t_req[0]["body"]["rid"] and res(r_end[0]).get("out") == "other"
+                and "applied" not in r_end[0]["body"],
                 str([res(r) for r in t_end + r_end])[:400] + str([r["body"]["rid"] for r in r_q]))
         if s.kind != "sh":
             return
@@ -5792,7 +5795,8 @@ def t_relay_wait_ends(s):
         r_q = ingests(s, "question")
         s.check("wait ends codex hidden signal: tunnel and the relay's alert get gone naming its rid",
                 len(t_end) == 1 and res(t_end[0]).get("out") == "gone" and len(r_end) == 1 and r_q
-                and r_end[0]["body"].get("rrid") == r_q[0]["body"]["rid"] and res(r_end[0]).get("out") == "gone",
+                and r_end[0]["body"].get("rrid") == r_q[0]["body"]["rid"] and res(r_end[0]).get("out") == "gone"
+                and "applied" not in r_end[0]["body"],
                 str([res(r) for r in t_end + r_end])[:400])
         # Antigravity's tool approval (relays only, agy_wait > 0): a signal -> gone to the relay.
         setup(None, {"push": "sent"}, conf={"agy_wait": 30}, tunnel=False)
