@@ -5678,7 +5678,7 @@ def t_v2_link_results(s):
 
 PW_FAKE = r"""#!/bin/sh
 # A stand-in tmux or herdr for the plan watch: each read prints the next screen of screens/<n> (then
-# screens/last); FAIL exits 1, EMPTY prints nothing. Every read's arguments go to args.
+# screens/last); FAIL exits 1, EMPTY prints nothing, HANG never answers. Every read's arguments go to args.
 d=${0%/*}
 case " $* " in *" capture-pane "* | *" pane read "*) ;; *) exit 1 ;; esac
 printf '%s\n' "$*" >>"$d/args"
@@ -5687,7 +5687,7 @@ n=$((${n:-0} + 1))
 printf '%s\n' "$n" >"$d/n"
 f=$d/screens/$n
 [ -f "$f" ] || f=$d/screens/last
-case $(cat "$f") in FAIL) exit 1 ;; EMPTY) exit 0 ;; esac
+case $(cat "$f") in FAIL) exit 1 ;; EMPTY) exit 0 ;; HANG) exec sleep 30 ;; esac
 cat "$f"
 """
 
@@ -5850,6 +5850,46 @@ def t_plan_watch(s):
         s.check("plan watch: 3 failed reads in a row end it without a send (2 do not)",
                 ends(rid) == ([], []) and "plan-watch rid=%s read failed" % rid in s.log_text() and reads(root) == 7,
                 "%d %s" % (reads(root), s.log_text()[-300:]))
+
+        # --- a multiplexer that never answers: each read gives up at its watchdog, a failed read.
+        setup()
+        rid = "a0a0a0a0a0a0a0d2"
+        root = fakes("hang", [PW_DIALOG], "HANG")
+        t0 = time.time()
+        plan_stop("pw-hang", env(root, tm_env, rid, SIMPLETERM_HOOK_TEST_PW_READ="0.5"))
+        wait_for(lambda: "plan-watch rid=%s read failed" % rid in s.log_text(), 20)
+        s.check("plan watch: a read that does not answer counts as failed; 3 in a row end it without a send",
+                ends(rid) == ([], []) and "plan-watch rid=%s read failed" % rid in s.log_text() and reads(root) == 4
+                and time.time() - t0 < 15, "%d %.1f %s" % (reads(root), time.time() - t0, s.log_text()[-300:]))
+
+        # --- the tunnel is made again while the picker is open (a new link file): the end goes to the links of now.
+        setup()
+        rid = "a0a0a0a0a0a0a0d3"
+        tun2, tctl2 = s.spawn_mock()
+        try:
+            lt2 = dict(LINK_T, id="e8" * 16, secret="f9" * 32)
+            tctl2("/_ctl/reset", {})
+            tctl2("/_ctl/config", {"links": {lt2["id"]: dict(lt2, push="sent", max_body=65536)}})
+            root = fakes("swap", [], PW_DIALOG)
+            plan_stop("pw-swap", env(root, tm_env, rid))
+            wait_for(lambda: reads(root) > 0, 10)
+            links = s.home / ".simpleterm" / "links"
+            p = links / (lt2["id"] + ".conf")
+            p.write_text("\n".join(["v=1", "relay=" + tctl2.url, "link=" + lt2["id"], "secret=" + lt2["secret"], "enc=" + lt2["enc"],
+                                    "mac=" + lt2["mac"], "label=" + lt2["label"], "device=Test iPad", "kind=tunnel", "fmt=2", ""]))
+            p.chmod(0o600)
+            (links / (LINK_T["id"] + ".conf")).unlink()
+            write(root / "screens" / "last", PW_IDLE)
+            wait_for(lambda: "plan-watch rid=%s closed" % rid in s.log_text(), 15)
+            s.settle("the plan watch (tunnel made again)")
+            t_old, r_end = ends(rid)
+            t_new = [r for r in recs(tctl2, "resolved") if res(r).get("rrid") == rid]
+            s.check("plan watch: a tunnel made while the picker was open gets the end; the removed one does not",
+                    len(t_new) == 1 and len(r_end) == 1 and t_old == [] and res(t_new[0]).get("out") == "terminal",
+                    "%d %d %d %s" % (len(t_new), len(r_end), len(t_old), s.log_text()[-300:]))
+        finally:
+            tun2.terminate()
+            tun2.wait(5)
 
         # --- herdr: its own pane by the CLI.
         setup()
@@ -6041,6 +6081,22 @@ def t_plan_approved(s):
         t_end, r_end = ends(r_cwd)
         s.check("plan approved: the other cwd's question still ends at its session's end", len(t_end) == 1 and len(r_end) == 1
                 and res(r_end[0]).get("out") == "gone", str([res(r) for r in t_end + r_end]))
+
+        # --- a symlinked CODEX_HOME: Codex canonicalizes it (find_codex_home, 0.172.0), so the prompt names the physical path.
+        setup()
+        rid = "c1c1c1c1c1c1c1e1"
+        real, link = s.tmp / "codex-real", s.tmp / "codex-link"
+        real.mkdir(exist_ok=True)
+        if not link.is_symlink():
+            link.symlink_to(real)
+        plan_stop("pa-link", rid)
+        aid = "0199aaaa-bbbb-7ccc-8ddd-eeeeffff0002"
+        ph = approved(aid, base=Path(os.path.realpath(str(real))) / "attachments" / aid)
+        hook("pa-link-new", "UserPromptSubmit", env("b3b3b3b3b3b3b3b3", CODEX_HOME=str(link)), prompt=read(ph))
+        s.settle("the approved prompt's sends (symlinked home)")
+        t_end, r_end = ends(rid)
+        s.check("plan approved: a symlinked CODEX_HOME matches by its physical path", len(t_end) == 1 and len(r_end) == 1,
+                "%d %d %s" % (len(t_end), len(r_end), s.log_text()[-300:]))
 
         # --- a question the screen watch ended first is not ended again.
         setup()

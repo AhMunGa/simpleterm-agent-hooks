@@ -6980,7 +6980,17 @@ pq_approved() {
   pa_h=${CODEX_HOME:-$HOME/.codex}
   pa_h=${pa_h%/}
   case $pa_h in '' | *\\* | *'/../'* | *'/..' | *'/./'* | *'/.') return 0 ;; esac
-  case $pa_p in "$pa_h"/attachments/*/approved-plan.md) ;; *) return 0 ;; esac
+  # Codex canonicalizes a set CODEX_HOME (find_codex_home, 0.172.0) and takes ~/.codex as $HOME gives it:
+  # the home as written or its physical path.
+  case $pa_p in
+    "$pa_h"/attachments/*/approved-plan.md) ;;
+    *)
+      case $pa_h in /*) ;; *) return 0 ;; esac
+      pa_h=$(cd "$pa_h" 2>/dev/null && pwd -P) || return 0
+      case $pa_h in '' | *\\* | *"$NL"*) return 0 ;; esac
+      case $pa_p in "$pa_h"/attachments/*/approved-plan.md) ;; *) return 0 ;; esac
+      ;;
+  esac
   pa_id=${pa_p#"$pa_h"/attachments/}
   pa_id=${pa_id%/approved-plan.md}
   case $pa_id in '' | . | .. | */* | *\\*) return 0 ;; esac
@@ -7018,10 +7028,30 @@ END {
 pq_marker() { awk "$PQ_MARK" 2>/dev/null; }
 
 # One read of this hook's own pane (SimpleTerm if/ext-codex-plan-screen#read): Y, N or E.
+# Runs one read under a watchdog: a multiplexer that does not answer within $PW_READ seconds is a failed
+# read (SimpleTerm if/relay-resolved#limits). The output goes straight to the caller, never to a file.
+pq_cap() { # command...
+  "$@" </dev/null 2>/dev/null &
+  pc_k=$!
+  (
+    trap 'kill "$pc_s" 2>/dev/null; exit 0' TERM
+    sleep "$PW_READ" &
+    pc_s=$!
+    wait "$pc_s"
+    kill "$pc_k" 2>/dev/null
+  ) </dev/null >/dev/null 2>&1 &
+  pc_w=$!
+  wait "$pc_k"
+  pc_rc=$?
+  kill "$pc_w" 2>/dev/null
+  wait "$pc_w" 2>/dev/null
+  return "$pc_rc"
+}
+
 pq_read() {
   case $MUXV in
-    tmux) pr_s=$("$ID_TMUX" -u -S "${TMUX%%,*}" capture-pane -p -t "$PANEV" 2>/dev/null) || { echo E; return 0; } ;;
-    herdr) pr_s=$("$ID_HERDR" pane read "$PANEV" --source visible --format text 2>/dev/null) || { echo E; return 0; } ;;
+    tmux) pr_s=$(pq_cap "$ID_TMUX" -u -S "${TMUX%%,*}" capture-pane -p -t "$PANEV") || { echo E; return 0; } ;;
+    herdr) pr_s=$(pq_cap "$ID_HERDR" pane read "$PANEV" --source visible --format text) || { echo E; return 0; } ;;
     *) echo E; return 0 ;;
   esac
   printf '%s\n' "$pr_s" | pq_marker
@@ -7050,8 +7080,9 @@ pq_watch() { # rid
   is_uint "$pw_pid" || return 0
   pw_every=1
   [ "$MUXV" = herdr ] && pw_every=2
-  pw_first=10 pw_life=3600
+  pw_first=10 pw_life=3600 PW_READ=5
   if [ "${SIMPLETERM_HOOK_TEST:-}" = 1 ]; then
+    case ${SIMPLETERM_HOOK_TEST_PW_READ:-} in '' | *[!0-9.]* | .*) ;; *) PW_READ=$SIMPLETERM_HOOK_TEST_PW_READ ;; esac
     case ${SIMPLETERM_HOOK_TEST_PW_EVERY:-} in '' | *[!0-9.]* | .*) ;; *) pw_every=$SIMPLETERM_HOOK_TEST_PW_EVERY ;; esac
     is_uint "${SIMPLETERM_HOOK_TEST_PW_FIRST:-}" && pw_first=$SIMPLETERM_HOOK_TEST_PW_FIRST
     is_uint "${SIMPLETERM_HOOK_TEST_PW_LIFE:-}" && pw_life=$SIMPLETERM_HOOK_TEST_PW_LIFE
@@ -7086,6 +7117,9 @@ pq_watch() { # rid
         if [ "$pw_seen" = 1 ]; then
           pw_miss=$((pw_miss + 1))
           if [ "$pw_miss" -ge 2 ]; then
+            # The links as they are now: a tunnel made while the picker was open (a new SSH connection
+            # writes a new link file) gets the end too, a removed one does not.
+            LINKS=$(list_links)
             pq_end "$1" terminal && log "plan-watch rid=$1 closed"
             pw_end
             return 0
@@ -7423,7 +7457,7 @@ sess_turn() { # running|idle [prompt]
 if [ "$AGENT" = codex ] && [ -n "$SID" ]; then
   case $EVENT:$LAST in
     'Stop:{\"title\":'*) ;;
-    SessionEnd:*) pq_moved gone ;;
+    SessionEnd:*) ;; # after the session's record (sess_end below)
     UserPromptSubmit:*) pq_moved terminal; pq_approved ;;
     *) pq_moved terminal ;;
   esac
@@ -7599,6 +7633,8 @@ case $AGENT:$EVENT in
     # The record first: Codex gives this hook 3 seconds at most and then
     # ends its process group (0.165.0, measured).
     sess_end
+    # Codex: its open plan question is gone with it (after the record, within the 3 seconds).
+    [ "$AGENT" = codex ] && [ -n "$SID" ] && pq_moved gone
     send_state ended
     rm -f "$RUN_DIR/t0.$$" 2>/dev/null
     # The agent is exiting and may take its hooks' children with it

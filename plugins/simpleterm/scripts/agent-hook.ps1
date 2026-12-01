@@ -6758,14 +6758,43 @@ function Close-ApprovedPlan {
     $h = $h.TrimEnd([char[]]$seps)
     if (-not $h) { return }
     foreach ($seg in $h.Split([char[]]$seps)) { if ($seg -ceq '..' -or $seg -ceq '.') { return } }
+    # Codex canonicalizes a set CODEX_HOME (find_codex_home, 0.172.0) and takes ~/.codex as the home folder
+    # gives it: the home as written or its physical path. On Windows a canonical path has the \\?\ prefix.
+    $homes = @($h)
+    try {
+        if ($IsWin) {
+            if ($p.StartsWith('\\?\UNC\', $Ord)) { $p = '\\' + $p.Substring(8) }
+            elseif ($p.StartsWith('\\?\', $Ord)) { $p = $p.Substring(4) }
+            $t = @((Get-Item -LiteralPath $h -Force -ErrorAction Stop).Target)
+            if ($t.Count -eq 1 -and [string]$t[0]) { $homes += ([string]$t[0]).TrimEnd([char[]]$seps) }
+        } elseif ($h.StartsWith('/', $Ord)) {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = '/bin/pwd'
+            $psi.Arguments = '-P'
+            $psi.WorkingDirectory = $h
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+            $k = [System.Diagnostics.Process]::Start($psi)
+            $out = $k.StandardOutput.ReadToEndAsync()
+            if (-not $k.WaitForExit(5000)) { try { $k.Kill() } catch { } }
+            elseif ($k.ExitCode -eq 0 -and $out.Wait(2000)) {
+                $hp = ([string]$out.Result).TrimEnd([char[]]@([char]10, [char]13))
+                if ($hp.StartsWith('/', $Ord) -and $hp -cne $h -and $hp.IndexOf([char]10) -lt 0) { $homes += $hp.TrimEnd([char[]]$seps) }
+            }
+        }
+    } catch { }
     $ok = $false
-    foreach ($s in $seps) {
-        $head = $h + $s + 'attachments' + $s
-        $tail = $s + 'approved-plan.md'
-        if (-not ($p.StartsWith($head, $cmp) -and $p.EndsWith($tail, $cmp) -and $p.Length -gt $head.Length + $tail.Length)) { continue }
-        $id = $p.Substring($head.Length, $p.Length - $head.Length - $tail.Length)
-        if ($id -ceq '.' -or $id -ceq '..' -or $id.IndexOfAny([char[]]@('/', '\')) -ge 0) { return }
-        $ok = $true
+    foreach ($hh in $homes) {
+        if (-not $hh) { continue }
+        foreach ($s in $seps) {
+            $head = $hh + $s + 'attachments' + $s
+            $tail = $s + 'approved-plan.md'
+            if (-not ($p.StartsWith($head, $cmp) -and $p.EndsWith($tail, $cmp) -and $p.Length -gt $head.Length + $tail.Length)) { continue }
+            $id = $p.Substring($head.Length, $p.Length - $head.Length - $tail.Length)
+            if ($id -ceq '.' -or $id -ceq '..' -or $id.IndexOfAny([char[]]@('/', '\')) -ge 0) { return }
+            $ok = $true
+        }
     }
     if (-not $ok) { return }
     try {
@@ -6809,14 +6838,30 @@ function Test-PlanMarker([string[]]$lines) {
 }
 
 # One read of the hook's own pane (SimpleTerm if/ext-codex-plan-screen#read): Y, N or E.
-function Read-PlanPane([string]$mux, [string]$pane, [string]$sock) {
+function Read-PlanPane([string]$mux, [string]$pane, [string]$sock, [int]$max = 5000) {
+    if ($mux -ceq 'tmux') { $exe = $Script:IdTmux; $a = @('-u', '-S', $sock, 'capture-pane', '-p', '-t', $pane) }
+    elseif ($mux -ceq 'herdr') { $exe = $Script:IdHerdr; $a = @('pane', 'read', $pane, '--source', 'visible', '--format', 'text') }
+    else { return 'E' }
+    # Under a watchdog: a multiplexer that does not answer within $max ms is a failed read.
     try {
-        if ($mux -ceq 'tmux') { $o = & $Script:IdTmux -u -S $sock capture-pane -p -t $pane 2>$null }
-        elseif ($mux -ceq 'herdr') { $o = & $Script:IdHerdr pane read $pane --source visible --format text 2>$null }
-        else { return 'E' }
-        if ($LASTEXITCODE -ne 0) { return 'E' }
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $exe
+        $psi.Arguments = (@($a | ForEach-Object { '"' + ([string]$_).Replace('"', '\"') + '"' }) -join ' ')
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardInput = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+        $p = [System.Diagnostics.Process]::Start($psi)
+        $p.StandardInput.Close()
+        $out = $p.StandardOutput.ReadToEndAsync()
+        $err = $p.StandardError.ReadToEndAsync()
+        if (-not $p.WaitForExit($max)) { try { $p.Kill() } catch { }; return 'E' }
+        if ($p.ExitCode -ne 0 -or -not $out.Wait(2000)) { return 'E' }
+        $o = [string]$out.Result
     } catch { return 'E' }
-    return (Test-PlanMarker @($o | ForEach-Object { [string]$_ }))
+    return (Test-PlanMarker @($o.Split([char]10) | ForEach-Object { $_.TrimEnd([char]13) }))
 }
 
 # After the plan question $rid (req.id $reqId) went out: its record, and the screen watch (a detached
@@ -6848,15 +6893,19 @@ function Invoke-PlanWatch($job) {
     $rid = [string]$job.pwrid
     $mux = [string]$job.pwmux
     if (-not (Test-Hex $rid 16) -or @('tmux', 'herdr') -cnotcontains $mux) { return }
+    # The __send child starts fresh: the test stand-ins for tmux and herdr apply here too.
+    Initialize-Id
     try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch { }
     $every = 1.0
     if ($mux -ceq 'herdr') { $every = 2.0 }
-    $first = 10; $life = 3600
+    $first = 10; $life = 3600; $rmax = 5000
     if ($env:SIMPLETERM_HOOK_TEST -eq '1') {
         $e = [string]$env:SIMPLETERM_HOOK_TEST_PW_EVERY
         if ($e -cmatch '\A[0-9]+(\.[0-9]+)?\z') { $every = [double]::Parse($e, $Inv) }
         if (Test-UInt $env:SIMPLETERM_HOOK_TEST_PW_FIRST) { $first = [int64]$env:SIMPLETERM_HOOK_TEST_PW_FIRST }
         if (Test-UInt $env:SIMPLETERM_HOOK_TEST_PW_LIFE) { $life = [int64]$env:SIMPLETERM_HOOK_TEST_PW_LIFE }
+        $e = [string]$env:SIMPLETERM_HOOK_TEST_PW_READ
+        if ($e -cmatch '\A[0-9]+(\.[0-9]+)?\z') { $rmax = [int]([double]::Parse($e, $Inv) * 1000) }
     }
     $f = Join-Path $RunDir ('pq.' + $Script:Sid + '.' + $rid)
     $m = Join-Path $RunDir ('pw.' + $Script:Sid)
@@ -6882,13 +6931,15 @@ function Invoke-PlanWatch($job) {
             if ([regex]::Replace([string](Read-HeadB $m 32), '[^0-9]', '') -cne $me) { Write-Log ('plan-watch rid=' + $rid + ' replaced'); $me = ''; return }
             $now = Now-Epoch
             if ($now - $t0 -ge $life) { Write-Log ('plan-watch rid=' + $rid + ' limit'); return }
-            $v = Read-PlanPane $mux ([string]$job.pwpane) ([string]$job.pwsock)
+            $v = Read-PlanPane $mux ([string]$job.pwpane) ([string]$job.pwsock) $rmax
             if ($v -ceq 'Y') { $seen = $true; $miss = 0; $fail = 0 }
             elseif ($v -ceq 'N') {
                 $fail = 0
                 if ($seen) {
                     $miss++
                     if ($miss -ge 2) {
+                        # The links as they are now: a tunnel made after the question went is one of them.
+                        $Script:LinkFiles = @(Get-LinkFiles)
                         if (Close-PlanQuestion $rid 'terminal' -Now) { Write-Log ('plan-watch rid=' + $rid + ' closed') }
                         return
                     }
@@ -7207,6 +7258,8 @@ function Invoke-Event {
         # ends it (0.165.0, measured).
         Stop-Sess $since
         if ($Script:Agent -ceq 'codex') {
+            # Its open plan question is gone with it (after the record, within the 3 seconds).
+            if ($Script:Sid) { Close-PlanQuestions 'gone' }
             # Codex ends a SessionEnd hook past 3 seconds and keeps the children of
             # one that ended in time (0.165.0, measured): the send goes to a child.
             Send-State 'ended' ''
@@ -7688,7 +7741,8 @@ try {
     # A later hook of a Codex session ends its open plan question (SimpleTerm if/relay-resolved#sender): the
     # session went on, or ended. Not the Stop of Codex's title generation, which is no turn.
     if ($Agent -ceq 'codex' -and $Script:Sid) {
-        if ($Script:HookEvent -ceq 'SessionEnd') { Close-PlanQuestions 'gone' }
+        # SessionEnd: after the session's record (Invoke-Event, codex:SessionEnd).
+        if ($Script:HookEvent -ceq 'SessionEnd') { }
         elseif ($Script:HookEvent -ceq 'UserPromptSubmit') { Close-PlanQuestions 'terminal'; Close-ApprovedPlan }
         elseif (-not ($Script:HookEvent -ceq 'Stop' -and $Script:Last.StartsWith('{"title":', $Ord))) { Close-PlanQuestions 'terminal' }
     }
