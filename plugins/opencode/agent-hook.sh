@@ -6905,45 +6905,57 @@ facts_add() { # file max-age
 # Codex's "Implement this plan?" picker is answered only in its own window. The question the Stop
 # hook sent for it gets one request-level `resolved` to every link: `terminal` when the picker
 # closed (screen watch, tmux and herdr only) or the session went on (any later hook), `gone` at the
-# session's end. Record run/pq.<session>.<rid>: the question's req.id; whoever renames it first
+# session's end. Record run/pq.<session>.<rid> (the rid is the file name): the question's req.id, plan
+# fingerprint, absolute cwd of the hook input (JSON-escaped), sid and app; whoever renames it first
 # sends the end, so a question has one end whichever comes first. The screen text is only tested
 # against the marker (pq_marker); it is never stored, logged or sent.
 
 # Sends the request-level resolved `$3` for the question rid $1 (req.id $2) to every link in the
 # background, tunnels first; a relay link's body carries rrid (ingest_seal).
-pq_send() { # rrid req-id out [another session]
+pq_send() { # rrid req-id out [sid app: the question's, when another session ends it]
   [ -n "$LINKS" ] || return 0
   ps_r=$(rand_hex 8)
   is_hex "$ps_r" 16 || return 0
   v2_common
   v2_facts
   ps_rx="@.res.scope${TAB}s${TAB}req$NL@.res.req${TAB}s$TAB$2$NL@.res.rrid${TAB}s$TAB$1$NL@.res.out${TAB}s$TAB$3$NL"
-  ps_ss=$SPEC ps_sm=$NOMSG ps_ts=$TS
+  ps_ss=$SPEC ps_sm=$NOMSG ps_ts=$TS ps_app=$APP
   ps_at=$AT
-  # A question of another session (rule 3): this hook's session and turn are not that question's.
-  [ -n "${4:-}" ] && ps_at=$(printf '%s' "$AT" | awk -F"$TAB" '$1 != "@.sid" && $1 != "@.tid"' 2>/dev/null)$NL
+  # A question of another session (rule 3) carries its own sid and app from its record; this hook's
+  # turn is not that question's either.
+  if [ -n "${4:-}" ]; then
+    ps_at=$(printf '%s' "$AT" | awk -F"$TAB" '$1 != "@.sid" && $1 != "@.tid"' 2>/dev/null)$NL"@.sid${TAB}s$TAB$4$NL"
+    APP=$5
+  fi
   SPEC=$( { printf '%s\n' "$FACTS"; printf '%s' "$ps_at"; printf '%s' "$ps_rx"; } | awk "$NORM_FN$V2_SPEC" 2>/dev/null)
   NOMSG=1 V2=1 ING_RRID=$1
   TS=$(date +%s)
   is_uint "$TS" || TS=0
   send_bg resolved "$ps_r" all
-  SPEC=$ps_ss NOMSG=$ps_sm TS=$ps_ts ING_RRID=''
+  SPEC=$ps_ss NOMSG=$ps_sm TS=$ps_ts APP=$ps_app ING_RRID=''
 }
 
 # Ends question rid $1 of this session (or of session $3) with out $2 when nobody did yet; 1 when it was
-# ended already. Record lines: req.id, plan fingerprint, cwd (JSON-escaped).
+# ended already. Record lines: req.id, plan fingerprint, cwd (JSON-escaped), sid, app.
 pq_end() { # rid out [session]
   pe_f=$RUN_DIR/pq.${3:-$SID}.$1
   mv "$pe_f" "$pe_f.x$$" 2>/dev/null || return 1
   pe_q=$(head -n 1 "$pe_f.x$$" 2>/dev/null | head -c 200 | tr -cd 'A-Za-z0-9._:-')
   # One the relay no longer keeps (1 hour, if/relay-http#limits) ends without a send.
   pe_old=$(find "$pe_f.x$$" -mmin +60 2>/dev/null)
+  pe_s='' pe_a=''
+  if [ "${3:-$SID}" != "$SID" ]; then
+    pe_s=$(sed -n 4p "$pe_f.x$$" 2>/dev/null | head -c 200)
+    pe_a=$(sed -n 5p "$pe_f.x$$" 2>/dev/null | head -c 40)
+  fi
   rm -f "$pe_f.x$$" 2>/dev/null
   [ -z "$pe_old" ] || return 0
+  if [ "${3:-$SID}" != "$SID" ]; then
+    is_id "$pe_s" || return 0
+    case $pe_a in '' | *[!a-z0-9-]*) return 0 ;; esac
+  fi
   log "plan-end rid=$1 out=$2"
-  pe_o=''
-  [ "${3:-$SID}" = "$SID" ] || pe_o=1
-  pq_send "$1" "$pe_q" "$2" "$pe_o"
+  pq_send "$1" "$pe_q" "$2" "$pe_s" "$pe_a"
 }
 
 # This session went on (out terminal) or ended (gone): every plan question of it still open ends.
@@ -7020,7 +7032,7 @@ pq_read() {
 # knows its own pane (tmux or herdr, not Codex's shared server, whose pane fields tab_detect clears).
 pq_open() { # rid req-id fingerprint cwd
   [ -n "$LINKS" ] && is_hex "$1" 16 || return 0
-  printf '%s\n%s\n%s\n' "$2" "$3" "$4" >"$RUN_DIR/pq.$SID.$1" 2>/dev/null || return 0
+  printf '%s\n%s\n%s\n%s\n%s\n' "$2" "$3" "$4" "$RAWSID" "$APP" >"$RUN_DIR/pq.$SID.$1" 2>/dev/null || return 0
   case $MUXV in tmux | herdr) ;; *) return 0 ;; esac
   [ -n "$PANEV" ] || return 0
   [ "$MUXV" = tmux ] && [ "${TMUX_PANE:-}" != "$PANEV" ] && return 0

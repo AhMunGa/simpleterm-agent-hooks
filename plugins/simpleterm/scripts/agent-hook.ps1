@@ -6646,17 +6646,22 @@ function Get-SpecS([string]$p) {
 
 # Sends the request-level resolved $out for question $rrid (req.id $reqId) to every link, tunnels first; a
 # relay link's body carries rrid (New-Ingest). -Now: here (a detached child already), else from a child.
-function Send-PlanEnd([string]$rrid, [string]$reqId, [string]$out, [switch]$Now, [switch]$Other) {
+# -OtherSid/-OtherApp: the question's own sid and app from its record, when another session ends it (rule 3).
+function Send-PlanEnd([string]$rrid, [string]$reqId, [string]$out, [switch]$Now, [string]$OtherSid = '', [string]$OtherApp = '') {
     if ($Script:LinkFiles.Count -eq 0) { return }
     $r = New-RandomHex 8
     if (-not (Test-Hex $r 16)) { return }
     if (-not $Now) { Initialize-Common; Initialize-Facts }
     $rx = '@.res.scope' + $Tab + 's' + $Tab + 'req' + $Nl + '@.res.req' + $Tab + 's' + $Tab + $reqId + $Nl +
         '@.res.rrid' + $Tab + 's' + $Tab + $rrid + $Nl + '@.res.out' + $Tab + 's' + $Tab + $out + $Nl
-    $save = @($Script:Spec, $Script:NoMsg, $Script:Ts, $Script:V2, $Script:IngRrid, $Script:WaitOv, $Script:IngMt)
+    $save = @($Script:Spec, $Script:NoMsg, $Script:Ts, $Script:V2, $Script:IngRrid, $Script:WaitOv, $Script:IngMt, $Script:App)
     $at = [string]$Script:AT
-    # A question of another session (rule 3): this hook's session and turn are not that question's.
-    if ($Other) { $at = (@($at.Split([char]10) | Where-Object { $_ -and -not $_.StartsWith('@.sid' + $Tab, $Ord) -and -not $_.StartsWith('@.tid' + $Tab, $Ord) }) -join $Nl) + $Nl }
+    # A question of another session (rule 3) carries its own sid and app; this hook's turn is not its either.
+    if ($OtherSid) {
+        $at = (@($at.Split([char]10) | Where-Object { $_ -and -not $_.StartsWith('@.sid' + $Tab, $Ord) -and -not $_.StartsWith('@.tid' + $Tab, $Ord) }) -join $Nl) + $Nl
+        $at += '@.sid' + $Tab + 's' + $Tab + $OtherSid + $Nl
+        $Script:App = $OtherApp
+    }
     $Script:Spec = Get-Spec ([string]$Script:FactsText + "`n" + $at + $rx)
     $Script:NoMsg = $true
     $Script:V2 = $true
@@ -6668,24 +6673,32 @@ function Send-PlanEnd([string]$rrid, [string]$reqId, [string]$out, [switch]$Now,
         if ($Now) { Send-Now 'resolved' $r 'all' '' '' } else { Send-Background 'resolved' $r 'all' '' '' }
     } catch { Write-Log 'ingest-failed' }
     $Script:Spec = $save[0]; $Script:NoMsg = $save[1]; $Script:Ts = $save[2]; $Script:V2 = $save[3]
-    $Script:IngRrid = $save[4]; $Script:WaitOv = $save[5]; $Script:IngMt = $save[6]
+    $Script:IngRrid = $save[4]; $Script:WaitOv = $save[5]; $Script:IngMt = $save[6]; $Script:App = $save[7]
 }
 
 # Ends question $rid of this session (or of $Session) with $out when nobody did yet; false when it was ended
-# already. Record lines: req.id, plan fingerprint, cwd (JSON-escaped).
+# already. Record lines: req.id, plan fingerprint, cwd (JSON-escaped), sid, app.
 function Close-PlanQuestion([string]$rid, [string]$out, [switch]$Now, [string]$Session = '') {
     if (-not $Session) { $Session = $Script:Sid }
     $f = Join-Path $RunDir ('pq.' + $Session + '.' + $rid)
     $x = $f + '.x' + $PID
     try { [IO.File]::Move($f, $x) } catch { return $false }
-    $q = [regex]::Replace(([string](Read-HeadB $x 200)).Split([char]10)[0], '[^A-Za-z0-9._:-]', '')
+    $l = ([string](Read-FileB $x)).Split([char]10)
+    $q = $l[0]
+    if ($q.Length -gt 200) { $q = $q.Substring(0, 200) }
+    $q = [regex]::Replace($q, '[^A-Za-z0-9._:-]', '')
+    $os = ''; $oa = ''
+    if ($Session -cne $Script:Sid) {
+        if ($l.Length -ge 5) { $os = $l[3]; $oa = $l[4] }
+    }
     # One the relay no longer keeps (1 hour, if/relay-http#limits) ends without a send.
     $old = $false
     try { $old = ([IO.File]::GetLastWriteTimeUtc($x) -lt [DateTime]::UtcNow.AddMinutes(-60)) } catch { }
     Remove-FileQ $x
     if ($old) { return $true }
+    if ($Session -cne $Script:Sid -and (-not (Test-Id $os) -or $oa -cnotmatch '\A[a-z0-9-]+\z')) { return $true }
     Write-Log ('plan-end rid=' + $rid + ' out=' + $out)
-    Send-PlanEnd $rid $q $out -Now:$Now -Other:($Session -cne $Script:Sid)
+    Send-PlanEnd $rid $q $out -Now:$Now -OtherSid $os -OtherApp $oa
     return $true
 }
 
@@ -6811,7 +6824,7 @@ function Read-PlanPane([string]$mux, [string]$pane, [string]$sock) {
 # clears).
 function Open-PlanQuestion([string]$rid, [string]$reqId, [string]$fp, [string]$cwd) {
     if ($Script:LinkFiles.Count -eq 0 -or -not (Test-Hex $rid 16)) { return }
-    if (-not (Write-FileB (Join-Path $RunDir ('pq.' + $Script:Sid + '.' + $rid)) ($reqId + "`n" + $fp + "`n" + $cwd + "`n"))) { return }
+    if (-not (Write-FileB (Join-Path $RunDir ('pq.' + $Script:Sid + '.' + $rid)) ($reqId + "`n" + $fp + "`n" + $cwd + "`n" + [string]$Script:RawSid + "`n" + $Script:App + "`n"))) { return }
     if (@('tmux', 'herdr') -cnotcontains $Script:MuxV -or -not $Script:PaneV) { return }
     $sock = ''
     if ($Script:MuxV -ceq 'tmux') {

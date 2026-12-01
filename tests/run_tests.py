@@ -5929,6 +5929,7 @@ def t_plan_watch(s):
 
 PA_V1 = "8f73d5f2a13369e004d6e7c16e5a244461b1a72a8eef10b7fa531336142334c6"
 PA_V2 = "c7fe5803af27e682192e9d97f6158826fe8c0e98466349cb562fe8968d89d01b"
+PA_V3 = "17c7eb9ac2e1f7f72b75dbb487fa40f62558398e2c9b543edeeb7c488d3acb6b"
 
 
 def t_plan_approved(s):
@@ -5938,7 +5939,7 @@ def t_plan_approved(s):
     Codex home's attachments or with .., and the fallback prompt end nothing; a question ended before is not ended
     again. Nothing of the plan reaches the log."""
     # The vectors, from the JSON-escaped form the rollout holds (with escapes of 4 hex digits and a surrogate pair too).
-    for esc, want in (("Step one.\\nStep two.", PA_V1), ("계획을 세운다.\\n- 테스트한다.\\n", PA_V2),
+    for esc, want in (("Step one.\\nStep two.", PA_V1), ("A\\tB \\\"q\\\" \\\\ \\u00e9 \\ud83d\\ude80", PA_V3), ("계획을 세운다.\\n- 테스트한다.\\n", PA_V2),
                       ("\\uacc4\\ud68d\\uc744 \\uc138\\uc6b4\\ub2e4.\\n- \\ud14c\\uc2a4\\ud2b8\\ud55c\\ub2e4.\\n", PA_V2),
                       ("100% \\\"q\\\" \\\\ \\/ \\ud83d\\ude80", hashlib.sha256('100% "q" \\ / \U0001F680'.encode()).hexdigest())):
         rc, out, err, el = s.run("codex", "", {"SIMPLETERM_HOOK_TEST": "1"}, args=("__planfp", esc))
@@ -5999,8 +6000,12 @@ def t_plan_approved(s):
         s.settle("the questions' sends")
         rf = s.home / ".simpleterm" / "run" / ("pq.pa-old." + r_old)
         rec = rf.read_text() if rf.exists() else ""
-        s.check("plan approved: the record keeps req.id, the fingerprint and cwd, never the plan",
-                rec.split("\n")[1:3] == [hashlib.sha256(plan_raw.encode()).hexdigest(), "/w/repo"] and "Ship" not in rec, repr(rec))
+        s.check("plan approved: the record keeps req.id, the fingerprint, the absolute cwd, sid and app, never the plan",
+                rec.split("\n")[1:5] == [hashlib.sha256(plan_raw.encode()).hexdigest(), "/w/repo", "pa-old", "codex"] and "Ship" not in rec,
+                repr(rec))
+        # The end carries the app from the record, not this hook's.
+        if rec:
+            rf.write_text(rec.replace("\ncodex\n", "\ncodex-rec\n"))
         path = approved("0199aaaa-bbbb-7ccc-8ddd-eeeeffff0001")
         (home / "approved-plan.md").write_bytes(plan_raw.encode())
         approved("x", base=home / "attachments" / "b")
@@ -6020,7 +6025,8 @@ def t_plan_approved(s):
                 str([res(r) for r in t_end + r_end]) + s.log_text()[-300:])
         if r_end:
             p = r_end[0].get("plain_json") or {}
-            s.check("plan approved: the end names no session (not the new one's)", "sid" not in p and "tid" not in p, str(p)[:300])
+            s.check("plan approved: the end carries the question's own sid and app (not the new session's), no tid",
+                    p.get("sid") == "pa-old" and p.get("app") == "codex-rec" and "tid" not in p, str(p)[:300])
         s.check("plan approved: another cwd or another plan stays open", ends(r_cwd) == ([], []) and ends(r_plan) == ([], []),
                 str(ends(r_cwd))[:200] + str(ends(r_plan))[:200])
         s.check("plan approved: nothing of the plan or the path in the log", "Ship" not in s.log_text() and "approved-plan" not in s.log_text(),
