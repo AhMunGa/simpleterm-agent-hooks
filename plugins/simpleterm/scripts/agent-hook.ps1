@@ -771,6 +771,7 @@ try {
 function Start-Relay($link, [string]$method, [string]$path, [string]$body, [int]$timeoutSec) {
     $op = @{ req = $null; ar = $null; until = [DateTime]::UtcNow.AddSeconds($timeoutSec); link = $link; failed = $false }
     $sw = [Diagnostics.Stopwatch]::StartNew()
+    $ph = ''
     try {
         $req = [System.Net.HttpWebRequest]::Create($link.relay + $path)
         $op.req = $req
@@ -790,15 +791,18 @@ function Start-Relay($link, [string]$method, [string]$path, [string]$body, [int]
             $req.ContentType = 'application/json'
             $req.ContentLength = $bytes.Length
             $stream = $req.GetRequestStream()
+            $ph += ',' + $sw.ElapsedMilliseconds
             $stream.Write($bytes, 0, $bytes.Length)
             $stream.Close()
+            $ph += ',' + $sw.ElapsedMilliseconds
         }
         $op.ar = $req.BeginGetResponse($null, $null)
     } catch {
         $op.failed = $true
     }
-    # Test only: how long the start held the hook (the sends of several links overlap only if it is short).
-    if ($env:SIMPLETERM_HOOK_TEST -eq '1') { Write-Log ('relay-start ' + $path + ' link=' + (Short $link.link) + ' ms=' + $sw.ElapsedMilliseconds) }
+    # A start that held the hook a second or more (the sends of several links overlap only if it is short):
+    # the time after each step (connect, body, response started), in ms.
+    if ($sw.ElapsedMilliseconds -ge 1000) { Write-Log ('relay-start slow link=' + (Short $link.link) + ' ms=' + $ph.TrimStart(',') + ',' + $sw.ElapsedMilliseconds) }
     return $op
 }
 
@@ -2900,7 +2904,7 @@ function Send-Result($link, [string]$scope, [string]$out, [string]$rrid, [string
             $op = Start-Ingest $link $rr 'resolved' ''
             if (-not $Start) { [void](Complete-Ingest $op); $op = $null }
         }
-    } catch { Write-Log 'ingest-failed' }
+    } catch { Write-Log ('ingest-failed ' + $_.Exception.GetType().Name + ' line ' + $_.InvocationInfo.ScriptLineNumber) }
     $Script:Spec = $save[0]
     $Script:NoMsg = $save[1]
     $Script:WaitOv = $save[2]
@@ -7728,7 +7732,8 @@ try {
         $Script:Ts = '0'
         $Script:BgVal = ''
         $Script:UsageSeq = ''
-        if ($ScriptArgs.Count -gt 2) { Invoke-Child ([string]$ScriptArgs[2]) }
+        # A child that fails says where (only the error's type and line: no event data in the log).
+        if ($ScriptArgs.Count -gt 2) { try { Invoke-Child ([string]$ScriptArgs[2]) } catch { Write-Log ('child-failed ' + $_.Exception.GetType().Name + ' line ' + $_.InvocationInfo.ScriptLineNumber) } }
         Trim-Log
         exit 0
     }

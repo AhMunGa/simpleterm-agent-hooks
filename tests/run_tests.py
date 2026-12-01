@@ -2164,7 +2164,8 @@ def t_done_delay(s):
     t0 = time.time()
     stop = cc_event("dd1", "Stop", stop_hook_active=False, last_assistant_message="Implemented it.", background_tasks=[], session_crons=[])
     rc, out, err, el = s.run("claude", stop, {"SIMPLETERM": "1"})
-    s.check("done delay: the badge changes at once", seqs(out) == "\x1b]9;simpleterm:state=done\x07" and el < 2, "%r %.2fs" % (out, el))
+    # At once: before the 3 s wait ends (Windows PowerShell 5.1 alone takes a second or two to start).
+    s.check("done delay: the badge changes at once", seqs(out) == "\x1b]9;simpleterm:state=done\x07" and el < (2.8 if s.kind == "ps1" else 2), "%r %.2fs" % (out, el))
     rec = wait_for(lambda: ingests(s, "done"), 20)
     # (By the relay's clock.)
     s.check("done delay: no event yet after 1.2 s", all(r["received"] - t0 >= 1.2 for r in ingests(s)),
@@ -6176,7 +6177,8 @@ def t_wait_ends_alert(s):
                 len(e) == n and all(res(r).get("out") == out and res(r).get("scope") == "req" and res(r).get("rrid") == rid
                                     and "applied" not in r["body"] and (req is None or res(r).get("req") == req)
                                     and (not same_cwd or (acwd and acwd[0] and (r.get("plain_json") or {}).get("cwd") == acwd[0])) for r in e),
-                str([(r["link"][:8], res(r), r["body"].get("rrid")) for r in ends()])[:500] + " want " + str(rid))
+                str([(r["link"][:8], res(r), r["body"].get("rrid")) for r in ends()])[:500] + " want " + str(rid)
+                + " | hook log: " + " / ".join(l for l in s.log_text().splitlines() if "wait-end" in l or "resolved" in l or "failed" in l)[-600:])
 
     def none_yet(what):
         s.check("wait end %s: nothing" % what, not ends(), str([res(r) for r in ends()])[:300])
