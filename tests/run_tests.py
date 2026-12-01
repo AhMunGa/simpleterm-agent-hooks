@@ -478,8 +478,8 @@ class Suite:
             self.relay.terminate()
             self.relay.wait(5)
         self.relay = subprocess.Popen(
-            [sys.executable, "-I"] + PY_FLAGS + [str(MOCK), "--openssl", self.openssl or "/usr/bin/openssl"],
-            stdout=subprocess.PIPE, text=True,
+            [sys.executable, "-I"] + PY_FLAGS + [str(MOCK), "--openssl", self.openssl or "/usr/bin/openssl", "--parent-pipe"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         )
         self.port = int(self.relay.stdout.readline().split()[1])
         self.url = "http://127.0.0.1:%d" % self.port
@@ -540,8 +540,8 @@ class Suite:
     def spawn_mock(self):
         """Another mock relay (the app's end of a tunnel); returns (process, ctl)."""
         proc = subprocess.Popen(
-            [sys.executable, "-I"] + PY_FLAGS + [str(MOCK), "--openssl", self.openssl or "/usr/bin/openssl"],
-            stdout=subprocess.PIPE, text=True,
+            [sys.executable, "-I"] + PY_FLAGS + [str(MOCK), "--openssl", self.openssl or "/usr/bin/openssl", "--parent-pipe"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         )
         url = "http://127.0.0.1:%d" % int(proc.stdout.readline().split()[1])
 
