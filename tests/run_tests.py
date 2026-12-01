@@ -480,6 +480,13 @@ class Suite:
         with urllib.request.urlopen(req, timeout=10) as r:
             return json.loads(r.read())
 
+    def record_count(self):
+        """How many requests the relay recorded so far (-1 when it cannot say)."""
+        try:
+            return len(self.records())
+        except Exception:  # no relay in this case, or it is down
+            return -1
+
     def records(self, path=None):
         recs = self.ctl("/_ctl/records")["records"]
         return [r for r in recs if path is None or r["path"] == path]
@@ -671,12 +678,25 @@ class Suite:
         all ended."""
         skip = [p.pid for p in but]
         end = time.time() + timeout
+        # Windows PowerShell 5.1: a background child the hook started may not be seen as running for a few seconds
+        # (measured on the Windows test PC: its send came after the case's check, or the next case's setup removed
+        # its job file first). Done there once nothing ran and the relay heard nothing new for WIN_QUIET seconds.
+        quiet = WIN_QUIET if IS_WIN and self.kind == "ps1" else 0
+        since, seen = None, None
         while True:
             left = self.running(skip)
             if left is not None:
                 left = busy(left, self.home)
                 if not left:
-                    return True
+                    if not quiet:
+                        return True
+                    n = self.record_count()
+                    if since is None or n != seen:
+                        since, seen = time.time(), n
+                    elif time.time() - since >= quiet:
+                        return True
+                else:
+                    since = None
             if time.time() >= end:
                 break
             time.sleep(0.2)
@@ -6168,21 +6188,6 @@ def t_wait_ends_alert(s):
 
     def settle(what):
         s.settle("the hook's sends (%s)" % what)
-        if s.kind == "ps1":
-            # A PowerShell hook sends from a child it starts and does not wait for; Windows PowerShell 5.1 takes
-            # seconds to start one, and a child that has not started yet is not seen as running (measured on the
-            # Windows test PC: the next case's setup removed its job file first). Until the relay hears nothing
-            # new for 4 s, as v2_run_case does.
-            last = [-1, time.time()]
-
-            def quiet():
-                n = len(s.records())
-                if n != last[0]:
-                    last[0], last[1] = n, time.time()
-                return time.time() - last[1] > 6
-
-            wait_for(quiet, 40, 0.2)
-            s.settle("the hook's sends (%s, after the quiet)" % what)
 
     def end_ok(what, rid, out="terminal", n=1, req=None, same_cwd=True):
         e = [r for r in ends() if r["body"].get("rrid") == rid]
@@ -10449,6 +10454,9 @@ SH_ONLY = {"t_copilot_session_end", "t_v2_versions", "t_v2_n10", "t_v2_opencode_
 
 
 # The PowerShell cases a Windows run leaves out, and why: they need what only a POSIX system has (main prints them).
+# Seconds a settle on Windows waits after the last process and relay request (Suite.settle).
+WIN_QUIET = 4
+
 WIN_SKIP = {
     "t_usage_ask_deadline": "its stand-in agent is a #!/bin/sh script",
     "t_v2_usage_ask": "its stand-in agents are #!/bin/sh scripts",
