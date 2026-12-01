@@ -1639,6 +1639,8 @@ function New-Ingest($link, [string]$rid, [string]$ev, [string]$nonce) {
         return @{ seal = $true; link = $link; ev = $ev; meta = $meta }
     }
     $body = '{"v":1,"rid":"' + $rid + '","ev":"' + $ev + '"'
+    # A resolved to a relay names the request it ends in plain text (SimpleTerm if/relay-resolved#fields).
+    if ($ev -ceq 'resolved' -and $Script:IngRrid -and $link.kind -cne 'tunnel') { $body += ',"rrid":"' + $Script:IngRrid + '"' }
     if ($nh) { $body += ',"nh":"' + $nh + '"' }
     $body += ',"env":' + $envJson + '}'
     # A tunnel answers at once or not at all (a dead port may belong to
@@ -1749,7 +1751,7 @@ function New-Job([string]$kind) {
         # The held sender's facts (Set-HeldPrep, SimpleTerm if/ssh-tunnel-wait#held-undecidable).
         hbkind = [string]$Script:HbKind; hbapid = [string]$Script:HbApid; hbres = [string]$Script:HbRes
         tpath = [string]$Script:TPath; rawsid = [string]$Script:RawSid; tool = [string]$Script:Tool; ntype = [string]$Script:NType
-        fp = [string]$Script:Fp; t0 = [string]$Script:T0
+        fp = [string]$Script:Fp; t0 = [string]$Script:T0; ingrrid = [string]$Script:IngRrid
     }
 }
 
@@ -1870,6 +1872,8 @@ function Restore-Job($job) {
     $Script:Fp = [string]$job.fp
     $Script:T0 = 0
     if (Test-UInt $job.t0) { $Script:T0 = [int64]$job.t0 }
+    $Script:IngRrid = [string]$job.ingrrid
+    if (-not (Test-Hex $Script:IngRrid 16)) { $Script:IngRrid = '' }
 }
 
 function Test-LaterStillDue($job) {
@@ -2055,6 +2059,7 @@ function Invoke-Child([string]$name) {
                 Send-Result (Read-Link (US $x[0])) $x[1] $x[2] $x[3] $x[4]
             }
         }
+        'planwatch' { Invoke-PlanWatch $job }
         'ver' { Invoke-VerChild $job }
         'askver' { Invoke-AskVerChild $job }
         'uask' { Invoke-AskChild $job }
@@ -2319,6 +2324,7 @@ function Get-Mux {
 # suite sets SIMPLETERM_HOOK_TEST_IDBIN=none (no such read, honored always); a case that tests the reads
 # points it, with SIMPLETERM_HOOK_TEST=1, at a folder of stand-ins: ps, tmux, proc/ and root/. Windows:
 # no process environment can be read, so no client list and no bound TUI.
+$Script:IngRrid = ''; $Script:IdHerdr = 'herdr'
 $Script:IdPs = 'ps'; $Script:IdTmux = 'tmux'; $Script:IdProc = '/proc'; $Script:IdRoot = ''; $Script:IdOff = $false; $Script:IdStart = 0
 $Script:TabD = $false; $Script:IdDaemon = $false; $Script:IdJudged = $false; $Script:IdBound = $false; $Script:IdBMux = ''; $Script:IdTui = ''; $Script:IdSole = ''
 function Initialize-Id {
@@ -2326,7 +2332,7 @@ function Initialize-Id {
     if ($b -ceq 'none') { $Script:IdOff = $true }
     elseif ($b) {
         if ($env:SIMPLETERM_HOOK_TEST -eq '1') {
-            $Script:IdPs = Join-Path $b 'ps'; $Script:IdTmux = Join-Path $b 'tmux'
+            $Script:IdPs = Join-Path $b 'ps'; $Script:IdTmux = Join-Path $b 'tmux'; $Script:IdHerdr = Join-Path $b 'herdr'
             $Script:IdProc = Join-Path $b 'proc'; $Script:IdRoot = Join-Path $b 'root'
         } else { $Script:IdOff = $true }
     }
@@ -6625,6 +6631,187 @@ function Invoke-StopFlow {
 
 # Codex: the plan of turn Tid from the rollout (`item_completed` with item.type
 # Plan, measured on 0.165.0, SimpleTerm hist/event-v2-turn#m2): its text, JSON-escaped, or $null.
+# --- the end of a Codex plan question (SimpleTerm if/relay-resolved#sender), as pq_* in agent-hook.sh ---
+# The plan question the Stop hook sent gets one request-level resolved to every link: terminal when the
+# picker closed (screen watch, tmux and herdr only) or the session went on (any later hook), gone at the
+# session's end. Record run/pq.<session>.<rid>: the question's req.id; whoever renames it first sends the
+# end. The screen text is only tested against the marker; it is never stored, logged or sent.
+
+# The value of spec field $p (type s).
+function Get-SpecS([string]$p) {
+    $m = [regex]::Match($Nl + [string]$Script:Spec + $Nl, '\n' + [regex]::Escape($p) + '\ts\t([^\n]*)\n')
+    if ($m.Success) { return $m.Groups[1].Value }
+    return ''
+}
+
+# Sends the request-level resolved $out for question $rrid (req.id $reqId) to every link, tunnels first; a
+# relay link's body carries rrid (New-Ingest). -Now: here (a detached child already), else from a child.
+function Send-PlanEnd([string]$rrid, [string]$reqId, [string]$out, [switch]$Now) {
+    if ($Script:LinkFiles.Count -eq 0) { return }
+    $r = New-RandomHex 8
+    if (-not (Test-Hex $r 16)) { return }
+    if (-not $Now) { Initialize-Common; Initialize-Facts }
+    $rx = '@.res.scope' + $Tab + 's' + $Tab + 'req' + $Nl + '@.res.req' + $Tab + 's' + $Tab + $reqId + $Nl +
+        '@.res.rrid' + $Tab + 's' + $Tab + $rrid + $Nl + '@.res.out' + $Tab + 's' + $Tab + $out + $Nl
+    $save = @($Script:Spec, $Script:NoMsg, $Script:Ts, $Script:V2, $Script:IngRrid, $Script:WaitOv, $Script:IngMt)
+    $Script:Spec = Get-Spec ([string]$Script:FactsText + "`n" + $Script:AT + $rx)
+    $Script:NoMsg = $true
+    $Script:V2 = $true
+    $Script:IngRrid = $rrid
+    $Script:WaitOv = ''
+    $Script:IngMt = ''
+    $Script:Ts = [string](Now-Epoch)
+    try {
+        if ($Now) { Send-Now 'resolved' $r 'all' '' '' } else { Send-Background 'resolved' $r 'all' '' '' }
+    } catch { Write-Log 'ingest-failed' }
+    $Script:Spec = $save[0]; $Script:NoMsg = $save[1]; $Script:Ts = $save[2]; $Script:V2 = $save[3]
+    $Script:IngRrid = $save[4]; $Script:WaitOv = $save[5]; $Script:IngMt = $save[6]
+}
+
+# Ends question $rid of this session with $out when nobody did yet; false when it was ended already.
+function Close-PlanQuestion([string]$rid, [string]$out, [switch]$Now) {
+    $f = Join-Path $RunDir ('pq.' + $Script:Sid + '.' + $rid)
+    $x = $f + '.x' + $PID
+    try { [IO.File]::Move($f, $x) } catch { return $false }
+    $q = [regex]::Replace([string](Read-HeadB $x 200), '[^A-Za-z0-9._:-]', '')
+    # One the relay no longer keeps (1 hour, if/relay-http#limits) ends without a send.
+    $old = $false
+    try { $old = ([IO.File]::GetLastWriteTimeUtc($x) -lt [DateTime]::UtcNow.AddMinutes(-60)) } catch { }
+    Remove-FileQ $x
+    if ($old) { return $true }
+    Write-Log ('plan-end rid=' + $rid + ' out=' + $out)
+    Send-PlanEnd $rid $q $out -Now:$Now
+    return $true
+}
+
+# This session went on (terminal) or ended (gone): every plan question of it still open ends.
+function Close-PlanQuestions([string]$out) {
+    $pre = 'pq.' + $Script:Sid + '.'
+    try { $files = @([IO.Directory]::GetFiles($RunDir, $pre + '*')) } catch { return }
+    foreach ($f in $files) {
+        $r = [IO.Path]::GetFileName($f).Substring($pre.Length)
+        if (-not (Test-Hex $r 16)) { continue }
+        try {
+            if ([IO.File]::GetLastWriteTimeUtc($f) -lt [DateTime]::UtcNow.AddMinutes(-60)) { Remove-FileQ $f; continue }
+        } catch { continue }
+        [void](Close-PlanQuestion $r $out)
+    }
+}
+
+# Whether the screen lines are the picker: all four rules of SimpleTerm if/ext-codex-plan-screen#marker.
+# Y, N, or E for a screen with nothing on it (a failed read).
+function Test-PlanMarker([string[]]$lines) {
+    $last = ''
+    foreach ($l in $lines) { if ($l -cmatch '[^ \t]') { $last = $l } }
+    if (-not $last) { return 'E' }
+    $arrow = [string][char]0x203A
+    $s = 0
+    foreach ($l in $lines) {
+        if ($s -eq 0 -and $l -cmatch '\A[ \t]*Implement this plan\?[ \t]*\z') { $s = 1 }
+        elseif ($s -eq 1 -and $l -cmatch ('\A[ \t]*(' + $arrow + ' )?1\. Yes, implement this plan')) { $s = 2 }
+        elseif ($s -eq 2 -and $l -cmatch ('\A[ \t]*(' + $arrow + ' )?3\. No, stay in Plan mode')) { $s = 3 }
+    }
+    if ($s -eq 3 -and $last.Trim([char[]]@(' ', [char]9)) -ceq ('enter select ' + [char]0xB7 + ' esc back')) { return 'Y' }
+    return 'N'
+}
+
+# One read of the hook's own pane (SimpleTerm if/ext-codex-plan-screen#read): Y, N or E.
+function Read-PlanPane([string]$mux, [string]$pane, [string]$sock) {
+    try {
+        if ($mux -ceq 'tmux') { $o = & $Script:IdTmux -u -S $sock capture-pane -p -t $pane 2>$null }
+        elseif ($mux -ceq 'herdr') { $o = & $Script:IdHerdr pane read $pane --source visible --format text 2>$null }
+        else { return 'E' }
+        if ($LASTEXITCODE -ne 0) { return 'E' }
+    } catch { return 'E' }
+    return (Test-PlanMarker @($o | ForEach-Object { [string]$_ }))
+}
+
+# After the plan question $rid (req.id $reqId) went out: its record, and the screen watch (a detached
+# child) when the hook knows its own pane (tmux or herdr, not Codex's shared server, whose pane Get-Tab
+# clears).
+function Open-PlanQuestion([string]$rid, [string]$reqId) {
+    if ($Script:LinkFiles.Count -eq 0 -or -not (Test-Hex $rid 16)) { return }
+    if (-not (Write-FileB (Join-Path $RunDir ('pq.' + $Script:Sid + '.' + $rid)) ($reqId + "`n"))) { return }
+    if (@('tmux', 'herdr') -cnotcontains $Script:MuxV -or -not $Script:PaneV) { return }
+    $sock = ''
+    if ($Script:MuxV -ceq 'tmux') {
+        if ([string]$env:TMUX_PANE -cne $Script:PaneV) { return }
+        $sock = ([string]$env:TMUX).Split(',')[0]
+        if (-not $sock) { return }
+    }
+    $job = New-Job 'planwatch'
+    $job.pwrid = $rid
+    $job.pwmux = $Script:MuxV
+    $job.pwpane = $Script:PaneV
+    $job.pwsock = $sock
+    Start-Child $job
+}
+
+# The watch of question $job.pwrid (in the child): reads every second (tmux) or 2 (herdr), sends terminal
+# after the marker was seen once and then missed twice in a row. Ends without a send when the question
+# ended elsewhere, a newer watch of the session took over, the marker was not seen within 10 s, 3 reads in
+# a row failed, or 1 hour passed (SimpleTerm if/relay-resolved#limits).
+function Invoke-PlanWatch($job) {
+    $rid = [string]$job.pwrid
+    $mux = [string]$job.pwmux
+    if (-not (Test-Hex $rid 16) -or @('tmux', 'herdr') -cnotcontains $mux) { return }
+    try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch { }
+    $every = 1.0
+    if ($mux -ceq 'herdr') { $every = 2.0 }
+    $first = 10; $life = 3600
+    if ($env:SIMPLETERM_HOOK_TEST -eq '1') {
+        $e = [string]$env:SIMPLETERM_HOOK_TEST_PW_EVERY
+        if ($e -cmatch '\A[0-9]+(\.[0-9]+)?\z') { $every = [double]::Parse($e, $Inv) }
+        if (Test-UInt $env:SIMPLETERM_HOOK_TEST_PW_FIRST) { $first = [int64]$env:SIMPLETERM_HOOK_TEST_PW_FIRST }
+        if (Test-UInt $env:SIMPLETERM_HOOK_TEST_PW_LIFE) { $life = [int64]$env:SIMPLETERM_HOOK_TEST_PW_LIFE }
+    }
+    $f = Join-Path $RunDir ('pq.' + $Script:Sid + '.' + $rid)
+    $m = Join-Path $RunDir ('pw.' + $Script:Sid)
+    # 8 per user: the live watches of other sessions (a mark holds its watch's pid).
+    $n = 0
+    try { $marks = @([IO.Directory]::GetFiles($RunDir, 'pw.*')) } catch { $marks = @() }
+    foreach ($o in $marks) {
+        if ($o -ceq $m) { continue }
+        $p = [regex]::Replace([string](Read-HeadB $o 32), '[^0-9]', '')
+        if ((Test-UInt $p) -and $null -ne (Get-Process -Id ([int]$p) -ErrorAction SilentlyContinue)) { $n++ }
+    }
+    if ($n -ge 8) { Write-Log ('plan-watch rid=' + $rid + ' too many (not started)'); return }
+    # 1 per session: this one takes the mark; an older one sees that and ends.
+    $me = [string]$PID
+    if (-not (Write-FileB $m ($me + "`n"))) { return }
+    Write-Log ('plan-watch rid=' + $rid + ' start mux=' + $mux)
+    $t0 = Now-Epoch
+    $seen = $false; $miss = 0; $fail = 0
+    try {
+        while ($true) {
+            Start-Sleep -Milliseconds ([int]($every * 1000))
+            if (-not [IO.File]::Exists($f)) { return }
+            if ([regex]::Replace([string](Read-HeadB $m 32), '[^0-9]', '') -cne $me) { Write-Log ('plan-watch rid=' + $rid + ' replaced'); $me = ''; return }
+            $now = Now-Epoch
+            if ($now - $t0 -ge $life) { Write-Log ('plan-watch rid=' + $rid + ' limit'); return }
+            $v = Read-PlanPane $mux ([string]$job.pwpane) ([string]$job.pwsock)
+            if ($v -ceq 'Y') { $seen = $true; $miss = 0; $fail = 0 }
+            elseif ($v -ceq 'N') {
+                $fail = 0
+                if ($seen) {
+                    $miss++
+                    if ($miss -ge 2) {
+                        if (Close-PlanQuestion $rid 'terminal' -Now) { Write-Log ('plan-watch rid=' + $rid + ' closed') }
+                        return
+                    }
+                }
+            } else {
+                $fail++
+                if ($fail -ge 3) { Write-Log ('plan-watch rid=' + $rid + ' read failed'); return }
+            }
+            if (-not $seen -and $now - $t0 -ge $first) { Write-Log ('plan-watch rid=' + $rid + ' not seen'); return }
+        }
+    } finally {
+        # The mark goes when it is still this watch's.
+        if ($me -and [regex]::Replace([string](Read-HeadB $m 32), '[^0-9]', '') -ceq $me) { Remove-FileQ $m }
+    }
+}
+
 function Get-CodexPlan([string]$path) {
     if (-not $path -or -not (Test-Id $Script:Tid)) { return $null }
     $tid = '"turn_id":"' + $Script:Tid + '"'
@@ -6958,6 +7145,7 @@ function Invoke-Event {
                 Set-RkAt 'codex_plan' ('@.plan' + $Tab + 's' + $Tab + $plan + $Nl)
                 Initialize-V2 $Script:RkAt
                 Send-Background 'question'
+                Open-PlanQuestion $Script:Rid (Get-SpecS 'req.id')
                 Reset-StateTurn
                 Invoke-UsageReport
                 Invoke-TurnEnd
@@ -7397,6 +7585,12 @@ try {
     $ev0 = $Agent + ':' + $Script:HookEvent
     if (@('claude:Stop', 'codex:Stop', 'grok:Stop') -cnotcontains $ev0 -and $Script:HookEvent -cne 'SessionEnd' -and -not $Script:AgentId) {
         Remove-FileQ (Join-Path $RunDir ($Script:Sid + '.pend'))
+    }
+    # A later hook of a Codex session ends its open plan question (SimpleTerm if/relay-resolved#sender): the
+    # session went on, or ended. Not the Stop of Codex's title generation, which is no turn.
+    if ($Agent -ceq 'codex' -and $Script:Sid) {
+        if ($Script:HookEvent -ceq 'SessionEnd') { Close-PlanQuestions 'gone' }
+        elseif (-not ($Script:HookEvent -ceq 'Stop' -and $Script:Last.StartsWith('{"title":', $Ord))) { Close-PlanQuestions 'terminal' }
     }
     # The heartbeat of the session's record (SimpleTerm if/session-record#files): every hook event.
     if (@('UserPromptSubmit', 'SessionStart', 'SessionEnd') -cnotcontains $Script:HookEvent) { Update-SessBeat }
