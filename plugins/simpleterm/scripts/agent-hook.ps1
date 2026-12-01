@@ -798,7 +798,12 @@ function Start-Relay($link, [string]$method, [string]$path, [string]$body, [int]
             # The stream asked for asynchronously: on .NET Framework (Windows PowerShell 5.1) a request whose stream
             # came from GetRequestStream stays synchronous, and BeginGetResponse then waits for the answer
             # (measured on the Windows test PC: 3.1 s in BeginGetResponse for a tunnel that answers after 3 s).
-            $stream = $req.EndGetRequestStream($req.BeginGetRequestStream($null, $null))
+            # Async calls ignore Timeout on .NET Framework: the connect gets the start's own deadline, or a host that
+            # drops the connection would hold the hook for the OS connect timeout (about 21 s).
+            $sar = $req.BeginGetRequestStream($null, $null)
+            $left = [int][Math]::Max(1, ($op.until - [DateTime]::UtcNow).TotalMilliseconds)
+            if (-not $sar.AsyncWaitHandle.WaitOne($left)) { try { $req.Abort() } catch { }; throw 'connect timeout' }
+            $stream = $req.EndGetRequestStream($sar)
             $ph += ',' + $sw.ElapsedMilliseconds
             $stream.Write($bytes, 0, $bytes.Length)
             $stream.Close()

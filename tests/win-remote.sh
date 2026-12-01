@@ -43,20 +43,7 @@ remote_ps() {
 pre='$ProgressPreference = "SilentlyContinue"; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 '
 
-rd=$(remote_ps "$pre"'$ErrorActionPreference = "Stop"
-$b = Join-Path $env:USERPROFILE "simpleterm-test"
-if (-not (Test-Path -LiteralPath $b)) { New-Item -ItemType Directory -Path $b | Out-Null }
-$d = Join-Path $b "'"$name"'"
-if (Test-Path -LiteralPath $d) { throw "$d exists" }
-New-Item -ItemType Directory -Path $d | Out-Null
-[Console]::Out.Write($d)' | tr -d '\r')
-case $rd in
-  *"$name") ;;
-  *) echo "could not make the remote folder (got: $rd)" >&2; exit 1 ;;
-esac
-rq=$(printf '%s' "$rd" | sed "s/'/''/g")    # inside a PowerShell '...' string
-rs=$(printf '%s' "$rd" | tr '\\' '/')       # for scp
-
+rs=''
 out="$local_dir/$name.log"
 fetched=0
 # The run's output, once: after the run step, and from cleanup when that step did not get there (it failed, or the
@@ -64,6 +51,7 @@ fetched=0
 fetch() {
   [ "$fetched" = 0 ] || return 0
   fetched=1
+  [ -n "$rs" ] || { echo "(no out.txt)" >"$out"; : >"$out.err"; return 0; }
   $SCP $SSHO -q "$target:$rs/out.txt" "$out" || echo "(no out.txt)" >"$out"
   $SCP $SSHO -q "$target:$rs/err.txt" "$out.err" 2>/dev/null || : >"$out.err"
   echo "== output: $out"
@@ -72,8 +60,9 @@ fetch() {
 cleanup() {
   trap - EXIT INT TERM
   fetch || :
-  echo "== cleanup of $rd"
-  remote_ps "$pre"'$d = '"'$rq'"'; $n = "'"$name"'"
+  echo "== cleanup of $name"
+  # The folder is found from the run's name, as it was made: the trap is set before the folder exists.
+  remote_ps "$pre"'$n = "'"$name"'"; $d = Join-Path (Join-Path $env:USERPROFILE "simpleterm-test") $n
 function Ours { @(Get-CimInstance Win32_Process | Where-Object { ([string]$_.CommandLine).Contains($n) -or ([string]$_.ExecutablePath).Contains($n) }) }
 $o = Ours
 foreach ($p in $o) { "stop " + $p.ProcessId + " " + $p.CommandLine }
@@ -88,6 +77,20 @@ if ($left.Count) { "left: " + ($left -join "; ") } else { "left: none" }' | tr -
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
+
+rd=$(remote_ps "$pre"'$ErrorActionPreference = "Stop"
+$b = Join-Path $env:USERPROFILE "simpleterm-test"
+if (-not (Test-Path -LiteralPath $b)) { New-Item -ItemType Directory -Path $b | Out-Null }
+$d = Join-Path $b "'"$name"'"
+if (Test-Path -LiteralPath $d) { throw "$d exists" }
+New-Item -ItemType Directory -Path $d | Out-Null
+[Console]::Out.Write($d)' | tr -d '\r')
+case $rd in
+  *"$name") ;;
+  *) echo "could not make the remote folder (got: $rd)" >&2; exit 1 ;;
+esac
+rq=$(printf '%s' "$rd" | sed "s/'/''/g")    # inside a PowerShell '...' string
+rs=$(printf '%s' "$rd" | tr '\\' '/')       # for scp
 
 zip="$local_dir/$name.zip"
 git -C "$here" archive --format=zip -o "$zip" HEAD
