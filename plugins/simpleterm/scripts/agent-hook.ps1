@@ -1791,7 +1791,11 @@ function Read-Job([string]$name) {
     if ($name -cnotmatch '\Ajob\.[0-9]+\.[0-9a-f]{8}\z') { return $null }
     $path = Join-Path $RunDir $name
     $t = Read-FileB $path
-    Remove-FileQ $path
+    # Removed for sure: Windows refuses a delete while something else (a virus scan) has the new file open.
+    for ($i = 0; $i -lt 20 -and [IO.File]::Exists($path); $i++) {
+        try { [IO.File]::Delete($path) } catch { Start-Sleep -Milliseconds 100 }
+    }
+    if ([IO.File]::Exists($path)) { Write-Log ('job-not-removed ' + $name) }
     if ($null -eq $t) { return $null }
     $job = @{}
     foreach ($line in $t.Split([char]10)) {
@@ -2064,7 +2068,11 @@ function Invoke-Child([string]$name) {
             if ($job.ev -cnotmatch '\A[a-z]{1,16}\z' -or -not (Test-Hex $job.rid 16) -or -not (Test-UInt $job.ts)) { return }
             Send-Now $job.ev $job.rid $job.scope $mark ([string]$job.marktext)
         }
-        'later' { if (Test-LaterStillDue $job) { Send-Later $job.ev $job.scope } }
+        'later' {
+            # Diagnostics (winfix): a later done that comes early on Windows PowerShell 5.1.
+            Write-Log ('later start kind=' + $job.lkind + ' wait=' + $job.lwait + ' job=' + $name)
+            if (Test-LaterStillDue $job) { Write-Log ('later due kind=' + $job.lkind + ' job=' + $name); Send-Later $job.ev $job.scope }
+        }
         'authwatch' {
             $v = Get-AuthWatch $job
             if ($v -ceq 'auth') { Send-Later 'auth' 'all' }

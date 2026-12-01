@@ -687,6 +687,21 @@ class Suite:
         except OSError:
             return []
 
+    def pending_info(self):
+        """The pending job files (pending()) with their age and kind, for a message."""
+        out = []
+        for n in self.pending()[:6]:
+            f = self.home / ".simpleterm" / "run" / n
+            try:
+                kind = ""
+                for line in f.read_text(encoding="latin-1").splitlines():
+                    if line.startswith("kind="):
+                        kind = base64.b64decode(line[5:]).decode("latin-1")
+                out.append("%s %s %.0fs %dB" % (n, kind, time.time() - f.stat().st_mtime, f.stat().st_size))
+            except (OSError, ValueError):
+                out.append(n)
+        return out
+
     def reap(self):
         """Ends what the case left running (TERM, then KILL to what is left 2 seconds later): nothing a
         case leaves in the background outlives it. Only this suite's processes are touched (ours())."""
@@ -733,7 +748,8 @@ class Suite:
             if time.time() >= end:
                 break
             time.sleep(0.2)
-        self.check("settle: %s within %d s" % (what, timeout), False, "still running: %s" % commands(left or {}))
+        self.check("settle: %s within %d s" % (what, timeout), False, "still running: %s" % commands(left or {})
+                   + ("; children not started: %s" % self.pending_info() if self.pending() else ""))
         return False
 
     def start(self, agent, stdin="", extra=None, bare=False, args=()):
@@ -1786,7 +1802,8 @@ def t_service_shells(s):
     s.check("service shell: a command over 64 KiB is not looked at", seqs(out).startswith("\x1b]9;simpleterm:state=background"), repr(out)[:200])
     s.settle("the Stop hooks' background work")
     s.check("service shell: a command over 64 KiB sends no done (a pause)", not ingests(s, "done"),
-            str([(r["plain_json"] or {}).get("msg") for r in ingests(s, "done")])[:300] + why())
+            str([(r["plain_json"] or {}).get("msg") for r in ingests(s, "done")])[:300] + why()
+            + " | hook log: " + " / ".join(l for l in s.log_text().splitlines()[-40:] if "ingest ev=done" not in l)[-900:])
     # Mixes: only services (and the agent's own housekeeping) count as services.
     s.ctl("/_ctl/reset", {})
     out = stop("sv4", [shell("npm run dev"), shell("tail -f app.log", "Follow the log")])
