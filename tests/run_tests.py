@@ -1650,7 +1650,9 @@ def t_question_while_background(s):
 
 def t_service_shells(s):
     """A shell that is a service (dev server, watcher, follower) is not waited for: done at once, saying what runs."""
-    s.setup([(LINK_A, {})])
+    # No late done of a pause (bg_done_after, 600 s by default): on Windows PowerShell 5.1 this case runs longer than
+    # that, and the table's pauses then send their dones in the middle of later checks (measured, winfix round 14).
+    s.setup([(LINK_A, {})], conf={"bg_done_after": 0})
     st = {"SIMPLETERM": "1"}
 
     def shell(cmd, desc="Start the dev server"):
