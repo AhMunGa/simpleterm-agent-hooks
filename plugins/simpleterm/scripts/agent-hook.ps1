@@ -2325,8 +2325,9 @@ function Get-Mux {
 # points it, with SIMPLETERM_HOOK_TEST=1, at a folder of stand-ins: ps, tmux, proc/ and root/. Windows:
 # no process environment can be read, so no client list and no bound TUI.
 # The request-level ends of a decidable request that relays hear too, one list (SimpleTerm
-# if/relay-wait-ends#decidable): not applied (hist/relay-resolved#d11), not window.
-$Script:RelayOuts = @('terminal', 'other', 'gone')
+# if/relay-wait-ends#decidable): not applied nor other (a decision applied: hist/relay-resolved#d11),
+# not window.
+$Script:RelayOuts = @('terminal', 'gone')
 $Script:IngRrid = ''; $Script:IdHerdr = 'herdr'
 $Script:IdPs = 'ps'; $Script:IdTmux = 'tmux'; $Script:IdProc = '/proc'; $Script:IdRoot = ''; $Script:IdOff = $false; $Script:IdStart = 0
 $Script:TabD = $false; $Script:IdDaemon = $false; $Script:IdJudged = $false; $Script:IdBound = $false; $Script:IdBMux = ''; $Script:IdTui = ''; $Script:IdSole = ''

@@ -5680,8 +5680,8 @@ def t_v2_link_results(s):
 
 def t_relay_wait_ends(s):
     """SimpleTerm if/relay-wait-ends#decidable and #vectors: a decidable request's request-level end goes to every tunnel
-    that took it and, for out terminal, other and gone only, to every relay link it went to, the relay body naming in
-    plain rrid the rid that request carried there (if/relay-resolved#fields); applied and window stay off relays."""
+    that took it and, for out terminal and gone only, to every relay link it went to, the relay body naming in plain
+    rrid the rid that request carried there (if/relay-resolved#fields); applied, other and window stay off relays."""
     tun, tctl = s.spawn_mock()
     try:
         def setup(tunnel_opts=None, relay_opts=None, conf=None, tunnel=True):
@@ -5719,11 +5719,11 @@ def t_relay_wait_ends(s):
             else:
                 s.check("wait ends %s: relay gets no resolved" % what, not r_end, str([res(r) for r in r_end])[:400])
 
-        # Claude Code permission: the tunnel's decision applies -> tunnel applied, relay other.
+        # Claude Code permission: the tunnel's decision applies -> tunnel applied, relay (other) nothing.
         setup({"decisions": [{"decision": "allow", "after": 0.5, "dext": {"act": "allow"}}]})
         rc, out, err, el = s.run("claude", v2_perm(session="we1"))
         s.check("wait ends claude: the tunnel's decision applies", behavior(out).get("behavior") == "allow", out + s.log_text()[-300:])
-        check("claude tunnel applied", "applied", "other")
+        check("claude tunnel applied", "applied", None)
         # The relay's decision applies -> tunnel other, relay (applied) nothing.
         setup(None, {"decision": "allow", "after": 1})
         rc, out, err, el = s.run("claude", v2_perm(session="we2"))
@@ -5733,28 +5733,28 @@ def t_relay_wait_ends(s):
         setup(None, {"push": "disabled"}, conf={"claude_wait": 3})
         rc, out, err, el = s.run("claude", v2_perm(session="we3"))
         check("claude window", "window", None)
-        # Claude Code's ExitPlanMode and question go the same way (the tunnel decides: relay other).
+        # Claude Code's ExitPlanMode and question go the same way (the tunnel decides: nothing to the relay).
         plan = json.dumps({"session_id": "we4", "cwd": "/w", "hook_event_name": "PermissionRequest", "tool_name": "ExitPlanMode",
                            "tool_input": {"plan": "## Plan\n1. a", "planFilePath": "/w/p.md"}})
         setup({"decisions": [{"decision": "allow", "after": 0.5, "dext": {"act": "plan_approve", "mode": "default"}}]})
         rc, out, err, el = s.run("claude", plan)
-        check("claude ExitPlanMode", "applied", "other")
+        check("claude ExitPlanMode", "applied", None)
         q = json.dumps({"session_id": "we5", "cwd": "/w", "hook_event_name": "PermissionRequest", "tool_name": "AskUserQuestion",
                         "tool_input": {"questions": [{"question": "Which DB?", "header": "DB", "multiSelect": False,
                                                       "options": [{"label": "SQLite"}, {"label": "Postgres"}]}]}})
         setup({"decisions": [{"decision": "allow", "after": 0.5, "dext": {"act": "answer", "answers": [{"q": 0, "pick": [1]}]}}]})
         rc, out, err, el = s.run("claude", q)
-        check("claude question", "applied", "other", "question")
+        check("claude question", "applied", None, "question")
         # Codex permission (hidden): the tunnel took it, the relay got the alert without buttons under the same rid; the
-        # tunnel's decision ends it there too.
+        # tunnel's decision (other there) sends it nothing.
         setup({"decisions": [{"decision": "allow", "after": 2, "dext": {"act": "allow"}}]}, {"push": "disabled"})
         rc, out, err, el = s.run("codex", v2_perm(session="we6"))
         s.settle("the alert to the relay")
         t_req, r_q = ingests(s, "permission", tctl), ingests(s, "question")
         t_end, r_end = ends("codex hidden")
-        s.check("wait ends codex hidden: tunnel applied, the relay's alert gets other naming its rid",
-                len(t_end) == 1 and res(t_end[0]).get("out") == "applied" and len(r_end) == 1 and r_q
-                and r_end[0]["body"].get("rrid") == r_q[0]["body"]["rid"] == t_req[0]["body"]["rid"] and res(r_end[0]).get("out") == "other",
+        s.check("wait ends codex hidden: tunnel applied, the relay's alert (same rid) gets nothing",
+                len(t_end) == 1 and res(t_end[0]).get("out") == "applied" and not r_end and r_q
+                and r_q[0]["body"]["rid"] == t_req[0]["body"]["rid"],
                 str([res(r) for r in t_end + r_end])[:400] + str([r["body"]["rid"] for r in r_q]))
         if s.kind != "sh":
             return
@@ -5768,6 +5768,19 @@ def t_relay_wait_ends(s):
             p.send_signal(signal.SIGTERM)
             s.finish(p)
             check("%s signal" % agent, want, want)
+        # Codex hidden, a signal: the relay's alert hears gone under the rid it got.
+        setup({"push": "sent"}, {"push": "disabled"})
+        p = s.start("codex", v2_perm(session="we9"))
+        wait_for(lambda: ingests(s, "question"), 15)
+        time.sleep(1.5)
+        p.send_signal(signal.SIGTERM)
+        s.finish(p)
+        t_end, r_end = ends("codex hidden signal")
+        r_q = ingests(s, "question")
+        s.check("wait ends codex hidden signal: tunnel and the relay's alert get gone naming its rid",
+                len(t_end) == 1 and res(t_end[0]).get("out") == "gone" and len(r_end) == 1 and r_q
+                and r_end[0]["body"].get("rrid") == r_q[0]["body"]["rid"] and res(r_end[0]).get("out") == "gone",
+                str([res(r) for r in t_end + r_end])[:400])
         # Antigravity's tool approval (relays only, agy_wait > 0): a signal -> gone to the relay.
         setup(None, {"push": "sent"}, conf={"agy_wait": 30}, tunnel=False)
         p = s.start("agy", agy_input(), args=("PreToolUse",))
