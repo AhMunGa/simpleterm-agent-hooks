@@ -6168,6 +6168,21 @@ def t_wait_ends_alert(s):
 
     def settle(what):
         s.settle("the hook's sends (%s)" % what)
+        if s.kind == "ps1":
+            # A PowerShell hook sends from a child it starts and does not wait for; Windows PowerShell 5.1 takes
+            # seconds to start one, and a child that has not started yet is not seen as running (measured on the
+            # Windows test PC: the next case's setup removed its job file first). Until the relay hears nothing
+            # new for 4 s, as v2_run_case does.
+            last = [-1, time.time()]
+
+            def quiet():
+                n = len(s.records())
+                if n != last[0]:
+                    last[0], last[1] = n, time.time()
+                return time.time() - last[1] > 6
+
+            wait_for(quiet, 40, 0.2)
+            s.settle("the hook's sends (%s, after the quiet)" % what)
 
     def end_ok(what, rid, out="terminal", n=1, req=None, same_cwd=True):
         e = [r for r in ends() if r["body"].get("rrid") == rid]
