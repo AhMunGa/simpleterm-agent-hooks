@@ -1766,7 +1766,8 @@ def t_service_shells(s):
     s.run("claude", inp, env)
     rec = wait_for(lambda: ingests(s, "done"), 20)
     s.check("service shell: Grok Build", rec and rec[0]["plain_json"].get("msg")
-            == "Serving on 8000. (still running in the background: shell: python3 -m http.server 8000)", str(ingests(s))[:300])
+            == "Serving on 8000. (still running in the background: shell: python3 -m http.server 8000)",
+            str([(r["plain_json"] or {}).get("msg") for r in ingests(s)])[:300] + " | hook log: " + " / ".join(s.log_text().splitlines()[-12:])[-1500:])
 
 
 def t_user_prompt_old_tasks(s):
