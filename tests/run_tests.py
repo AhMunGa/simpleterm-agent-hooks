@@ -1612,7 +1612,15 @@ def t_service_shells(s):
                       **(extra or {}))
         if amp:
             ev = ev.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
-        return s.run("claude", ev, dict(st, **(env or {})))[1]
+        rc, out, err, el = s.run("claude", ev, dict(st, **(env or {})))
+        hk[:] = [rc, err, el]
+        return out
+
+    # The last hook's exit code, stderr and time, for the messages (Windows PowerShell 5.1 runs).
+    hk = [None, "", 0]
+
+    def why():
+        return " | rc %s, %.1fs, stderr %r" % (hk[0], hk[2], hk[1][-600:])
 
     out = stop("sv1", [shell("npm run dev")])
     s.check("service shell: done state, not background", seqs(out) == "\x1b]9;simpleterm:state=done\x07", repr(out))
@@ -1756,18 +1764,20 @@ def t_service_shells(s):
     s.check("service shell: another shell beside a service -> waits", seqs(out).startswith("\x1b]9;simpleterm:state=background"), repr(out))
     # No hook record of its own where the service is not waited for (Claude Code reports done itself).
     out = stop("sv8", [shell("npm run dev")], extra={"transcript_path": str(cc_transcript(s))})
-    s.check("service shell: no bg_working", seqs(out) == "\x1b]9;simpleterm:state=done\x07", repr(out))
+    s.check("service shell: no bg_working", seqs(out) == "\x1b]9;simpleterm:state=done\x07", repr(out) + why())
     # Grok Build.
     s.settle("the sends of the cases above")
     s.ctl("/_ctl/reset", {})
     gt = {"id": "9f1d0a52-6c55-4a5a-8d2c-1d7e3c0c5b11", "type": "shell", "status": "running", "command": "python3 -m http.server 8000"}
     inp, env = grok_input("Stop", reason="end_turn", promptId="sv-g", timestamp="2026-11-02T10:01:00.000Z",
                           lastAssistantMessage="Serving on 8000.", backgroundTasks=[gt], sessionCrons=[])
-    s.run("claude", inp, env)
+    rc, gout, gerr, gel = s.run("claude", inp, env)
     rec = wait_for(lambda: ingests(s, "done"), 20)
+    hk[:] = [rc, gerr, gel]
     s.check("service shell: Grok Build", rec and rec[0]["plain_json"].get("msg")
             == "Serving on 8000. (still running in the background: shell: python3 -m http.server 8000)",
-            str([(r["plain_json"] or {}).get("msg") for r in ingests(s)])[:300] + " | hook log: " + " / ".join(s.log_text().splitlines()[-12:])[-1500:])
+            str([(r["plain_json"] or {}).get("msg") for r in ingests(s)])[:300] + why() + " out %r" % gout[:200]
+            + " | hook log: " + " / ".join(l for l in s.log_text().splitlines()[-30:] if "ingest ev=done" not in l)[-800:])
 
 
 def t_user_prompt_old_tasks(s):
@@ -10927,7 +10937,7 @@ def main():
         bad = [r for r in s.results if not r[1]]
         print("== %s: %d/%d passed" % (s.name, len(s.results) - len(bad), len(s.results)))
         for name, ok, detail in bad:
-            print("   FAIL %s :: %s" % (name, detail[:400]))
+            print("   FAIL %s :: %s" % (name, detail[:1500]))
         failed += len(bad)
         s.close()
     # Nothing the cases started may outlive the run (each case's groups are reaped after it).
