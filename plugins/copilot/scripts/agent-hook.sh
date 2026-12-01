@@ -633,11 +633,16 @@ send_bg() { # ev [rid] [all|tunnel|relay] [file text]
   [ "$HB_KIND" = claude_ask ] && sb_held=$RUN_DIR/hb.$$.$sb_rid
   # Ignored before the fork, so the sender also outlives a terminal that
   # closes right after `simpleterm notify` (its children get SIGHUP).
+  # The session's alert level may keep it from the relay links (SimpleTerm if/session-alerts-hook#levels);
+  # decided before the fork, so the run's later steps read it (pq_open).
+  sb_nr=0
+  if [ "$sb_scope" != tunnel ] && al_relays && al_hold "$1" "$sb_rid"; then sb_nr=1; fi
   trap '' HUP
   (
     [ -n "$sb_held" ] && : >"$sb_held"
     for pass in tunnel relay; do
       [ "$sb_scope" = all ] || [ "$sb_scope" = "$pass" ] || continue
+      [ "$pass" = relay ] && [ "$sb_nr" = 1 ] && continue
       printf '%s\n' "$LINKS" | while IFS= read -r f; do
         load_link "$f" || continue
         if [ "$L_KIND" = tunnel ]; then [ "$pass" = tunnel ] || continue; else [ "$pass" = relay ] || continue; fi
@@ -1250,6 +1255,8 @@ END {
   if (P("rkind") != "") req(P("rkind"))
   if (P("turn") == "1") turn()
   S("st", P("st"))
+  S("alerts", P("alerts"))
+  if (split(P("askip"), ASKP, " ") == 3) { O("alerts_skipped"); R("alerts_skipped.done", ASKP[1]); R("alerts_skipped.error", ASKP[2]); R("alerts_skipped.info", ASKP[3]) }
   if (P("res.scope") != "") {
     O("res"); S("res.scope", P("res.scope")); S("res.req", P("res.req")); S("res.rrid", P("res.rrid")); S("res.out", P("res.out")); S("res.act", P("res.act")); S("res.win", P("res.win"))
   }
@@ -2135,7 +2142,7 @@ v2_common() {
   if [ -n "$SUBPAR_SESSION" ] && is_id "$SUBPAR_SESSION" && is_id "$RAWSID"; then
     vs=$SUBPAR_SESSION SUBID=$RAWSID SUBTYPE=${SUBTYPE:-subagent}
   fi
-  is_id "$vs" && at sid "$vs"
+  is_id "$vs" && at sid "$vs" && AL_SID=$vs
   is_id "$TID" && at tid "$TID"
   if is_id "$SUBID"; then
     at sub.id "$SUBID"
@@ -2178,7 +2185,9 @@ v2_common() {
     is_uint "$ID_N" && AT="$AT@.tab.n${TAB}s$TAB$ID_N$NL@.tab.cl${TAB}s$TAB,$ID_CL$NL"
   fi
   # An OpenCode 2.x session in another tab of the TUI it is bound to (SimpleTerm if/hook-tab-opencode#events).
-  [ "$AGENT:$OCV:${OCB:-}:${OCBG:-}" = opencode:2:one:1 ] && at bg 1
+  [ "$AGENT:$OCV:${OCB:-}:${OCBG:-}" = opencode:2:one:1 ] && at bg 1 && AL_BG=1
+  # The session's alert line follows it before any level is read (SimpleTerm if/session-alerts-hook#continuity).
+  al_sync
 }
 
 # Event time in milliseconds where `date` has them (GNU), for `tms`.
@@ -2200,6 +2209,18 @@ v2_prep() { # [extra lines]
 }
 
 # --- states and results to the tunnel (SimpleTerm if/event-v2-turn#state, if/ssh-tunnel-wait#resolved) -----------------------
+
+# Whether a usable relay link (not a tunnel) is among LINKS.
+al_relays() {
+  ar_r=1
+  while IFS= read -r ar_lf; do
+    [ -n "$ar_lf" ] || continue
+    ( load_link "$ar_lf" && [ "$L_KIND" != tunnel ] ) 2>/dev/null && { ar_r=0; break; }
+  done <<EOF
+$LINKS
+EOF
+  return $ar_r
+}
 
 has_tunnel() {
   while IFS= read -r f; do
@@ -2236,7 +2257,10 @@ send_state() { # st [extra]
     is_hex "$srid" 16 || return 0
   fi
   ss=$SPEC sx=$V2X sm=$NOMSG
-  v2_prep "${2:-}@.st${TAB}s$TAB$1$NL"
+  # The level and what it kept back (SimpleTerm if/event-v2-turn#state-alerts), read now.
+  v2_common
+  sa=$(al_state_at)
+  v2_prep "${2:-}@.st${TAB}s$TAB$1$NL$sa$NL"
   NOMSG=1
   case $1 in
     sub_start | sub_stop)
@@ -2468,6 +2492,270 @@ sess_keep() {
     [ -n "$(find "$b.json" "$b.beat" -mtime -31 2>/dev/null)" ] && continue
     rm -f "$b.json" "$b.beat" "$b.ended" 2>/dev/null
   done
+}
+
+# --- session alert levels (SimpleTerm if/session-alerts-file, if/session-alerts-hook) ----------------------
+# ~/.simpleterm/session-alerts holds a level per agent session (all, needs-reply, none); the app writes it.
+# The level decides only what goes to relay links (al_hold); tunnels get every event, and every state
+# carries the level (alerts) and what it kept back (alerts_skipped). A failed read or write never fails
+# the hook: it goes on with what it read, else as with no line (all), and logs the error kind only.
+
+AL_F=$ST_DIR/session-alerts AL_SKIP=$ST_DIR/relay-skip
+AL_SYNC=0 AL_SID='' AL_MK=- AL_BG='' AL_USE=no AL_HAS=0 AL_FOUND=- AL_LVL=all
+
+# The file's lines and the session's line (SimpleTerm if/session-alerts-file#fields, #match), the moves of
+# SimpleTerm if/session-alerts-hook#states (move=1), its refresh and cleanup (refresh=1; clean=1 at a session
+# start), and the caps (if/session-alerts-file#caps). In: the file's first 65536 bytes (cut=1: the last line is
+# cut by that edge); agent, sid (empty: not known), mk (marker), bg, now, norec ("agent|sid" of old lines with
+# no session record, space-separated). Out: "<use: yes|no|later> <agent line 0|1> <level found or -> <changed
+# 0|1>", one "o <agent> <sid>" per old line with a sid, then "=" and the new file when it changed.
+AL_AWK='
+function rd(i,   f, F, k) {
+  f = split(L[i], F, "\t")
+  if (F[1] == "agent") { TY[i] = "A"; if (f == 3 && F[3] == "v=1" && F[2] ~ /^[a-z0-9-]+$/ && length(F[2]) <= 32) AG[F[2]] = 1; return }
+  TY[i] = "U"
+  if (f < 5 || length(L[i]) > 511) return
+  if (F[1] !~ /^[a-z0-9-]+$/ || length(F[1]) > 32) return
+  if (F[2] !~ /^[A-Za-z0-9._:-]+$/ || length(F[2]) > 128) return
+  if (F[3] == "" || length(F[3]) > 300 || index(F[3], "\r")) return
+  if (F[2] == "-" && F[3] == "-") return
+  if (F[4] != "all" && F[4] != "needs-reply" && F[4] != "none") return
+  if (F[5] !~ /^[0-9]+$/ || length(F[5]) > 12) return
+  TY[i] = "S"; GA[i] = F[1]; GS[i] = F[2]; GM[i] = F[3]; GL[i] = F[4]; GT[i] = F[5]; GX[i] = ""
+  for (k = 6; k <= f; k++) GX[i] = GX[i] "\t" F[k]
+}
+function line(i) { return GA[i] "\t" GS[i] "\t" GM[i] "\t" GL[i] "\t" GT[i] GX[i] }
+function add(i) {
+  n++; TY[n] = "S"; GA[n] = GA[i]; GS[n] = GS[i]; GM[n] = GM[i]; GL[n] = GL[i]; GT[n] = GT[i]; GX[n] = GX[i]; L[n] = line(n)
+  GONE[i] = 1; ch = 1
+  return n
+}
+BEGIN { FS = "\n"; n = 0 }
+NR == 1 { hdr = $0; next }
+{ L[++n] = $0 }
+END {
+  if (cut && n > 0) n--
+  if (NR == 0 || hdr != "v=1") { print ((substr(hdr, 1, 2) == "v=") ? "later" : "no") " 0 - 0"; exit }
+  for (i = 1; i <= n; i++) rd(i)
+  shared = (agent == "opencode" || bg == 1)
+  s = 0; nc = 0; p = 0
+  if (sid != "") for (i = 1; i <= n; i++) if (TY[i] == "S" && GA[i] == agent && GS[i] == sid) s = i
+  if (s && mk != "-" && GM[s] != mk && !shared)
+    for (i = s + 1; i <= n; i++) if (TY[i] == "S" && GA[i] == agent && GS[i] == "-" && GM[i] == mk) nc = i
+  if (!s && mk != "-" && !shared)
+    for (i = 1; i <= n; i++) if (TY[i] == "S" && GA[i] == agent && GM[i] == mk) p = i
+  lv = s ? (nc ? GL[nc] : GL[s]) : (p ? GL[p] : "-")
+  ch = 0; w = 0
+  if (move && sid != "" && mk != "-" && !shared) {
+    if (!s && p) { GS[p] = sid; GT[p] = now; w = add(p); s = w }
+    else if (s && GM[s] != mk) { GM[s] = mk; if (nc) { GL[s] = GL[nc]; GONE[nc] = 1 }; w = add(s); s = w }
+    else if (s) { for (i = s + 1; i <= n; i++) if (TY[i] == "S" && GA[i] == agent && GM[i] == mk) { w = add(s); s = w; break } }
+  }
+  if (refresh && s && now - GT[s] > 86400) { GT[s] = now; L[s] = line(s); ch = 1; w = s }
+  olds = ""
+  for (i = 1; i <= n; i++) if (TY[i] == "S" && !GONE[i] && i != w && now - GT[i] > 604800) {
+    OLD[i] = 1
+    if (GS[i] != "-") olds = olds "o " GA[i] " " GS[i] "\n"
+  }
+  if (ch || clean) {
+    k = split(norec, NO, " "); for (j = 1; j <= k; j++) NOREC[NO[j]] = 1
+    for (i in OLD) if (GS[i] == "-" || ((GA[i] "|" GS[i]) in NOREC)) { GONE[i] = 1; ch = 1 }
+  }
+  if (ch) {
+    cnt = 0; by = 4
+    for (i = 1; i <= n; i++) if (!GONE[i]) { cnt++; by += length(L[i]) + 1 }
+    for (i = 1; i <= n && (cnt > 200 || by > 65536); i++) if (!GONE[i] && TY[i] == "U") { GONE[i] = 1; cnt--; by -= length(L[i]) + 1 }
+    while (cnt > 200 || by > 65536) {
+      o = 0
+      for (i = 1; i <= n; i++) if (!GONE[i] && TY[i] == "S" && i != w && (!o || GT[i] + 0 < GT[o] + 0)) o = i
+      if (!o) break
+      GONE[o] = 1; cnt--; by -= length(L[o]) + 1
+    }
+  }
+  print "yes " ((agent in AG) ? 1 : 0) " " lv " " ch
+  printf "%s", olds
+  if (ch) { print "="; print hdr; for (i = 1; i <= n; i++) if (!GONE[i]) print L[i] }
+}'
+
+# The relay-skip and sessions file name of session id $1 (SimpleTerm if/session-record#files).
+al_name() { case $1 in *:*) sha256_hex "$1" | cut -c1-32 ;; *) printf '%s' "$1" ;; esac; }
+
+# The session's marker (SimpleTerm if/session-alerts-file#marker) from the values the hook sends: AL_MK.
+al_marker() {
+  AL_MK=-
+  if [ "${SIMPLETERM_HOOK_TEST:-}" = 1 ] && [ -n "${SIMPLETERM_HOOK_TEST_ALMK:-}" ]; then AL_MK=$SIMPLETERM_HOOK_TEST_ALMK; return 0; fi
+  tab_detect
+  case $MUXV in
+    tmux)
+      if [ -n "$PANEV" ] && [ -n "$MSOCK" ]; then
+        am_s=${MSOCK##*/} am_d=${MSOCK%/*}
+        case $am_d in
+          /run/user/*/tmux-*) am_u=${am_d#/run/user/} am_u=${am_u%%/*}; [ "$am_d" = "/run/user/$am_u/tmux-$am_u" ] && am_s=run:$am_s ;;
+        esac
+        case $am_s in default | run:default) AL_MK="tmux $PANEV" ;; *) AL_MK="tmux $PANEV $am_s" ;; esac
+      fi
+      ;;
+    herdr) if [ -z "$PANEV" ]; then :; elif [ -n "$MSESS" ]; then AL_MK="herdr $PANEV $MSESS"; else AL_MK="herdr $PANEV"; fi ;;
+    '') [ "$ID_ST" = a ] && [ -n "$ID_TM" ] && AL_MK="tab $ID_TM" ;;
+  esac
+  case $AL_MK in *"$TAB"* | *"$CR"* | *"$NL"*) AL_MK=- ;; esac
+  [ "${#AL_MK}" -le 300 ] || AL_MK=-
+  return 0
+}
+
+# Reads the file for this session (al_marker first) and, with move, clean or refresh, writes what changed:
+# AL_USE (yes|no|later), AL_HAS (its agent line), AL_FOUND, and AL_LVL, the level that applies.
+al_run() { # move clean refresh
+  AL_USE=no AL_HAS=0 AL_FOUND=- AL_LVL=all
+  [ -f "$AL_F" ] || return 0
+  ar_z=$(wc -c <"$AL_F" 2>/dev/null | tr -d ' ')
+  is_uint "$ar_z" || { log "alerts read-failed"; return 0; }
+  ar_c=0
+  [ "$ar_z" -gt 65536 ] && [ "$(head -c 65536 "$AL_F" 2>/dev/null | tail -c 1 | tr -d '\n' | wc -c | tr -d ' ')" != 0 ] && ar_c=1
+  ar_w=$1 ar_cl=$2 ar_rf=$3 ar_nr=''
+  # Written only when it is a plain file within the limit (if/session-alerts-hook#writing).
+  if [ -L "$AL_F" ] || [ "$ar_z" -gt 65536 ]; then ar_w=0 ar_cl=0 ar_rf=0; fi
+  for ar_pass in 1 2; do
+    ar_o=$(head -c 65536 "$AL_F" 2>/dev/null | LC_ALL=C awk -v agent="$APP" -v sid="$AL_SID" -v mk="$AL_MK" -v bg="${AL_BG:-0}" \
+      -v now="$NOW" -v move="$ar_w" -v clean="$ar_cl" -v refresh="$ar_rf" -v cut="$ar_c" -v norec="$ar_nr" "$AL_AWK" 2>/dev/null) ||
+      { log "alerts read-failed"; return 0; }
+    set -- $(printf '%s\n' "$ar_o" | sed -n 1p)
+    AL_USE=${1:-no} AL_HAS=${2:-0} AL_FOUND=${3:--} ar_ch=${4:-0}
+    if [ "$AL_USE" = yes ] && [ "$AL_HAS" = 1 ]; then
+      AL_LVL=needs-reply
+      [ "$AL_FOUND" = - ] || AL_LVL=$AL_FOUND
+    fi
+    [ "$ar_ch" = 1 ] || [ "$ar_cl" = 1 ] || return 0
+    [ "$ar_pass" = 1 ] || break
+    # Old lines go only without a session record (if/session-record#files): once more with those.
+    ar_old=$(printf '%s\n' "$ar_o" | awk 'NR > 1 && $0 == "=" { exit } NR > 1 && /^o /')
+    [ -n "$ar_old" ] || break
+    ar_nr=$(printf '%s\n' "$ar_old" | while read -r ar_x ar_a ar_s; do
+      ar_n=$(al_name "$ar_s")
+      [ -f "$ST_DIR/sessions/$ar_a/$ar_n.json" ] || [ -f "$ST_DIR/sessions/$ar_a/$ar_n.beat" ] || printf '%s|%s ' "$ar_a" "$ar_s"
+    done)
+    [ -n "$ar_nr" ] || break
+  done
+  [ "$ar_ch" = 1 ] || return 0
+  ar_t=$AL_F.$$
+  if (umask 077; printf '%s\n' "$ar_o" | sed '1,/^=$/d' >"$ar_t") 2>/dev/null && mv -f "$ar_t" "$AL_F" 2>/dev/null; then :; else
+    rm -f "$ar_t" 2>/dev/null
+    log "alerts write-failed"
+  fi
+  return 0
+}
+
+# Once per run, before the level is read (v2_common): the moves of SimpleTerm if/session-alerts-hook#continuity (none
+# for OpenCode, an event with bg, a session's end or an ended session), the refresh, and at a session start
+# the cleanup and that of old count files (if/event-v2-turn#alerts-skipped).
+al_sync() {
+  [ "$AL_SYNC" = 1 ] && return 0
+  AL_SYNC=1
+  al_marker
+  as_m=1 as_r=1 as_c=0
+  if [ "$APP" = opencode ] || [ "${AL_BG:-}" = 1 ] || [ -z "$AL_SID" ]; then as_m=0; fi
+  case $EVENT in
+    SessionStart | sessionStart) as_c=1 ;;
+    UserPromptSubmit | userPromptSubmitted) ;; # a resume: its .ended goes (sess_start)
+    SessionEnd | sessionEnd) as_m=0 as_r=0 ;;
+    *) [ -n "$AL_SID" ] && [ -f "$ST_DIR/sessions/$APP/$(al_name "$AL_SID").ended" ] && as_m=0 as_r=0 ;;
+  esac
+  al_run "$as_m" "$as_c" "$as_r"
+  if [ "$as_c" = 1 ]; then
+    [ -d "$AL_SKIP" ] && find "$AL_SKIP" -mindepth 2 -type f -mtime +7 -exec rm -f {} + 2>/dev/null
+    find "$RUN_DIR" -maxdepth 1 -name 'alh.*' -mmin +60 -exec rm -f {} + 2>/dev/null
+  fi
+  return 0
+}
+
+# The session's alert line moves at every event of a session, before the event is handled and whether or
+# not anything is sent (SimpleTerm if/session-alerts-hook#continuity): the sid and bg of v2_common.
+al_early() {
+  [ -n "$RAWSID" ] || return 0
+  [ -f "$AL_F" ] || case $EVENT in SessionStart | sessionStart) ;; *) return 0 ;; esac
+  ae_s=$RAWSID
+  if [ -n "$SUBPAR_SESSION" ] && is_id "$SUBPAR_SESSION" && is_id "$RAWSID"; then ae_s=$SUBPAR_SESSION; fi
+  is_id "$ae_s" && AL_SID=$ae_s
+  [ "$AGENT:$OCV:${OCB:-}:${OCBG:-}" = opencode:2:one:1 ] && AL_BG=1
+  al_sync
+}
+
+# The kept-back counts of this session, "<done> <error> <info>" (a missing file is three zeros); 1 when
+# they cannot be read.
+al_counts() {
+  [ -n "$AL_SID" ] || return 1
+  ac_f=$AL_SKIP/$APP/$(al_name "$AL_SID")
+  [ -e "$ac_f" ] || { printf '0 0 0'; return 0; }
+  ac_v=$(head -c 64 "$ac_f" 2>/dev/null) || return 1
+  case $ac_v in '' | *[!0-9\ ]*) return 1 ;; esac
+  set -- $ac_v
+  [ $# = 3 ] && [ "${#1}" -le 6 ] && [ "${#2}" -le 6 ] && [ "${#3}" -le 6 ] || return 1
+  printf '%s %s %s' "$1" "$2" "$3"
+}
+
+# The parameter lines of a state's alerts and alerts_skipped (SimpleTerm if/event-v2-turn#state-alerts).
+al_state_at() {
+  v2_common
+  al_run 0 0 0
+  printf '@.alerts%ss%s%s\n' "$TAB" "$TAB" "$AL_LVL"
+  asa_c=$(al_counts) || return 0
+  printf '@.askip%ss%s%s\n' "$TAB" "$TAB" "$asa_c"
+}
+
+# Whether the level now keeps event $1 from every relay link (SimpleTerm if/session-alerts-hook#levels); when it
+# does, the event is logged and counted (al_skipped). Asked once per event, when it would go to a relay link.
+al_hold() { # ev [rid]
+  case $1 in resolved | notify | test | usage) return 1 ;; esac
+  # One answer per event (its request and its notify-only copy ask again): run/alh.<rid>.
+  ah_f=''
+  if is_hex "${2:-}" 16; then
+    ah_f=$RUN_DIR/alh.$2
+    case $(head -c 64 "$ah_f" 2>/dev/null) in *" 1") return 0 ;; *" 0") return 1 ;; esac
+  fi
+  v2_common
+  al_run 0 0 0
+  ah_w=0
+  case $1 in
+    permission | question | auth) ah_w=1 ;;
+    done) case $NL$SPEC$NL in *"${NL}turn.asks${TAB}r${TAB}true${NL}"*) ah_w=1 ;; esac ;;
+  esac
+  case $AL_LVL in
+    none) ;;
+    needs-reply) [ "$ah_w" = 0 ] || { [ -z "$ah_f" ] || printf '%s 0\n' "$1" >"$ah_f" 2>/dev/null; return 1; } ;;
+    *) [ -z "$ah_f" ] || printf '%s 0\n' "$1" >"$ah_f" 2>/dev/null; return 1 ;;
+  esac
+  [ -z "$ah_f" ] || printf '%s 1\n' "$1" >"$ah_f" 2>/dev/null
+  al_skipped "$1"
+  return 0
+}
+
+# Logs and counts the kept-back event $1 at level AL_LVL (SimpleTerm if/event-v2-turn#alerts-skipped).
+al_skipped() { # ev
+  mkdir -p "$AL_SKIP" 2>/dev/null && chmod 700 "$AL_SKIP" 2>/dev/null
+  as_l=$AL_SKIP/log
+  (umask 077; printf 'relay-skip %s %s %s %s\n' "$NOW" "$APP" "$1" "$AL_LVL" >>"$as_l") 2>/dev/null || log "alerts skip-log-failed"
+  as_n=$(wc -l <"$as_l" 2>/dev/null | tr -d ' ')
+  if is_uint "$as_n" && [ "$as_n" -gt 5000 ]; then
+    (umask 077; tail -n 5000 "$as_l" >"$as_l.$$") 2>/dev/null && mv -f "$as_l.$$" "$as_l" 2>/dev/null
+    rm -f "$as_l.$$" 2>/dev/null
+  fi
+  case $1 in permission | question | auth) return 0 ;; esac
+  [ -n "$AL_SID" ] || return 0
+  as_c=$(al_counts) || as_c='0 0 0'
+  set -- "$1" $as_c
+  as_d=$2 as_e=$3 as_i=$4
+  case $1 in done) as_d=$((as_d + 1)) ;; error) as_e=$((as_e + 1)) ;; *) as_i=$((as_i + 1)) ;; esac
+  [ "$as_d" -le 999999 ] || as_d=999999
+  [ "$as_e" -le 999999 ] || as_e=999999
+  [ "$as_i" -le 999999 ] || as_i=999999
+  as_dir=$AL_SKIP/$APP
+  mkdir -p "$as_dir" 2>/dev/null && chmod 700 "$as_dir" 2>/dev/null
+  as_f=$as_dir/$(al_name "$AL_SID")
+  if (umask 077; printf '%s %s %s\n' "$as_d" "$as_e" "$as_i" >"$as_f.$$") 2>/dev/null && mv -f "$as_f.$$" "$as_f" 2>/dev/null; then :; else
+    rm -f "$as_f.$$" 2>/dev/null
+    log "alerts count-failed"
+  fi
+  return 0
 }
 
 # --- terminal sequence (Claude Code only, SimpleTerm sessions only) ---------
@@ -3807,11 +4095,18 @@ EOF
     while [ "$i" -lt "$RQ_N" ]; do i=$((i + 1)); printf '' >"$RUN_DIR/rq.$$.$i.al"; done
   }
   rq_pass() { # pass dec waitov ev maxtime
-    [ "$1" = tunnel ] || rq_mark_al
+    rp_p=$1
+    # A request the alert level keeps from the relay links waits on none of them (SimpleTerm
+    # if/session-alerts-hook#levels); RQ_ALOK: asked already.
+    if [ "$1" != tunnel ] && [ "${RQ_ALOK:-}" != 1 ] && al_relays && al_hold "$4" "$RID"; then
+      [ "$1" = relay ] && return 0
+      rp_p=tunnel
+    fi
+    [ "$rp_p" = tunnel ] || rq_mark_al
     i=0 JOBS=''
     while [ "$i" -lt "$RQ_N" ]; do
       i=$((i + 1))
-      (rq_send "$i" "$(cat "$RUN_DIR/rq.$$.$i.f")" "$RID" "$4" "$2" "$3" "$5" "$1") </dev/null >/dev/null 2>&1 &
+      (rq_send "$i" "$(cat "$RUN_DIR/rq.$$.$i.f")" "$RID" "$4" "$2" "$3" "$5" "$rp_p") </dev/null >/dev/null 2>&1 &
       JOBS="$JOBS $!"
     done
     for p in $JOBS; do wait "$p" 2>/dev/null; done
@@ -3836,9 +4131,11 @@ EOF
         # The app is connected: other devices get an alert without buttons,
         # so a decision there is never left unheard. Its end reaches them
         # whether or not they answered by then (marked before the fork).
-        rq_mark_al
-        trap '' HUP
-        (rq_pass relay 0 none question 20) </dev/null >/dev/null 2>&1 &
+        if al_relays && al_hold "$RQ_EV" "$RID"; then :; else
+          rq_mark_al
+          trap '' HUP
+          (RQ_ALOK=1; rq_pass relay 0 none question 20) </dev/null >/dev/null 2>&1 &
+        fi
       else
         rq_pass relay 1 '' "$RQ_EV" "$(remain)"
       fi
@@ -5222,6 +5519,21 @@ if [ "${SIMPLETERM_HOOK_TEST:-}" = 1 ] && [ "${2:-}" = __planfp ]; then
   echo
   exit 0
 fi
+# Tests only: `agent-hook.sh <agent> __alerts <sid> [bg]` prints the line found for session <sid> (empty: none
+# known) at the marker of the environment (or SIMPLETERM_HOOK_TEST_ALMK) and the level that applies,
+# "<found or -> <level>"; `__almarker` prints the marker (SimpleTerm if/session-alerts-file#vectors).
+if [ "${SIMPLETERM_HOOK_TEST:-}" = 1 ] && [ "${2:-}" = __alerts ]; then
+  AL_SID=${3:-} AL_BG=${4:-}
+  al_marker
+  al_run 0 0 0
+  printf '%s %s\n' "$AL_FOUND" "$AL_LVL"
+  exit 0
+fi
+if [ "${SIMPLETERM_HOOK_TEST:-}" = 1 ] && [ "${2:-}" = __almarker ]; then
+  al_marker
+  printf '%s\n' "$AL_MK"
+  exit 0
+fi
 # Tests only: `agent-hook.sh <claude|codex> __refresh <credentials-file> <now>`
 # prints skip or ask: whether a refresh is due at epoch <now> (the vectors of
 # SimpleTerm if/usage-ask-refresh#vectors).
@@ -6084,6 +6396,11 @@ grok_top() { # id
 # Keeps the alert about to be sent (rid $1) to every link as a wait of this hook's session.
 aw_keep() { # rid [match: c <call id> | r <request id> | t | n]
   [ -n "$AW_SID" ] && [ -n "$LINKS" ] && is_hex "$1" 16 || return 0
+  # None for an alert the level keeps from every relay link (SimpleTerm if/session-alerts-hook#levels): its
+  # waits are relay waits only (aw_post).
+  v2_common
+  al_run 0 0 0
+  [ "$AL_LVL" = none ] && return 0
   ak_l=$(printf '%s\n' "$LINKS" | while IFS= read -r ak_f; do [ -n "$ak_f" ] && printf 'l %s %s\n' "$1" "$ak_f"; done)
   aw_write "$1" "$(spec_s 'req\.id')" "${2:-n}" "$ak_l$NL"
   return 0
@@ -7214,7 +7531,7 @@ facts_add() { # file max-age
 
 # Sends the request-level resolved `$3` for the question rid $1 (req.id $2) to every link in the
 # background, tunnels first; a relay link's body carries rrid (ingest_seal).
-pq_send() { # rrid req-id out [sid app: the question's, when another session ends it]
+pq_send() { # rrid req-id out [sid app: the question's, when another session ends it] [scope]
   [ -n "$LINKS" ] || return 0
   ps_r=$(rand_hex 8)
   is_hex "$ps_r" 16 || return 0
@@ -7233,7 +7550,7 @@ pq_send() { # rrid req-id out [sid app: the question's, when another session end
   NOMSG=1 V2=1 ING_RRID=$1
   TS=$(date +%s)
   is_uint "$TS" || TS=0
-  send_bg resolved "$ps_r" all
+  send_bg resolved "$ps_r" "${6:-all}"
   SPEC=$ps_ss NOMSG=$ps_sm TS=$ps_ts APP=$ps_app ING_RRID=''
 }
 
@@ -7245,7 +7562,8 @@ pq_end() { # rid out [session]
   pe_q=$(head -n 1 "$pe_f.x$$" 2>/dev/null | head -c 200 | tr -cd 'A-Za-z0-9._:-')
   # One the relay no longer keeps (1 hour, if/relay-http#limits) ends without a send.
   pe_old=$(find "$pe_f.x$$" -mmin +60 2>/dev/null)
-  pe_s='' pe_a=''
+  pe_s='' pe_a='' pe_sc=all
+  [ "$(sed -n 6p "$pe_f.x$$" 2>/dev/null)" = norelay ] && pe_sc=tunnel
   if [ "${3:-$SID}" != "$SID" ]; then
     pe_s=$(sed -n 4p "$pe_f.x$$" 2>/dev/null | head -c 200)
     pe_a=$(sed -n 5p "$pe_f.x$$" 2>/dev/null | head -c 40)
@@ -7257,7 +7575,7 @@ pq_end() { # rid out [session]
     case $pe_a in '' | *[!a-z0-9-]*) return 0 ;; esac
   fi
   log "plan-end rid=$1 out=$2"
-  pq_send "$1" "$pe_q" "$2" "$pe_s" "$pe_a"
+  pq_send "$1" "$pe_q" "$2" "$pe_s" "$pe_a" "$pe_sc"
 }
 
 # This session went on (out terminal) or ended (gone): every plan question of it still open ends.
@@ -7378,7 +7696,12 @@ pq_read() {
 # knows its own pane (tmux or herdr, not Codex's shared server, whose pane fields tab_detect clears).
 pq_open() { # rid req-id fingerprint cwd
   [ -n "$LINKS" ] && is_hex "$1" 16 || return 0
-  printf '%s\n%s\n%s\n%s\n%s\n' "$2" "$3" "$4" "$RAWSID" "$APP" >"$RUN_DIR/pq.$SID.$1" 2>/dev/null || return 0
+  # Line 6: norelay when the alert level kept the question from every relay link (SimpleTerm
+  # if/session-alerts-hook#levels): its end goes to the tunnels only, and without one no watch starts.
+  po_r=relay
+  case $(head -c 64 "$RUN_DIR/alh.$1" 2>/dev/null) in *" 1") po_r=norelay ;; esac
+  printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$2" "$3" "$4" "$RAWSID" "$APP" "$po_r" >"$RUN_DIR/pq.$SID.$1" 2>/dev/null || return 0
+  [ "$po_r" = norelay ] && ! has_tunnel && return 0
   case $MUXV in tmux | herdr) ;; *) return 0 ;; esac
   [ -n "$PANEV" ] || return 0
   [ "$MUXV" = tmux ] && [ "${TMUX_PANE:-}" != "$PANEV" ] && return 0
@@ -7778,6 +8101,8 @@ if [ "$AGENT" = codex ] && [ -n "$SID" ]; then
     *) pq_moved terminal ;;
   esac
 fi
+
+al_early
 
 # The heartbeat of the session's record (SimpleTerm if/session-record#files): every hook event.
 case $AGENT:$EVENT in
