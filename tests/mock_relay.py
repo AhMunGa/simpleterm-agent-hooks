@@ -164,6 +164,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(413, {"ok": False, "error": "too-large"})
         body = json.loads(raw)
         rec["body"] = body
+        # Optional refusal of an event: links[id].refuse = {"permission": 400, ...}.
+        refuse = (link.get("refuse") or {}).get(body.get("ev"))
+        if refuse:
+            rec["status"] = int(refuse)
+            with LOCK:
+                STATE["records"].append(rec)
+            return self._send(int(refuse), {"ok": False, "error": "refused"})
         if body.get("ev") == "question" and body.get("nh") is not None and link.get("qdec") is False:
             # A relay before R1 (SimpleTerm hist/relay-http#r-changes; or rolled back): no nh on a question.
             rec["status"] = 400

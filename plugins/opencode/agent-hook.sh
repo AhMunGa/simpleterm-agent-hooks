@@ -3082,13 +3082,17 @@ rq_finish() { # out [i] [act]
         if [ -f "$RUN_DIR/rq.$$.$i.st" ]; then
           read -r fp fn fr fd fk fc ff <"$RUN_DIR/rq.$$.$i.st"
         elif [ "$fpass" = relay ] && [ -f "$RUN_DIR/rq.$$.$i.al" ]; then
-          # The alert that went to the relays in the background (hidden) has not answered yet.
+          # Sent to a relay link that has not answered yet (rq_pass, rq_mark_al).
           load_link "$(cat "$RUN_DIR/rq.$$.$i.f" 2>/dev/null)" && [ "$L_KIND" != tunnel ] || continue
           fr=$RID fk=relay fc=200
         else
           continue
         fi
-        [ "$fk" = "$fpass" ] && [ "$fc" = 200 ] || continue
+        [ "$fk" = "$fpass" ] || continue
+        # A relay that gave no HTTP answer (000: a time limit, a lost response) may hold the request: it gets
+        # the end too (one that never got it answers skipped). A refusal (4xx) and a send that was never made
+        # (seal) do not.
+        if [ "$fc" != 200 ]; then [ "$fpass" = relay ] && [ "$fc" = 000 ] && [ "$fp" != seal ] || continue; fi
         fo=$1 fa=${3:-}
         if [ "$1" = applied ] && [ "${2:-}" != "$i" ]; then fo=other fa=''; fi
         [ "$fo" = window ] && fa=$RQ_WIN
@@ -3775,7 +3779,14 @@ request_flow() { # ev mode
   done <<EOF
 $LINKS
 EOF
+  # The request goes to the relay links of every index: marked before the sends, so an end that
+  # comes before an ingest answered still reaches them (rq_finish skips tunnels there).
+  rq_mark_al() {
+    i=0
+    while [ "$i" -lt "$RQ_N" ]; do i=$((i + 1)); printf '' >"$RUN_DIR/rq.$$.$i.al"; done
+  }
   rq_pass() { # pass dec waitov ev maxtime
+    [ "$1" = tunnel ] || rq_mark_al
     i=0 JOBS=''
     while [ "$i" -lt "$RQ_N" ]; do
       i=$((i + 1))
@@ -3803,9 +3814,8 @@ EOF
       if tunnel_took; then
         # The app is connected: other devices get an alert without buttons,
         # so a decision there is never left unheard. Its end reaches them
-        # whether or not they answered by then (.al, rq_finish).
-        i=0
-        while [ "$i" -lt "$RQ_N" ]; do i=$((i + 1)); printf '' >"$RUN_DIR/rq.$$.$i.al"; done
+        # whether or not they answered by then (marked before the fork).
+        rq_mark_al
         trap '' HUP
         (rq_pass relay 0 none question 20) </dev/null >/dev/null 2>&1 &
       else

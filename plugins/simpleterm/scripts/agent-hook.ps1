@@ -4784,6 +4784,9 @@ function Send-RqPass($links, [string]$pass, [bool]$dec, [string]$waitov, [string
         if ($null -eq $link) { continue }
         if ($pass -ceq 'tunnel' -and $link.kind -cne 'tunnel') { continue }
         if ($pass -ceq 'relay' -and $link.kind -ceq 'tunnel') { continue }
+        # A relay link the request goes to: marked before the send, so an end that comes before its ingest
+        # answered still reaches it (Complete-Request).
+        if ($link.kind -cne 'tunnel') { $L.al = $true }
         $rd = $dec
         $rw = $waitov
         # A question is decidable only where the receiver takes decisions on
@@ -5418,10 +5421,15 @@ function Complete-Request($links, [string]$out, $dl, [string]$act) {
         foreach ($L in $links) {
             $fr = ''
             if ($null -ne $L.st) {
-                if ($L.st.kind -cne $pass -or $L.st.code -cne '200') { continue }
+                if ($L.st.kind -cne $pass) { continue }
+                # A relay that gave no HTTP answer (000) may hold the request: it gets the end too. A refusal
+                # (4xx) and a send that was never made (seal) do not.
+                if ($L.st.code -cne '200' -and -not ($pass -ceq 'relay' -and $L.st.code -ceq '000' -and $L.st.push -cne 'seal')) { continue }
                 $fr = $L.st.rid
             } elseif ($pass -ceq 'relay' -and $L.al) {
-                # The alert that went to the relays in the background (hidden).
+                # Sent to a relay that has not answered yet (Send-RqPass), or the hidden alert sent in the background.
+                $lk = Read-Link $L.f
+                if ($null -eq $lk -or $lk.kind -ceq 'tunnel') { continue }
                 $fr = $Script:Rid
             } else { continue }
             $fo = $out

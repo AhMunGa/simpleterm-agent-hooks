@@ -5798,6 +5798,53 @@ def t_relay_wait_ends(s):
                 and r_end[0]["body"].get("rrid") == r_q[0]["body"]["rid"] and res(r_end[0]).get("out") == "gone"
                 and "applied" not in r_end[0]["body"],
                 str([res(r) for r in t_end + r_end])[:400])
+        # An end while a relay's ingest has not answered yet (the relay holds a pushed request about 4 s before it
+        # answers): every relay link the request went to still hears it. Shared (Claude Code, with a tunnel),
+        # relay-only (OpenCode bridge, Codex without a tunnel, Antigravity).
+        for agent, inp, want, conf, tunnel, args in (
+                ("claude", v2_perm(session="wi1"), "gone", None, True, ()),
+                ("opencode", perm_input(tool="bash", command="rm -rf dist", cwd="/w/ocproj", session="wi2"), "terminal", None, False, ()),
+                ("codex", v2_perm(session="wi3"), "gone", None, False, ()),
+                ("agy", agy_input(), "gone", {"agy_wait": 30}, False, ("PreToolUse",))):
+            setup(None, {"push": "sent", "ingest_delay": 6}, conf=conf, tunnel=tunnel)
+            p = s.start(agent, inp, {"SIMPLETERM": "1"} if agent == "opencode" else None, args=args)
+            time.sleep(2.5)
+            p.send_signal(signal.SIGTERM)
+            s.finish(p)
+            s.settle("the hook's sends (%s, unanswered ingest)" % agent)
+            r_req, r_end = ingests(s, "permission"), ingests(s, "resolved")
+            s.check("wait ends %s: a signal before the relay answered still ends it there (%s, its rid)" % (agent, want),
+                    len(r_end) == 1 and r_req and r_end[0]["body"].get("rrid") == r_req[0]["body"]["rid"] and res(r_end[0]).get("out") == want,
+                    str([(res(r), r["body"].get("rrid")) for r in r_end])[:300] + str([r["body"]["rid"] for r in r_req]))
+        # A relay that gave no HTTP answer in time (000) still hears the end; one that refused (4xx) does not.
+        s.setup([(LINK_A, {"fmt": 2, "push": "sent", "ingest_delay": 23}), (LINK_B, {"fmt": 2, "push": "sent"})], conf={"claude_wait": 60})
+        p = s.start("claude", v2_perm(session="wi5"))
+        wait_for(lambda: "link=a1a1a1a1 http=000" in s.log_text() or "http=000" in s.log_text(), 30)
+        time.sleep(0.5)
+        p.send_signal(signal.SIGTERM)
+        s.finish(p)
+        s.settle("the hook's sends (000)")
+        # The mock records an ingest after its delay, past the hook's time limit.
+        wait_for(lambda: [r for r in ingests(s, "resolved") if r["link"] == LINK_A["id"]], 15)
+        by = {}
+        for r in ingests(s, "resolved"):
+            by.setdefault(r["link"], []).append(r)
+        rid_a = [r["body"]["rid"] for r in ingests(s, "permission") if r["link"] == LINK_A["id"]]
+        s.check("wait ends: a relay whose ingest timed out (000) still gets the end naming its rid",
+                "http=000" in s.log_text() and len(by.get(LINK_A["id"], [])) == 1 and rid_a
+                and by[LINK_A["id"]][0]["body"].get("rrid") == rid_a[0] and len(by.get(LINK_B["id"], [])) == 1,
+                s.log_text()[-400:] + str({k[:8]: [res(r) for r in v] for k, v in by.items()}))
+        s.setup([(LINK_A, {"fmt": 2, "push": "sent", "refuse": {"permission": 400}}), (LINK_B, {"fmt": 2, "push": "sent"})], conf={"claude_wait": 40})
+        p = s.start("claude", v2_perm(session="wi6"))
+        wait_for(lambda: len(s.records("/v1/ingest")) >= 2, 15)
+        time.sleep(1.5)
+        p.send_signal(signal.SIGTERM)
+        s.finish(p)
+        s.settle("the hook's sends (4xx)")
+        a_res = [r for r in s.records("/v1/ingest") if r["link"] == LINK_A["id"] and (r.get("body") or {}).get("ev") == "resolved"]
+        b_res = [r for r in ingests(s, "resolved") if r["link"] == LINK_B["id"]]
+        s.check("wait ends: a relay that refused the request (400) gets no end, the other relay does",
+                not a_res and len(b_res) == 1 and res(b_res[0]).get("out") == "gone", str(len(a_res)) + str([res(r) for r in b_res]))
         # Antigravity's tool approval (relays only, agy_wait > 0): a signal -> gone to the relay.
         setup(None, {"push": "sent"}, conf={"agy_wait": 30}, tunnel=False)
         p = s.start("agy", agy_input(), args=("PreToolUse",))
