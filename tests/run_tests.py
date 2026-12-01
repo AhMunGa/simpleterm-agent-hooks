@@ -8561,9 +8561,11 @@ def t_sub_sessions(s):
         inp, env = gk("gloop-a", "SubagentStart", "subagent_start", subagentId="gloop-c", subagentType="general-purpose")
         el = s.run("claude", inp, env)[3]
         s.settle("grok: a loop of kept parents")
-        # In time: the hook's own run (a settle on Windows waits for a quiet relay, Suite.settle).
+        tot = time.time() - t0
+        # In time: the hook's own run and, off Windows, its background work too (on Windows a settle waits for a
+        # quiet relay, Suite.settle, so there only the hook's own time is a bound).
         s.check("sub sessions: grok, a loop of kept parents ends (nothing sent, in time)",
-                not any(tunnel_all(x) for x in ("gloop-a", "gloop-b")) and el < 5,
+                not any(tunnel_all(x) for x in ("gloop-a", "gloop-b")) and el < 5 and (IS_WIN or tot < 5),
                 str([tunnel_all(x) for x in ("gloop-a", "gloop-b")])[:300])
         if s.kind != "sh":
             return
