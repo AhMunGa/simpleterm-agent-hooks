@@ -7,6 +7,11 @@
   python3 -I tests/run_tests.py --openssl /path/to/openssl   # the OpenSSL 3 to use (default: Homebrew's)
   python3 -I tests/run_tests.py --shell /path/to/bash --suite compat   # another shell
   python3 -I tests/run_tests.py --hook old/agent-hook.sh # another sh hook (baseline)
+  py -3 -I tests\\run_tests.py --no-sh --ps51 powershell.exe --openssl <Git for Windows' openssl.exe>   # on Windows
+  tests/win-remote.sh <ssh target>              # the line above on a Windows test PC, from here
+
+On Windows only the PowerShell environments run, with every folder of the user's in the suite's (win_env); a
+check before any case stops the run otherwise (Suite.home_gate). WIN_SKIP lists the cases left out there.
 
 Each suite gets its own temporary HOME (with ~/.simpleterm/links/*.conf) and
 its own mock_relay.py process. The environments are each server OS's /bin/sh
@@ -24,7 +29,6 @@ import base64
 import hashlib
 import json
 import os
-import pty
 import re
 import select
 import shutil
@@ -36,6 +40,13 @@ import threading
 import time
 import urllib.request
 from pathlib import Path
+
+# Windows runs the PowerShell environments only (--no-sh, --ps51 and/or --pwsh): no pty, fork, process
+# groups, signals or ps there (see "Windows" below). Everything this module runs at import, and every case
+# Windows runs, keeps to Python 3.7 (the Windows 10 device's py -3).
+IS_WIN = os.name == "nt"
+if not IS_WIN:
+    import pty  # notify_pty (the sh hook's cases only)
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -65,9 +76,166 @@ def track(pgid, suite):
         GROUPS[pgid] = (suite, time.monotonic())
 
 
+# --- Windows ---------------------------------------------------------------------------
+# No process groups, ps or signals: every process is a group of its own (its pid) and what it starts is
+# added by observe() (parent pid), or found by its command line (Suite.marks). One PowerShell that stays
+# lists every process with Get-CimInstance Win32_Process (a start costs about a second); taskkill /T /F ends
+# a process and what runs under it.
+WIN_LIST = r"""
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+while ($null -ne [Console]::In.ReadLine()) {
+    $now = Get-Date
+    foreach ($p in @(Get-CimInstance Win32_Process)) {
+        $age = 0
+        if ($p.CreationDate) { $age = [int][Math]::Floor(($now - $p.CreationDate).TotalSeconds) }
+        $c = ([string]$p.CommandLine) -replace '[\r\n\t]', ' '
+        [Console]::Out.WriteLine([string]$p.ProcessId + "`t" + [string]$p.ParentProcessId + "`t" + [string]$age + "`t" + $c)
+    }
+    [Console]::Out.WriteLine('.')
+    [Console]::Out.Flush()
+}
+"""
+
+
+def win_system32(name=""):
+    return os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", name)
+
+
+def win_powershell():
+    """Windows PowerShell 5.1, which every Windows 10 and 11 has."""
+    return shutil.which("powershell.exe") or win_system32(r"WindowsPowerShell\v1.0\powershell.exe")
+
+
+def ps_encoded(script):
+    """A script for PowerShell's -EncodedCommand (no quoting)."""
+    return base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+
+
+class WinProcs:
+    """The process lister of a Windows run (WIN_LIST), one look at a time."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.proc = None
+
+    def look(self):
+        """[(pid, ppid, seconds running, command)] of every process but the lister's, or None."""
+        with self.lock:
+            for _ in range(2):
+                try:
+                    if self.proc is None or self.proc.poll() is not None:
+                        self.proc = subprocess.Popen(
+                            [win_powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                             "-EncodedCommand", ps_encoded(WIN_LIST)],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                    self.proc.stdin.write(b"\n")
+                    self.proc.stdin.flush()
+                    rows = []
+                    while True:
+                        line = self.proc.stdout.readline()
+                        if not line:
+                            raise OSError("the process lister ended")
+                        line = line.decode("utf-8", "replace").rstrip("\r\n")
+                        if line == ".":
+                            break
+                        f = line.split("\t", 3)
+                        if len(f) == 4 and f[0].isdigit() and f[1].isdigit():
+                            rows.append((int(f[0]), int(f[1]), int(f[2]) if f[2].isdigit() else 0, f[3]))
+                    return [r for r in rows if r[0] != self.proc.pid]
+                except OSError:
+                    self._stop()
+            return None
+
+    def _stop(self):
+        if self.proc is not None:
+            try:
+                self.proc.kill()
+                self.proc.wait(5)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            self.proc = None
+
+    def close(self):
+        with self.lock:
+            self._stop()
+
+
+WIN_PROCS = WinProcs() if IS_WIN else None
+# Python on Windows: UTF-8 files and pipes as elsewhere (3.7 reads and writes the ANSI code page otherwise).
+PY_FLAGS = ["-X", "utf8"] if IS_WIN else []
+RUN_HOME = None  # Windows: the run's own user folders (main)
+REAL_PROFILE = os.environ.get("USERPROFILE") if IS_WIN else None  # Windows: the user's, which no case may touch
+
+if IS_WIN:
+    def _write_text(self, data, encoding=None, errors=None):
+        """Path.write_text as on the other systems: no "\r" before each "\n" (no newline= before Python 3.10)."""
+        with open(str(self), "w", encoding=encoding or "utf-8", errors=errors, newline="") as f:
+            return f.write(data)
+    Path.write_text = _write_text
+
+    def _retried(fn):
+        """fn again for up to 3 s while Windows refuses it (PermissionError: a hook or its background child has the
+        file open; .NET opens files without delete sharing)."""
+        def run(*a, **kw):
+            end = time.time() + 3
+            while True:
+                try:
+                    return fn(*a, **kw)
+                except PermissionError:
+                    if time.time() >= end:
+                        raise
+                    time.sleep(0.1)
+        return run
+    Path.write_text = _retried(Path.write_text)
+    Path.write_bytes = _retried(Path.write_bytes)
+    Path.unlink = _retried(Path.unlink)
+
+
+def kill_pids(pids, hard):
+    """TERM (hard: KILL) to every one of `pids`; on Windows taskkill /T /F, which also ends what runs under each."""
+    if IS_WIN:
+        pids = sorted(pids)
+        for i in range(0, len(pids), 40):
+            subprocess.run([win_system32("taskkill.exe"), "/T", "/F"] + [a for p in pids[i:i + 40] for a in ("/PID", str(p))],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL if hard else signal.SIGTERM)
+        except OSError:
+            pass
+
+
+def pid_alive(pid):
+    """Whether process `pid` runs (os.kill(pid, 0) ends the process on Windows)."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if IS_WIN:
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            return bool(k.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+        finally:
+            k.CloseHandle(h)
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
 def ps_rows(command=False):
     """(pid, ppid, pgid, stat, command) of every process (the command only when asked: it costs twice
     as much), or None when `ps` failed (a machine out of processes)."""
+    if IS_WIN:  # every process its own group (see Windows above); the command always
+        rows = WIN_PROCS.look()
+        return None if rows is None else [(pid, ppid, pid, "S", cmd) for pid, ppid, _, cmd in rows]
     cols = "pid=,ppid=,pgid=,stat=" + (",command=" if command else "")
     me = os.getpid()
     for _ in range(3):
@@ -120,6 +288,18 @@ def ours(rows, suites=None, but=(), groups=()):
     with GROUPS_LOCK:
         mine_g = {g for g, (o, _) in GROUPS.items() if suites is None or o in suites} | set(groups)
     marks = [str(x.tmp) for x in (SUITES if suites is None else suites)]
+    if IS_WIN:
+        # Command lines there: any case; and a PowerShell hook's background process names only the hook and the
+        # job (Start-Child), so the hook's path with the suite's PowerShell marks it too.
+        marks = [m.lower() for m in marks]
+        wmarks = [x.win_mark for x in (SUITES if suites is None else suites) if getattr(x, "win_mark", None)]
+
+        def marked(cmd):
+            c = cmd.lower()
+            return any(m in c for m in marks) or any(all(w in c for w in wm) for wm in wmarks)
+    else:
+        def marked(cmd):
+            return any(m in cmd for m in marks)
     live = {r[0]: r for r in rows if not r[3].startswith("Z") and r[0] != me and not (r[1] == me and r[4].startswith("ps "))}
     kids = {}
     for r in live.values():
@@ -134,7 +314,7 @@ def ours(rows, suites=None, but=(), groups=()):
                     todo.append(k)
         return found
     skip = under([p for p in but if p in live])
-    mine = {pid for pid, r in live.items() if r[2] in mine_g or (r[4] and any(m in r[4] for m in marks))}
+    mine = {pid for pid, r in live.items() if r[2] in mine_g or (r[4] and marked(r[4]))}
     return {pid: live[pid] for pid in under(mine - skip) - skip}
 
 
@@ -156,17 +336,25 @@ def busy(procs, home=None):
     for."""
     if not procs:
         return procs
-    out = subprocess.run(["ps", "-o", "pid=,etime=,command=", "-p", ",".join(map(str, procs))],
-                         capture_output=True).stdout.decode("utf-8", "replace")
+    if IS_WIN:
+        info = [(str(pid), age, cmd) for pid, _, age, cmd in (WIN_PROCS.look() or []) if pid in procs]
+    else:
+        out = subprocess.run(["ps", "-o", "pid=,etime=,command=", "-p", ",".join(map(str, procs))],
+                             capture_output=True).stdout.decode("utf-8", "replace")
+        info = [line.split(None, 2) for line in out.splitlines()]
     parked = set()
     sends = []
-    for line in out.splitlines():
-        f = line.split(None, 2)
+    for f in info:
         if len(f) < 3 or not f[0].isdigit() or int(f[0]) not in procs:
+            continue
+        if IS_WIN and re.match(r"(?:\S*\\)?conhost\.exe\b", f[2].strip(), re.I):
+            # The console host Windows starts for each hidden PowerShell child (Start-Child): no work of its own,
+            # it ends with its child, which is listed itself while it runs (a parked pause keeps its console).
+            parked.add(int(f[0]))
             continue
         m = re.match(r"(?:\S*/)?sleep (\d+)$", f[2].strip())
         try:
-            age = etime_s(f[1])
+            age = f[1] if IS_WIN else etime_s(f[1])
         except ValueError:
             age = 0
         if m and int(m.group(1)) >= LONG_TIMER:
@@ -191,6 +379,8 @@ def commands(pids):
     """'pid command' lines of `pids` (for messages)."""
     if not pids:
         return []
+    if IS_WIN:
+        return ["%d %s" % (pid, cmd[:140]) for pid, _, _, cmd in sorted(WIN_PROCS.look() or []) if pid in pids]
     out = subprocess.run(["ps", "-o", "pid=,command=", "-p", ",".join(map(str, sorted(pids)))],
                          capture_output=True).stdout.decode("utf-8", "replace")
     return [line.strip()[:140] for line in out.splitlines() if line.strip()]
@@ -263,13 +453,17 @@ class Suite:
         self.bare = self.tmp / "bare"  # no curl / openssl
         for d in (self.home, self.bin, self.bare):
             d.mkdir()
-        for u in SH_UTILS:
+        # Windows (the PowerShell hook only, which needs neither curl nor openssl): no links, and the hook's
+        # background processes are told by the hook's path with this suite's PowerShell (ours()).
+        self.win_mark = (str(HOOK_PS1).lower(), os.path.basename(argv[0]).lower()) if IS_WIN else None
+        for u in SH_UTILS if not IS_WIN else ():
             src = shutil.which(u, path="/usr/bin:/bin")
             if src:
                 os.symlink(src, self.bare / u)
                 os.symlink(src, self.bin / u)
-        os.symlink("/usr/bin/curl", self.bin / "curl")
-        os.symlink(openssl or "/usr/bin/openssl", self.bin / "openssl")
+        if not IS_WIN:
+            os.symlink("/usr/bin/curl", self.bin / "curl")
+            os.symlink(openssl or "/usr/bin/openssl", self.bin / "openssl")
         if kind == "sh":  # `sh` (the simpleterm command, a status line command) is the shell under test
             os.symlink(argv[0], self.bin / "sh")
             os.symlink(argv[0], self.bare / "sh")
@@ -284,8 +478,8 @@ class Suite:
             self.relay.terminate()
             self.relay.wait(5)
         self.relay = subprocess.Popen(
-            [sys.executable, "-I", str(MOCK), "--openssl", self.openssl or "/usr/bin/openssl"],
-            stdout=subprocess.PIPE, text=True,
+            [sys.executable, "-I"] + PY_FLAGS + [str(MOCK), "--openssl", self.openssl or "/usr/bin/openssl", "--parent-pipe"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         )
         self.port = int(self.relay.stdout.readline().split()[1])
         self.url = "http://127.0.0.1:%d" % self.port
@@ -302,6 +496,13 @@ class Suite:
         req = urllib.request.Request(self.url + path, data=data, method="POST" if data is not None else "GET")
         with urllib.request.urlopen(req, timeout=10) as r:
             return json.loads(r.read())
+
+    def record_count(self):
+        """How many requests the relay recorded so far (-1 when it cannot say)."""
+        try:
+            return len(self.records())
+        except Exception:  # no relay in this case, or it is down
+            return -1
 
     def records(self, path=None):
         recs = self.ctl("/_ctl/records")["records"]
@@ -339,8 +540,8 @@ class Suite:
     def spawn_mock(self):
         """Another mock relay (the app's end of a tunnel); returns (process, ctl)."""
         proc = subprocess.Popen(
-            [sys.executable, "-I", str(MOCK), "--openssl", self.openssl or "/usr/bin/openssl"],
-            stdout=subprocess.PIPE, text=True,
+            [sys.executable, "-I"] + PY_FLAGS + [str(MOCK), "--openssl", self.openssl or "/usr/bin/openssl", "--parent-pipe"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         )
         url = "http://127.0.0.1:%d" % int(proc.stdout.readline().split()[1])
 
@@ -376,13 +577,54 @@ class Suite:
             env["PATH"] = str(self.bin) + ":/usr/bin:/bin:/usr/sbin:/sbin"
             env["POWERSHELL_TELEMETRY_OPTOUT"] = "1"
             env["POWERSHELL_UPDATECHECK"] = "Off"
+            if IS_WIN:
+                env.update(win_env(self.home, self.tmp, self.bin))
         env.update(extra or {})
+        if IS_WIN:
+            # The agents' own folders, when a case names them, are the suite's too (the user's real ones exist there).
+            for k in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"):
+                v = env.get(k)
+                if v and not os.path.normcase(os.path.abspath(v)).startswith(os.path.normcase(os.path.abspath(str(self.tmp))) + os.sep):
+                    raise RuntimeError("%s=%s is outside the suite's folder: not run" % (k, v))
         return env
+
+    def home_gate(self):
+        """None when the PowerShell hook's folders are this suite's, else what is not: the hook's PowerShell, run once
+        in the hook's environment, prints $HOME and the other folders it would write to or read the agents' settings
+        from (Windows takes them from USERPROFILE, HOMEDRIVE and HOMEPATH, not HOME; the agents' own variables, set or
+        not, and the folders under $HOME the hook uses, resolved). Every one must be inside the suite's folder and none in
+        the user's real profile's agent or SimpleTerm folders (REAL_PROFILE). No case runs before this passes."""
+        # (Every value as v=<value>: an unset one prints nothing otherwise.)
+        script = ("[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; "
+                  "$f = foreach ($n in '.claude', '.codex', '.grok', '.simpleterm') { [IO.Path]::GetFullPath((Join-Path $HOME $n)) }; "
+                  "foreach ($v in @($HOME, $env:USERPROFILE, ($env:HOMEDRIVE + $env:HOMEPATH), $env:APPDATA, $env:LOCALAPPDATA, "
+                  "[IO.Path]::GetTempPath()) + $f + @($env:CLAUDE_CONFIG_DIR, $env:CODEX_HOME, $env:GROK_HOME)) { 'v=' + $v }")
+        try:
+            p = subprocess.run([self.argv[0], "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True,
+                               env=self.env(), cwd=str(self.tmp), timeout=PWSH_TIMEOUT, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as e:
+            return "the hook's PowerShell did not run: %r" % e
+        got = p.stdout.decode("utf-8", "replace").splitlines()
+        names = ["$HOME", "USERPROFILE", "HOMEDRIVE+HOMEPATH", "APPDATA", "LOCALAPPDATA", "temp path",
+                 "~/.claude", "~/.codex", "~/.grok", "~/.simpleterm", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME"]
+        if len(got) != len(names) or not all(v.startswith("v=") for v in got) or got[0] == "v=":
+            return "the hook's PowerShell printed %r" % got
+        got = [v[2:] if v.startswith("v=") else "?" + v for v in got]
+        norm = lambda v: os.path.normcase(os.path.abspath(v.strip())) + os.sep
+        root = norm(str(self.tmp))
+        real = [norm(os.path.join(REAL_PROFILE, d)) for d in (".claude", ".codex", ".grok", ".simpleterm", ".config",
+                                                              os.path.join("AppData", "Roaming"))] if REAL_PROFILE else []
+        bad = ["%s=%s" % (n, v) for n, v in zip(names, got)
+               if (v.strip() or (IS_WIN and not n.endswith(("_DIR", "_HOME"))))
+               and (not norm(v).startswith(root) or any(norm(v).startswith(r) for r in real))]
+        return ("outside %s: %s" % (self.tmp, ", ".join(bad))) if bad else None
 
     def popen(self, argv, **kw):
         """subprocess.Popen in a session (and process group) of its own, kept for reap(): what a
         hook leaves running in the background (a send, a done that waits up to 600 s, an ask) is
         in that group. What it prints goes through screen_check() when read with communicate()."""
+        if IS_WIN:
+            kw.setdefault("creationflags", subprocess.CREATE_NEW_PROCESS_GROUP)
         p = subprocess.Popen(argv, start_new_session=True, **kw)
         track(p.pid, self)
         talk = p.communicate
@@ -434,17 +676,42 @@ class Suite:
         rows = observe()
         return None if rows is None else ours(rows, [self], but)
 
+    def pending(self):
+        """The PowerShell hook's background children not started yet: their job files (Start-Child writes one, the
+        child removes it first thing). Windows PowerShell 5.1 takes seconds to start one, and until then it may not be
+        seen as running."""
+        if self.kind != "ps1":
+            return []
+        try:
+            return sorted(p.name for p in (self.home / ".simpleterm" / "run").glob("job.*"))
+        except OSError:
+            return []
+
+    def pending_info(self):
+        """The pending job files (pending()) with their age and kind, for a message."""
+        out = []
+        for n in self.pending()[:6]:
+            f = self.home / ".simpleterm" / "run" / n
+            try:
+                kind = ""
+                for line in f.read_text(encoding="latin-1").splitlines():
+                    if line.startswith("kind="):
+                        kind = base64.b64decode(line[5:]).decode("latin-1")
+                out.append("%s %s %.0fs %dB" % (n, kind, time.time() - f.stat().st_mtime, f.stat().st_size))
+            except (OSError, ValueError):
+                out.append(n)
+        return out
+
     def reap(self):
         """Ends what the case left running (TERM, then KILL to what is left 2 seconds later): nothing a
         case leaves in the background outlives it. Only this suite's processes are touched (ours())."""
-        for sig in (signal.SIGTERM, signal.SIGKILL):
+        if IS_WIN:
+            # A child still starting would outlive the reap and run in the next case.
+            wait_for(lambda: not self.pending(), 20, 0.2)
+        for hard in (False, True):
             pids = self.running() or {}
-            for pid in pids:
-                try:
-                    os.kill(pid, sig)
-                except OSError:
-                    pass
-            if not pids or sig == signal.SIGKILL:
+            kill_pids(pids, hard)
+            if not pids or hard:
                 break
             wait_for(lambda: self.running() == {}, 2, 0.2)
 
@@ -457,16 +724,32 @@ class Suite:
         all ended."""
         skip = [p.pid for p in but]
         end = time.time() + timeout
+        # Windows PowerShell 5.1: a background child the hook started may not be seen as running for a few seconds
+        # (measured on the Windows test PC: its send came after the case's check, or the next case's setup removed
+        # its job file first). Done there once nothing ran and the relay heard nothing new for WIN_QUIET seconds.
+        quiet = WIN_QUIET if IS_WIN and self.kind == "ps1" else 0
+        since, seen = None, None
         while True:
             left = self.running(skip)
             if left is not None:
                 left = busy(left, self.home)
                 if not left:
-                    return True
+                    if not quiet:
+                        return True
+                    n = self.record_count()
+                    if self.pending():
+                        since = None
+                    elif since is None or n != seen:
+                        since, seen = time.time(), n
+                    elif time.time() - since >= quiet:
+                        return True
+                else:
+                    since = None
             if time.time() >= end:
                 break
             time.sleep(0.2)
-        self.check("settle: %s within %d s" % (what, timeout), False, "still running: %s" % commands(left or {}))
+        self.check("settle: %s within %d s" % (what, timeout), False, "still running: %s" % commands(left or {})
+                   + ("; children not started: %s" % self.pending_info() if self.pending() else ""))
         return False
 
     def start(self, agent, stdin="", extra=None, bare=False, args=()):
@@ -479,8 +762,9 @@ class Suite:
         if stdin:
             try:
                 p.stdin.write(stdin if isinstance(stdin, bytes) else stdin.encode())
-            except BrokenPipeError:
-                pass
+            except OSError as e:  # a hook that does not read its input (Windows: EINVAL)
+                if not (IS_WIN or isinstance(e, BrokenPipeError)):
+                    raise
         p.stdin.close()
         p.stdin = None
         return p
@@ -623,11 +907,14 @@ def t_vectors(s):
 
 
 def t_background(s):
-    s.setup([(LINK_A, {"ingest_delay": 3})])
+    # Against the relay's delay, not a fixed time: Windows PowerShell 5.1 alone takes a second or two to start. A hook
+    # that waited for the relay would take the whole delay (and the done's own wait) or more.
+    delay = 8
+    s.setup([(LINK_A, {"ingest_delay": delay})])
     stop = json.dumps({"session_id": "s2", "cwd": "/w/proj", "hook_event_name": "Stop",
                        "stop_hook_active": False, "last_assistant_message": "All tests pass."})
     rc, out, err, el = s.run("claude", stop)
-    s.check("background: hook returns before the relay answers", el < 2.0, "%.2fs" % el)
+    s.check("background: hook returns before the relay answers (well within its %d s delay)" % delay, el < delay / 2, "%.2fs" % el)
     s.check("background: no stdout without SIMPLETERM", out == "", out)
     rec = wait_for(lambda: [r for r in s.records("/v1/ingest") if r.get("status") == 200], 30)
     s.check("background: ingest completed after exit", rec, str(s.records())[:300])
@@ -1228,7 +1515,7 @@ def t_codex_goal(s):
         s.run("codex", json.dumps({"session_id": sid, "turn_id": "t", "transcript_path": str(tr), "cwd": "/w/repo",
                                    "hook_event_name": "Stop", "last_assistant_message": "step done"}))
         if then:  # Codex starts the goal's next turn within milliseconds
-            with open(tr, "a") as fh:
+            with open(tr, "a", newline="") as fh:
                 fh.write("".join(json.dumps(x, separators=(",", ":")) + "\n" for x in then))
         return wait_for(lambda: ingests(s, "done"), wait)
 
@@ -1366,7 +1653,9 @@ def t_question_while_background(s):
 
 def t_service_shells(s):
     """A shell that is a service (dev server, watcher, follower) is not waited for: done at once, saying what runs."""
-    s.setup([(LINK_A, {})])
+    # No late done of a pause (bg_done_after, 600 s by default): on Windows PowerShell 5.1 this case runs longer than
+    # that, and the table's pauses then send their dones in the middle of later checks (measured, winfix round 14).
+    s.setup([(LINK_A, {})], conf={"bg_done_after": 0})
     st = {"SIMPLETERM": "1"}
 
     def shell(cmd, desc="Start the dev server"):
@@ -1377,7 +1666,15 @@ def t_service_shells(s):
                       **(extra or {}))
         if amp:
             ev = ev.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
-        return s.run("claude", ev, dict(st, **(env or {})))[1]
+        rc, out, err, el = s.run("claude", ev, dict(st, **(env or {})))
+        hk[:] = [rc, err, el]
+        return out
+
+    # The last hook's exit code, stderr and time, for the messages (Windows PowerShell 5.1 runs).
+    hk = [None, "", 0]
+
+    def why():
+        return " | rc %s, %.1fs, stderr %r" % (hk[0], hk[2], hk[1][-600:])
 
     out = stop("sv1", [shell("npm run dev")])
     s.check("service shell: done state, not background", seqs(out) == "\x1b]9;simpleterm:state=done\x07", repr(out))
@@ -1504,11 +1801,16 @@ def t_service_shells(s):
         out = stop("sv3-%d" % abs(hash(cmd)), [shell(cmd, "Run it")], amp=bool(flag))
         got = seqs(out).startswith("\x1b]9;simpleterm:state=done")
         s.check("service shell: %r -> %s" % (cmd, "service" if service else "waits"), got == service, repr(out))
-    # A command over 64 KiB is not looked at: not a service (the hook has seconds to answer).
+    # A command over 64 KiB is not looked at: not a service (the hook has seconds to answer). The table's last done
+    # (a service) goes first: on Windows PowerShell 5.1 its send may still be on its way.
+    s.settle("the table's sends")
     s.ctl("/_ctl/reset", {})
     out = stop("sv-big", [shell("echo " + "x" * 70000 + "; npm run dev", "Run it")])
     s.check("service shell: a command over 64 KiB is not looked at", seqs(out).startswith("\x1b]9;simpleterm:state=background"), repr(out)[:200])
     s.settle("the Stop hooks' background work")
+    s.check("service shell: a command over 64 KiB sends no done (a pause)", not ingests(s, "done"),
+            str([(r["plain_json"] or {}).get("msg") for r in ingests(s, "done")])[:300] + why()
+            + " | hook log: " + " / ".join(l for l in s.log_text().splitlines()[-40:] if "ingest ev=done" not in l)[-900:])
     # Mixes: only services (and the agent's own housekeeping) count as services.
     s.ctl("/_ctl/reset", {})
     out = stop("sv4", [shell("npm run dev"), shell("tail -f app.log", "Follow the log")])
@@ -1521,17 +1823,24 @@ def t_service_shells(s):
     s.check("service shell: another shell beside a service -> waits", seqs(out).startswith("\x1b]9;simpleterm:state=background"), repr(out))
     # No hook record of its own where the service is not waited for (Claude Code reports done itself).
     out = stop("sv8", [shell("npm run dev")], extra={"transcript_path": str(cc_transcript(s))})
-    s.check("service shell: no bg_working", seqs(out) == "\x1b]9;simpleterm:state=done\x07", repr(out))
+    s.check("service shell: no bg_working", seqs(out) == "\x1b]9;simpleterm:state=done\x07", repr(out) + why())
     # Grok Build.
     s.settle("the sends of the cases above")
     s.ctl("/_ctl/reset", {})
     gt = {"id": "9f1d0a52-6c55-4a5a-8d2c-1d7e3c0c5b11", "type": "shell", "status": "running", "command": "python3 -m http.server 8000"}
     inp, env = grok_input("Stop", reason="end_turn", promptId="sv-g", timestamp="2026-11-02T10:01:00.000Z",
                           lastAssistantMessage="Serving on 8000.", backgroundTasks=[gt], sessionCrons=[])
-    s.run("claude", inp, env)
+    rc, gout, gerr, gel = s.run("claude", inp, env)
     rec = wait_for(lambda: ingests(s, "done"), 20)
+    # (Windows PowerShell 5.1: an earlier case's late send would come first; wait for this one too.)
+    mine = wait_for(lambda: [r for r in ingests(s, "done") if (r["plain_json"] or {}).get("msg", "").startswith("Serving")], 20)
+    rec = mine or rec
+    hk[:] = [rc, gerr, gel]
     s.check("service shell: Grok Build", rec and rec[0]["plain_json"].get("msg")
-            == "Serving on 8000. (still running in the background: shell: python3 -m http.server 8000)", str(ingests(s))[:300])
+            == "Serving on 8000. (still running in the background: shell: python3 -m http.server 8000)",
+            str([(r["plain_json"] or {}).get("msg") for r in ingests(s)])[:300] + why() + " out %r" % gout[:200]
+            + " pending %s" % s.pending()
+            + " | hook log: " + " / ".join(l for l in s.log_text().splitlines()[-30:] if "ingest ev=done" not in l)[-800:])
 
 
 def t_user_prompt_old_tasks(s):
@@ -1949,7 +2258,8 @@ def t_done_delay(s):
     t0 = time.time()
     stop = cc_event("dd1", "Stop", stop_hook_active=False, last_assistant_message="Implemented it.", background_tasks=[], session_crons=[])
     rc, out, err, el = s.run("claude", stop, {"SIMPLETERM": "1"})
-    s.check("done delay: the badge changes at once", seqs(out) == "\x1b]9;simpleterm:state=done\x07" and el < 2, "%r %.2fs" % (out, el))
+    # At once: before the 3 s wait ends (Windows PowerShell 5.1 alone takes a second or two to start).
+    s.check("done delay: the badge changes at once", seqs(out) == "\x1b]9;simpleterm:state=done\x07" and el < (2.8 if s.kind == "ps1" else 2), "%r %.2fs" % (out, el))
     rec = wait_for(lambda: ingests(s, "done"), 20)
     # (By the relay's clock.)
     s.check("done delay: no event yet after 1.2 s", all(r["received"] - t0 >= 1.2 for r in ingests(s)),
@@ -1981,11 +2291,18 @@ def t_done_delay(s):
     s.check("done delay: another session's event does not cancel it", len(rec) == 1 and rec[0]["plain_json"].get("msg") == "Mine.", str(ingests(s))[:200])
     s.check("done delay: no stop_hook_active when it was not set", "stop_hook_active" not in (rec[0]["plain"] if rec else "x"), str(rec[0].get("plain") if rec else None))
     # Codex and Grok send it the same way; done_delay=0 sends at once.
-    s.setup([(LINK_A, {})], conf={"done_delay": 0})
-    t0 = time.time()
-    s.run("claude", stop)
-    rec = wait_for(lambda: ingests(s, "done"), 20)
-    s.check("done delay: done_delay=0 -> at once", rec and rec[0]["received"] - t0 < 2.5, str([round(r["received"] - t0, 2) for r in rec]))
+    # "At once": without the 3 s wait the default gives in the same environment (the PowerShell hook's send starts a
+    # child process, which Windows PowerShell 5.1 takes a second or two to start: no fixed limit holds there).
+    took = []
+    for delay in (0, None):
+        s.setup([(LINK_A, {})], conf={"done_delay": delay})
+        t0 = time.time()
+        s.run("claude", stop)
+        rec = wait_for(lambda: ingests(s, "done"), 20)
+        took.append(rec[0]["received"] - t0 if rec else None)
+    s.check("done delay: done_delay=0 -> at once (2 s or more before the default's 3 s wait)",
+            None not in took and took[0] <= took[1] - 2,
+            "done_delay=0 %s, default %s" % tuple(None if t is None else round(t, 2) for t in took))
     s.setup([(LINK_A, {})], conf={"done_delay": None})
     t0 = time.time()
     # Codex registers no event that would come within moments to cancel the wait: at once (0), the flag still passed on.
@@ -2192,11 +2509,7 @@ def t_agent_gone(s):
     agent.kill()
     agent.wait(5)
     def gone():
-        try:
-            os.kill(hook_pid, 0)
-            return False
-        except OSError:
-            return True
+        return not pid_alive(hook_pid)
     s.check("agent gone: hook exits", wait_for(gone, 20), "pid %d" % hook_pid)
     s.check("agent gone: logged", wait_for(lambda: "permission agent-gone" in s.log_text(), 3), s.log_text())
     n = len(s.records("/v1/decision"))
@@ -2431,6 +2744,14 @@ def write(path, text):
     return path
 
 
+def unlink_q(path):
+    """Path.unlink(missing_ok=True) of Python 3.8+."""
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+
+
 def ingests(s, ev=None, ctl=None):
     recs = [r for r in (ctl("/_ctl/records")["records"] if ctl else s.records()) if r["path"] == "/v1/ingest"]
     return [r for r in recs if ev is None or (r.get("body") or {}).get("ev") == ev]
@@ -2474,7 +2795,7 @@ def t_usage_claude(s):
     s.check("usage claude: unchanged usage is not repeated",
             seqs(out) == "\x1b]9;simpleterm:state=done\x07" and not ingests(s, "usage"), repr(out))
     # A compaction after the last response: its postTokens.
-    with open(tr, "a") as f:
+    with open(tr, "a", newline="") as f:
         f.write(COMPACT_LINE + "\n")
     s.ctl("/_ctl/reset", {})
     rc, out, err, el = s.run("claude", json.dumps(dict(stop, hook_event_name="PostCompact", trigger="auto")), {"SIMPLETERM": "1"})
@@ -2690,7 +3011,7 @@ def t_usage_relay_policy(s):
         base = {"session_id": "pol", "transcript_path": str(tr), "cwd": "/w/x"}
         s.run("claude", json.dumps(dict(base, hook_event_name="PostToolUse", tool_name="Bash", tool_input={"command": "ls"})))
         s.check("usage policy: mid-turn update reaches the tunnel", wait_for(lambda: ingests(s, "usage", tctl), 20))
-        with open(tr, "a") as f:
+        with open(tr, "a", newline="") as f:
             f.write(claude_line(inp=20) + "\n")
         s.run("claude", json.dumps(dict(base, hook_event_name="PostToolUse", tool_name="Bash", tool_input={"command": "ls"})))
         s.settle("the PostToolUse hook's sends")
@@ -3934,7 +4255,7 @@ def cop_record(home, sid):
 
 
 def add_lines(path, *lines):
-    with open(path, "a") as f:
+    with open(path, "a", newline="") as f:
         f.write("".join(line + "\n" for line in lines))
 
 
@@ -3982,7 +4303,7 @@ def t_auth_end(s):
             wait_for(lambda: ingests(s, "auth"), 5)
         else:
             time.sleep(1.5)
-        (run_dir / (sid + ".aw")).unlink(missing_ok=True)
+        unlink_q(run_dir / (sid + ".aw"))
         if want:
             one_auth(label, msg)
         else:
@@ -4175,7 +4496,7 @@ def t_auth_end(s):
     s.run("copilot", json.dumps({"sessionId": "cop-p4", "timestamp": 1795508228000, "cwd": "/w/proj", "reason": "error"}), env,
           args=("sessionEnd",))
     wait_for(lambda: evs(), 10)
-    (run_dir / "cop-p4.aw").unlink(missing_ok=True)
+    unlink_q(run_dir / "cop-p4.aw")
     nothing("copilot -p auth: one try, the session.error written before both hooks -> auth, no error", ["auth"])
 
     # --- Antigravity CLI: Stop with Google's API error text ---
@@ -4396,7 +4717,8 @@ def v2_run_case(s, case, conf=None, want_n=0):
         dump.mkdir()
         outs = []
         for st in case["steps"]:
-            inp = json.dumps(st["input"], ensure_ascii=bool(case.get("ascii"))).replace("HOMEP", str(s.home))
+            # HOMEP inside a JSON string: escaped (a Windows home has backslashes).
+            inp = json.dumps(st["input"], ensure_ascii=bool(case.get("ascii"))).replace("HOMEP", json.dumps(str(s.home))[1:-1])
             if case.get("raw"):
                 # Bytes JSON cannot carry (not UTF-8): placeholders in the input, replaced here.
                 inp = inp.encode()
@@ -4448,12 +4770,31 @@ def v2_expected():
     return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
 
 
+def v2_diff(miss, extra):
+    """Where a missing plaintext and the unexpected one of the same link and event first differ (the lines are long
+    and a report keeps only their start), then the counts."""
+    out = []
+    for m in miss[:2]:
+        key = " ".join(m.split(" ", 2)[:2])
+        g = next((x for x in extra if x.startswith(key + " ")), None)
+        if g is None:
+            out.append("missing %s (none such got): %s" % (key, m[:300]))
+            continue
+        i = next((k for k in range(min(len(m), len(g))) if m[k] != g[k]), min(len(m), len(g)))
+        out.append("%s differs at %d: want ...%r... got ...%r..." % (key, i, m[max(0, i - 60):i + 80], g[max(0, i - 60):i + 80]))
+    out.append("%d missing, %d unexpected; first unexpected: %s" % (len(miss), len(extra), (extra[:1] or [""])[0][:300]))
+    return " | ".join(out)
+
+
 def t_v2_fixtures(s):
     """Per agent and version (SimpleTerm if/hook-events): the plaintext each link gets, byte for byte (the PowerShell
     hook must give the same bytes: SimpleTerm if/event-v2-limits#shrinking), and what the hook prints."""
     exp = v2_expected()
     for case in v2_cases():
         if s.kind == "ps1" and case["agent"] not in V2_PS1_AGENTS:
+            continue
+        if IS_WIN and case.get("bins"):
+            # Its stand-in agents are #!/bin/sh scripts (as the usage-ask cases in WIN_SKIP).
             continue
         want = exp.get(case["name"])
         got, outs = v2_run_case(s, case, want_n=len(want["plain"]) if want else 0)
@@ -4462,8 +4803,7 @@ def t_v2_fixtures(s):
             continue
         miss = [x for x in want["plain"] if x not in got]
         extra = [x for x in got if x not in want["plain"]]
-        s.check("v2 fixture %s: plaintexts" % case["name"], not miss and not extra,
-                ("missing: %s | unexpected: %s" % (miss[:1], extra[:1]))[:1500])
+        s.check("v2 fixture %s: plaintexts" % case["name"], not miss and not extra, v2_diff(miss, extra))
         s.check("v2 fixture %s: output" % case["name"], [o.strip() for o in outs] == want["stdout"], str(outs)[:400])
 
 
@@ -4994,11 +5334,7 @@ def t_v2_usage_ask_gate(s):
         child = wait_for(lambda: (s.tmp / "child").read_text().strip() if (s.tmp / "child").exists() else "", 10)
 
         def alive(pid):
-            try:
-                os.kill(int(pid), 0)
-                return True
-            except (OSError, ValueError):
-                return False
+            return pid_alive(pid)
         gone = wait_for(lambda: child and not alive(child), 15)
         s.check("ask gate: an agent that stays, and its child, end after the answer", bool(child) and bool(gone), "child %s alive %s" % (child, child and alive(child)))
         if child and alive(child):
@@ -5941,7 +6277,8 @@ def t_wait_ends_alert(s):
                 len(e) == n and all(res(r).get("out") == out and res(r).get("scope") == "req" and res(r).get("rrid") == rid
                                     and "applied" not in r["body"] and (req is None or res(r).get("req") == req)
                                     and (not same_cwd or (acwd and acwd[0] and (r.get("plain_json") or {}).get("cwd") == acwd[0])) for r in e),
-                str([(r["link"][:8], res(r), r["body"].get("rrid")) for r in ends()])[:500] + " want " + str(rid))
+                str([(r["link"][:8], res(r), r["body"].get("rrid")) for r in ends()])[:500] + " want " + str(rid)
+                + " | hook log: " + " / ".join(l for l in s.log_text().splitlines() if "wait-end" in l or "resolved" in l or "failed" in l or "child" in l)[-1200:])
 
     def none_yet(what):
         s.check("wait end %s: nothing" % what, not ends(), str([res(r) for r in ends()])[:300])
@@ -7413,8 +7750,9 @@ def t_v2_held(s):
                 # answer. An order, not a time limit: a loaded machine does not change it.
                 s.check("held: two tunnels: sent at once (the slow tunnel does not delay the other)",
                         b[1]["received"] < a[1]["responded"],
-                        "the other copy came %.2f s after the slow one, which answered after %.2f s"
-                        % (b[1]["received"] - a[1]["received"], a[1]["responded"] - a[1]["received"]))
+                        "the other copy came %.2f s after the slow one, which answered after %.2f s; hook log: %s"
+                        % (b[1]["received"] - a[1]["received"], a[1]["responded"] - a[1]["received"],
+                           " / ".join(l for l in s.log_text().splitlines() if "held" in l or "relay-start" in l)[-1200:]))
             else:
                 s.check("held: two tunnels: both told again", False, "%d %d" % (len(perms()), len(tctl2("/_ctl/records")["records"])))
         finally:
@@ -7527,7 +7865,7 @@ def t_v2_held_bg(s):
 
         def jl(path, rows):
             path.parent.mkdir(parents=True, exist_ok=True)
-            with open(path, "a") as f:
+            with open(path, "a", newline="") as f:
                 for r in rows:
                     f.write(json.dumps(r, separators=(",", ":")) + "\n")
 
@@ -8221,10 +8559,11 @@ def t_sub_sessions(s):
         (run / "gloop-b.subof").write_text("gloop-a\n")
         t0 = time.time()
         inp, env = gk("gloop-a", "SubagentStart", "subagent_start", subagentId="gloop-c", subagentType="general-purpose")
-        s.run("claude", inp, env)
+        el = s.run("claude", inp, env)[3]
         s.settle("grok: a loop of kept parents")
+        # In time: the hook's own run (a settle on Windows waits for a quiet relay, Suite.settle).
         s.check("sub sessions: grok, a loop of kept parents ends (nothing sent, in time)",
-                not any(tunnel_all(x) for x in ("gloop-a", "gloop-b")) and time.time() - t0 < 5,
+                not any(tunnel_all(x) for x in ("gloop-a", "gloop-b")) and el < 5,
                 str([tunnel_all(x) for x in ("gloop-a", "gloop-b")])[:300])
         if s.kind != "sh":
             return
@@ -8339,7 +8678,7 @@ def t_sub_sessions(s):
 
         def step(f, i, t, **kw):
             rec = dict({"step_index": i, "source": "MODEL", "type": t, "status": "DONE", "created_at": "2026-11-24T14:54:13Z"}, **kw)
-            with open(f, "a") as fh:
+            with open(f, "a", newline="") as fh:
                 fh.write(json.dumps(rec, separators=(",", ":")) + "\n")
 
         def sysmsg(sender, content):
@@ -10023,7 +10362,7 @@ def t_opencode_js(s):
     fake = s.tmp / "fakebin"
     fake.mkdir(exist_ok=True)
     mark = s.tmp / "fake-sh-killed"
-    mark.unlink(missing_ok=True)
+    unlink_q(mark)
     (fake / "sh").write_text("#!/bin/sh\ntrap 'echo killed >\"$SIMPLETERM_FAKE_MARK\"; exit 0' TERM\n"
                              "i=0; while [ $i -lt 100 ]; do /bin/sleep 0.2; i=$((i+1)); done\n")
     (fake / "sh").chmod(0o755)
@@ -10696,6 +11035,47 @@ SH_ONLY = {"t_copilot_session_end", "t_v2_versions", "t_v2_n10", "t_v2_opencode_
            "t_opencode_automation", "t_opencode_tui", "t_opencode_tabs", "t_opencode_tab_events"}
 
 
+# The PowerShell cases a Windows run leaves out, and why: they need what only a POSIX system has (main prints them).
+# Seconds a settle on Windows waits after the last process and relay request (Suite.settle).
+WIN_QUIET = 4
+
+WIN_SKIP = {
+    "t_usage_ask_deadline": "its stand-in agent is a #!/bin/sh script",
+    "t_v2_usage_ask": "its stand-in agents are #!/bin/sh scripts",
+    "t_v2_usage_ask_gate": "its stand-in agents are #!/bin/sh scripts (native-install links)",
+    "t_v2_usage_ask_refresh": "its stand-in agents are #!/bin/sh scripts",
+    "t_plan_watch": "its tmux, herdr and ps stand-ins are #!/bin/sh scripts with POSIX process data (tab_bin)",
+    "t_plan_approved": "its tmux, herdr and ps stand-ins are #!/bin/sh scripts with POSIX process data (tab_bin)",
+    "t_v2_tab": "its ps, tmux and herdr stand-ins are #!/bin/sh scripts with POSIX process data (tab_bin)",
+    "t_hooks_removed_plugin": "the Gemini hook command runs sh and a #!/bin/sh stand-in",
+}
+
+# The user's folders on Windows that a PowerShell hook's environment points into the suite's folder (win_env); the
+# system's own are kept.
+WIN_KEEP = ("SystemRoot", "windir", "SystemDrive", "ComSpec", "PATHEXT", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432",
+            "CommonProgramFiles", "CommonProgramFiles(x86)", "CommonProgramW6432", "ProgramData", "OS",
+            "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "USERNAME", "USERDOMAIN", "COMPUTERNAME")
+
+
+def win_env(home, tmp, first=None):
+    """The environment of a PowerShell on Windows whose every folder of the user's (HOME, USERPROFILE, HOMEDRIVE and
+    HOMEPATH, APPDATA, LOCALAPPDATA, TEMP, TMP) is inside `home` and `tmp`, the system's as they are; PATH the
+    folder `first` and the system's (no agent the user installed), modules the system's only."""
+    home = Path(home)
+    roaming, local = home / "AppData" / "Roaming", home / "AppData" / "Local"
+    for d in (roaming, local):
+        d.mkdir(parents=True, exist_ok=True)
+    drive, rest = os.path.splitdrive(str(home))
+    env = {k: os.environ[k] for k in WIN_KEEP if k in os.environ}
+    env.update({"HOME": str(home), "USERPROFILE": str(home), "HOMEDRIVE": drive, "HOMEPATH": rest or "\\",
+                "APPDATA": str(roaming), "LOCALAPPDATA": str(local), "TEMP": str(tmp), "TMP": str(tmp),
+                "PSModulePath": win_system32(r"WindowsPowerShell\v1.0\Modules"),
+                "PATH": os.pathsep.join(([str(first)] if first else []) + [
+                    win_system32(), os.environ.get("SystemRoot") or r"C:\Windows",
+                    win_system32(r"WindowsPowerShell\v1.0"), win_system32("Wbem")])})
+    return env
+
+
 # PowerShell 7-only syntax and APIs that Windows PowerShell 5.1 (.NET Framework 4.5+) lacks.
 PS7_ONLY = [
     (r"\?\?", "null-coalescing ??"), (r"\?\.", "null-conditional ?."), (r"&&|\|\|", "pipeline chain && / ||"),
@@ -10734,6 +11114,8 @@ def pwsh_out(pwsh, script):
     it does not run to the end: it cannot start, takes over PWSH_TIMEOUT s, or exits with an error."""
     home = tempfile.mkdtemp(prefix="st-pwsh-")
     env = {"HOME": home, "PATH": "/usr/bin:/bin", "POWERSHELL_TELEMETRY_OPTOUT": "1", "POWERSHELL_UPDATECHECK": "Off"}
+    if IS_WIN:
+        env.update(win_env(home, home))
     try:
         p = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, text=True,
                            timeout=PWSH_TIMEOUT, env=env)
@@ -10762,6 +11144,14 @@ def pwsh_major(pwsh):
     return int(out[3:]) if re.fullmatch(r"PS \d+", out) else 0
 
 
+def openssl_runs(path):
+    """Whether `openssl version` answers (the mock relay's AES-256-CBC needs no more than OpenSSL 1.1)."""
+    try:
+        return subprocess.run([path, "version"], capture_output=True, timeout=10).stdout.startswith(b"OpenSSL")
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def shell_works(sh):
     try:
         return subprocess.run([sh, "-c", "echo ok"], capture_output=True, text=True, timeout=10).stdout == "ok\n"
@@ -10788,7 +11178,7 @@ def run_suite(suite, only):
     for t in TESTS:
         if only and t.__name__ not in only:
             continue
-        if suite.kind == "ps1" and (t is t_missing_deps or t.__name__ in SH_ONLY):
+        if suite.kind == "ps1" and (t is t_missing_deps or t.__name__ in SH_ONLY or (IS_WIN and t.__name__ in WIN_SKIP)):
             continue
         if suite.cases == "compat" and t.__name__ not in COMPAT:
             continue
@@ -10815,6 +11205,8 @@ def own_group():
     """This run's process group, {pgid}, when this process leads it (run_in_own_group); else empty: a
     child whose setpgid failed is still in its parent's group, which may be the user's shell's or a
     pipeline's, and that group is not this run's."""
+    if IS_WIN:  # no process groups there
+        return set()
     g = os.getpgrp()
     return {g} if g == os.getpid() else set()
 
@@ -10824,15 +11216,11 @@ def end_ours():
     if it has one, own_group): TERM, then KILL to what is left a second later. The hooks a case starts lead
     sessions of their own (Suite.popen), so a TERM to the run's group does not reach them."""
     groups = own_group()
-    for sig in (signal.SIGTERM, signal.SIGKILL):
+    for hard in (False, True):
         rows = observe()
         pids = ours(rows, groups=groups) if rows is not None else {}
-        for p in pids:
-            try:
-                os.kill(p, sig)
-            except OSError:
-                pass
-        if not pids or sig == signal.SIGKILL:
+        kill_pids(pids, hard)
+        if not pids or hard:
             break
         wait_for(lambda: not ours(observe() or [], groups=groups), 1, 0.1)
 
@@ -10845,7 +11233,22 @@ def run_in_own_group(run):
     interrupted) ends them all (end_ours) before the child exits. Only the child's group is
     signalled from here: this process may share its group with others (a `python run_tests.py |
     tail` under job control), and it stays in the terminal's group (Ctrl+C reaches it). Returns
-    the child's exit code."""
+    the child's exit code. Windows has no fork or process groups: `run()` runs here, and what the
+    suites started ends with it (end_ours)."""
+    if IS_WIN:
+        code = 1
+        try:
+            run()
+        except SystemExit as e:
+            code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+        except KeyboardInterrupt:
+            code = 130
+        finally:
+            end_ours()
+            WIN_PROCS.close()
+            if RUN_HOME:
+                shutil.rmtree(str(RUN_HOME), ignore_errors=True)
+        return code
     sys.stdout.flush()
     sys.stderr.flush()
     pid = os.fork()
@@ -10981,15 +11384,34 @@ def select_environments(args):
             else:
                 suites.append(Suite("%s %s+%s" % (name, sh, kind), [sh, str(HOOK_SH)], openssl(kind), cases=cases))
     pwsh = None
-    if "full" in sets and not (args.no_pwsh or args.shell or args.hook):
+    ps_suites = []
+    # On Windows the hook commands' -ExecutionPolicy Bypass (that process only; a machine's AllSigned refuses the script
+    # otherwise), and the mock relay's openssl is the one named (Git for Windows').
+    ps_flags = ["-NoProfile", "-NonInteractive"] + (["-ExecutionPolicy", "Bypass"] if IS_WIN else [])
+    ps_openssl = None
+    ps_ok = "full" in sets and not (args.shell or args.hook)
+    if IS_WIN and ps_ok:
+        ps_openssl = args.openssl or shutil.which("openssl")
+        if not ps_openssl or not openssl_runs(ps_openssl):
+            missing.append("windows: no openssl for the mock relay at %s (--openssl PATH)" % (ps_openssl or "PATH"))
+            ps_ok = False
+    if ps_ok and not args.no_pwsh:
         cand = args.pwsh or shutil.which("pwsh")
         if not cand:
-            missing.append("windows: no pwsh in PATH (--pwsh PATH, or --no-pwsh to leave it out)")
+            if not args.ps51:  # with --ps51, PowerShell 7 only when named or in PATH
+                missing.append("windows: no pwsh in PATH (--pwsh PATH, or --no-pwsh to leave it out)")
         elif pwsh_major(cand) < 7:
             missing.append("windows: %s is not PowerShell 7 (--pwsh PATH, or --no-pwsh to leave it out)" % cand)
         else:
-            pwsh = cand
-            suites.append(Suite("windows pwsh", [pwsh, "-NoProfile", "-NonInteractive", "-File", str(HOOK_PS1)], None, "ps1"))
+            pwsh = cand = os.path.abspath(shutil.which(cand) or cand)  # the hooks run in the suite's folder
+            ps_suites.append(Suite("windows pwsh", [pwsh] + ps_flags + ["-File", str(HOOK_PS1)], ps_openssl, "ps1"))
+    if ps_ok and args.ps51:
+        cand = os.path.abspath(shutil.which(args.ps51) or args.ps51)
+        if pwsh_major(cand) != 5:
+            missing.append("windows: %s is not Windows PowerShell 5.1 (--ps51 PATH)" % cand)
+        else:
+            ps_suites.append(Suite("windows ps51", [cand] + ps_flags + ["-File", str(HOOK_PS1)], ps_openssl, "ps1"))
+    suites += ps_suites
     if not suites and not missing:
         missing.append("nothing to run (--no-sh leaves windows only, and --suite compat, --no-pwsh, --shell or --hook leave it out)")
     return suites, missing, pwsh
@@ -11003,6 +11425,8 @@ def main():
     ap.add_argument("--openssl", help="the OpenSSL 3 to use (default: Homebrew's, else /usr/bin/openssl if it is OpenSSL 3)")
     ap.add_argument("--pwsh", help="the PowerShell 7 for the windows environment (default: pwsh in PATH)")
     ap.add_argument("--no-pwsh", action="store_true", help="leave the windows environment out")
+    ap.add_argument("--ps51", help="also run the PowerShell cases with this Windows PowerShell 5.1 (powershell.exe); "
+                                   "PowerShell 7 then only when --pwsh names it or pwsh is in PATH")
     ap.add_argument("--only", action="append", help="test function name (repeatable)")
     ap.add_argument("--no-sh", action="store_true", help="leave the sh environments out")
     ap.add_argument("--hook", help="sh hook to test instead of the plugin's (e.g. an older release; no windows)")
@@ -11016,6 +11440,15 @@ def main():
         regen_v2((args.shell or ["/bin/dash"])[0])
         sys.exit(0)
 
+    if IS_WIN:
+        # The run's own user folders too are its own: a process a case starts without a suite's environment gets these.
+        global RUN_HOME
+        RUN_HOME = Path(tempfile.mkdtemp(prefix="st-hookrun-"))
+        own = win_env(RUN_HOME / "home", RUN_HOME)
+        for k in ("HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA"):
+            os.environ[k] = own[k]
+        for k in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME", "XDG_CONFIG_HOME"):
+            os.environ.pop(k, None)
     suites, missing, pwsh = select_environments(args)
 
     failed = 0
@@ -11038,12 +11471,29 @@ def main():
     for p in static:
         print("   FAIL " + p)
     failed += len(static)
-    if pwsh:
-        parse = ps_parse_check(pwsh)
-        print("== PowerShell parse (%s): %s" % (pwsh, "ok" if not parse else "errors"))
+    for ps in sorted({s.argv[0] for s in suites if s.kind == "ps1"}):
+        parse = ps_parse_check(ps)
+        print("== PowerShell parse (%s): %s" % (ps, "ok" if not parse else "errors"))
         for p in parse:
             print("   FAIL " + p)
         failed += len(parse)
+    if IS_WIN and any(s.kind == "ps1" for s in suites):
+        left_out = [n for n in sorted(WIN_SKIP) if not args.only or n in args.only]
+        print("== windows: %d case(s) left out (POSIX only)" % len(left_out))
+        for n in left_out:
+            print("   skip %s: %s" % (n, WIN_SKIP[n]))
+    # Before any case: the PowerShell hook writes under its $HOME and reads the agents' settings from it.
+    gate = [(s.name, s.home_gate()) for s in suites if s.kind == "ps1"]
+    for name, why in gate:
+        print("== %s: hook folders %s" % (name, "inside the suite's folder" if why is None else "NOT the suite's"))
+        if why is not None:
+            print("   FAIL " + why)
+    if any(why is not None for _, why in gate):
+        print("   no case run")
+        for s in suites:
+            s.close()
+        print("TOTAL FAILURES:", failed + 1)
+        sys.exit(1)
 
     stop = threading.Event()
     watcher = threading.Thread(target=watch, args=(stop,), daemon=True)
@@ -11058,7 +11508,7 @@ def main():
         bad = [r for r in s.results if not r[1]]
         print("== %s: %d/%d passed" % (s.name, len(s.results) - len(bad), len(s.results)))
         for name, ok, detail in bad:
-            print("   FAIL %s :: %s" % (name, detail[:400]))
+            print("   FAIL %s :: %s" % (name, detail[:1500]))
         failed += len(bad)
         s.close()
     # Nothing the cases started may outlive the run (each case's groups are reaped after it).
@@ -11074,4 +11524,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if IS_WIN and not sys.flags.utf8_mode:
+        sys.exit(subprocess.call([sys.executable, "-I"] + PY_FLAGS + [os.path.abspath(sys.argv[0])] + sys.argv[1:]))
     sys.exit(run_in_own_group(main))

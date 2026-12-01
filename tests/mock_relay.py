@@ -32,6 +32,7 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -280,6 +281,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=0)
     ap.add_argument("--openssl", default="openssl")
+    ap.add_argument("--parent-pipe", action="store_true",
+                    help="end when stdin closes: the runner holds its other end, so a runner that is killed (KILL, a crash, "
+                         "Windows) leaves no relay behind")
     args = ap.parse_args()
     global OPENSSL
     OPENSSL = args.openssl
@@ -287,6 +291,15 @@ def main():
     srv.handle_error = lambda request, client_address: None  # hooks kill curl on exit
     srv.daemon_threads = True
     print("PORT", srv.server_address[1], flush=True)
+    if args.parent_pipe:
+        def watch_parent():
+            try:
+                while sys.stdin.buffer.read(4096):
+                    pass
+            except OSError:
+                pass
+            os._exit(0)
+        threading.Thread(target=watch_parent, daemon=True).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
