@@ -1641,6 +1641,8 @@ function New-Ingest($link, [string]$rid, [string]$ev, [string]$nonce) {
     $body = '{"v":1,"rid":"' + $rid + '","ev":"' + $ev + '"'
     # A resolved to a relay names the request it ends in plain text (SimpleTerm if/relay-resolved#fields).
     if ($ev -ceq 'resolved' -and $Script:IngRrid -and $link.kind -cne 'tunnel') { $body += ',"rrid":"' + $Script:IngRrid + '"' }
+    # On the relay link whose decision was printed, so it sends no closing push there (SimpleTerm if/relay-resolved#fields).
+    if ($ev -ceq 'resolved' -and $Script:IngApplied -and $link.kind -cne 'tunnel') { $body += ',"applied":true' }
     if ($nh) { $body += ',"nh":"' + $nh + '"' }
     $body += ',"env":' + $envJson + '}'
     # A tunnel answers at once or not at all (a dead port may belong to
@@ -2053,11 +2055,19 @@ function Invoke-Child([string]$name) {
             if (Test-Once ([string]$job.key)) { Send-Now 'question' $Script:Rid 'all' '' '' }
         }
         'resolved' {
+            # Tunnels one by one (they come first), relays all started before any is completed: one that
+            # never answers delays no other's end.
+            $ops = New-Object 'System.Collections.Generic.List[object]'
             foreach ($item in ([string]$job.items).Split([char]10)) {
                 $x = $item.Split([char]9)
                 if ($x.Length -lt 5) { continue }
-                Send-Result (Read-Link (US $x[0])) $x[1] $x[2] $x[3] $x[4]
+                $lk = Read-Link (US $x[0])
+                if ($null -eq $lk) { continue }
+                if ($lk.kind -ceq 'tunnel') { Send-Result $lk $x[1] $x[2] $x[3] $x[4]; continue }
+                $op = Send-Result $lk $x[1] $x[2] $x[3] $x[4] -Start
+                if ($null -ne $op) { $ops.Add($op) }
             }
+            foreach ($op in $ops) { try { [void](Complete-Ingest $op) } catch { Write-Log 'ingest-failed' } }
         }
         'planwatch' { Invoke-PlanWatch $job }
         'ver' { Invoke-VerChild $job }
@@ -2324,7 +2334,10 @@ function Get-Mux {
 # suite sets SIMPLETERM_HOOK_TEST_IDBIN=none (no such read, honored always); a case that tests the reads
 # points it, with SIMPLETERM_HOOK_TEST=1, at a folder of stand-ins: ps, tmux, proc/ and root/. Windows:
 # no process environment can be read, so no client list and no bound TUI.
-$Script:IngRrid = ''; $Script:IdHerdr = 'herdr'
+# The request-level ends of a decidable request that relays hear too, one list (SimpleTerm
+# if/relay-wait-ends#decidable): every one but window (the wait goes on in the agent window).
+$Script:RelayOuts = @('applied', 'other', 'terminal', 'gone')
+$Script:IngRrid = ''; $Script:IngApplied = $false; $Script:IdHerdr = 'herdr'
 $Script:IdPs = 'ps'; $Script:IdTmux = 'tmux'; $Script:IdProc = '/proc'; $Script:IdRoot = ''; $Script:IdOff = $false; $Script:IdStart = 0
 $Script:TabD = $false; $Script:IdDaemon = $false; $Script:IdJudged = $false; $Script:IdBound = $false; $Script:IdBMux = ''; $Script:IdTui = ''; $Script:IdSole = ''
 function Initialize-Id {
@@ -2839,30 +2852,42 @@ function Reset-StateTurn {
     [void](Write-FileB $sf ('- ' + $t + " -`n"))
 }
 
-# A result event (SimpleTerm if/ssh-tunnel-wait#resolved) to the tunnel $link: scope, out, the request
-# event's rid, decision id or window kind. Sent and finished here.
-function Send-Result($link, [string]$scope, [string]$out, [string]$rrid, [string]$aw) {
-    if ($null -eq $link -or $link.kind -cne 'tunnel') { return }
+# A result event (SimpleTerm if/ssh-tunnel-wait#resolved) to $link: scope, out, the request event's rid,
+# decision id or window kind. A relay hears only a request-level out of $RelayOuts, its body naming
+# $rrid in plain text (SimpleTerm if/relay-wait-ends#decidable). Sent and finished here.
+# -Start: the ingest is started and returned, not completed (the caller completes it: relays in parallel).
+function Send-Result($link, [string]$scope, [string]$out, [string]$rrid, [string]$aw, [switch]$Start) {
+    if ($null -eq $link) { return }
+    if ($link.kind -cne 'tunnel' -and ($scope -cne 'req' -or $Script:RelayOuts -cnotcontains $out)) { return }
     $rx = '@.res.scope' + $Tab + 's' + $Tab + $scope + $Nl + '@.res.req' + $Tab + 's' + $Tab + $Script:ReqId + $Nl +
         '@.res.rrid' + $Tab + 's' + $Tab + $rrid + $Nl + '@.res.out' + $Tab + 's' + $Tab + $out + $Nl
     if ($out -ceq 'applied' -and $aw) { $rx += '@.res.act' + $Tab + 's' + $Tab + $aw + $Nl }
     if ($out -ceq 'window' -and $aw) { $rx += '@.res.win' + $Tab + 's' + $Tab + $aw + $Nl }
     $rs = Get-Spec ([string]$Script:FactsText + "`n" + $Script:AT + $rx)
-    $save = @($Script:Spec, $Script:NoMsg, $Script:WaitOv, $Script:IngMt, $Script:Ts)
+    $save = @($Script:Spec, $Script:NoMsg, $Script:WaitOv, $Script:IngMt, $Script:Ts, $Script:IngRrid, $Script:IngApplied)
     $Script:Spec = $rs
     $Script:NoMsg = $true
     $Script:WaitOv = ''
     $Script:IngMt = ''
+    $Script:IngRrid = $rrid
+    $Script:IngApplied = ($scope -ceq 'req' -and $out -ceq 'applied')
     $Script:Ts = [string](Now-Epoch)
+    $op = $null
     try {
         $rr = New-RandomHex 8
-        if (Test-Hex $rr 16) { [void](Complete-Ingest (Start-Ingest $link $rr 'resolved' '')) }
+        if (Test-Hex $rr 16) {
+            $op = Start-Ingest $link $rr 'resolved' ''
+            if (-not $Start) { [void](Complete-Ingest $op); $op = $null }
+        }
     } catch { Write-Log 'ingest-failed' }
     $Script:Spec = $save[0]
     $Script:NoMsg = $save[1]
     $Script:WaitOv = $save[2]
     $Script:IngMt = $save[3]
     $Script:Ts = $save[4]
+    $Script:IngRrid = $save[5]
+    $Script:IngApplied = $save[6]
+    if ($Start) { return $op }
 }
 
 # --- session records (SimpleTerm if/session-record#files) --------------------------------------------
@@ -4773,6 +4798,9 @@ function Send-RqPass($links, [string]$pass, [bool]$dec, [string]$waitov, [string
         if ($null -eq $link) { continue }
         if ($pass -ceq 'tunnel' -and $link.kind -cne 'tunnel') { continue }
         if ($pass -ceq 'relay' -and $link.kind -ceq 'tunnel') { continue }
+        # A relay link the request goes to: marked before the send, so an end that comes before its ingest
+        # answered still reaches it (Complete-Request).
+        if ($link.kind -cne 'tunnel') { $L.al = $true }
         $rd = $dec
         $rw = $waitov
         # A question is decidable only where the receiver takes decisions on
@@ -5393,8 +5421,9 @@ function Invoke-RqReject($L, [string]$why, [int64]$start) {
     Start-RqPoll $L
 }
 
-# Ends the request: the request-level result to every tunnel that took it, from
-# a detached child ($out; $dl the link whose decision applied, $act) (rq_finish).
+# Ends the request: the request-level result to every tunnel that took it, then to every
+# relay link it went to (Send-Result), from a detached child ($out; $dl the link whose
+# decision applied, $act) (rq_finish).
 function Complete-Request($links, [string]$out, $dl, [string]$act) {
     if ($Script:RqMark) { Remove-FileQ $Script:RqMark }
     foreach ($L in $links) {
@@ -5402,13 +5431,27 @@ function Complete-Request($links, [string]$out, $dl, [string]$act) {
     }
     if (-not $Script:ReqId) { return }
     $items = @()
-    foreach ($L in $links) {
-        if ($null -eq $L.st -or $L.st.kind -cne 'tunnel' -or $L.st.code -cne '200') { continue }
-        $fo = $out
-        $fa = $act
-        if ($out -ceq 'applied' -and -not [object]::ReferenceEquals($L, $dl)) { $fo = 'other'; $fa = '' }
-        if ($fo -ceq 'window') { $fa = $Script:RqWin }
-        $items += ((BS $L.f) + $Tab + 'req' + $Tab + $fo + $Tab + $L.st.rid + $Tab + $fa)
+    foreach ($pass in @('tunnel', 'relay')) {
+        foreach ($L in $links) {
+            $fr = ''
+            if ($null -ne $L.st) {
+                if ($L.st.kind -cne $pass) { continue }
+                # A relay that gave no HTTP answer (000) may hold the request: it gets the end too. A refusal
+                # (4xx) and a send that was never made (seal) do not.
+                if ($L.st.code -cne '200' -and -not ($pass -ceq 'relay' -and $L.st.code -ceq '000' -and $L.st.push -cne 'seal')) { continue }
+                $fr = $L.st.rid
+            } elseif ($pass -ceq 'relay' -and $L.al) {
+                # Sent to a relay that has not answered yet (Send-RqPass), or the hidden alert sent in the background.
+                $lk = Read-Link $L.f
+                if ($null -eq $lk -or $lk.kind -ceq 'tunnel') { continue }
+                $fr = $Script:Rid
+            } else { continue }
+            $fo = $out
+            $fa = $act
+            if ($out -ceq 'applied' -and -not [object]::ReferenceEquals($L, $dl)) { $fo = 'other'; $fa = '' }
+            if ($fo -ceq 'window') { $fa = $Script:RqWin }
+            $items += ((BS $L.f) + $Tab + 'req' + $Tab + $fo + $Tab + $fr + $Tab + $fa)
+        }
     }
     if ($items.Count -eq 0) { return }
     $job = New-Job 'resolved'
@@ -5451,7 +5494,7 @@ function Invoke-RequestFlow([string]$ev, [string]$mode) {
     $n = 0
     foreach ($f in $Script:LinkFiles) {
         $n++
-        $links += @{ i = $n; f = $f; st = $null; meta = $null; link = $null; n = 0; waiting = $false; poll = $null; held = $false }
+        $links += @{ i = $n; f = $f; st = $null; meta = $null; link = $null; n = 0; waiting = $false; poll = $null; held = $false; al = $false }
     }
     $Script:RqAgain = $start + 5
     $Script:RqStart = $start
@@ -5483,6 +5526,8 @@ function Invoke-RequestFlow([string]$ev, [string]$mode) {
         if ($took) {
             # The app is connected: other devices get an alert without buttons,
             # so a decision there is never left unheard.
+            # Its end reaches them too (.al, Complete-Request).
+            foreach ($L in $links) { if ($null -eq $L.st) { $L.al = $true } }
             $sw = $Script:WaitOv
             $Script:WaitOv = 'none'
             Send-Background 'question' $Script:Rid 'relay'

@@ -555,6 +555,8 @@ ingest_seal() { # rid ev nonce
   BODY_='{"v":1,"rid":"'$1'","ev":"'$2'"'
   # A resolved to a relay names the request it ends in plain text (SimpleTerm if/relay-resolved#fields).
   [ "$2" = resolved ] && [ -n "${ING_RRID:-}" ] && [ "$L_KIND" != tunnel ] && BODY_=$BODY_',"rrid":"'$ING_RRID'"'
+  # On the relay link whose decision was printed, so it sends no closing push there (SimpleTerm if/relay-resolved#fields).
+  [ "$2" = resolved ] && [ "${ING_APPLIED:-}" = 1 ] && [ "$L_KIND" != tunnel ] && BODY_=$BODY_',"applied":true'
   [ -n "$nh" ] && BODY_=$BODY_',"nh":"'$nh'"'
   BODY_=$BODY_',"env":'$ENV_JSON'}'
 }
@@ -1489,7 +1491,10 @@ END {
 }
 '
 
-V2=0 V2C=0 FACTS='' AT='' SPEC='' MSGF='' NOMSG='' WAITOV='' METAF='' ING_MT='' ING_RRID=''
+V2=0 V2C=0 FACTS='' AT='' SPEC='' MSGF='' NOMSG='' WAITOV='' METAF='' ING_MT='' ING_RRID='' ING_APPLIED=''
+# The request-level ends of a decidable request that relays hear too, one list (SimpleTerm
+# if/relay-wait-ends#decidable): every one but window (the wait goes on in the agent window).
+RELAY_OUTS='applied other terminal gone'
 RAWSID='' TID='' PMODE='' DIRV='' SUBID='' SUBTYPE='' SUBPAR='' OCV='' CWD_BASEF='' T0=0 V2X=''
 
 # Adds the @-parameter $1 (JSON-escaped value $2, nothing if empty).
@@ -3032,17 +3037,22 @@ rq_poll() { # i
   PIDS="$PIDS $!"
 }
 
-# A result event (SimpleTerm if/ssh-tunnel-wait#resolved) to the tunnel of link index $1: scope $2,
-# out $3, the request event's rid $4, decision id or window kind $5.
+# A result event (SimpleTerm if/ssh-tunnel-wait#resolved) to link index $1: scope $2, out $3, the
+# request event's rid $4, decision id or window kind $5. A relay hears only a request-level out of
+# RELAY_OUTS, its body naming rid $4 in plain text (SimpleTerm if/relay-wait-ends#decidable).
 rq_result() { # i scope out rrid [act|win]
   load_link "$(cat "$RUN_DIR/rq.$$.$1.f" 2>/dev/null)" || return 0
-  [ "$L_KIND" = tunnel ] || return 0
+  if [ "$L_KIND" != tunnel ]; then
+    [ "$2" = req ] || return 0
+    case " $RELAY_OUTS " in *" $3 "*) ;; *) return 0 ;; esac
+  fi
   rx="@.res.scope${TAB}s$TAB$2$NL@.res.req${TAB}s$TAB$REQ_ID$NL@.res.rrid${TAB}s$TAB$4$NL@.res.out${TAB}s$TAB$3$NL"
   [ "$3" = applied ] && [ -n "${5:-}" ] && rx="$rx@.res.act${TAB}s$TAB$5$NL"
   [ "$3" = window ] && [ -n "${5:-}" ] && rx="$rx@.res.win${TAB}s$TAB$5$NL"
   rs=$( { printf '%s\n' "$FACTS"; printf '%s' "$AT"; printf '%s' "$rx"; } | awk "$NORM_FN$V2_SPEC" 2>/dev/null)
   (
-    SPEC=$rs NOMSG=1 METAF='' WAITOV='' ING_MT=''
+    SPEC=$rs NOMSG=1 METAF='' WAITOV='' ING_MT='' ING_RRID=$4 ING_APPLIED=''
+    [ "$2" = req ] && [ "$3" = applied ] && ING_APPLIED=1
     TS=$(date +%s)
     is_uint "$TS" || TS=0
     rr=$(rand_hex 8)
@@ -3050,8 +3060,9 @@ rq_result() { # i scope out rrid [act|win]
   )
 }
 
-# Ends the request: the request-level result to every tunnel that took it,
-# in the background ($1 out, $2 the link index whose decision applied).
+# Ends the request: the request-level result to every tunnel that took it, then
+# to every relay link it went to (rq_result), in the background ($1 out, $2 the
+# link index whose decision applied).
 rq_finish() { # out [i] [act]
   [ -n "${RQ_MARK:-}" ] && rm -f "$RQ_MARK" 2>/dev/null
   # A held round's posts in flight (a signal during rq_held's wait): their
@@ -3064,17 +3075,38 @@ rq_finish() { # out [i] [act]
   [ -n "${REQ_ID:-}" ] || return 0
   trap '' HUP
   (
-    i=0
-    while [ "$i" -lt "$RQ_N" ]; do
-      i=$((i + 1))
-      [ -f "$RUN_DIR/rq.$$.$i.st" ] || continue
-      read -r fp fn fr fd fk fc ff <"$RUN_DIR/rq.$$.$i.st"
-      [ "$fk" = tunnel ] && [ "$fc" = 200 ] || continue
-      fo=$1 fa=${3:-}
-      if [ "$1" = applied ] && [ "${2:-}" != "$i" ]; then fo=other fa=''; fi
-      [ "$fo" = window ] && fa=$RQ_WIN
-      rq_result "$i" req "$fo" "$fr" "$fa"
+    FJOBS=''
+    for fpass in tunnel relay; do
+      i=0
+      while [ "$i" -lt "$RQ_N" ]; do
+        i=$((i + 1))
+        if [ -f "$RUN_DIR/rq.$$.$i.st" ]; then
+          read -r fp fn fr fd fk fc ff <"$RUN_DIR/rq.$$.$i.st"
+        elif [ "$fpass" = relay ] && [ -f "$RUN_DIR/rq.$$.$i.al" ]; then
+          # Sent to a relay link that has not answered yet (rq_pass, rq_mark_al).
+          load_link "$(cat "$RUN_DIR/rq.$$.$i.f" 2>/dev/null)" && [ "$L_KIND" != tunnel ] || continue
+          fr=$RID fk=relay fc=200
+        else
+          continue
+        fi
+        [ "$fk" = "$fpass" ] || continue
+        # A relay that gave no HTTP answer (000: a time limit, a lost response) may hold the request: it gets
+        # the end too (one that never got it answers skipped). A refusal (4xx) and a send that was never made
+        # (seal) do not.
+        if [ "$fc" != 200 ]; then [ "$fpass" = relay ] && [ "$fc" = 000 ] && [ "$fp" != seal ] || continue; fi
+        fo=$1 fa=${3:-}
+        if [ "$1" = applied ] && [ "${2:-}" != "$i" ]; then fo=other fa=''; fi
+        [ "$fo" = window ] && fa=$RQ_WIN
+        if [ "$fpass" = tunnel ]; then
+          rq_result "$i" req "$fo" "$fr" "$fa"
+        else
+          # Relays in parallel: one that never answers delays no other's end.
+          rq_result "$i" req "$fo" "$fr" "$fa" &
+          FJOBS="$FJOBS $!"
+        fi
+      done
     done
+    for p in $FJOBS; do wait "$p" 2>/dev/null; done
     rm -f "$RUN_DIR"/rq."$$".* "$RUN_DIR"/ing."$$".* "$RUN_DIR"/dec."$$".* 2>/dev/null
     trim_log f
   ) </dev/null >/dev/null 2>&1 &
@@ -3755,7 +3787,14 @@ request_flow() { # ev mode
   done <<EOF
 $LINKS
 EOF
+  # The request goes to the relay links of every index: marked before the sends, so an end that
+  # comes before an ingest answered still reaches them (rq_finish skips tunnels there).
+  rq_mark_al() {
+    i=0
+    while [ "$i" -lt "$RQ_N" ]; do i=$((i + 1)); printf '' >"$RUN_DIR/rq.$$.$i.al"; done
+  }
   rq_pass() { # pass dec waitov ev maxtime
+    [ "$1" = tunnel ] || rq_mark_al
     i=0 JOBS=''
     while [ "$i" -lt "$RQ_N" ]; do
       i=$((i + 1))
@@ -3782,7 +3821,9 @@ EOF
       rq_pass tunnel 1 '' "$RQ_EV" 5
       if tunnel_took; then
         # The app is connected: other devices get an alert without buttons,
-        # so a decision there is never left unheard.
+        # so a decision there is never left unheard. Its end reaches them
+        # whether or not they answered by then (marked before the fork).
+        rq_mark_al
         trap '' HUP
         (rq_pass relay 0 none question 20) </dev/null >/dev/null 2>&1 &
       else

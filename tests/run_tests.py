@@ -876,6 +876,8 @@ def t_notifications(s):
     s.check("notification: permission_prompt prints nothing", out == "", out)
     s.run("claude", json.dumps({"session_id": "nd-1", "hook_event_name": "UserPromptSubmit", "prompt": "x"}))
     s.finish(p, 30)
+    # Its end goes to the relay too, in the background (SimpleTerm if/relay-wait-ends#decidable).
+    s.settle("the first hook's end")
     s.ctl("/_ctl/reset", {})
     s.run("claude", note.replace("nd-1", "nd-2"))
     s.settle("the Notification hook's sends")
@@ -5676,6 +5678,225 @@ def t_v2_link_results(s):
         tun.wait(5)
 
 
+def t_relay_wait_ends(s):
+    """SimpleTerm if/relay-wait-ends#decidable and #vectors: a decidable request's request-level end goes to every tunnel
+    that took it and, for every out but window, to every relay link it went to (applied on the deciding link, other on
+    the rest), the relay body naming in plain rrid the rid that request carried there (if/relay-resolved#fields)."""
+    tun, tctl = s.spawn_mock()
+    try:
+        def setup(tunnel_opts=None, relay_opts=None, conf=None, tunnel=True):
+            links = [(LINK_A, dict({"fmt": 2}, **(relay_opts or {})))]
+            if tunnel:
+                links.insert(0, (LINK_T, {"kind": "tunnel", "relay_url": tctl.url, "fmt": 2}))
+            s.setup(links, conf=dict({"claude_wait": 40, "codex_wait": 40}, **(conf or {})))
+            tctl("/_ctl/reset", {})
+            tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown", max_body=65536,
+                                                                **(tunnel_opts or {"push": "suppressed"}))}})
+
+        def res(r):
+            return ((r.get("plain_json") or {}).get("res")) or {}
+
+        def ends(what):
+            """(tunnel resolved records, relay resolved records) once the hook's background sends ended."""
+            s.settle("the hook's sends (%s)" % what)
+            return ingests(s, "resolved", tctl), ingests(s, "resolved")
+
+        def check(what, want_tunnel, want_relay, req_ev="permission"):
+            t_end, r_end = ends(what)
+            t_req, r_req = ingests(s, req_ev, tctl), ingests(s, req_ev)
+            t_rid = t_req[-1]["body"]["rid"] if t_req else None
+            r_rid = r_req[-1]["body"]["rid"] if r_req else None
+            s.check("wait ends %s: tunnel gets resolved %s" % (what, want_tunnel),
+                    len(t_end) == 1 and res(t_end[0]).get("scope") == "req" and res(t_end[0]).get("out") == want_tunnel
+                    and res(t_end[0]).get("rrid") == t_rid and "rrid" not in t_end[0]["body"] and "applied" not in t_end[0]["body"],
+                    str([(res(r), r["body"].get("rrid")) for r in t_end])[:400])
+            if want_relay:
+                s.check("wait ends %s: relay gets resolved %s naming its rid in plain rrid" % (what, want_relay),
+                        len(r_end) == 1 and r_rid and r_end[0]["body"].get("rrid") == r_rid and res(r_end[0]).get("scope") == "req"
+                        and res(r_end[0]).get("out") == want_relay and res(r_end[0]).get("rrid") == r_rid
+                        and (want_relay != "applied" or res(r_end[0]).get("act") == "allow")
+                        and r_end[0]["body"].get("applied", None) is (True if want_relay == "applied" else None)
+                        and r_end[0]["received"] >= max(r["received"] for r in t_end),
+                        str([(res(r), r["body"].get("rrid"), r_rid) for r in r_end])[:400])
+            else:
+                s.check("wait ends %s: relay gets no resolved" % what, not r_end, str([res(r) for r in r_end])[:400])
+
+        # Claude Code permission: the tunnel's decision applies -> tunnel applied, relay other.
+        setup({"decisions": [{"decision": "allow", "after": 0.5, "dext": {"act": "allow"}}]})
+        rc, out, err, el = s.run("claude", v2_perm(session="we1"))
+        s.check("wait ends claude: the tunnel's decision applies", behavior(out).get("behavior") == "allow", out + s.log_text()[-300:])
+        check("claude tunnel applied", "applied", "other")
+        # The relay's decision applies -> tunnel other, relay applied with its act.
+        setup(None, {"decision": "allow", "after": 1})
+        rc, out, err, el = s.run("claude", v2_perm(session="we2"))
+        s.check("wait ends claude: the relay's decision applies", behavior(out).get("behavior") == "allow", out + s.log_text()[-300:])
+        check("claude relay applied", "other", "applied")
+        # Two relay links: the deciding one hears applied, the other one other.
+        s.setup([(LINK_A, {"fmt": 2, "decision": "allow", "after": 1}), (LINK_B, {"fmt": 2})], conf={"claude_wait": 40})
+        rc, out, err, el = s.run("claude", v2_perm(session="we2b"))
+        s.settle("the hook's sends (two relays)")
+        by = {r["link"]: r for r in ingests(s, "resolved")}
+        rid2 = {r["link"]: r["body"]["rid"] for r in ingests(s, "permission")}
+        a, b = by.get(LINK_A["id"]), by.get(LINK_B["id"])
+        s.check("wait ends two relays: deciding link applied (act), the other link other, each naming its rid",
+                behavior(out).get("behavior") == "allow" and len(ingests(s, "resolved")) == 2 and a and b
+                and res(a).get("out") == "applied" and res(a).get("act") == "allow" and a["body"].get("rrid") == rid2.get(LINK_A["id"])
+                and a["body"].get("applied") is True and "applied" not in b["body"]
+                and res(b).get("out") == "other" and b["body"].get("rrid") == rid2.get(LINK_B["id"]),
+                str([(r["link"][:8], res(r), r["body"].get("rrid")) for r in ingests(s, "resolved")])[:400])
+        # Nobody decides within the limit -> window: tunnels only.
+        setup(None, {"push": "disabled"}, conf={"claude_wait": 3})
+        rc, out, err, el = s.run("claude", v2_perm(session="we3"))
+        check("claude window", "window", None)
+        # Claude Code's ExitPlanMode and question go the same way (the tunnel decides: relay other).
+        plan = json.dumps({"session_id": "we4", "cwd": "/w", "hook_event_name": "PermissionRequest", "tool_name": "ExitPlanMode",
+                           "tool_input": {"plan": "## Plan\n1. a", "planFilePath": "/w/p.md"}})
+        setup({"decisions": [{"decision": "allow", "after": 0.5, "dext": {"act": "plan_approve", "mode": "default"}}]})
+        rc, out, err, el = s.run("claude", plan)
+        check("claude ExitPlanMode", "applied", "other")
+        q = json.dumps({"session_id": "we5", "cwd": "/w", "hook_event_name": "PermissionRequest", "tool_name": "AskUserQuestion",
+                        "tool_input": {"questions": [{"question": "Which DB?", "header": "DB", "multiSelect": False,
+                                                      "options": [{"label": "SQLite"}, {"label": "Postgres"}]}]}})
+        setup({"decisions": [{"decision": "allow", "after": 0.5, "dext": {"act": "answer", "answers": [{"q": 0, "pick": [1]}]}}]})
+        rc, out, err, el = s.run("claude", q)
+        check("claude question", "applied", "other", "question")
+        # Codex permission (hidden): the tunnel took it, the relay got the alert without buttons under the same rid; the
+        # tunnel's decision ends it there too (other).
+        setup({"decisions": [{"decision": "allow", "after": 2, "dext": {"act": "allow"}}]}, {"push": "disabled"})
+        rc, out, err, el = s.run("codex", v2_perm(session="we6"))
+        s.settle("the alert to the relay")
+        t_req, r_q = ingests(s, "permission", tctl), ingests(s, "question")
+        t_end, r_end = ends("codex hidden")
+        s.check("wait ends codex hidden: tunnel applied, the relay's alert gets other naming its rid",
+                len(t_end) == 1 and res(t_end[0]).get("out") == "applied" and len(r_end) == 1 and r_q
+                and r_end[0]["body"].get("rrid") == r_q[0]["body"]["rid"] == t_req[0]["body"]["rid"] and res(r_end[0]).get("out") == "other"
+                and "applied" not in r_end[0]["body"],
+                str([res(r) for r in t_end + r_end])[:400] + str([r["body"]["rid"] for r in r_q]))
+        if s.kind != "sh":
+            return
+        # A signal ends the wait (Claude Code: gone; OpenCode: terminal, its bridge answered in the terminal).
+        for agent, inp, want in (("claude", v2_perm(session="we7"), "gone"),
+                                 ("opencode", perm_input(tool="bash", command="rm -rf dist", cwd="/w/ocproj", session="we8"), "terminal")):
+            setup(None, {"push": "sent"})
+            p = s.start(agent, inp, {"SIMPLETERM": "1"} if agent == "opencode" else None)
+            wait_for(lambda: ingests(s, "permission"), 15)
+            time.sleep(1.5)
+            p.send_signal(signal.SIGTERM)
+            s.finish(p)
+            check("%s signal" % agent, want, want)
+        # Codex hidden, a signal: the relay's alert hears gone under the rid it got.
+        setup({"push": "sent"}, {"push": "disabled"})
+        p = s.start("codex", v2_perm(session="we9"))
+        wait_for(lambda: ingests(s, "question"), 15)
+        time.sleep(1.5)
+        p.send_signal(signal.SIGTERM)
+        s.finish(p)
+        t_end, r_end = ends("codex hidden signal")
+        r_q = ingests(s, "question")
+        s.check("wait ends codex hidden signal: tunnel and the relay's alert get gone naming its rid",
+                len(t_end) == 1 and res(t_end[0]).get("out") == "gone" and len(r_end) == 1 and r_q
+                and r_end[0]["body"].get("rrid") == r_q[0]["body"]["rid"] and res(r_end[0]).get("out") == "gone"
+                and "applied" not in r_end[0]["body"],
+                str([res(r) for r in t_end + r_end])[:400])
+        # An end while a relay's ingest has not answered yet (the relay holds a pushed request about 4 s before it
+        # answers): every relay link the request went to still hears it. Shared (Claude Code, with a tunnel),
+        # relay-only (OpenCode bridge, Codex without a tunnel, Antigravity).
+        for agent, inp, want, conf, tunnel, args in (
+                ("claude", v2_perm(session="wi1"), "gone", None, True, ()),
+                ("opencode", perm_input(tool="bash", command="rm -rf dist", cwd="/w/ocproj", session="wi2"), "terminal", None, False, ()),
+                ("codex", v2_perm(session="wi3"), "gone", None, False, ()),
+                ("agy", agy_input(), "gone", {"agy_wait": 30}, False, ("PreToolUse",))):
+            setup(None, {"push": "sent", "ingest_delay": 6}, conf=conf, tunnel=tunnel)
+            p = s.start(agent, inp, {"SIMPLETERM": "1"} if agent == "opencode" else None, args=args)
+            time.sleep(2.5)
+            p.send_signal(signal.SIGTERM)
+            s.finish(p)
+            s.settle("the hook's sends (%s, unanswered ingest)" % agent)
+            r_req, r_end = ingests(s, "permission"), ingests(s, "resolved")
+            s.check("wait ends %s: a signal before the relay answered still ends it there (%s, its rid)" % (agent, want),
+                    len(r_end) == 1 and r_req and r_end[0]["body"].get("rrid") == r_req[0]["body"]["rid"] and res(r_end[0]).get("out") == want,
+                    str([(res(r), r["body"].get("rrid")) for r in r_end])[:300] + str([r["body"]["rid"] for r in r_req]))
+        # A relay that gave no HTTP answer in time (000) still hears the end; one that refused (4xx) does not.
+        s.setup([(LINK_A, {"fmt": 2, "push": "sent", "ingest_delay": 23}), (LINK_B, {"fmt": 2, "push": "sent"})], conf={"claude_wait": 60})
+        p = s.start("claude", v2_perm(session="wi5"))
+        wait_for(lambda: "link=a1a1a1a1 http=000" in s.log_text() or "http=000" in s.log_text(), 30)
+        time.sleep(0.5)
+        p.send_signal(signal.SIGTERM)
+        s.finish(p)
+        s.settle("the hook's sends (000)")
+        # The mock records an ingest after its delay, past the hook's time limit.
+        wait_for(lambda: [r for r in ingests(s, "resolved") if r["link"] == LINK_A["id"]], 15)
+        by = {}
+        for r in ingests(s, "resolved"):
+            by.setdefault(r["link"], []).append(r)
+        rid_a = [r["body"]["rid"] for r in ingests(s, "permission") if r["link"] == LINK_A["id"]]
+        s.check("wait ends: a relay whose ingest timed out (000) still gets the end naming its rid",
+                "http=000" in s.log_text() and len(by.get(LINK_A["id"], [])) == 1 and rid_a
+                and by[LINK_A["id"]][0]["body"].get("rrid") == rid_a[0] and len(by.get(LINK_B["id"], [])) == 1,
+                s.log_text()[-400:] + str({k[:8]: [res(r) for r in v] for k, v in by.items()}))
+        # Relay ends go out in parallel: a relay that takes the connection and never answers delays no other
+        # relay's end (two relays, the first hangs past the hook's time limit).
+        s.setup([(LINK_A, {"fmt": 2, "push": "sent", "ingest_delay": 23}), (LINK_B, {"fmt": 2, "push": "sent"})], conf={"claude_wait": 60})
+        p = s.start("claude", v2_perm(session="wi7"))
+        wait_for(lambda: "http=000" in s.log_text(), 30)
+        time.sleep(0.5)
+        t_sig = time.time()
+        p.send_signal(signal.SIGTERM)
+        s.finish(p)
+        wait_for(lambda: [r for r in ingests(s, "resolved") if r["link"] == LINK_B["id"]], 15)
+        b_end = [r for r in ingests(s, "resolved") if r["link"] == LINK_B["id"]]
+        s.check("wait ends: a hanging relay delays no other relay's end (the second's within ~1 s of the signal)",
+                len(b_end) == 1 and b_end[0]["received"] - t_sig < 2.5, str([round(r["received"] - t_sig, 2) for r in b_end]))
+        wait_for(lambda: [r for r in ingests(s, "resolved") if r["link"] == LINK_A["id"]], 40)
+        s.settle("the hanging relay's end")
+        s.setup([(LINK_A, {"fmt": 2, "push": "sent", "refuse": {"permission": 400}}), (LINK_B, {"fmt": 2, "push": "sent"})], conf={"claude_wait": 40})
+        p = s.start("claude", v2_perm(session="wi6"))
+        wait_for(lambda: len(s.records("/v1/ingest")) >= 2, 15)
+        time.sleep(1.5)
+        p.send_signal(signal.SIGTERM)
+        s.finish(p)
+        s.settle("the hook's sends (4xx)")
+        a_res = [r for r in s.records("/v1/ingest") if r["link"] == LINK_A["id"] and (r.get("body") or {}).get("ev") == "resolved"]
+        b_res = [r for r in ingests(s, "resolved") if r["link"] == LINK_B["id"]]
+        s.check("wait ends: a relay that refused the request (400) gets no end, the other relay does",
+                not a_res and len(b_res) == 1 and res(b_res[0]).get("out") == "gone", str(len(a_res)) + str([res(r) for r in b_res]))
+        # Antigravity's tool approval (relays only, agy_wait > 0): a signal -> gone to the relay.
+        setup(None, {"push": "sent"}, conf={"agy_wait": 30}, tunnel=False)
+        p = s.start("agy", agy_input(), args=("PreToolUse",))
+        wait_for(lambda: ingests(s, "permission"), 15)
+        time.sleep(1.5)
+        p.send_signal(signal.SIGTERM)
+        s.finish(p)
+        s.settle("the hook's sends (agy signal)")
+        r_req, r_end = ingests(s, "permission"), ingests(s, "resolved")
+        s.check("wait ends agy signal: relay gets resolved gone naming its rid",
+                len(r_end) == 1 and r_req and r_end[0]["body"].get("rrid") == r_req[0]["body"]["rid"] and res(r_end[0]).get("out") == "gone",
+                str([(res(r), r["body"].get("rrid")) for r in r_end])[:400])
+        # Antigravity, nobody decides within agy_wait -> window: nothing to the relay.
+        setup(None, {"push": "sent"}, conf={"agy_wait": 3}, tunnel=False)
+        rc, out, err, el = s.run("agy", agy_input(), args=("PreToolUse",))
+        s.settle("the hook's sends (agy window)")
+        s.check("wait ends agy window: relay gets no resolved", ingests(s, "permission") and not ingests(s, "resolved"),
+                str([res(r) for r in ingests(s, "resolved")])[:300])
+        # OpenCode 1.x through its plugin: answered in the terminal -> terminal to the relay.
+        setup(None, {"push": "sent"}, conf={"opencode_wait": 60}, tunnel=False)
+        ask19 = {"type": "permission.asked", "properties": {"id": "per_1", "sessionID": "ses_we", "permission": "bash",
+                                                           "patterns": ["npm test"], "metadata": {"command": "npm test"}, "always": []}}
+        node_plugin(s, "v1", {"directory": str(s.tmp), "steps": [
+            {"event": ask19}, {"sleep": 3000},
+            {"event": {"type": "permission.replied", "properties": {"sessionID": "ses_we", "requestID": "per_1", "reply": "once"}}}],
+            "wait": 3000})
+        wait_for(lambda: ingests(s, "resolved"), 10)
+        s.settle("the plugin's hooks' sends (opencode 1.x)")
+        r_req, r_end = ingests(s, "permission"), ingests(s, "resolved")
+        s.check("wait ends opencode 1.x answered in the terminal: relay gets resolved terminal naming its rid",
+                len(r_end) == 1 and r_req and r_end[0]["body"].get("rrid") == r_req[0]["body"]["rid"] and res(r_end[0]).get("out") == "terminal",
+                str([(res(r), r["body"].get("rrid")) for r in r_end])[:400])
+    finally:
+        tun.terminate()
+        tun.wait(5)
+
+
 PW_FAKE = r"""#!/bin/sh
 # A stand-in tmux or herdr for the plan watch: each read prints the next screen of screens/<n> (then
 # screens/last); FAIL exits 1, EMPTY prints nothing, HANG never answers and,
@@ -9417,7 +9638,7 @@ TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t
          t_usage_claude, t_usage_window, t_usage_claude_big, t_usage_claude_huge, t_usage_statusline, t_usage_relay_policy, t_usage_delivery, t_usage_codex, t_codex_hooks, t_gemini, t_notify,
          t_cli_wrapper, t_notify_no_tty, t_agy, t_agy_schedule, t_agy_paths, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
-         t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_plan_watch, t_plan_approved, t_v2_link_waits, t_v2_held, t_v2_held_bg, t_v2_not_sent,
+         t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_plan_watch, t_plan_approved, t_v2_link_waits, t_v2_held, t_v2_held_bg, t_v2_not_sent,
          t_v2_state, t_v2_state_turns, t_sub_sessions, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot_hooks, t_copilot, t_copilot_schedules,
          t_v2_versions, t_v2_claude_question_once, t_hooks_removed_plugin]
 
