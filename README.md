@@ -32,6 +32,9 @@ Grok Build, OpenCode 2.x and 1.x, and Gemini CLI.
 | Gemini CLI | permission (alert only), done | no: Gemini takes no answer from a hook | no | context |
 
 "Alert only" means the device shows that the agent is waiting; you answer in the terminal.
+Codex's "Implement this plan?" alert closes on the device when the picker closes: the hook watches its own pane in
+tmux or herdr when it runs in the Codex screen, the session's next hook ends it, and answer 2 ends it through the
+approved plan it reads; in a plain tab and under Codex's shared server, 3 and Esc end it at the session's next prompt.
 Which answers a request takes is in the request itself (`req.can`, see [Event format v2](#event-format-v2)):
 the app never shows a button the agent would not take.
 Windows: Claude Code (through Git Bash) and Codex (PowerShell) only; see [Windows](#windows).

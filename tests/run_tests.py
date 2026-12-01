@@ -5676,6 +5676,452 @@ def t_v2_link_results(s):
         tun.wait(5)
 
 
+PW_FAKE = r"""#!/bin/sh
+# A stand-in tmux or herdr for the plan watch: each read prints the next screen of screens/<n> (then
+# screens/last); FAIL exits 1, EMPTY prints nothing, HANG never answers and,
+# like a tmux server, another process keeps its stdout open. Every read's arguments go to args.
+d=${0%/*}
+case " $* " in *" capture-pane "* | *" pane read "*) ;; *) exit 1 ;; esac
+printf '%s\n' "$*" >>"$d/args"
+n=$(cat "$d/n" 2>/dev/null)
+n=$((${n:-0} + 1))
+printf '%s\n' "$n" >"$d/n"
+f=$d/screens/$n
+[ -f "$f" ] || f=$d/screens/last
+case $(cat "$f") in FAIL) exit 1 ;; EMPTY) exit 0 ;; HANG) sleep 6 & exec sleep 30 ;; esac
+cat "$f"
+"""
+
+PW_DIALOG = ("  Worked for <1s • 7:05 PM\n\n\n  Implement this plan?\n\n\n› 1. Yes, implement this plan\n"
+             "  2. Yes, clear context and implement\n  3. No, stay in Plan mode\n\n  enter select · esc back\n")
+PW_IDLE = ("• Proposed Plan\n\n  1. Write the probe marker file.\n\n› Ask Codex to do anything\n\n"
+           "  stub-model medium · /w/proj\n  Plan mode (⇧tab to cycle)\n")
+# The marker's rules one by one (SimpleTerm if/ext-codex-plan-screen#marker): each screen lacks one of them.
+PW_NEAR = [
+    PW_DIALOG.replace("Implement this plan?", "Implement this plan? now"),
+    PW_DIALOG.replace("1. Yes, implement this plan", "1. Yes, proceed (y)"),
+    PW_DIALOG.replace("3. No, stay in Plan mode", "3. No, and tell Codex"),
+    PW_DIALOG + "  status line of a multiplexer\n",
+]
+
+
+def t_plan_watch(s):
+    """SimpleTerm if/relay-resolved#sender: the end of Codex's plan question. A screen watch in the hook's own tmux or herdr
+    pane (not Codex's shared server) sends one request-level resolved terminal once the picker was seen and then
+    missing in two reads in a row; it ends silently when the picker is never seen, reads fail 3 times in a row or its
+    lifetime passes. Any later hook of the session sends terminal (gone at its end) instead. One resolved per question,
+    to every link (tunnels first), a relay body with plain rrid; screen text never reaches the log."""
+    tun, tctl = s.spawn_mock()
+    try:
+        tid = "11111111-2222-4333-8444-555555555555"
+        rollout = write(s.tmp / "rollout-pw.jsonl", json.dumps({"type": "event_msg", "payload": {
+            "type": "item_completed", "turn_id": tid, "item": {"type": "Plan", "id": "p1", "text": "1. Add the test"}}},
+            separators=(",", ":")) + "\n")
+        sock = str(s.tmp / "tmux-sock")
+        screen_chain = {100: {"ppid": 90, "comm": "sh"}, 90: {"ppid": 80, "comm": "codex", "args": "codex --no-daemon -C /w"},
+                        80: {"ppid": 1, "comm": "-zsh"}}
+        daemon_chain = {100: {"ppid": 90, "comm": "sh"},
+                        90: {"ppid": 1, "comm": "codex", "args": "codex app-server --listen unix:///tmp/x --managed-daemon"}}
+        tm_env = {"TMUX": sock + ",4242,0", "TMUX_PANE": "%5"}
+        hd_env = {"HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p2", "HERDR_SESSION": "s2"}
+
+        def setup():
+            s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url, "fmt": 2}), (LINK_A, {"fmt": 2, "push": "sent"})])
+            tctl("/_ctl/reset", {})
+            tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, push="sent", max_body=65536)}})
+
+        def fakes(name, screens, last, chain=screen_chain):
+            root = s.tmp / "pw" / name
+            tab_bin(root, procs=chain)
+            for tool in ("tmux", "herdr"):
+                write(root / tool, PW_FAKE).chmod(0o755)
+            for k, scr in enumerate(screens, 1):
+                write(root / "screens" / str(k), scr)
+            write(root / "screens" / "last", last)
+            return root
+
+        def env(root, mux, rid, **kw):
+            e = dict(mux, SIMPLETERM_HOOK_TEST="1", SIMPLETERM_HOOK_TEST_IDBIN=str(root), SIMPLETERM_HOOK_TEST_IDPPID="100",
+                     SIMPLETERM_HOOK_TEST_RID=rid, SIMPLETERM_HOOK_TEST_PW_EVERY="0.1")
+            e.update(kw)
+            return e
+
+        def hook(sid, name, e, **kw):
+            inp = dict({"session_id": sid, "cwd": "/w/repo", "hook_event_name": name, "turn_id": tid}, **kw)
+            return s.run("codex", json.dumps(inp), e)
+
+        def plan_stop(sid, e):
+            return hook(sid, "Stop", e, last_assistant_message="Plan.", transcript_path=str(rollout))
+
+        def recs(ctl, ev):
+            return [x for x in ctl("/_ctl/records")["records"] if x["path"] == "/v1/ingest" and (x.get("body") or {}).get("ev") == ev]
+
+        def resolved(ctl=None):
+            return recs(ctl or s.ctl, "resolved")
+
+        def res(r):
+            return ((r.get("plain_json") or {}).get("res")) or {}
+
+        def question(ctl=None):
+            q = recs(ctl or s.ctl, "question")
+            return q[-1] if q else None
+
+        def ends(rid):
+            """(tunnel resolved, relay resolved) for question rid."""
+            return ([r for r in resolved(tctl) if res(r).get("rrid") == rid], [r for r in resolved() if res(r).get("rrid") == rid])
+
+        def reads(root):
+            try:
+                return int((root / "n").read_text())
+            except (OSError, ValueError):
+                return 0
+
+        # --- tmux: seen, one redraw, then gone twice: terminal.
+        setup()
+        rid = "a0a0a0a0a0a0a0a1"
+        root = fakes("tmux", [PW_IDLE, PW_DIALOG, PW_IDLE, PW_DIALOG, PW_IDLE], PW_IDLE)
+        plan_stop("pw-tmux", env(root, tm_env, rid))
+        s.settle("the plan watch (tmux)")
+        q = question()
+        t_end, r_end = ends(rid)
+        s.check("plan watch tmux: the question went", q and q["body"]["rid"] == rid and (q.get("plain_json") or {}).get("req", {}).get("win") == "plan",
+                str(q)[:300])
+        s.check("plan watch tmux: one resolved terminal on each link", len(t_end) == 1 and len(r_end) == 1
+                and res(t_end[0]).get("out") == "terminal" and res(r_end[0]).get("out") == "terminal", str([res(r) for r in t_end + r_end]))
+        if q and r_end and t_end:
+            p = r_end[0].get("plain_json") or {}
+            s.check("plan watch: res names the question (scope req, req.id, rrid), a new rid of its own",
+                    res(r_end[0]) == {"scope": "req", "req": q["plain_json"]["req"]["id"], "rrid": rid, "out": "terminal"}
+                    and r_end[0]["body"]["rid"] != rid and re.fullmatch(r"[0-9a-f]{16}", r_end[0]["body"]["rid"])
+                    and t_end[0]["body"]["rid"] == r_end[0]["body"]["rid"], str(r_end[0]["body"]) + str(p)[:300])
+            s.check("plan watch: the relay body carries plain rrid; the tunnel body does not",
+                    r_end[0]["body"].get("rrid") == rid and "rrid" not in t_end[0]["body"] and "nh" not in r_end[0]["body"], str(r_end[0]["body"])[:200])
+            s.check("plan watch: resolved carries no req, msg or tms, and the pane fields",
+                    not any(k in p for k in ("req", "msg", "tms")) and p.get("mux") == "tmux" and p.get("pane") == "%5"
+                    and p.get("ev") == "resolved" and p.get("sid") == "pw-tmux", str(p)[:400])
+        args = (root / "args").read_text() if (root / "args").exists() else ""
+        s.check("plan watch tmux: reads its own pane on its server, until two misses after the marker",
+                args.splitlines()[:1] == ["-u -S %s capture-pane -p -t %%5" % sock] and reads(root) == 6, "%d %r" % (reads(root), args[:200]))
+        log = s.log_text()
+        s.check("plan watch: log has ids and outcomes, never the screen",
+                "plan-watch rid=%s start mux=tmux" % rid in log and "plan-watch rid=%s closed" % rid in log
+                and "Implement this plan" not in log and "Proposed Plan" not in log, log[-600:])
+        # The session goes on afterwards: nothing more.
+        hook("pw-tmux", "UserPromptSubmit", env(root, tm_env, "a0a0a0a0a0a0a0a2"), prompt="go on")
+        s.settle("the next hook's sends")
+        t_end, r_end = ends(rid)
+        s.check("plan watch: the next hook after the watch's end sends no second resolved", len(t_end) == 1 and len(r_end) == 1,
+                "%d %d" % (len(t_end), len(r_end)))
+
+        # --- a single miss does not end it; the lifetime does (no send).
+        setup()
+        rid = "a0a0a0a0a0a0a0b1"
+        root = fakes("redraw", [PW_DIALOG, PW_IDLE, PW_DIALOG], PW_DIALOG)
+        plan_stop("pw-redraw", env(root, tm_env, rid, SIMPLETERM_HOOK_TEST_PW_LIFE="2"))
+        s.settle("the plan watch (lifetime)")
+        s.check("plan watch: one miss is a redraw; the lifetime ends the watch without a send",
+                ends(rid) == ([], []) and "plan-watch rid=%s limit" % rid in s.log_text(), s.log_text()[-400:])
+        # The question is still open: the session's end sends gone.
+        hook("pw-redraw", "SessionEnd", env(root, tm_env, "a0a0a0a0a0a0a0b2"), reason="other")
+        s.settle("the session end's sends")
+        t_end, r_end = ends(rid)
+        s.check("plan watch: the session's end sends gone", len(t_end) == 1 and len(r_end) == 1 and res(r_end[0]).get("out") == "gone",
+                str([res(r) for r in t_end + r_end]))
+
+        # --- each screen that lacks one rule of the marker is not the picker: never seen, no send.
+        setup()
+        rid = "a0a0a0a0a0a0a0c1"
+        root = fakes("near", PW_NEAR + [PW_IDLE], PW_IDLE)
+        plan_stop("pw-near", env(root, tm_env, rid, SIMPLETERM_HOOK_TEST_PW_FIRST="1"))
+        s.settle("the plan watch (never seen)")
+        s.check("plan watch: a screen missing any one rule never counts; not seen within the limit, no send",
+                ends(rid) == ([], []) and "plan-watch rid=%s not seen" % rid in s.log_text(), s.log_text()[-400:])
+        hook("pw-near", "UserPromptSubmit", env(root, tm_env, "a0a0a0a0a0a0a0c2"), prompt="go on")
+        s.settle("the next hook's sends")
+        t_end, r_end = ends(rid)
+        s.check("plan watch: then the next hook sends terminal", len(t_end) == 1 and len(r_end) == 1 and res(r_end[0]).get("out") == "terminal",
+                str([res(r) for r in t_end + r_end]))
+
+        # --- reads that fail 3 times in a row end it silently (an empty read is a failure too).
+        setup()
+        rid = "a0a0a0a0a0a0a0d1"
+        root = fakes("fail", [PW_DIALOG, "FAIL", "EMPTY", PW_DIALOG, "FAIL", "EMPTY"], "FAIL")
+        plan_stop("pw-fail", env(root, tm_env, rid))
+        s.settle("the plan watch (read failures)")
+        s.check("plan watch: 3 failed reads in a row end it without a send (2 do not)",
+                ends(rid) == ([], []) and "plan-watch rid=%s read failed" % rid in s.log_text() and reads(root) == 7,
+                "%d %s" % (reads(root), s.log_text()[-300:]))
+
+        # --- a multiplexer that never answers: each read gives up at its watchdog, a failed read.
+        setup()
+        rid = "a0a0a0a0a0a0a0d2"
+        root = fakes("hang", [PW_DIALOG], "HANG")
+        t0 = time.time()
+        plan_stop("pw-hang", env(root, tm_env, rid, SIMPLETERM_HOOK_TEST_PW_READ="0.5"))
+        wait_for(lambda: "plan-watch rid=%s read failed" % rid in s.log_text(), 20)
+        s.check("plan watch: a read that does not answer counts as failed; 3 in a row end it without a send",
+                ends(rid) == ([], []) and "plan-watch rid=%s read failed" % rid in s.log_text() and reads(root) == 4
+                and time.time() - t0 < 15, "%d %.1f %s" % (reads(root), time.time() - t0, s.log_text()[-300:]))
+
+        # --- the tunnel is made again while the picker is open (a new link file): the end goes to the links of now.
+        setup()
+        rid = "a0a0a0a0a0a0a0d3"
+        tun2, tctl2 = s.spawn_mock()
+        try:
+            lt2 = dict(LINK_T, id="e8" * 16, secret="f9" * 32)
+            tctl2("/_ctl/reset", {})
+            tctl2("/_ctl/config", {"links": {lt2["id"]: dict(lt2, push="sent", max_body=65536)}})
+            root = fakes("swap", [], PW_DIALOG)
+            plan_stop("pw-swap", env(root, tm_env, rid))
+            wait_for(lambda: reads(root) > 0, 10)
+            links = s.home / ".simpleterm" / "links"
+            p = links / (lt2["id"] + ".conf")
+            p.write_text("\n".join(["v=1", "relay=" + tctl2.url, "link=" + lt2["id"], "secret=" + lt2["secret"], "enc=" + lt2["enc"],
+                                    "mac=" + lt2["mac"], "label=" + lt2["label"], "device=Test iPad", "kind=tunnel", "fmt=2", ""]))
+            p.chmod(0o600)
+            (links / (LINK_T["id"] + ".conf")).unlink()
+            write(root / "screens" / "last", PW_IDLE)
+            wait_for(lambda: "plan-watch rid=%s closed" % rid in s.log_text(), 15)
+            s.settle("the plan watch (tunnel made again)")
+            t_old, r_end = ends(rid)
+            t_new = [r for r in recs(tctl2, "resolved") if res(r).get("rrid") == rid]
+            s.check("plan watch: a tunnel made while the picker was open gets the end; the removed one does not",
+                    len(t_new) == 1 and len(r_end) == 1 and t_old == [] and res(t_new[0]).get("out") == "terminal",
+                    "%d %d %d %s" % (len(t_new), len(r_end), len(t_old), s.log_text()[-300:]))
+        finally:
+            tun2.terminate()
+            tun2.wait(5)
+
+        # --- herdr: its own pane by the CLI.
+        setup()
+        rid = "a0a0a0a0a0a0a0e1"
+        root = fakes("herdr", [PW_DIALOG, PW_IDLE], PW_IDLE)
+        plan_stop("pw-herdr", env(root, hd_env, rid))
+        s.settle("the plan watch (herdr)")
+        t_end, r_end = ends(rid)
+        args = (root / "args").read_text() if (root / "args").exists() else ""
+        s.check("plan watch herdr: reads herdr pane read <pane> --source visible --format text, then terminal",
+                len(t_end) == 1 and len(r_end) == 1 and args.splitlines()[:1] == ["pane read w1:p2 --source visible --format text"],
+                "%r %s" % (args[:200], s.log_text()[-300:]))
+
+        # --- no pane of its own: a plain tab, and Codex's shared server (another screen's variables).
+        for k, (name, chain, mux) in enumerate((("plain", screen_chain, {}), ("shared", daemon_chain, tm_env),
+                                                 ("shared-herdr", daemon_chain, hd_env))):
+            setup()
+            rid = "a0a0a0a0a0a0a0f%d" % k
+            root = fakes("nowatch-" + name, [PW_DIALOG], PW_IDLE, chain=chain)
+            sid = "pw-" + name
+            plan_stop(sid, env(root, mux, rid))
+            s.settle("the question's sends (%s)" % name)
+            s.check("plan watch %s: no watch, no read" % name, "plan-watch rid=%s" % rid not in s.log_text() and reads(root) == 0
+                    and ends(rid) == ([], []), s.log_text()[-300:])
+            hook(sid, "PreToolUse", env(root, mux, "b0b0b0b0b0b0b0b%d" % k), tool_name="Bash", tool_input={"command": "ls"})
+            s.settle("the next hook's sends (%s)" % name)
+            t_end, r_end = ends(rid)
+            s.check("plan watch %s: the next hook sends terminal" % name, len(t_end) == 1 and len(r_end) == 1
+                    and res(r_end[0]).get("out") == "terminal", str([res(r) for r in t_end + r_end]))
+
+        # --- the session goes on while the watch still sees the picker: one resolved, and the watch ends.
+        setup()
+        rid = "a0a0a0a0a0a0a0a7"
+        root = fakes("moved", [], PW_DIALOG)
+        plan_stop("pw-moved", env(root, tm_env, rid))
+        wait_for(lambda: reads(root) > 0, 10)
+        hook("pw-moved", "UserPromptSubmit", env(root, tm_env, "a0a0a0a0a0a0a0a8"), prompt="go on")
+        s.settle("the plan watch (session moved on)")
+        t_end, r_end = ends(rid)
+        s.check("plan watch: the next hook ends it first: one resolved terminal, the watch stops",
+                len(t_end) == 1 and len(r_end) == 1 and res(r_end[0]).get("out") == "terminal"
+                and "plan-watch rid=%s closed" % rid not in s.log_text(), str([res(r) for r in t_end + r_end]))
+
+        # --- a newer plan question of the session: the older ends (terminal) and its watch gives way.
+        setup()
+        rid1, rid2 = "a0a0a0a0a0a0a0a9", "a0a0a0a0a0a0a0aa"
+        root = fakes("newer", [], PW_DIALOG)
+        plan_stop("pw-newer", env(root, tm_env, rid1, SIMPLETERM_HOOK_TEST_PW_LIFE="3"))
+        wait_for(lambda: reads(root) > 0, 10)
+        plan_stop("pw-newer", env(root, tm_env, rid2, SIMPLETERM_HOOK_TEST_PW_LIFE="3"))
+        s.settle("the plan watches (newer question)")
+        t1, r1 = ends(rid1)
+        t2, r2 = ends(rid2)
+        log = s.log_text()
+        s.check("plan watch: a newer question ends the older one once; its own watch runs to its limit",
+                len(t1) == 1 and len(r1) == 1 and (t2, r2) == ([], []) and "plan-watch rid=%s start" % rid2 in log
+                and "plan-watch rid=%s limit" % rid2 in log and "plan-watch rid=%s limit" % rid1 not in log, log[-500:])
+
+        # --- 8 watches per user: a ninth is not started (marks of live watches of other sessions).
+        setup()
+        rid = "a0a0a0a0a0a0a0ab"
+        run_dir = s.home / ".simpleterm" / "run"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        for k in range(8):
+            write(run_dir / ("pw.other-%d" % k), "%d\n" % os.getpid())
+        root = fakes("cap", [], PW_DIALOG)
+        plan_stop("pw-cap", env(root, tm_env, rid))
+        s.settle("the question's sends (cap)")
+        s.check("plan watch: over 8 per user it is not started", "plan-watch rid=%s too many" % rid in s.log_text()
+                and reads(root) == 0, s.log_text()[-300:])
+        for k in range(8):
+            (run_dir / ("pw.other-%d" % k)).unlink()
+    finally:
+        tun.terminate()
+        tun.wait(5)
+
+
+PA_V1 = "8f73d5f2a13369e004d6e7c16e5a244461b1a72a8eef10b7fa531336142334c6"
+PA_V2 = "c7fe5803af27e682192e9d97f6158826fe8c0e98466349cb562fe8968d89d01b"
+PA_V3 = "17c7eb9ac2e1f7f72b75dbb487fa40f62558398e2c9b543edeeb7c488d3acb6b"
+
+
+def t_plan_approved(s):
+    """SimpleTerm if/relay-resolved#sender rule 3 and #vectors "Plan fingerprint": Codex's answer 2 starts a new session whose
+    first prompt reads the approved plan file; that prompt ends, once and on every link, every open plan question of
+    the user with the same plan fingerprint and cwd, whatever its session. Another cwd or plan, a path outside the
+    Codex home's attachments or with .., and the fallback prompt end nothing; a question ended before is not ended
+    again. Nothing of the plan reaches the log."""
+    # The vectors, from the JSON-escaped form the rollout holds (with escapes of 4 hex digits and a surrogate pair too).
+    for esc, want in (("Step one.\\nStep two.", PA_V1), ("A\\tB \\\"q\\\" \\\\ \\u00e9 \\ud83d\\ude80", PA_V3), ("계획을 세운다.\\n- 테스트한다.\\n", PA_V2),
+                      ("\\uacc4\\ud68d\\uc744 \\uc138\\uc6b4\\ub2e4.\\n- \\ud14c\\uc2a4\\ud2b8\\ud55c\\ub2e4.\\n", PA_V2),
+                      ("100% \\\"q\\\" \\\\ \\/ \\ud83d\\ude80", hashlib.sha256('100% "q" \\ / \U0001F680'.encode()).hexdigest())):
+        rc, out, err, el = s.run("codex", "", {"SIMPLETERM_HOOK_TEST": "1"}, args=("__planfp", esc))
+        s.check("plan fingerprint vector %r" % esc[:24], out.strip() == want, out + err)
+    tun, tctl = s.spawn_mock()
+    try:
+        tid = "11111111-2222-4333-8444-555555555555"
+        home = s.tmp / "codex-home"
+        plan_esc = "1. Add the test \\u2014 caf\\u00e9\\n2. Ship it"
+        plan_raw = "1. Add the test \N{EM DASH} caf\N{LATIN SMALL LETTER E WITH ACUTE}\n2. Ship it"
+
+        def rollout(name, esc):
+            return write(s.tmp / ("rollout-%s.jsonl" % name), '{"type":"event_msg","payload":{"type":"item_completed","turn_id":"%s",'
+                         '"item":{"type":"Plan","id":"p1","text":"%s"}}}\n' % (tid, esc))
+
+        def approved(aid, text=plan_raw, base=None):
+            p = (base or home / "attachments" / aid) / "approved-plan.md"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(text.encode())
+            return str(p)
+
+        def setup():
+            s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url, "fmt": 2}), (LINK_A, {"fmt": 2, "push": "sent"})])
+            tctl("/_ctl/reset", {})
+            tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, push="sent", max_body=65536)}})
+
+        def env(rid, **kw):
+            return dict({"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_RID": rid, "CODEX_HOME": str(home)}, **kw)
+
+        def hook(sid, name, e, cwd="/w/repo", **kw):
+            return s.run("codex", json.dumps(dict({"session_id": sid, "cwd": cwd, "hook_event_name": name, "turn_id": tid}, **kw)), e)
+
+        def plan_stop(sid, rid, cwd="/w/repo", esc=plan_esc, e=None):
+            return hook(sid, "Stop", e or env(rid), cwd=cwd, last_assistant_message="Plan.", transcript_path=str(rollout(sid, esc)))
+
+        def prompt(sid, text, rid="b1b1b1b1b1b1b1b1", cwd="/w/repo"):
+            return hook(sid, "UserPromptSubmit", env(rid), cwd=cwd, prompt=text)
+
+        def read(path):
+            return "Read the approved plan at %s and implement it." % path
+
+        def res(r):
+            return ((r.get("plain_json") or {}).get("res")) or {}
+
+        def ends(rid):
+            got = []
+            for ctl in (tctl, s.ctl):
+                got.append([r for r in ctl("/_ctl/records")["records"] if r["path"] == "/v1/ingest"
+                            and (r.get("body") or {}).get("ev") == "resolved" and res(r).get("rrid") == rid])
+            return tuple(got)
+
+        # --- answer 2: the old session's question ends from the new session's prompt.
+        setup()
+        r_old, r_cwd, r_plan = "c1c1c1c1c1c1c1c1", "c1c1c1c1c1c1c1c2", "c1c1c1c1c1c1c1c3"
+        plan_stop("pa-old", r_old)
+        plan_stop("pa-cwd", r_cwd, cwd="/w/other")
+        plan_stop("pa-plan", r_plan, esc="1. Another plan")
+        s.settle("the questions' sends")
+        rf = s.home / ".simpleterm" / "run" / ("pq.pa-old." + r_old)
+        rec = rf.read_text() if rf.exists() else ""
+        s.check("plan approved: the record keeps req.id, the fingerprint, the absolute cwd, sid and app, never the plan",
+                rec.split("\n")[1:5] == [hashlib.sha256(plan_raw.encode()).hexdigest(), "/w/repo", "pa-old", "codex"] and "Ship" not in rec,
+                repr(rec))
+        # The end carries the app from the record, not this hook's.
+        if rec:
+            rf.write_text(rec.replace("\ncodex\n", "\ncodex-rec\n"))
+        path = approved("0199aaaa-bbbb-7ccc-8ddd-eeeeffff0001")
+        (home / "approved-plan.md").write_bytes(plan_raw.encode())
+        approved("x", base=home / "attachments" / "b")
+        # Not the approved plan's file: outside attachments, with .., the fallback prompt.
+        for name, text in (("outside", read(approved("x", base=s.tmp / "elsewhere"))),
+                           ("dot-dot id", read(str(home / "attachments" / "a" / ".." / "b" / "approved-plan.md"))),
+                           ("parent", read(str(home / "attachments" / ".." / "approved-plan.md"))),
+                           ("fallback", "Implement the plan.")):
+            prompt("pa-new-" + name.replace(" ", "-"), text)
+            s.settle("the prompt's sends (%s)" % name)
+            s.check("plan approved: %s ends nothing" % name, ends(r_old) == ([], []), str(ends(r_old))[:300])
+        prompt("pa-new", read(path))
+        s.settle("the approved prompt's sends")
+        t_end, r_end = ends(r_old)
+        s.check("plan approved: the old session's question ends once on every link, terminal",
+                len(t_end) == 1 and len(r_end) == 1 and res(r_end[0]).get("out") == "terminal" and r_end[0]["body"].get("rrid") == r_old,
+                str([res(r) for r in t_end + r_end]) + s.log_text()[-300:])
+        if r_end:
+            p = r_end[0].get("plain_json") or {}
+            s.check("plan approved: the end carries the question's own sid and app (not the new session's), no tid",
+                    p.get("sid") == "pa-old" and p.get("app") == "codex-rec" and "tid" not in p, str(p)[:300])
+        s.check("plan approved: another cwd or another plan stays open", ends(r_cwd) == ([], []) and ends(r_plan) == ([], []),
+                str(ends(r_cwd))[:200] + str(ends(r_plan))[:200])
+        s.check("plan approved: nothing of the plan or the path in the log", "Ship" not in s.log_text() and "approved-plan" not in s.log_text(),
+                s.log_text()[-300:])
+        prompt("pa-new2", read(path))
+        s.settle("the second approved prompt's sends")
+        t_end, r_end = ends(r_old)
+        s.check("plan approved: a second such prompt ends nothing more", len(t_end) == 1 and len(r_end) == 1, "%d %d" % (len(t_end), len(r_end)))
+        # The other questions still end by their own session.
+        hook("pa-cwd", "SessionEnd", env("b2b2b2b2b2b2b2b2"), cwd="/w/other", reason="other")
+        s.settle("the session end's sends")
+        t_end, r_end = ends(r_cwd)
+        s.check("plan approved: the other cwd's question still ends at its session's end", len(t_end) == 1 and len(r_end) == 1
+                and res(r_end[0]).get("out") == "gone", str([res(r) for r in t_end + r_end]))
+
+        # --- a symlinked CODEX_HOME: Codex canonicalizes it (find_codex_home, 0.172.0), so the prompt names the physical path.
+        setup()
+        rid = "c1c1c1c1c1c1c1e1"
+        real, link = s.tmp / "codex-real", s.tmp / "codex-link"
+        real.mkdir(exist_ok=True)
+        if not link.is_symlink():
+            link.symlink_to(real)
+        plan_stop("pa-link", rid)
+        aid = "0199aaaa-bbbb-7ccc-8ddd-eeeeffff0002"
+        ph = approved(aid, base=Path(os.path.realpath(str(real))) / "attachments" / aid)
+        hook("pa-link-new", "UserPromptSubmit", env("b3b3b3b3b3b3b3b3", CODEX_HOME=str(link)), prompt=read(ph))
+        s.settle("the approved prompt's sends (symlinked home)")
+        t_end, r_end = ends(rid)
+        s.check("plan approved: a symlinked CODEX_HOME matches by its physical path", len(t_end) == 1 and len(r_end) == 1,
+                "%d %d %s" % (len(t_end), len(r_end), s.log_text()[-300:]))
+
+        # --- a question the screen watch ended first is not ended again.
+        setup()
+        rid = "c1c1c1c1c1c1c1d1"
+        root = s.tmp / "pa-watch"
+        tab_bin(root, procs={100: {"ppid": 90, "comm": "sh"}, 90: {"ppid": 80, "comm": "codex", "args": "codex --no-daemon -C /w"},
+                             80: {"ppid": 1, "comm": "-zsh"}})
+        for tool in ("tmux", "herdr"):
+            write(root / tool, PW_FAKE).chmod(0o755)
+        write(root / "screens" / "1", PW_DIALOG)
+        write(root / "screens" / "last", PW_IDLE)
+        plan_stop("pa-watch", rid, e=env(rid, TMUX=str(s.tmp / "sock") + ",1,0", TMUX_PANE="%5", SIMPLETERM_HOOK_TEST_IDBIN=str(root),
+                                          SIMPLETERM_HOOK_TEST_IDPPID="100", SIMPLETERM_HOOK_TEST_PW_EVERY="0.1"))
+        s.settle("the plan watch")
+        prompt("pa-watch-new", read(path))
+        s.settle("the approved prompt's sends")
+        t_end, r_end = ends(rid)
+        s.check("plan approved: after the watch's end, no second resolved", len(t_end) == 1 and len(r_end) == 1
+                and "plan-watch rid=%s closed" % rid in s.log_text(), "%d %d %s" % (len(t_end), len(r_end), s.log_text()[-300:]))
+    finally:
+        tun.terminate()
+        tun.wait(5)
+
+
 def t_v2_link_waits(s):
     """SimpleTerm if/ssh-tunnel-wait#link-wait: waits per link and the order of sending."""
     tun, tctl = s.spawn_mock()
@@ -8971,7 +9417,7 @@ TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t
          t_usage_claude, t_usage_window, t_usage_claude_big, t_usage_claude_huge, t_usage_statusline, t_usage_relay_policy, t_usage_delivery, t_usage_codex, t_codex_hooks, t_gemini, t_notify,
          t_cli_wrapper, t_notify_no_tty, t_agy, t_agy_schedule, t_agy_paths, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
-         t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_v2_link_waits, t_v2_held, t_v2_held_bg, t_v2_not_sent,
+         t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_plan_watch, t_plan_approved, t_v2_link_waits, t_v2_held, t_v2_held_bg, t_v2_not_sent,
          t_v2_state, t_v2_state_turns, t_sub_sessions, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot_hooks, t_copilot, t_copilot_schedules,
          t_v2_versions, t_v2_claude_question_once, t_hooks_removed_plugin]
 

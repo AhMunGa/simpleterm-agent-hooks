@@ -331,6 +331,51 @@ sha256_hex() {
   printf '%s' "$1" | openssl dgst -sha256 2>/dev/null | awk '{ print $NF }'
 }
 
+# The plan fingerprint (SimpleTerm if/relay-resolved#sender rule 3, #vectors): SHA-256 hex of the UTF-8 bytes of the
+# JSON-escaped text $1 after JSON decoding. PQ_DEC turns the escaped text into a printf format of the same
+# bytes (escapes as octal, % doubled; a lone surrogate becomes U+FFFD); run with LC_ALL=C.
+PQ_DEC='
+function oct(b) { return sprintf("\\%03o", b) }
+function u8(c) {
+  if (c < 128) return oct(c)
+  if (c < 2048) return oct(192 + int(c / 64)) oct(128 + c % 64)
+  if (c < 65536) return oct(224 + int(c / 4096)) oct(128 + int(c / 64) % 64) oct(128 + c % 64)
+  return oct(240 + int(c / 262144)) oct(128 + int(c / 4096) % 64) oct(128 + int(c / 64) % 64) oct(128 + c % 64)
+}
+function hex4(h,   i, d, n) {
+  if (length(h) < 4) return -1
+  n = 0
+  for (i = 1; i <= 4; i++) { d = index("0123456789abcdef", tolower(substr(h, i, 1))); if (!d) return -1; n = n * 16 + d - 1 }
+  return n
+}
+{ s = s (NR > 1 ? "\n" : "") $0 }
+END {
+  o = ""
+  while ((p = index(s, "\\")) > 0) {
+    t = substr(s, 1, p - 1); gsub(/%/, "%%", t); o = o t
+    e = substr(s, p + 1, 1)
+    if (e == "u") {
+      c = hex4(substr(s, p + 2, 4)); s = substr(s, p + 6)
+      if (c >= 55296 && c < 56320 && substr(s, 1, 2) == "\\u" && (d = hex4(substr(s, 3, 4))) >= 56320 && d < 57344) {
+        c = 65536 + (c - 55296) * 1024 + (d - 56320); s = substr(s, 7)
+      } else if (c < 0 || (c >= 55296 && c < 57344)) c = 65533
+      o = o u8(c)
+      continue
+    }
+    s = substr(s, p + 2)
+    if (e == "n") o = o "\\012"; else if (e == "t") o = o "\\011"; else if (e == "r") o = o "\\015"
+    else if (e == "b") o = o "\\010"; else if (e == "f") o = o "\\014"; else if (e == "\\") o = o "\\134"
+    else if (e == "\"") o = o "\\042"; else if (e == "/") o = o "/"
+  }
+  gsub(/%/, "%%", s)
+  printf "%s", o s
+}'
+pq_fp() { # JSON-escaped text
+  pf_f=$(printf '%s' "$1" | LC_ALL=C awk "$PQ_DEC" 2>/dev/null) || return 0
+  # The format starts with %s (an empty argument) so that no text of it reads as an option.
+  printf "%s$pf_f" '' | openssl dgst -sha256 2>/dev/null | awk '{ print $NF }'
+}
+
 # printf format string with the 64-byte HMAC block (key ^ pad) as octal
 # escapes, so the key never appears on a command line.
 pad_fmt() { # key-hex(32 bytes) pad
@@ -508,6 +553,8 @@ ingest_seal() { # rid ev nonce
     return 1
   fi
   BODY_='{"v":1,"rid":"'$1'","ev":"'$2'"'
+  # A resolved to a relay names the request it ends in plain text (SimpleTerm if/relay-resolved#fields).
+  [ "$2" = resolved ] && [ -n "${ING_RRID:-}" ] && [ "$L_KIND" != tunnel ] && BODY_=$BODY_',"rrid":"'$ING_RRID'"'
   [ -n "$nh" ] && BODY_=$BODY_',"nh":"'$nh'"'
   BODY_=$BODY_',"env":'$ENV_JSON'}'
 }
@@ -1442,7 +1489,7 @@ END {
 }
 '
 
-V2=0 V2C=0 FACTS='' AT='' SPEC='' MSGF='' NOMSG='' WAITOV='' METAF='' ING_MT=''
+V2=0 V2C=0 FACTS='' AT='' SPEC='' MSGF='' NOMSG='' WAITOV='' METAF='' ING_MT='' ING_RRID=''
 RAWSID='' TID='' PMODE='' DIRV='' SUBID='' SUBTYPE='' SUBPAR='' OCV='' CWD_BASEF='' T0=0 V2X=''
 
 # Adds the @-parameter $1 (JSON-escaped value $2, nothing if empty).
@@ -1623,13 +1670,13 @@ mux_detect() {
 # (if/hook-tab-identity#other-process). The test suite sets SIMPLETERM_HOOK_TEST_IDBIN=none (no such
 # read at all, honored always); a case that tests the reads points it, with SIMPLETERM_HOOK_TEST=1, at
 # a folder of stand-ins: ps, tmux, proc/ and root/ (the container signals).
-ID_PS=ps ID_TMUX=tmux ID_PROC=/proc ID_ROOT='' ID_OFF='' ID_START=$PPID
+ID_PS=ps ID_TMUX=tmux ID_HERDR=herdr ID_PROC=/proc ID_ROOT='' ID_OFF='' ID_START=$PPID
 case ${SIMPLETERM_HOOK_TEST_IDBIN:-} in
   '') ;;
   none) ID_OFF=1 ;;
   *)
     if [ "${SIMPLETERM_HOOK_TEST:-}" = 1 ]; then
-      ID_PS=$SIMPLETERM_HOOK_TEST_IDBIN/ps ID_TMUX=$SIMPLETERM_HOOK_TEST_IDBIN/tmux
+      ID_PS=$SIMPLETERM_HOOK_TEST_IDBIN/ps ID_TMUX=$SIMPLETERM_HOOK_TEST_IDBIN/tmux ID_HERDR=$SIMPLETERM_HOOK_TEST_IDBIN/herdr
       ID_PROC=$SIMPLETERM_HOOK_TEST_IDBIN/proc ID_ROOT=$SIMPLETERM_HOOK_TEST_IDBIN/root
       case ${SIMPLETERM_HOOK_TEST_IDPPID:-} in '' | *[!0-9]*) ;; *) ID_START=$SIMPLETERM_HOOK_TEST_IDPPID ;; esac
     else
@@ -5102,6 +5149,13 @@ if [ "${SIMPLETERM_HOOK_TEST:-}" = 1 ] && [ "${2:-}" = __conf ]; then
   esac
   exit 0
 fi
+# Tests only: `agent-hook.sh codex __planfp <JSON-escaped plan text>` prints its plan fingerprint
+# (SimpleTerm if/relay-resolved#vectors).
+if [ "${SIMPLETERM_HOOK_TEST:-}" = 1 ] && [ "${2:-}" = __planfp ]; then
+  pq_fp "${3:-}"
+  echo
+  exit 0
+fi
 # Tests only: `agent-hook.sh <claude|codex> __refresh <credentials-file> <now>`
 # prints skip or ask: whether a refresh is due at epoch <now> (the vectors of
 # SimpleTerm if/usage-ask-refresh#vectors).
@@ -6847,6 +6901,260 @@ facts_add() { # file max-age
 
 # Codex: the plan of turn TID from the rollout (`item_completed` with
 # item.type Plan, measured on 0.165.0, SimpleTerm hist/event-v2-turn#m2): its text, JSON-escaped.
+# --- the end of a Codex plan question (SimpleTerm if/relay-resolved#sender) --------------------
+# Codex's "Implement this plan?" picker is answered only in its own window. The question the Stop
+# hook sent for it gets one request-level `resolved` to every link: `terminal` when the picker
+# closed (screen watch, tmux and herdr only) or the session went on (any later hook), `gone` at the
+# session's end. Record run/pq.<session>.<rid> (the rid is the file name): the question's req.id, plan
+# fingerprint, absolute cwd of the hook input (JSON-escaped), sid and app; whoever renames it first
+# sends the end, so a question has one end whichever comes first. The screen text is only tested
+# against the marker (pq_marker); it is never stored, logged or sent.
+
+# Sends the request-level resolved `$3` for the question rid $1 (req.id $2) to every link in the
+# background, tunnels first; a relay link's body carries rrid (ingest_seal).
+pq_send() { # rrid req-id out [sid app: the question's, when another session ends it]
+  [ -n "$LINKS" ] || return 0
+  ps_r=$(rand_hex 8)
+  is_hex "$ps_r" 16 || return 0
+  v2_common
+  v2_facts
+  ps_rx="@.res.scope${TAB}s${TAB}req$NL@.res.req${TAB}s$TAB$2$NL@.res.rrid${TAB}s$TAB$1$NL@.res.out${TAB}s$TAB$3$NL"
+  ps_ss=$SPEC ps_sm=$NOMSG ps_ts=$TS ps_app=$APP
+  ps_at=$AT
+  # A question of another session (rule 3) carries its own sid and app from its record; this hook's
+  # turn is not that question's either.
+  if [ -n "${4:-}" ]; then
+    ps_at=$(printf '%s' "$AT" | awk -F"$TAB" '$1 != "@.sid" && $1 != "@.tid"' 2>/dev/null)$NL"@.sid${TAB}s$TAB$4$NL"
+    APP=$5
+  fi
+  SPEC=$( { printf '%s\n' "$FACTS"; printf '%s' "$ps_at"; printf '%s' "$ps_rx"; } | awk "$NORM_FN$V2_SPEC" 2>/dev/null)
+  NOMSG=1 V2=1 ING_RRID=$1
+  TS=$(date +%s)
+  is_uint "$TS" || TS=0
+  send_bg resolved "$ps_r" all
+  SPEC=$ps_ss NOMSG=$ps_sm TS=$ps_ts APP=$ps_app ING_RRID=''
+}
+
+# Ends question rid $1 of this session (or of session $3) with out $2 when nobody did yet; 1 when it was
+# ended already. Record lines: req.id, plan fingerprint, cwd (JSON-escaped), sid, app.
+pq_end() { # rid out [session]
+  pe_f=$RUN_DIR/pq.${3:-$SID}.$1
+  mv "$pe_f" "$pe_f.x$$" 2>/dev/null || return 1
+  pe_q=$(head -n 1 "$pe_f.x$$" 2>/dev/null | head -c 200 | tr -cd 'A-Za-z0-9._:-')
+  # One the relay no longer keeps (1 hour, if/relay-http#limits) ends without a send.
+  pe_old=$(find "$pe_f.x$$" -mmin +60 2>/dev/null)
+  pe_s='' pe_a=''
+  if [ "${3:-$SID}" != "$SID" ]; then
+    pe_s=$(sed -n 4p "$pe_f.x$$" 2>/dev/null | head -c 200)
+    pe_a=$(sed -n 5p "$pe_f.x$$" 2>/dev/null | head -c 40)
+  fi
+  rm -f "$pe_f.x$$" 2>/dev/null
+  [ -z "$pe_old" ] || return 0
+  if [ "${3:-$SID}" != "$SID" ]; then
+    is_id "$pe_s" || return 0
+    case $pe_a in '' | *[!a-z0-9-]*) return 0 ;; esac
+  fi
+  log "plan-end rid=$1 out=$2"
+  pq_send "$1" "$pe_q" "$2" "$pe_s" "$pe_a"
+}
+
+# This session went on (out terminal) or ended (gone): every plan question of it still open ends.
+pq_moved() { # out
+  for pm_f in "$RUN_DIR"/pq."$SID".*; do
+    [ -f "$pm_f" ] || continue
+    pm_r=${pm_f##*.}
+    is_hex "$pm_r" 16 || continue
+    [ -n "$(find "$pm_f" -mmin +60 2>/dev/null)" ] && { rm -f "$pm_f"; continue; }
+    pq_end "$pm_r" "$1"
+  done
+}
+
+# Codex's answer 2 (SimpleTerm if/relay-resolved#sender rule 3): a prompt that reads the approved plan file ends
+# every open plan question of this user with the same fingerprint and cwd, whatever its session. The file
+# is read only here, hashed and dropped.
+pq_approved() {
+  case $PROMPT in 'Read the approved plan at '*' and implement it.') ;; *) return 0 ;; esac
+  [ -n "$CWD" ] || return 0
+  pa_p=${PROMPT#Read the approved plan at }
+  pa_p=${pa_p% and implement it.}
+  pa_h=${CODEX_HOME:-$HOME/.codex}
+  pa_h=${pa_h%/}
+  case $pa_h in '' | *\\* | *'/../'* | *'/..' | *'/./'* | *'/.') return 0 ;; esac
+  # Codex canonicalizes a set CODEX_HOME (find_codex_home, 0.172.0) and takes ~/.codex as $HOME gives it:
+  # the home as written or its physical path.
+  case $pa_p in
+    "$pa_h"/attachments/*/approved-plan.md) ;;
+    *)
+      case $pa_h in /*) ;; *) return 0 ;; esac
+      pa_h=$(cd "$pa_h" 2>/dev/null && pwd -P) || return 0
+      case $pa_h in '' | *\\* | *"$NL"*) return 0 ;; esac
+      case $pa_p in "$pa_h"/attachments/*/approved-plan.md) ;; *) return 0 ;; esac
+      ;;
+  esac
+  pa_id=${pa_p#"$pa_h"/attachments/}
+  pa_id=${pa_id%/approved-plan.md}
+  case $pa_id in '' | . | .. | */* | *\\*) return 0 ;; esac
+  [ -f "$pa_p" ] || return 0
+  [ "$(wc -c <"$pa_p" 2>/dev/null | tr -cd 0-9)" -le 4194304 ] 2>/dev/null || return 0
+  pa_fp=$(openssl dgst -sha256 <"$pa_p" 2>/dev/null | awk '{ print $NF }')
+  is_hex "$pa_fp" 64 || return 0
+  for pa_f in "$RUN_DIR"/pq.*.*; do
+    [ -f "$pa_f" ] || continue
+    pa_r=${pa_f##*.}
+    is_hex "$pa_r" 16 || continue
+    pa_s=${pa_f#"$RUN_DIR"/pq.}
+    pa_s=${pa_s%.*}
+    [ "$(sed -n 2p "$pa_f" 2>/dev/null)" = "$pa_fp" ] && [ "$(sed -n 3p "$pa_f" 2>/dev/null)" = "$CWD" ] || continue
+    [ -n "$(find "$pa_f" -mmin +60 2>/dev/null)" ] && { rm -f "$pa_f"; continue; }
+    pq_end "$pa_r" terminal "$pa_s"
+  done
+}
+
+# Whether the screen on stdin is the picker: all four rules of SimpleTerm if/ext-codex-plan-screen#marker.
+# Prints Y, N, or E for a screen with nothing on it (a failed read).
+PQ_MARK='
+{ L[NR] = $0; if ($0 ~ /[^ \t]/) last = $0 }
+END {
+  if (last == "") { print "E"; exit }
+  s = 0
+  for (i = 1; i <= NR; i++) {
+    if (s == 0 && L[i] ~ /^[ \t]*Implement this plan\?[ \t]*$/) s = 1
+    else if (s == 1 && L[i] ~ /^[ \t]*(› )?1\. Yes, implement this plan/) s = 2
+    else if (s == 2 && L[i] ~ /^[ \t]*(› )?3\. No, stay in Plan mode/) s = 3
+  }
+  sub(/^[ \t]+/, "", last); sub(/[ \t]+$/, "", last)
+  print (s == 3 && last == "enter select · esc back") ? "Y" : "N"
+}'
+pq_marker() { awk "$PQ_MARK" 2>/dev/null; }
+
+# One read of this hook's own pane (SimpleTerm if/ext-codex-plan-screen#read): Y, N or E.
+# Runs one read under a watchdog (SimpleTerm if/relay-resolved#limits): a multiplexer that does not
+# answer within $PW_READ seconds is a failed read. The command writes into a pipe of its own, read by a
+# cat that the caller's `$( )` reads: a tmux server holds a copy of its client's stdout, so after the
+# watchdog ends the client that copy would keep a `$( )` around the client itself open. Ending the cat
+# too closes the caller's pipe. A read that failed ends with PQ_FAIL. The screen text goes only through
+# pipes, never to a file.
+pq_dog() { # pid: ended after $PW_READ seconds unless this watchdog is ended first
+  trap 'kill "$pd_s" 2>/dev/null; exit 0' TERM
+  sleep "$PW_READ" &
+  pd_s=$!
+  wait "$pd_s"
+  kill "$1" 2>/dev/null
+}
+pq_cap() { # command...
+  (
+    "$@" </dev/null 2>/dev/null &
+    pc_k=$!
+    pq_dog "$pc_k" </dev/null >/dev/null 2>&1 &
+    pc_w=$!
+    wait "$pc_k" || printf '\n%s\n' "$PQ_FAIL"
+    kill "$pc_w" 2>/dev/null
+    wait "$pc_w" 2>/dev/null
+  ) | cat &
+  pc_c=$!
+  pq_dog "$pc_c" </dev/null >/dev/null 2>&1 &
+  pc_d=$!
+  wait "$pc_c"
+  pc_rc=$?
+  kill "$pc_d" 2>/dev/null
+  wait "$pc_d" 2>/dev/null
+  return "$pc_rc"
+}
+
+pq_read() {
+  case $MUXV in
+    tmux) pr_s=$(pq_cap "$ID_TMUX" -u -S "${TMUX%%,*}" capture-pane -p -t "$PANEV") || { echo E; return 0; } ;;
+    herdr) pr_s=$(pq_cap "$ID_HERDR" pane read "$PANEV" --source visible --format text) || { echo E; return 0; } ;;
+    *) echo E; return 0 ;;
+  esac
+  case $pr_s in *"$PQ_FAIL") pr_s=''; echo E; return 0 ;; esac
+  printf '%s\n' "$pr_s" | pq_marker
+  pr_s=''
+}
+
+# After the plan question rid $1 (req.id $2) went out: its record, and the screen watch when the hook
+# knows its own pane (tmux or herdr, not Codex's shared server, whose pane fields tab_detect clears).
+pq_open() { # rid req-id fingerprint cwd
+  [ -n "$LINKS" ] && is_hex "$1" 16 || return 0
+  printf '%s\n%s\n%s\n%s\n%s\n' "$2" "$3" "$4" "$RAWSID" "$APP" >"$RUN_DIR/pq.$SID.$1" 2>/dev/null || return 0
+  case $MUXV in tmux | herdr) ;; *) return 0 ;; esac
+  [ -n "$PANEV" ] || return 0
+  [ "$MUXV" = tmux ] && [ "${TMUX_PANE:-}" != "$PANEV" ] && return 0
+  [ "$MUXV" = tmux ] && [ -z "${TMUX%%,*}" ] && return 0
+  trap '' HUP
+  ( pq_watch "$1" ) </dev/null >/dev/null 2>&1 &
+}
+
+# The watch of question rid $1 (detached): reads every second (tmux) or 2 (herdr), sends terminal
+# after the marker was seen once and then missed twice in a row. Ends without a send when the
+# question ended elsewhere, a newer watch of the session took over, the marker was not seen within
+# 10 s, 3 reads in a row failed, or 1 hour passed (SimpleTerm if/relay-resolved#limits).
+pq_watch() { # rid
+  pw_pid=$(exec sh -c 'echo $PPID')
+  is_uint "$pw_pid" || return 0
+  pw_every=1
+  [ "$MUXV" = herdr ] && pw_every=2
+  pw_first=10 pw_life=3600 PW_READ=5 PQ_FAIL=$(printf '\001pq-fail')
+  if [ "${SIMPLETERM_HOOK_TEST:-}" = 1 ]; then
+    case ${SIMPLETERM_HOOK_TEST_PW_READ:-} in '' | *[!0-9.]* | .*) ;; *) PW_READ=$SIMPLETERM_HOOK_TEST_PW_READ ;; esac
+    case ${SIMPLETERM_HOOK_TEST_PW_EVERY:-} in '' | *[!0-9.]* | .*) ;; *) pw_every=$SIMPLETERM_HOOK_TEST_PW_EVERY ;; esac
+    is_uint "${SIMPLETERM_HOOK_TEST_PW_FIRST:-}" && pw_first=$SIMPLETERM_HOOK_TEST_PW_FIRST
+    is_uint "${SIMPLETERM_HOOK_TEST_PW_LIFE:-}" && pw_life=$SIMPLETERM_HOOK_TEST_PW_LIFE
+  fi
+  pw_f=$RUN_DIR/pq.$SID.$1 pw_m=$RUN_DIR/pw.$SID
+  # 8 per user: the live watches of other sessions (a mark holds its watch's pid).
+  pw_n=0
+  for pw_o in "$RUN_DIR"/pw.*; do
+    [ -f "$pw_o" ] && [ "$pw_o" != "$pw_m" ] || continue
+    pw_p=$(head -c 32 "$pw_o" 2>/dev/null | tr -cd '0-9')
+    is_uint "$pw_p" && kill -0 "$pw_p" 2>/dev/null && pw_n=$((pw_n + 1))
+  done
+  if [ "$pw_n" -ge 8 ]; then
+    log "plan-watch rid=$1 too many (not started)"
+    return 0
+  fi
+  # 1 per session: this one takes the mark; an older one sees that and ends.
+  printf '%s\n' "$pw_pid" >"$pw_m" 2>/dev/null || return 0
+  trap 'pw_end; exit 0' TERM INT
+  log "plan-watch rid=$1 start mux=$MUXV"
+  pw_t0=$(date +%s) pw_seen=0 pw_miss=0 pw_fail=0
+  while :; do
+    sleep "$pw_every"
+    [ -f "$pw_f" ] || { pw_end; return 0; }
+    [ "$(head -c 32 "$pw_m" 2>/dev/null | tr -cd '0-9')" = "$pw_pid" ] || { log "plan-watch rid=$1 replaced"; return 0; }
+    pw_now=$(date +%s)
+    if [ $((pw_now - pw_t0)) -ge "$pw_life" ]; then log "plan-watch rid=$1 limit"; pw_end; return 0; fi
+    case $(pq_read) in
+      Y) pw_seen=1 pw_miss=0 pw_fail=0 ;;
+      N)
+        pw_fail=0
+        if [ "$pw_seen" = 1 ]; then
+          pw_miss=$((pw_miss + 1))
+          if [ "$pw_miss" -ge 2 ]; then
+            # The links as they are now: a tunnel made while the picker was open (a new SSH connection
+            # writes a new link file) gets the end too, a removed one does not.
+            LINKS=$(list_links)
+            pq_end "$1" terminal && log "plan-watch rid=$1 closed"
+            pw_end
+            return 0
+          fi
+        fi
+        ;;
+      *)
+        pw_fail=$((pw_fail + 1))
+        if [ "$pw_fail" -ge 3 ]; then log "plan-watch rid=$1 read failed"; pw_end; return 0; fi
+        ;;
+    esac
+    if [ "$pw_seen" = 0 ] && [ $((pw_now - pw_t0)) -ge "$pw_first" ]; then log "plan-watch rid=$1 not seen"; pw_end; return 0; fi
+  done
+}
+
+# The watch's mark goes when it is still this watch's.
+pw_end() {
+  [ "$(head -c 32 "$pw_m" 2>/dev/null | tr -cd '0-9')" = "$pw_pid" ] && rm -f "$pw_m" 2>/dev/null
+  return 0
+}
+
 codex_plan() { # rollout file
   [ -n "$1" ] && is_id "$TID" || return 1
   tail -c 1048576 "$1" 2>/dev/null | awk -v tid="\"turn_id\":\"$TID\"" '
@@ -7158,6 +7466,17 @@ sess_turn() { # running|idle [prompt]
   sess_write "$@"
 }
 
+# A later hook of a Codex session ends its open plan question (SimpleTerm if/relay-resolved#sender):
+# the session went on, or ended. Not the Stop of Codex's title generation, which is no turn.
+if [ "$AGENT" = codex ] && [ -n "$SID" ]; then
+  case $EVENT:$LAST in
+    'Stop:{\"title\":'*) ;;
+    SessionEnd:*) ;; # after the session's record (sess_end below)
+    UserPromptSubmit:*) pq_moved terminal; pq_approved ;;
+    *) pq_moved terminal ;;
+  esac
+fi
+
 # The heartbeat of the session's record (SimpleTerm if/session-record#files): every hook event.
 case $AGENT:$EVENT in
   agy:PreToolUse | grok:PreToolUse) sess_beat ;;
@@ -7328,6 +7647,8 @@ case $AGENT:$EVENT in
     # The record first: Codex gives this hook 3 seconds at most and then
     # ends its process group (0.165.0, measured).
     sess_end
+    # Codex: its open plan question is gone with it (after the record, within the 3 seconds).
+    [ "$AGENT" = codex ] && [ -n "$SID" ] && pq_moved gone
     send_state ended
     rm -f "$RUN_DIR/t0.$$" 2>/dev/null
     # The agent is exiting and may take its hooks' children with it
@@ -7354,6 +7675,7 @@ case $AGENT:$EVENT in
       rk_at codex_plan "@.plan${TAB}s$TAB$plan$NL"
       v2_prep "$RK_AT"
       send_bg question
+      pq_open "$RID" "$(spec_s 'req\.id')" "$(pq_fp "$plan")" "$CWD"
       st_end
       usage_report
       turn_end
