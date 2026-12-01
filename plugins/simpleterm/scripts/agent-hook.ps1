@@ -5436,7 +5436,8 @@ function Invoke-RqReject($L, [string]$why, [int64]$start) {
 # decision applied, $act) (rq_finish).
 # --- alert-only waits (SimpleTerm if/relay-wait-ends#alert-only, #window), as aw_keep / aw_end in agent-hook.sh ---
 # Record run/aw.<agent>.<session>.<m|a<agent_id>>.<rid>: req.id, how the waiting call's tool end is known
-# (c <call id>, t <tool name> with f lines of the tool input's facts, n), then l <rid> <link file> per relay link.
+# (c <call id>, t <tool name>, n), then l <rid> <link file> per relay link, then for t one f <field> <digest>
+# per top-level field of the tool input.
 
 function Get-AwSan([string]$v) {
     $v = [regex]::Replace($v, '[^A-Za-z0-9._:-]', '')
@@ -5450,28 +5451,50 @@ function Get-AwMatch([string]$m) {
         if ($v) { return $m.Substring(0, 2) + $v }
         return 'n'
     }
-    if ($m -ceq 't') { return 't ' + (Get-AwSan $Script:Tool) }
+    if ($m -ceq 't') {
+        # A tool input cut at MaxInput never tells the call (its last field would be missing).
+        $v = Get-AwSan $Script:Tool
+        if ($v -and -not $Script:InputCut) { return 't ' + $v }
+    }
     return 'n'
 }
 
-function Get-AwTin([string]$m) {
-    if ($m -cne 't') { return '' }
+# One "f <field> <digest>" line per top-level field of this event's tool input: a hash of the field's leaf
+# facts, sorted (the record is this script's own). A fixed size, so no record is ever cut. None for more than 64 fields.
+function Get-AwDigests {
     Initialize-Facts
-    $sb = New-Object System.Text.StringBuilder
+    $by = New-Object 'System.Collections.Generic.SortedDictionary[string,System.Collections.Generic.List[string]]' ([StringComparer]::Ordinal)
     foreach ($l in ([string]$Script:FactsText).Split([char]10)) {
         $f = $l.Split([char]9)
-        if ($f.Length -ge 3 -and $f[0].StartsWith('tool_input.', $Ord) -and $f[1] -cne 'j') { [void]$sb.Append('f ' + $l + "`n") }
+        if ($f.Length -lt 3 -or -not $f[0].StartsWith('tool_input.', $Ord) -or $f[1] -ceq 'j') { continue }
+        $k = [regex]::Replace($f[0].Split('.')[1], '[^A-Za-z0-9_-]', '')
+        if (-not $k) { continue }
+        if (-not $by.ContainsKey($k)) { $by[$k] = New-Object 'System.Collections.Generic.List[string]' }
+        $by[$k].Add($l)
     }
-    $t = $sb.ToString()
-    if ($t.Length -gt 65536) { $t = $t.Substring(0, 65536) }
-    return $t
+    if ($by.Count -eq 0 -or $by.Count -gt 64) { return '' }
+    $out = ''
+    foreach ($k in $by.Keys) {
+        $a = $by[$k].ToArray()
+        [Array]::Sort($a, [StringComparer]::Ordinal)
+        $out += 'f ' + $k + ' ' + (Get-Sha256Hex ($a -join "`n")).Substring(0, 32) + "`n"
+    }
+    return $out
 }
 
 # Keeps wait $rid (req.id $reqId) on relay link entries "<rid> <link file, bytes>"; before its alert goes out.
 function Save-AwWait([string]$rid, [string]$reqId, [string]$m, $entries) {
     if (-not $Script:AwSid -or -not (Test-Hex $rid 16) -or $entries.Count -eq 0) { return }
-    $t = (Get-AwSan $reqId) + "`n" + (Get-AwMatch $m) + "`n" + (Get-AwTin $m)
+    $am = Get-AwMatch $m
+    $ad = ''
+    if ($am.StartsWith('t ', $Ord)) {
+        $ad = Get-AwDigests
+        # No field to tell the call by: no tool end ends it (late, never early).
+        if (-not $ad) { $am = 'n' }
+    }
+    $t = (Get-AwSan $reqId) + "`n" + $am + "`n"
     foreach ($e in $entries) { $t += 'l ' + $e + "`n" }
+    $t += $ad
     [void](Write-FileB (Join-Path $RunDir ('aw.' + $Script:Agent + '.' + $Script:AwSid + '.' + $Script:AwWho + '.' + $rid)) $t)
 }
 
@@ -5493,32 +5516,19 @@ function Test-AwToolEnd([string]$text) {
     if ($l.Length -lt 2) { return $false }
     $m = $l[1]
     if ($m.StartsWith('c ', $Ord)) { return ($m.Length -gt 2 -and $m.Substring(2) -ceq (Get-AwSan $Script:ToolUseId)) }
-    if (-not $m.StartsWith('t ', $Ord) -or $m.Length -le 2 -or $m.Substring(2) -cne (Get-AwSan $Script:Tool)) { return $false }
+    if ($Script:InputCut -or -not $m.StartsWith('t ', $Ord) -or $m.Length -le 2 -or $m.Substring(2) -cne (Get-AwSan $Script:Tool)) { return $false }
     $A = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal)
-    $B = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal)
-    $FA = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
-    $FB = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
     foreach ($x in $l) {
-        if (-not $x.StartsWith('f ', $Ord)) { continue }
-        $y = $x.Substring(2)
-        $k = $y.Split([char]9)[0]
-        $A[$k] = $y.Substring($k.Length)
-        [void]$FA.Add($k.Split('.')[1])
-    }
-    Initialize-Facts
-    foreach ($x in ([string]$Script:FactsText).Split([char]10)) {
-        $f = $x.Split([char]9)
-        if ($f.Length -lt 3 -or -not $f[0].StartsWith('tool_input.', $Ord) -or $f[1] -ceq 'j') { continue }
-        $B[$f[0]] = $x.Substring($f[0].Length)
-        [void]$FB.Add($f[0].Split('.')[1])
+        $y = $x.Split(' ')
+        if ($y.Length -ge 3 -and $y[0] -ceq 'f') { $A[$y[1]] = $y[2] }
     }
     $n = 0
-    foreach ($k in $A.Keys) {
-        if (-not $FB.Contains($k.Split('.')[1])) { continue }
-        if (-not $B.ContainsKey($k) -or $B[$k] -cne $A[$k]) { return $false }
+    foreach ($x in (Get-AwDigests).Split([char]10)) {
+        $y = $x.Split(' ')
+        if ($y.Length -lt 3 -or $y[0] -cne 'f' -or -not $A.ContainsKey($y[1])) { continue }
+        if ($A[$y[1]] -cne $y[2]) { return $false }
         $n++
     }
-    foreach ($k in $B.Keys) { if ($FA.Contains($k.Split('.')[1]) -and -not $A.ContainsKey($k)) { return $false } }
     return ($n -gt 0)
 }
 
@@ -7748,6 +7758,7 @@ try {
     # The input as bytes (trailing line breaks and NUL bytes dropped, as the
     # sh hook's command substitution does).
     $Script:InputB = ''
+    $Script:InputCut = $false
     if ($Agent -ceq 'codex-notify') {
         if ($ScriptArgs.Count -ge 2) {
             $Script:InputB = BS ([string]$ScriptArgs[$ScriptArgs.Count - 1])
@@ -7765,6 +7776,8 @@ try {
         # The rest of a larger input is read and dropped: an agent still
         # writing to a hook that ended gets a broken pipe (sh: cat >/dev/null).
         if ($total -ge $buf.Length) {
+            # Cut at MaxInput: its tool input never tells a waiting call (Get-AwMatch, Test-AwToolEnd).
+            $Script:InputCut = $true
             $rest = New-Object byte[] 65536
             try { while ($stream.Read($rest, 0, $rest.Length) -gt 0) { } } catch { }
         }
@@ -7776,7 +7789,19 @@ try {
     # first).
     if ($Agent -ceq 'codex' -and $Script:InputB.Length -gt 4096) {
         $ih = $Script:InputB.Substring(0, 4096)
-        if ($ih.Contains('"hook_event_name":"PreToolUse"') -or $ih.Contains('"hook_event_name":"PostToolUse"')) { $Script:InputB = $ih }
+        if ($ih.Contains('"hook_event_name":"PreToolUse"')) { $Script:InputB = $ih }
+        elseif ($ih.Contains('"hook_event_name":"PostToolUse"')) {
+            # A session with a kept wait reads its PostToolUse whole: its tool input tells the waiting call's
+            # end (Test-AwToolEnd, SimpleTerm if/relay-wait-ends#agents).
+            $kept = $false
+            $sm = [regex]::Match($ih, '"session_id"\s*:\s*"([^"]*)"')
+            if ($sm.Success) {
+                $ks = [regex]::Replace($sm.Groups[1].Value, '[^A-Za-z0-9_-]', '_')
+                if ($ks.Length -gt 80) { $ks = $ks.Substring(0, 80) }
+                try { $kept = ($ks.Length -gt 0 -and @([IO.Directory]::GetFiles($RunDir, 'aw.codex.' + $ks + '.*')).Count -gt 0) } catch { }
+            }
+            if (-not $kept) { $Script:InputB = $ih }
+        }
     }
 
     # Nothing to do without a link or a SimpleTerm session.

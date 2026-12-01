@@ -3527,7 +3527,7 @@ def t_agy(s):
     rc, out, err, el = s.run("agy", agy_stop(fullyIdle=False), args=("Stop",))
     s.settle("the agy Stop hook's background work")
     # Only the end of the ask_question alert kept before (SimpleTerm if/relay-wait-ends#agents: Stop ends agy's waits).
-    s.check("agy: Stop not fully idle -> nothing but the kept alert's end", out.strip() == "{}"
+    s.check("agy: Stop not fully idle -> nothing but the kept alert's end", out.strip() == "{}" and ingests(s)
             and all((r.get("body") or {}).get("ev") == "resolved" for r in ingests(s)), out + str([(r.get("body") or {}).get("ev") for r in ingests(s)]))
     rc, out, err, el = s.run("agy", agy_stop(), args=("Stop",))
     rec = wait_for(lambda: ingests(s, "done"), 20)
@@ -4582,8 +4582,11 @@ def t_v2_input_drain(s):
     s.setup([(LINK_A, {"push": "disabled"})])
     big = json.dumps({"session_id": "s1", "turn_id": "t1", "cwd": "/w", "hook_event_name": "PostToolUse", "tool_name": "Bash",
                       "tool_input": {"command": "cat big"}, "tool_response": "x" * (1 << 20)}).encode()
-    for agent in ("codex", "claude"):
-        p = s.popen(list(s.argv) + [agent], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    # Copilot's postToolUse with no kept wait ends at once (its fast path): still read to the end.
+    for agent, extra in (("codex", ()), ("claude", ()), ("copilot", ("postToolUse",))):
+        if agent == "copilot" and s.kind != "sh":
+            continue
+        p = s.popen(list(s.argv) + [agent] + list(extra), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              env=s.env(), cwd=str(s.tmp))
         broken = False
         try:
@@ -4593,7 +4596,7 @@ def t_v2_input_drain(s):
             broken = True
         p.stdin = None
         out, err = p.communicate(timeout=90)
-        s.check("input drain %s: 1 MiB written to the end, exit 0" % agent, not broken and p.returncode == 0, "broken=%s rc=%s" % (broken, p.returncode))
+        s.check("input drain %s: 1 MiB written to the end, exit 0" % " ".join((agent,) + extra), not broken and p.returncode == 0, "broken=%s rc=%s" % (broken, p.returncode))
 
 
 COPILOT_QUOTA_LINE = json.dumps({"type": "model.model_call_success", "id": "e9", "timestamp": "2026-11-03T01:02:03.456Z", "parentId": None, "data": {
@@ -5917,7 +5920,8 @@ def t_wait_ends_alert(s):
         return [r["body"]["rid"] for r in ingests(s, ev)]
 
     def run(agent, inp, env=None, args=()):
-        rc, out, err, el = s.run(agent, json.dumps(inp), env, args=args)
+        # Codex writes its hook input without spaces (its PreToolUse and PostToolUse are cut by that shape).
+        rc, out, err, el = s.run(agent, json.dumps(inp, separators=(",", ":")) if agent == "codex" else json.dumps(inp), env, args=args)
         return out
 
     def settle(what):
@@ -6093,6 +6097,49 @@ def t_wait_ends_alert(s):
     settle("SubagentStop")
     end_ok("sub-agent's request -> SubagentStop with its agent_id", rid[0] if rid else None)
 
+    # Long tool inputs (PR #29 review B1, B2). Codex cuts its tool hooks' input to 4096 chars unless the session
+    # has a kept wait: a handed-back apply_patch with a 10 KB command ends at its PostToolUse.
+    s.setup([relay], conf={"codex_wait": 20})
+    patch = "*** Begin Patch\n*** Add File: big.txt\n" + "".join("+line %05d of the long patch\n" % i for i in range(400)) + "*** End Patch\n"
+    run("codex", dict(cx, hook_event_name="PermissionRequest", tool_name="apply_patch", tool_input={"command": patch}))
+    settle("codex apply_patch")
+    rid = alert_rids("permission")
+    run("codex", dict(cx, hook_event_name="PostToolUse", tool_name="apply_patch", tool_input={"command": patch},
+                      tool_response="Success.", tool_use_id="call_patch"))
+    settle("codex PostToolUse")
+    end_ok("codex handed-back apply_patch with a %d-char command -> its PostToolUse" % len(patch), rid[0] if rid else None)
+    # Another call that shares a field and differs only past the first 4096 chars ends nothing.
+    s.setup([relay], conf={"codex_wait": 20})
+    run("codex", dict(cx, hook_event_name="PermissionRequest", tool_name="mcp__db__query", tool_input={"table": "users", "sql": "a" * 5000}))
+    settle("codex long query")
+    rid = alert_rids("permission")
+    run("codex", dict(cx, hook_event_name="PostToolUse", tool_name="mcp__db__query", tool_input={"table": "users", "sql": "b" * 5000},
+                      tool_response="ok", tool_use_id="call_other"))
+    settle("codex other call")
+    none_yet("codex handed-back query: another call with a long different value")
+    run("codex", dict(cx, hook_event_name="Stop", stop_hook_active=False, last_assistant_message="stub reply"))
+    settle("codex Stop")
+    end_ok("codex handed-back query -> Stop", rid[0] if rid else None)
+    # A 70 000-char Write handed back on two relay links: a well-formed record (links before the field digests,
+    # no cut), and its PostToolUse ends it on both.
+    big = (LINK_A, {"fmt": 2, "push": "sent", "max_body": 1 << 20})
+    s.setup([big, (LINK_B, {"fmt": 2, "push": "sent", "max_body": 1 << 20})], conf={"claude_wait": 2})
+    wtin = {"file_path": "/w/proj/big.txt", "content": "w" * 70000}
+    run("claude", dict(cl, hook_event_name="PermissionRequest", permission_mode="default", tool_name="Write", tool_input=wtin))
+    settle("claude Write")
+    qs2 = {r["link"]: r["body"]["rid"] for r in ingests(s, "permission")}
+    recs = list((s.home / ".simpleterm" / "run").glob("aw.*"))
+    rl = recs[0].read_text().split("\n") if len(recs) == 1 else []
+    s.check("wait end: a 70 000-char Write's record is well-formed (2 link lines, then one fixed-size line per field)",
+            len(rl) >= 4 and rl[1] == "t Write" and [x.split(" ")[0] for x in rl[2:] if x] == ["l", "l", "f", "f"]
+            and all(len(x) < 300 for x in rl), str([x[:80] for x in rl]) + str(len(recs)))
+    run("claude", dict(post, tool_name="Write", tool_input=wtin, tool_response={"type": "create", "filePath": "/w/proj/big.txt"}, tool_use_id="toolu_w"))
+    settle("PostToolUse")
+    by = {r["link"]: r for r in ends()}
+    s.check("wait end: a 70 000-char Write -> its PostToolUse ends it on both links",
+            set(by) == set(qs2) == {LINK_A["id"], LINK_B["id"]} and all(by[k]["body"].get("rrid") == qs2[k] for k in by),
+            str({k[:8]: v["body"].get("rrid") for k, v in by.items()}) + str(qs2))
+
     if s.kind != "sh":
         return
     # Grok permission_prompt -> StopCancelled (deny); a PreToolUse ends nothing.
@@ -6172,6 +6219,107 @@ def t_wait_ends_alert(s):
     run("copilot", dict(cpost, toolName="exit_plan_mode", toolCallId="call_plan"), cenv, args=("postToolUse",))
     settle("copilot postToolUse")
     end_ok("copilot exit_plan_mode -> postToolUse", rid[0] if rid else None)
+
+    # Sub-agents under their own session id (PR #29 review H1): the id names the sub-agent, so its waits are kept and
+    # ended under it, before the sub-agent branches end its hooks. Antigravity (own conversationId, record starting
+    # with sender=<parent>): ask_question, then its next model call and its Stop.
+    AP, AS = "f41d4660-7c54-484e-8d2b-51aa2eac1f33", "3013f634-dd4f-45cc-9e16-998a5b47e2b4"
+    atx = s.tmp / "asub2" / AS / "transcript_full.jsonl"
+    atx.parent.mkdir(parents=True, exist_ok=True)
+    atx.write_text(json.dumps({"step_index": 0, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE", "content":
+                               "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-24T14:54:13Z sender=%s priority=MESSAGE_PRIORITY_HIGH content=SUBTASK\n"
+                               "</SYSTEM_MESSAGE>" % AP}, separators=(",", ":")) + "\n")
+    asub = {"conversationId": AS, "cwd": "/w/agyproj", "workspacePaths": ["/w/agyproj"], "transcriptPath": str(atx), "modelName": "m"}
+    for agy_end, agy_args in ((dict(asub, hookEventName="PreInvocation", initialNumSteps=2, invocationNum=1, lastUserInput=""), ("PreInvocation",)),
+                              (dict(asub, hookEventName="Stop", executionNum=0, terminationReason="NO_TOOL_CALL", fullyIdle=True,
+                                    lastUserInput="", continuationActive=False, error=""), ("Stop",))):
+        s.setup([relay])
+        run("agy", dict(asub, hookEventName="PreToolUse", stepIdx=1, toolCall={"args": {"questions": [{"options": ["A", "B"], "question": "Which?"}]},
+                                                                                "id": "5bd2d4e0", "name": "ask_question"}), args=("PreToolUse",))
+        settle("agy sub-agent ask_question")
+        rid = alert_rids()
+        run("agy", agy_end, args=agy_args)
+        settle("agy sub-agent " + agy_args[0])
+        end_ok("agy sub-agent under its own id: ask_question -> its " + agy_args[0], rid[0] if rid else None)
+    # Grok: a sub-agent's own permission prompt (its session id, subagentType, no subagentId), then its SessionEnd.
+    GS = "01a2308a-5555-7bf1-a82d-ce9fadd561c7"
+    gsub = {"sessionId": GS, "session_id": GS, "cwd": "/w/grokproj", "workspaceRoot": "/w/grokproj", "subagentType": "general-purpose",
+            "agentType": "general-purpose"}
+    s.setup([relay])
+    run("claude", dict(gsub, hookEventName="notification", hook_event_name="Notification", notificationType="permission_prompt",
+                       message="Permission needed", level="info", timestamp="2026-12-01T08:00:00.0Z"), dict(genv, GROK_HOOK_EVENT="notification"))
+    settle("grok sub-agent permission_prompt")
+    rid = alert_rids()
+    run("claude", dict(gsub, hookEventName="session_end", hook_event_name="SessionEnd", reason="other", timestamp="2026-12-01T08:00:09.0Z"),
+        dict(genv, GROK_HOOK_EVENT="session_end"))
+    settle("grok sub-agent SessionEnd")
+    end_ok("grok sub-agent under its own id: permission_prompt -> its SessionEnd", rid[0] if rid else None, "gone")
+    # Copilot: a sub-agent's permission prompt under its own sessionId, then its agentStop (sessionId = agentId, parentAgentId).
+    CS = "2b8bb664-8b88-426d-a079-519b4e6c0cf0"
+    s.setup([relay])
+    run("copilot", dict(cp, sessionId=CS, timestamp=1796112948386, message="Run command: touch x", title="Permission needed",
+                        hook_event_name="Notification", notification_type="permission_prompt"), cenv, args=("notification",))
+    settle("copilot sub-agent permission_prompt")
+    rid = alert_rids()
+    run("copilot", dict(cp, sessionId=CS, agentId=CS, parentAgentId=cp["sessionId"], agentName="explore", timestamp=1796112970000,
+                        stopReason="end_turn"), cenv, args=("agentStop",))
+    settle("copilot sub-agent agentStop")
+    end_ok("copilot sub-agent under its own id: permission_prompt -> its agentStop", rid[0] if rid else None)
+
+    # Grok: a cancel report that comes after the next prompt (PR #29 review L1) ends nothing of the new turn.
+    s.setup([relay])
+    gp = dict(g, sessionId="01a2308a-6666-7bf1-a82d-ce9fadd561c7", session_id="01a2308a-6666-7bf1-a82d-ce9fadd561c7")
+    run("claude", dict(gp, hookEventName="user_prompt_submit", hook_event_name="UserPromptSubmit", prompt="p2", promptId="p2",
+                       timestamp="2026-12-01T08:10:00.0Z"), dict(genv, GROK_HOOK_EVENT="user_prompt_submit"))
+    run("claude", dict(gp, hookEventName="notification", hook_event_name="Notification", notificationType="permission_prompt",
+                       message="Permission needed", level="info", promptId="p2", timestamp="2026-12-01T08:10:01.0Z"), dict(genv, GROK_HOOK_EVENT="notification"))
+    settle("grok p2 permission_prompt")
+    rid = alert_rids()
+    run("claude", dict(gp, hookEventName="stop_cancelled", hook_event_name="StopCancelled", promptId="p1", reason="user_interrupt",
+                       timestamp="2026-12-01T08:10:02.0Z"), dict(genv, GROK_HOOK_EVENT="stop_cancelled"))
+    settle("grok late StopCancelled")
+    none_yet("grok: a late StopCancelled of the turn before")
+    run("claude", dict(gp, hookEventName="stop_cancelled", hook_event_name="StopCancelled", promptId="p2", reason="permission_rejected",
+                       timestamp="2026-12-01T08:10:05.0Z"), dict(genv, GROK_HOOK_EVENT="stop_cancelled"))
+    settle("grok StopCancelled")
+    end_ok("grok: StopCancelled of its own turn", rid[0] if rid else None)
+
+    # Grok ask with a parallel call in the same response (end-to-end F1): the ask's call id is kept per tool, so the
+    # later PreToolUse of the other call cannot replace it.
+    s.setup([relay])
+    gf = dict(g, sessionId="01a2308a-7777-7bf1-a82d-ce9fadd561c7", session_id="01a2308a-7777-7bf1-a82d-ce9fadd561c7")
+    run("claude", dict(gf, hookEventName="pre_tool_use", hook_event_name="PreToolUse", toolName="ask_user_question", toolUseId="call_par_0",
+                       toolInput={"questions": [{"question": "Which colour?"}]}, timestamp="2026-12-01T08:20:00.000Z"), dict(genv, GROK_HOOK_EVENT="pre_tool_use"))
+    run("claude", dict(gf, hookEventName="pre_tool_use", hook_event_name="PreToolUse", toolName="read_file", toolUseId="call_par_1",
+                       toolInput={"path": "README.md"}, timestamp="2026-12-01T08:20:00.004Z"), dict(genv, GROK_HOOK_EVENT="pre_tool_use"))
+    run("claude", dict(gf, hookEventName="notification", hook_event_name="Notification", notificationType="elicitation_dialog",
+                       message="Grok has a question", level="info", timestamp="2026-12-01T08:20:00.010Z"), dict(genv, GROK_HOOK_EVENT="notification"))
+    run("claude", dict(gf, hookEventName="post_tool_use", hook_event_name="PostToolUse", toolName="read_file", toolUseId="call_par_1",
+                       toolInput={"path": "README.md"}, timestamp="2026-12-01T08:20:00.020Z"), dict(genv, GROK_HOOK_EVENT="post_tool_use"))
+    settle("grok parallel calls")
+    rid = alert_rids()
+    none_yet("grok ask with a parallel call: the other call's PostToolUse")
+    run("claude", dict(gf, hookEventName="post_tool_use", hook_event_name="PostToolUse", toolName="ask_user_question", toolUseId="call_par_0",
+                       toolInput={"questions": [{"question": "Which colour?"}]}, timestamp="2026-12-01T08:20:09.000Z"), dict(genv, GROK_HOOK_EVENT="post_tool_use"))
+    settle("grok ask PostToolUse")
+    end_ok("grok ask with a parallel call -> the ask's PostToolUse", rid[0] if rid else None)
+
+    # The Claude-format PostToolUse Copilot runs from the Claude plugin (COPILOT_CLI=1) keeps its session heartbeat
+    # (PR #29 review L2); only Copilot's own postToolUse ends at once.
+    s.setup([relay])
+    cps = "3c9cc775-9c99-4e3f-b1b0-62af5f7d1d01"
+    ccl = {"COPILOT_CLI": "1", "COPILOT_CLI_BINARY_VERSION": "1.0.117", "SIMPLETERM": "1"}
+    run("claude", {"session_id": cps, "cwd": "/w/proj", "hook_event_name": "UserPromptSubmit", "prompt": "go"}, ccl)
+    beats = list((s.home / ".simpleterm" / "sessions").glob("*/%s.beat" % cps))
+    if beats:
+        old = time.time() - 120
+        os.utime(beats[0], (old, old))
+        for bt in (s.home / ".simpleterm" / "run").glob("*.beatts"):
+            bt.write_text("%d\n" % (int(time.time()) - 120))
+    run("claude", {"session_id": cps, "cwd": "/w/proj", "hook_event_name": "PostToolUse", "tool_name": "bash",
+                   "tool_input": {"command": "ls"}, "tool_response": "ok"}, ccl)
+    s.check("copilot Claude-format PostToolUse: the session heartbeat is touched", beats and beats[0].stat().st_mtime > time.time() - 60,
+            str(beats) + (str(time.time() - beats[0].stat().st_mtime) if beats else ""))
 
     # Antigravity ask_question -> the next model call (invocationNum 1).
     s.setup([relay])
