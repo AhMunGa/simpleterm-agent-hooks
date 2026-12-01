@@ -1798,7 +1798,9 @@ def t_service_shells(s):
         out = stop("sv3-%d" % abs(hash(cmd)), [shell(cmd, "Run it")], amp=bool(flag))
         got = seqs(out).startswith("\x1b]9;simpleterm:state=done")
         s.check("service shell: %r -> %s" % (cmd, "service" if service else "waits"), got == service, repr(out))
-    # A command over 64 KiB is not looked at: not a service (the hook has seconds to answer).
+    # A command over 64 KiB is not looked at: not a service (the hook has seconds to answer). The table's last done
+    # (a service) goes first: on Windows PowerShell 5.1 its send may still be on its way.
+    s.settle("the table's sends")
     s.ctl("/_ctl/reset", {})
     out = stop("sv-big", [shell("echo " + "x" * 70000 + "; npm run dev", "Run it")])
     s.check("service shell: a command over 64 KiB is not looked at", seqs(out).startswith("\x1b]9;simpleterm:state=background"), repr(out)[:200])
