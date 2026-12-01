@@ -5678,7 +5678,8 @@ def t_v2_link_results(s):
 
 PW_FAKE = r"""#!/bin/sh
 # A stand-in tmux or herdr for the plan watch: each read prints the next screen of screens/<n> (then
-# screens/last); FAIL exits 1, EMPTY prints nothing, HANG never answers. Every read's arguments go to args.
+# screens/last); FAIL exits 1, EMPTY prints nothing, HANG never answers and,
+# like a tmux server, another process keeps its stdout open. Every read's arguments go to args.
 d=${0%/*}
 case " $* " in *" capture-pane "* | *" pane read "*) ;; *) exit 1 ;; esac
 printf '%s\n' "$*" >>"$d/args"
@@ -5687,7 +5688,7 @@ n=$((${n:-0} + 1))
 printf '%s\n' "$n" >"$d/n"
 f=$d/screens/$n
 [ -f "$f" ] || f=$d/screens/last
-case $(cat "$f") in FAIL) exit 1 ;; EMPTY) exit 0 ;; HANG) exec sleep 30 ;; esac
+case $(cat "$f") in FAIL) exit 1 ;; EMPTY) exit 0 ;; HANG) sleep 6 & exec sleep 30 ;; esac
 cat "$f"
 """
 

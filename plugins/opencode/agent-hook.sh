@@ -7028,23 +7028,36 @@ END {
 pq_marker() { awk "$PQ_MARK" 2>/dev/null; }
 
 # One read of this hook's own pane (SimpleTerm if/ext-codex-plan-screen#read): Y, N or E.
-# Runs one read under a watchdog: a multiplexer that does not answer within $PW_READ seconds is a failed
-# read (SimpleTerm if/relay-resolved#limits). The output goes straight to the caller, never to a file.
+# Runs one read under a watchdog (SimpleTerm if/relay-resolved#limits): a multiplexer that does not
+# answer within $PW_READ seconds is a failed read. The command writes into a pipe of its own, read by a
+# cat that the caller's `$( )` reads: a tmux server holds a copy of its client's stdout, so after the
+# watchdog ends the client that copy would keep a `$( )` around the client itself open. Ending the cat
+# too closes the caller's pipe. A read that failed ends with PQ_FAIL. The screen text goes only through
+# pipes, never to a file.
+pq_dog() { # pid: ended after $PW_READ seconds unless this watchdog is ended first
+  trap 'kill "$pd_s" 2>/dev/null; exit 0' TERM
+  sleep "$PW_READ" &
+  pd_s=$!
+  wait "$pd_s"
+  kill "$1" 2>/dev/null
+}
 pq_cap() { # command...
-  "$@" </dev/null 2>/dev/null &
-  pc_k=$!
   (
-    trap 'kill "$pc_s" 2>/dev/null; exit 0' TERM
-    sleep "$PW_READ" &
-    pc_s=$!
-    wait "$pc_s"
-    kill "$pc_k" 2>/dev/null
-  ) </dev/null >/dev/null 2>&1 &
-  pc_w=$!
-  wait "$pc_k"
+    "$@" </dev/null 2>/dev/null &
+    pc_k=$!
+    pq_dog "$pc_k" </dev/null >/dev/null 2>&1 &
+    pc_w=$!
+    wait "$pc_k" || printf '\n%s\n' "$PQ_FAIL"
+    kill "$pc_w" 2>/dev/null
+    wait "$pc_w" 2>/dev/null
+  ) | cat &
+  pc_c=$!
+  pq_dog "$pc_c" </dev/null >/dev/null 2>&1 &
+  pc_d=$!
+  wait "$pc_c"
   pc_rc=$?
-  kill "$pc_w" 2>/dev/null
-  wait "$pc_w" 2>/dev/null
+  kill "$pc_d" 2>/dev/null
+  wait "$pc_d" 2>/dev/null
   return "$pc_rc"
 }
 
@@ -7054,6 +7067,7 @@ pq_read() {
     herdr) pr_s=$(pq_cap "$ID_HERDR" pane read "$PANEV" --source visible --format text) || { echo E; return 0; } ;;
     *) echo E; return 0 ;;
   esac
+  case $pr_s in *"$PQ_FAIL") pr_s=''; echo E; return 0 ;; esac
   printf '%s\n' "$pr_s" | pq_marker
   pr_s=''
 }
@@ -7080,7 +7094,7 @@ pq_watch() { # rid
   is_uint "$pw_pid" || return 0
   pw_every=1
   [ "$MUXV" = herdr ] && pw_every=2
-  pw_first=10 pw_life=3600 PW_READ=5
+  pw_first=10 pw_life=3600 PW_READ=5 PQ_FAIL=$(printf '\001pq-fail')
   if [ "${SIMPLETERM_HOOK_TEST:-}" = 1 ]; then
     case ${SIMPLETERM_HOOK_TEST_PW_READ:-} in '' | *[!0-9.]* | .*) ;; *) PW_READ=$SIMPLETERM_HOOK_TEST_PW_READ ;; esac
     case ${SIMPLETERM_HOOK_TEST_PW_EVERY:-} in '' | *[!0-9.]* | .*) ;; *) pw_every=$SIMPLETERM_HOOK_TEST_PW_EVERY ;; esac
