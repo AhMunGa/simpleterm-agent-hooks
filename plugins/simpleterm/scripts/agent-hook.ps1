@@ -2324,6 +2324,9 @@ function Get-Mux {
 # suite sets SIMPLETERM_HOOK_TEST_IDBIN=none (no such read, honored always); a case that tests the reads
 # points it, with SIMPLETERM_HOOK_TEST=1, at a folder of stand-ins: ps, tmux, proc/ and root/. Windows:
 # no process environment can be read, so no client list and no bound TUI.
+# The request-level ends of a decidable request that relays hear too, one list (SimpleTerm
+# if/relay-wait-ends#decidable): not applied (hist/relay-resolved#d11), not window.
+$Script:RelayOuts = @('terminal', 'other', 'gone')
 $Script:IngRrid = ''; $Script:IdHerdr = 'herdr'
 $Script:IdPs = 'ps'; $Script:IdTmux = 'tmux'; $Script:IdProc = '/proc'; $Script:IdRoot = ''; $Script:IdOff = $false; $Script:IdStart = 0
 $Script:TabD = $false; $Script:IdDaemon = $false; $Script:IdJudged = $false; $Script:IdBound = $false; $Script:IdBMux = ''; $Script:IdTui = ''; $Script:IdSole = ''
@@ -2839,20 +2842,23 @@ function Reset-StateTurn {
     [void](Write-FileB $sf ('- ' + $t + " -`n"))
 }
 
-# A result event (SimpleTerm if/ssh-tunnel-wait#resolved) to the tunnel $link: scope, out, the request
-# event's rid, decision id or window kind. Sent and finished here.
+# A result event (SimpleTerm if/ssh-tunnel-wait#resolved) to $link: scope, out, the request event's rid,
+# decision id or window kind. A relay hears only a request-level out of $RelayOuts, its body naming
+# $rrid in plain text (SimpleTerm if/relay-wait-ends#decidable). Sent and finished here.
 function Send-Result($link, [string]$scope, [string]$out, [string]$rrid, [string]$aw) {
-    if ($null -eq $link -or $link.kind -cne 'tunnel') { return }
+    if ($null -eq $link) { return }
+    if ($link.kind -cne 'tunnel' -and ($scope -cne 'req' -or $Script:RelayOuts -cnotcontains $out)) { return }
     $rx = '@.res.scope' + $Tab + 's' + $Tab + $scope + $Nl + '@.res.req' + $Tab + 's' + $Tab + $Script:ReqId + $Nl +
         '@.res.rrid' + $Tab + 's' + $Tab + $rrid + $Nl + '@.res.out' + $Tab + 's' + $Tab + $out + $Nl
     if ($out -ceq 'applied' -and $aw) { $rx += '@.res.act' + $Tab + 's' + $Tab + $aw + $Nl }
     if ($out -ceq 'window' -and $aw) { $rx += '@.res.win' + $Tab + 's' + $Tab + $aw + $Nl }
     $rs = Get-Spec ([string]$Script:FactsText + "`n" + $Script:AT + $rx)
-    $save = @($Script:Spec, $Script:NoMsg, $Script:WaitOv, $Script:IngMt, $Script:Ts)
+    $save = @($Script:Spec, $Script:NoMsg, $Script:WaitOv, $Script:IngMt, $Script:Ts, $Script:IngRrid)
     $Script:Spec = $rs
     $Script:NoMsg = $true
     $Script:WaitOv = ''
     $Script:IngMt = ''
+    $Script:IngRrid = $rrid
     $Script:Ts = [string](Now-Epoch)
     try {
         $rr = New-RandomHex 8
@@ -2863,6 +2869,7 @@ function Send-Result($link, [string]$scope, [string]$out, [string]$rrid, [string
     $Script:WaitOv = $save[2]
     $Script:IngMt = $save[3]
     $Script:Ts = $save[4]
+    $Script:IngRrid = $save[5]
 }
 
 # --- session records (SimpleTerm if/session-record#files) --------------------------------------------
@@ -5393,8 +5400,9 @@ function Invoke-RqReject($L, [string]$why, [int64]$start) {
     Start-RqPoll $L
 }
 
-# Ends the request: the request-level result to every tunnel that took it, from
-# a detached child ($out; $dl the link whose decision applied, $act) (rq_finish).
+# Ends the request: the request-level result to every tunnel that took it, then to every
+# relay link it went to (Send-Result), from a detached child ($out; $dl the link whose
+# decision applied, $act) (rq_finish).
 function Complete-Request($links, [string]$out, $dl, [string]$act) {
     if ($Script:RqMark) { Remove-FileQ $Script:RqMark }
     foreach ($L in $links) {
@@ -5402,13 +5410,22 @@ function Complete-Request($links, [string]$out, $dl, [string]$act) {
     }
     if (-not $Script:ReqId) { return }
     $items = @()
-    foreach ($L in $links) {
-        if ($null -eq $L.st -or $L.st.kind -cne 'tunnel' -or $L.st.code -cne '200') { continue }
-        $fo = $out
-        $fa = $act
-        if ($out -ceq 'applied' -and -not [object]::ReferenceEquals($L, $dl)) { $fo = 'other'; $fa = '' }
-        if ($fo -ceq 'window') { $fa = $Script:RqWin }
-        $items += ((BS $L.f) + $Tab + 'req' + $Tab + $fo + $Tab + $L.st.rid + $Tab + $fa)
+    foreach ($pass in @('tunnel', 'relay')) {
+        foreach ($L in $links) {
+            $fr = ''
+            if ($null -ne $L.st) {
+                if ($L.st.kind -cne $pass -or $L.st.code -cne '200') { continue }
+                $fr = $L.st.rid
+            } elseif ($pass -ceq 'relay' -and $L.al) {
+                # The alert that went to the relays in the background (hidden).
+                $fr = $Script:Rid
+            } else { continue }
+            $fo = $out
+            $fa = $act
+            if ($out -ceq 'applied' -and -not [object]::ReferenceEquals($L, $dl)) { $fo = 'other'; $fa = '' }
+            if ($fo -ceq 'window') { $fa = $Script:RqWin }
+            $items += ((BS $L.f) + $Tab + 'req' + $Tab + $fo + $Tab + $fr + $Tab + $fa)
+        }
     }
     if ($items.Count -eq 0) { return }
     $job = New-Job 'resolved'
@@ -5451,7 +5468,7 @@ function Invoke-RequestFlow([string]$ev, [string]$mode) {
     $n = 0
     foreach ($f in $Script:LinkFiles) {
         $n++
-        $links += @{ i = $n; f = $f; st = $null; meta = $null; link = $null; n = 0; waiting = $false; poll = $null; held = $false }
+        $links += @{ i = $n; f = $f; st = $null; meta = $null; link = $null; n = 0; waiting = $false; poll = $null; held = $false; al = $false }
     }
     $Script:RqAgain = $start + 5
     $Script:RqStart = $start
@@ -5483,6 +5500,8 @@ function Invoke-RequestFlow([string]$ev, [string]$mode) {
         if ($took) {
             # The app is connected: other devices get an alert without buttons,
             # so a decision there is never left unheard.
+            # Its end reaches them too (.al, Complete-Request).
+            foreach ($L in $links) { if ($null -eq $L.st) { $L.al = $true } }
             $sw = $Script:WaitOv
             $Script:WaitOv = 'none'
             Send-Background 'question' $Script:Rid 'relay'
