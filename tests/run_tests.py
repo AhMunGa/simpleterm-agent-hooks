@@ -173,6 +173,23 @@ if IS_WIN:
             return f.write(data)
     Path.write_text = _write_text
 
+    def _retried(fn):
+        """fn again for up to 3 s while Windows refuses it (PermissionError: a hook or its background child has the
+        file open; .NET opens files without delete sharing)."""
+        def run(*a, **kw):
+            end = time.time() + 3
+            while True:
+                try:
+                    return fn(*a, **kw)
+                except PermissionError:
+                    if time.time() >= end:
+                        raise
+                    time.sleep(0.1)
+        return run
+    Path.write_text = _retried(Path.write_text)
+    Path.write_bytes = _retried(Path.write_bytes)
+    Path.unlink = _retried(Path.unlink)
+
 
 def kill_pids(pids, hard):
     """TERM (hard: KILL) to every one of `pids`; on Windows taskkill /T /F, which also ends what runs under each."""
@@ -659,9 +676,23 @@ class Suite:
         rows = observe()
         return None if rows is None else ours(rows, [self], but)
 
+    def pending(self):
+        """The PowerShell hook's background children not started yet: their job files (Start-Child writes one, the
+        child removes it first thing). Windows PowerShell 5.1 takes seconds to start one, and until then it may not be
+        seen as running."""
+        if self.kind != "ps1":
+            return []
+        try:
+            return sorted(p.name for p in (self.home / ".simpleterm" / "run").glob("job.*"))
+        except OSError:
+            return []
+
     def reap(self):
         """Ends what the case left running (TERM, then KILL to what is left 2 seconds later): nothing a
         case leaves in the background outlives it. Only this suite's processes are touched (ours())."""
+        if IS_WIN:
+            # A child still starting would outlive the reap and run in the next case.
+            wait_for(lambda: not self.pending(), 20, 0.2)
         for hard in (False, True):
             pids = self.running() or {}
             kill_pids(pids, hard)
@@ -691,7 +722,9 @@ class Suite:
                     if not quiet:
                         return True
                     n = self.record_count()
-                    if since is None or n != seen:
+                    if self.pending():
+                        since = None
+                    elif since is None or n != seen:
                         since, seen = time.time(), n
                     elif time.time() - since >= quiet:
                         return True
@@ -1782,6 +1815,7 @@ def t_service_shells(s):
     s.check("service shell: Grok Build", rec and rec[0]["plain_json"].get("msg")
             == "Serving on 8000. (still running in the background: shell: python3 -m http.server 8000)",
             str([(r["plain_json"] or {}).get("msg") for r in ingests(s)])[:300] + why() + " out %r" % gout[:200]
+            + " pending %s" % s.pending()
             + " | hook log: " + " / ".join(l for l in s.log_text().splitlines()[-30:] if "ingest ev=done" not in l)[-800:])
 
 
@@ -8495,10 +8529,11 @@ def t_sub_sessions(s):
         (run / "gloop-b.subof").write_text("gloop-a\n")
         t0 = time.time()
         inp, env = gk("gloop-a", "SubagentStart", "subagent_start", subagentId="gloop-c", subagentType="general-purpose")
-        s.run("claude", inp, env)
+        el = s.run("claude", inp, env)[3]
         s.settle("grok: a loop of kept parents")
+        # In time: the hook's own run (a settle on Windows waits for a quiet relay, Suite.settle).
         s.check("sub sessions: grok, a loop of kept parents ends (nothing sent, in time)",
-                not any(tunnel_all(x) for x in ("gloop-a", "gloop-b")) and time.time() - t0 < 5,
+                not any(tunnel_all(x) for x in ("gloop-a", "gloop-b")) and el < 5,
                 str([tunnel_all(x) for x in ("gloop-a", "gloop-b")])[:300])
         if s.kind != "sh":
             return
