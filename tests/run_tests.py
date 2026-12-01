@@ -6178,7 +6178,7 @@ def t_wait_ends_alert(s):
                                     and "applied" not in r["body"] and (req is None or res(r).get("req") == req)
                                     and (not same_cwd or (acwd and acwd[0] and (r.get("plain_json") or {}).get("cwd") == acwd[0])) for r in e),
                 str([(r["link"][:8], res(r), r["body"].get("rrid")) for r in ends()])[:500] + " want " + str(rid)
-                + " | hook log: " + " / ".join(l for l in s.log_text().splitlines() if "wait-end" in l or "resolved" in l or "failed" in l)[-600:])
+                + " | hook log: " + " / ".join(l for l in s.log_text().splitlines() if "wait-end" in l or "resolved" in l or "failed" in l or "child" in l)[-1200:])
 
     def none_yet(what):
         s.check("wait end %s: nothing" % what, not ends(), str([res(r) for r in ends()])[:300])

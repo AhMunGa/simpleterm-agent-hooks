@@ -84,7 +84,12 @@ function Write-Log([string]$text) {
     try {
         if (-not [IO.Directory]::Exists($StDir)) { return }
         $line = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', $Inv) + ' ' + $Agent + ' ' + $text + "`n"
-        [IO.File]::AppendAllText($LogPath, $line, $Latin1)
+        # Windows refuses a second writer while another process appends or trims the log (a sharing
+        # violation): a few tries, or the line of a hook and its background child running together is lost.
+        for ($try = 0; $try -lt 10; $try++) {
+            try { [IO.File]::AppendAllText($LogPath, $line, $Latin1); break }
+            catch [IO.IOException] { Start-Sleep -Milliseconds 30 }
+        }
         $Script:Logged = $true
     } catch { }
 }
@@ -2050,7 +2055,7 @@ function Send-Later([string]$ev, [string]$scope) {
 
 function Invoke-Child([string]$name) {
     $job = Read-Job $name
-    if ($null -eq $job) { return }
+    if ($null -eq $job) { Write-Log ('child no-job ' + $name); return }
     Restore-Job $job
     switch -CaseSensitive ([string]$job.kind) {
         'send' {
@@ -5605,6 +5610,7 @@ function Close-AwWaits([string]$out) {
     $job = New-Job 'resolved'
     $job.items = ($items -join "`n")
     Start-Child $job
+    Write-Log 'wait-end child started'
 }
 
 function Complete-Request($links, [string]$out, $dl, [string]$act) {
