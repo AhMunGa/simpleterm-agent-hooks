@@ -34,6 +34,8 @@ const TYPES = [
   "session.inbox.enqueued",
   "session.inbox.delivered",
   "form.created",
+  "form.replied",
+  "form.cancelled",
   "shell.created",
   "shell.exited",
 ];
@@ -735,6 +737,14 @@ export default {
         if (child) child.kill("SIGTERM");
         remember(replied, d.requestID, 500); // a request still waiting on the session lane is dropped
         closeRequest(d.requestID);
+        // The hook ends that request's relay copies kept after it was handed back to the terminal
+        // (SimpleTerm if/relay-wait-ends#window); a request it kept none for ends at once.
+        if (d.requestID && firstSeen(event.id)) {
+          runHook(
+            { hook_event_name: "ReqEnd", session_id: String(d.sessionID || ""), cwd: event.location?.directory || home, oc: "2", request_id: String(d.requestID) },
+            event.location?.directory || home,
+          ).catch(() => {});
+        }
         return;
       }
       if (event.type === "session.deleted") {
@@ -815,6 +825,21 @@ export default {
             request_id: String(form.id || ""),
             message: String((fields[0] && fields[0].description) || form.title || form.message || ""),
             form: { fields },
+          });
+          await runHook(t.input, cwd, undefined, undefined, undefined, t.env);
+          return;
+        }
+        case "form.replied":
+        case "form.cancelled": {
+          // data: { id, sessionID }: the form was answered or dismissed (Esc) in the terminal. The hook
+          // ends that session's kept alert-only waits (SimpleTerm if/relay-wait-ends#alert-only).
+          if (!d.sessionID) return;
+          const t = await tabbed(ctx, d.sessionID, {
+            hook_event_name: "FormEnd",
+            session_id: String(d.sessionID),
+            cwd,
+            oc: "2",
+            request_id: String(d.id || ""),
           });
           await runHook(t.input, cwd, undefined, undefined, undefined, t.env);
           return;

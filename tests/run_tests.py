@@ -3073,7 +3073,8 @@ def t_copilot_hooks(s):
         return
     h = json.loads(COPILOT_HOOKS.read_text())
     s.check("copilot hooks: version 1, the events", h.get("version") == 1 and sorted(h["hooks"]) == sorted(
-        ["sessionStart", "userPromptSubmitted", "preToolUse", "notification", "agentStop", "subagentStart", "subagentStop", "errorOccurred", "sessionEnd"]),
+        ["sessionStart", "userPromptSubmitted", "preToolUse", "postToolUse", "notification", "agentStop", "subagentStart", "subagentStop",
+         "errorOccurred", "sessionEnd"]),
         str(sorted(h["hooks"])))
     s.check("copilot hooks: no permissionRequest until M9; preToolUse only for the plan and ask_user",
             "permissionRequest" not in h["hooks"] and h["hooks"]["preToolUse"][0].get("matcher") == "exit_plan_mode|ask_user")
@@ -3525,7 +3526,9 @@ def t_agy(s):
     s.ctl("/_ctl/reset", {})
     rc, out, err, el = s.run("agy", agy_stop(fullyIdle=False), args=("Stop",))
     s.settle("the agy Stop hook's background work")
-    s.check("agy: Stop not fully idle -> nothing", out.strip() == "{}" and not ingests(s), out)
+    # Only the end of the ask_question alert kept before (SimpleTerm if/relay-wait-ends#agents: Stop ends agy's waits).
+    s.check("agy: Stop not fully idle -> nothing but the kept alert's end", out.strip() == "{}"
+            and all((r.get("body") or {}).get("ev") == "resolved" for r in ingests(s)), out + str([(r.get("body") or {}).get("ev") for r in ingests(s)]))
     rc, out, err, el = s.run("agy", agy_stop(), args=("Stop",))
     rec = wait_for(lambda: ingests(s, "done"), 20)
     s.check("agy: Stop fully idle -> done, {}", out.strip() == "{}" and rec and rec[0]["plain_json"].get("app") == "antigravity", out)
@@ -3796,7 +3799,8 @@ def t_grok(s):
     fail, fenv = grok_input("StopFailure", error="rate_limit", errorDetails="429", lastAssistantMessage="Rate limited",
                             timestamp="2026-10-29T10:11:00.000Z")
     s.run("claude", fail, dict(fenv, GROK_HOOK_EVENT="stop_failure"))
-    rec = wait_for(lambda: ingests(s), 20)
+    # The permission prompt's alert above was kept: the StopFailure also ends it (if/relay-wait-ends#agents).
+    rec = wait_for(lambda: ingests(s, "error"), 20)
     s.check("grok: StopFailure -> error", rec and rec[0]["body"]["ev"] == "error"
             and rec[0]["plain_json"].get("msg") == "rate_limit: Rate limited", str(rec)[:200])
     # Ctrl+C or a rejected permission ends a Grok turn with StopCancelled instead of Stop (measured on 1.0.77, reason
@@ -5895,6 +5899,347 @@ def t_relay_wait_ends(s):
     finally:
         tun.terminate()
         tun.wait(5)
+
+
+def t_wait_ends_alert(s):
+    """SimpleTerm if/relay-wait-ends#alert-only, #window and #vectors: an alert-only wait (an input alert to relays without nh)
+    and a request handed back to the agent window are kept per agent and raw session id (and agent_id), before the alert
+    goes out; the session's first ending hook sends resolved terminal to each relay link with that link's rid (gone at the
+    session end), notifications, tool starts, view events and other sessions' or sub-agents' hooks end nothing, a kept wait
+    older than an hour is dropped, tunnels get nothing new. Inputs follow the measured hooks (hist/relay-resolved#e3)."""
+    def res(r):
+        return ((r.get("plain_json") or {}).get("res")) or {}
+
+    def ends(ctl=None):
+        return ingests(s, "resolved", ctl)
+
+    def alert_rids(ev="question"):
+        return [r["body"]["rid"] for r in ingests(s, ev)]
+
+    def run(agent, inp, env=None, args=()):
+        rc, out, err, el = s.run(agent, json.dumps(inp), env, args=args)
+        return out
+
+    def settle(what):
+        s.settle("the hook's sends (%s)" % what)
+
+    def end_ok(what, rid, out="terminal", n=1, req=None):
+        e = [r for r in ends() if r["body"].get("rrid") == rid]
+        s.check("wait end %s: resolved %s for the alert's rid" % (what, out),
+                len(e) == n and all(res(r).get("out") == out and res(r).get("scope") == "req" and res(r).get("rrid") == rid
+                                    and "applied" not in r["body"] and (req is None or res(r).get("req") == req) for r in e),
+                str([(r["link"][:8], res(r), r["body"].get("rrid")) for r in ends()])[:500] + " want " + str(rid))
+
+    def none_yet(what):
+        s.check("wait end %s: nothing" % what, not ends(), str([res(r) for r in ends()])[:300])
+
+    cl_sid = "2c057ed0-5d2f-46e7-a616-84f3f940ae53"
+    cl = {"session_id": cl_sid, "transcript_path": "/home/u/.claude/projects/p/%s.jsonl" % cl_sid, "cwd": "/w/proj",
+          "prompt_id": "862427df-9fc7-4d9a-b313-184ab0d1603a"}
+    elicit = dict(cl, hook_event_name="Notification", message="Claude Code needs your input", notification_type="elicitation_dialog")
+    url = dict(elicit, notification_type="elicitation_url_dialog")
+    post = dict(cl, permission_mode="default", hook_event_name="PostToolUse", tool_name="mcp__probe__probe_form", tool_input={},
+                tool_response=[{"type": "text", "text": "ok"}], tool_use_id="toolu_probe_0")
+    stop = dict(cl, permission_mode="default", hook_event_name="Stop", stop_hook_active=False, last_assistant_message="stub reply",
+                background_tasks=[], session_crons=[])
+    relay = (LINK_A, {"fmt": 2, "push": "disabled"})
+
+    # Claude Code MCP form: a notification and tool starts of the same session, a hook of another session, a sub-agent's
+    # hooks and its end (main session id with agent_id) end nothing; the tool end does.
+    s.setup([relay])
+    run("claude", elicit)
+    settle("elicitation")
+    rid = alert_rids()
+    run("claude", dict(cl, hook_event_name="Notification", message="Claude needs your permission", notification_type="permission_prompt"))
+    run("claude", dict(cl, hook_event_name="PreToolUse", tool_name="Bash", tool_input={"command": "ls"}, tool_use_id="toolu_x"))
+    run("claude", dict(post, session_id="other-session"))
+    run("claude", dict(post, agent_id="a1b2c3", agent_type="general-purpose"))
+    run("claude", dict(cl, hook_event_name="SubagentStop", agent_id="a1b2c3", agent_type="general-purpose", stop_hook_active=False))
+    run("claude", dict(stop, session_id="sub-own-session", hook_event_name="SessionEnd", reason="other"))
+    # A form opened by a notification names no call: no tool end ends it (if/relay-wait-ends#agents).
+    run("claude", post)
+    settle("hooks that end nothing")
+    none_yet("claude: notification, tool start, other session, sub-agent's hooks, a tool end of a form with no call id")
+    run("claude", stop)
+    settle("Stop")
+    q = ingests(s, "question")
+    end_ok("claude elicitation_dialog -> Stop", rid[0] if rid else None, req=(q[0].get("plain_json") or {}).get("req", {}).get("id") if q else None)
+    run("claude", stop)
+    settle("a second ending hook")
+    s.check("wait end: forgotten after its end (a later Stop sends nothing more)", len(ends()) == 1, str(len(ends())))
+
+    # Two relay links and a tunnel: Stop ends it on each relay link with that link's rid; the tunnel gets nothing new.
+    tun, tctl = s.spawn_mock()
+    try:
+        s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url, "fmt": 2}), relay, (LINK_B, {"fmt": 2, "push": "disabled"})])
+        tctl("/_ctl/reset", {})
+        tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, push="suppressed", unknown_error="unknown", max_body=65536)}})
+        run("claude", url)
+        settle("url form")
+        run("claude", stop)
+        settle("Stop")
+        by = {r["link"]: r for r in ends()}
+        qs = {r["link"]: r["body"]["rid"] for r in ingests(s, "question")}
+        s.check("wait end two relays -> Stop: terminal on each link with its rid, nothing to the tunnel",
+                set(by) == {LINK_A["id"], LINK_B["id"]} and all(by[k]["body"].get("rrid") == qs.get(k) and res(by[k]).get("out") == "terminal" for k in by)
+                and not ingests(s, "resolved", tctl),
+                str([(k[:8], res(v), v["body"].get("rrid")) for k, v in by.items()]) + str(len(ingests(s, "resolved", tctl))))
+    finally:
+        tun.terminate()
+        tun.wait(5)
+
+    # Two alerts, then the next prompt: terminal for each. Then a session end: gone.
+    s.setup([relay])
+    run("claude", elicit)
+    run("claude", url)
+    settle("two alerts")
+    rids = alert_rids()
+    run("claude", dict(cl, hook_event_name="UserPromptSubmit", prompt="next", permission_mode="default"))
+    settle("UserPromptSubmit")
+    s.check("wait end two alerts -> UserPromptSubmit: terminal for each",
+            len(rids) == 2 and sorted(r["body"].get("rrid") for r in ends()) == sorted(rids) and all(res(r).get("out") == "terminal" for r in ends()),
+            str([(res(r), r["body"].get("rrid")) for r in ends()]) + str(rids))
+    s.setup([relay])
+    run("claude", elicit)
+    settle("elicitation")
+    rid = alert_rids()
+    run("claude", dict(cl, hook_event_name="SessionEnd", reason="other"))
+    settle("SessionEnd")
+    end_ok("claude -> SessionEnd", rid[0] if rid else None, "gone")
+
+    # Keep before send: the ending hook right after the alert's hook, its send still in flight.
+    s.setup([relay])
+    run("claude", elicit)
+    run("claude", stop)
+    settle("alert and end")
+    rid = alert_rids()
+    end_ok("keep before send (Stop right after the alert)", rid[0] if rid else None)
+
+    # Older than the relay keeps a request (1 hour): dropped unsent.
+    s.setup([relay])
+    run("claude", elicit)
+    settle("elicitation")
+    old = time.time() - 7200
+    for f in (s.home / ".simpleterm" / "run").glob("aw.*"):
+        os.utime(f, (old, old))
+    run("claude", stop)
+    settle("Stop")
+    none_yet("a kept wait older than an hour")
+    s.check("wait end: the old wait is gone", not list((s.home / ".simpleterm" / "run").glob("aw.*")),
+            str(list((s.home / ".simpleterm" / "run").glob("aw.*"))))
+
+    # A request handed back to the window: Codex (hidden, no device waits) and a Claude Code timeout. The window's own
+    # notification ends nothing; the tool end does.
+    # Codex 0.172.0 as measured (hist/relay-resolved#e4, par-accept): PermissionRequest {command, description}, a
+    # parallel read's PostToolUse first, then the waiting call's PostToolUse {command}.
+    s.setup([relay], conf={"codex_wait": 20})
+    cx = {"session_id": "01a230d6-cdaf-7033-b4dd-9a5cb5008d74", "turn_id": "01a230d6-d5ab-7713-928d-b77b5078ca02",
+          "transcript_path": "/w/codex-home/sessions/2026/12/01/rollout-01a230d6.jsonl", "cwd": "/w/proj", "model": "stub-model",
+          "permission_mode": "default"}
+    touch = "touch /private/tmp/we-p-codex/codex-0.172.0/tab/par-accept/proj/WINDOW_RAN"
+    run("codex", dict(cx, hook_event_name="PermissionRequest", tool_name="Bash", tool_input={"command": touch, "description": "Write the probe marker file"}))
+    settle("codex permission")
+    rid = alert_rids("permission")
+    none_yet("codex window: at its end")
+    run("codex", dict(cx, hook_event_name="PostToolUse", tool_name="Bash", tool_input={"command": "cat README.md"},
+                      tool_response="sandbox-exec: sandbox_apply: Operation not permitted\n", tool_use_id="call_par_1"))
+    settle("codex parallel PostToolUse")
+    none_yet("codex window: another call's PostToolUse")
+    run("codex", dict(cx, hook_event_name="PostToolUse", tool_name="Bash", tool_input={"command": touch}, tool_response="", tool_use_id="call_par_0"))
+    settle("codex PostToolUse")
+    end_ok("codex hidden request handed to the window -> PostToolUse of the same tool and input", rid[0] if rid else None)
+    # Claude Code 2.1.333's question as measured (ask-accept): PermissionRequest {questions}, PostToolUse
+    # {questions, answers, annotations}; a request past its limit goes to the window.
+    s.setup([(LINK_A, {"fmt": 2})], conf={"claude_wait": 2})
+    qs = [{"question": "Which colour should the probe use?", "header": "Colour", "multiSelect": False,
+           "options": [{"label": "Red", "description": "The red one"}, {"label": "Blue", "description": "The blue one"},
+                       {"label": "Green", "description": "The green one"}]}]
+    run("claude", dict(cl, hook_event_name="PermissionRequest", permission_mode="default", effort={"level": "medium"},
+                       tool_name="AskUserQuestion", tool_input={"questions": qs}))
+    settle("claude question")
+    rid = alert_rids("question")
+    run("claude", dict(cl, hook_event_name="Notification", message="Claude needs your permission", notification_type="permission_prompt"))
+    run("claude", dict(post, tool_name="Read", tool_input={"file_path": "/w/proj/README.md"}, tool_response={"type": "text"}, tool_use_id="toolu_par_1"))
+    run("claude", dict(post, tool_name="AskUserQuestion", tool_input={"questions": [dict(qs[0], header="Other")]}, tool_use_id="toolu_par_2"))
+    settle("permission_prompt and other calls")
+    none_yet("claude timeout window: its permission_prompt, a parallel Read, the same tool with another input")
+    run("claude", dict(post, tool_name="AskUserQuestion", tool_input={"questions": qs, "answers": {qs[0]["question"]: "Red"}, "annotations": {}},
+                       tool_response={"questions": qs, "answers": {qs[0]["question"]: "Red"}}, tool_use_id="toolu_probe_0"))
+    settle("PostToolUse")
+    end_ok("claude question past its limit -> PostToolUse of the same tool and input", rid[0] if rid else None)
+
+    # A sub-agent's request (agent_id): the main session's tool end ends nothing; its own tool end does.
+    s.setup([relay], conf={"claude_wait": 20})
+    run("claude", dict(cl, hook_event_name="PermissionRequest", permission_mode="default", tool_name="Bash", agent_id="sub-7",
+                       agent_type="general-purpose", tool_input={"command": "npm test", "description": "Run tests"}, permission_suggestions=[]))
+    settle("sub-agent permission")
+    rid = alert_rids("permission")
+    sub_post = dict(post, tool_name="Bash", tool_input={"command": "npm test"}, tool_response={"stdout": "ok"})
+    run("claude", sub_post)
+    run("claude", stop)
+    run("claude", dict(sub_post, agent_id="sub-8", agent_type="general-purpose"))
+    run("claude", dict(cl, hook_event_name="SubagentStop", agent_id="sub-8", agent_type="general-purpose", stop_hook_active=False))
+    settle("main session's and another sub-agent's hooks")
+    none_yet("sub-agent's request: the main session's PostToolUse and Stop, another sub-agent's")
+    run("claude", dict(sub_post, agent_id="sub-7", agent_type="general-purpose"))
+    settle("sub-agent's PostToolUse")
+    end_ok("sub-agent's request -> its own PostToolUse of the same tool and input", rid[0] if rid else None)
+    s.setup([relay], conf={"claude_wait": 20})
+    run("claude", dict(cl, hook_event_name="PermissionRequest", permission_mode="default", tool_name="Bash", agent_id="sub-7",
+                       agent_type="general-purpose", tool_input={"command": "npm test", "description": "Run tests"}, permission_suggestions=[]))
+    settle("sub-agent permission")
+    rid = alert_rids("permission")
+    run("claude", dict(cl, hook_event_name="SubagentStop", agent_id="sub-7", agent_type="general-purpose", stop_hook_active=False))
+    settle("SubagentStop")
+    end_ok("sub-agent's request -> SubagentStop with its agent_id", rid[0] if rid else None)
+
+    if s.kind != "sh":
+        return
+    # Grok permission_prompt -> StopCancelled (deny); a PreToolUse ends nothing.
+    s.setup([relay])
+    g = {"sessionId": "01a2308a-1ee7-7bf1-a82d-ce9fadd561c7", "cwd": "/w/grokproj", "workspaceRoot": "/w/grokproj",
+         "permissionMode": "default", "session_id": "01a2308a-1ee7-7bf1-a82d-ce9fadd561c7", "permission_mode": "default"}
+    genv = {"SIMPLETERM": "1"}
+    run("claude", dict(g, hookEventName="notification", hook_event_name="Notification", notificationType="permission_prompt",
+                       message="Permission needed", level="info", timestamp="2026-12-01T07:38:16.27Z"), dict(genv, GROK_HOOK_EVENT="notification"))
+    settle("grok permission_prompt")
+    rid = alert_rids()
+    run("claude", dict(g, hookEventName="pre_tool_use", hook_event_name="PreToolUse", toolName="run_terminal_command", toolUseId="call_1",
+                       toolInput={"command": "ls"}, timestamp="2026-12-01T07:38:17.0Z"), dict(genv, GROK_HOOK_EVENT="pre_tool_use"))
+    settle("grok PreToolUse")
+    none_yet("grok: PreToolUse")
+    run("claude", dict(g, hookEventName="stop_cancelled", hook_event_name="StopCancelled", timestamp="2026-12-01T07:39:00.0Z"),
+        dict(genv, GROK_HOOK_EVENT="stop_cancelled"))
+    settle("grok StopCancelled")
+    end_ok("grok permission_prompt -> StopCancelled", rid[0] if rid else None)
+    # Grok ask (elicitation_dialog): its PreToolUse ask_user_question names the call.
+    s.setup([relay])
+    run("claude", dict(g, hookEventName="pre_tool_use", hook_event_name="PreToolUse", toolName="ask_user_question", toolUseId="call_ask",
+                       toolInput={"questions": [{"question": "Which colour?"}]}, timestamp="2026-12-01T07:40:00.0Z"), dict(genv, GROK_HOOK_EVENT="pre_tool_use"))
+    run("claude", dict(g, hookEventName="notification", hook_event_name="Notification", notificationType="elicitation_dialog",
+                       message="Grok has a question", level="info", timestamp="2026-12-01T07:40:00.2Z"), dict(genv, GROK_HOOK_EVENT="notification"))
+    settle("grok ask")
+    rid = alert_rids()
+    gpost = dict(g, hookEventName="post_tool_use", hook_event_name="PostToolUse", toolName="read_file", toolUseId="call_read",
+                 toolInput={"path": "README.md"}, timestamp="2026-12-01T07:40:00.3Z")
+    run("claude", gpost, dict(genv, GROK_HOOK_EVENT="post_tool_use"))
+    settle("grok another call's PostToolUse")
+    none_yet("grok ask: another call's PostToolUse")
+    run("claude", dict(gpost, toolName="ask_user_question", toolUseId="call_ask", timestamp="2026-12-01T07:40:09.0Z"), dict(genv, GROK_HOOK_EVENT="post_tool_use"))
+    settle("grok PostToolUse")
+    end_ok("grok ask -> PostToolUse of its call", rid[0] if rid else None)
+
+    # Copilot: permission_prompt -> postToolUse; exit_plan_mode -> postToolUse; postToolUse with nothing kept sends nothing.
+    cp = {"sessionId": "1a7aa553-7a77-415c-9968-409d9a3d5bef", "cwd": "/w/proj"}
+    cenv = {"SIMPLETERM": "1", "COPILOT_CLI_BINARY_VERSION": "1.0.117"}
+    cpost = dict(cp, timestamp=1796113043728, toolCallId="call_probe_0", toolName="bash", toolArgs={"command": "touch x"},
+                 toolResult={"resultType": "success", "textResultForLlm": "done"})
+    s.setup([relay])
+    run("copilot", cpost, cenv, args=("postToolUse",))
+    settle("copilot postToolUse alone")
+    s.check("copilot postToolUse with no kept wait: nothing sent", not ingests(s), str(ingests(s))[:200])
+    run("copilot", dict(cp, timestamp=1796112948386, message="Run command: touch x", title="Permission needed",
+                        hook_event_name="Notification", notification_type="permission_prompt"), cenv, args=("notification",))
+    settle("copilot permission_prompt")
+    rid = alert_rids()
+    run("copilot", cpost, cenv, args=("postToolUse",))
+    settle("copilot postToolUse")
+    none_yet("copilot permission_prompt (no call id): postToolUse")
+    run("copilot", dict(cp, timestamp=1796112970000, stopReason="end_turn"), cenv, args=("agentStop",))
+    settle("copilot agentStop")
+    end_ok("copilot permission_prompt -> agentStop", rid[0] if rid else None)
+    # ask_user: its preToolUse names the call, its notification (elicitation_dialog) sends the alert.
+    s.setup([relay])
+    run("copilot", dict(cp, timestamp=1796112950000, toolCallId="call_ask", toolName="ask_user",
+                        toolArgs={"question": "Which colour?", "choices": ["Red", "Blue"]}), cenv, args=("preToolUse",))
+    run("copilot", dict(cp, timestamp=1796112950100, message="Copilot has a question", title="Question",
+                        hook_event_name="Notification", notification_type="elicitation_dialog"), cenv, args=("notification",))
+    settle("copilot ask_user")
+    rid = alert_rids()
+    run("copilot", cpost, cenv, args=("postToolUse",))
+    settle("copilot another call's postToolUse")
+    none_yet("copilot ask_user: another call's postToolUse")
+    run("copilot", dict(cpost, toolName="ask_user", toolCallId="call_ask"), cenv, args=("postToolUse",))
+    settle("copilot postToolUse")
+    end_ok("copilot ask_user -> postToolUse of its call", rid[0] if rid else None)
+    s.setup([relay])
+    run("copilot", dict(cp, timestamp=1796112950000, toolCallId="call_plan", toolName="exit_plan_mode", toolArgs={"summary": "the plan"}), cenv, args=("preToolUse",))
+    settle("copilot exit_plan_mode")
+    rid = alert_rids()
+    run("copilot", dict(cp, timestamp=1796112960000, agentId="ag-1", agentName="explore"), cenv, args=("subagentStop",))
+    settle("copilot subagentStop")
+    none_yet("copilot: subagentStop (main sessionId with agentId)")
+    run("copilot", dict(cpost, toolName="exit_plan_mode", toolCallId="call_plan"), cenv, args=("postToolUse",))
+    settle("copilot postToolUse")
+    end_ok("copilot exit_plan_mode -> postToolUse", rid[0] if rid else None)
+
+    # Antigravity ask_question -> the next model call (invocationNum 1).
+    s.setup([relay])
+    ag = {"conversationId": "6f213f5c-189d-4e86-997e-54e672f6ab49", "cwd": "/w/agyproj", "workspacePaths": ["/w/agyproj"],
+          "lastUserInput": "please do the step", "modelName": "m"}
+    run("agy", dict(ag, hookEventName="PreToolUse", stepIdx=2, toolCall={"args": {"questions": [{"options": ["Red", "Blue"], "question": "Which colour?"}]},
+                                                                         "id": "5bd2d4df", "name": "ask_question"}), args=("PreToolUse",))
+    settle("agy ask_question")
+    rid = alert_rids()
+    run("agy", dict(ag, hookEventName="PreInvocation", initialNumSteps=3, invocationNum=1), args=("PreInvocation",))
+    settle("agy PreInvocation")
+    end_ok("agy ask_question -> PreInvocation (invocationNum 1)", rid[0] if rid else None)
+
+    # OpenCode 2.x form: the plugin's view event ends nothing; the form's answer event (FormEnd) does.
+    s.setup([relay])
+    oc = {"session_id": "ses_dcf4d4793ffe2KMjoNW5tiO6z2", "cwd": "/w/ocproj", "oc": "2"}
+    oenv = {"SIMPLETERM": "1"}
+    run("opencode", dict(oc, hook_event_name="Form", request_id="frm_230b2b9560011Ow2SQSQoOJ449", message="Which colour?",
+                         form={"fields": [{"key": "q0", "title": "Colour", "description": "Which colour?", "type": "string"}]}), oenv)
+    settle("opencode form")
+    rid = alert_rids()
+    run("opencode", dict(oc, hook_event_name="View", view_state="running"), oenv)
+    settle("opencode view")
+    run("opencode", dict(oc, hook_event_name="FormEnd", request_id="frm_other"), oenv)
+    settle("opencode view, another form's end")
+    none_yet("opencode: View, another form's FormEnd")
+    run("opencode", dict(oc, hook_event_name="FormEnd", request_id="frm_230b2b9560011Ow2SQSQoOJ449"), oenv)
+    settle("opencode FormEnd")
+    end_ok("opencode form -> FormEnd", rid[0] if rid else None)
+    # A permission handed back to the terminal (past its limit): the plugin's permission.replied of that request.
+    s.setup([(LINK_A, {"fmt": 2})], conf={"opencode_wait": 2})
+    run("opencode", dict(json.loads(perm_input(tool="bash", command="rm -rf dist", cwd="/w/ocproj", session="ses_oc_perm")),
+                         request_id="per_1a2b", oc="2"), oenv)
+    settle("opencode permission")
+    rid = alert_rids("permission")
+    run("opencode", {"hook_event_name": "ReqEnd", "session_id": "ses_oc_perm", "cwd": "/w/ocproj", "oc": "2", "request_id": "per_other"}, oenv)
+    settle("another request's end")
+    none_yet("opencode handed-back permission: another request's permission.replied")
+    run("opencode", {"hook_event_name": "ReqEnd", "session_id": "ses_oc_perm", "cwd": "/w/ocproj", "oc": "2", "request_id": "per_1a2b"}, oenv)
+    settle("opencode ReqEnd")
+    end_ok("opencode handed-back permission -> permission.replied of it", rid[0] if rid else None)
+    # The same through the 2.x plugin: its permission.replied of that request.
+    s.setup([(LINK_A, {"fmt": 2})], conf={"opencode_wait": 2})
+    run("opencode", dict(json.loads(perm_input(tool="bash", command="rm -rf dist", cwd="/w/ocproj", session="ses_oc_perm")),
+                         request_id="per_3c4d", oc="2"), oenv)
+    settle("opencode permission")
+    rid = alert_rids("permission")
+    d = str(s.tmp)
+    node_plugin(s, "v2", {"directory": d, "steps": [{"event": {"id": "evt_71", "type": "permission.replied", "location": {"directory": d},
+                                                              "data": {"sessionID": "ses_oc_perm", "requestID": "per_3c4d", "reply": "once"}}}],
+                          "wait": 3000})
+    wait_for(lambda: ends(), 15)
+    settle("the plugin's hook (permission.replied)")
+    end_ok("opencode 2.x plugin: permission.replied of a handed-back request", rid[0] if rid else None)
+    # Through the plugin: form.created, then form.cancelled (Esc) of that session.
+    s.setup([relay])
+    d = str(s.tmp)
+    form = {"id": "evt_51", "type": "form.created", "location": {"directory": d},
+            "data": {"form": {"id": "frm_9", "sessionID": "ses_9", "title": "Pick a colour",
+                              "fields": [{"type": "string", "key": "q0", "title": "Colour"}]}}}
+    cancel = {"id": "evt_52", "type": "form.cancelled", "location": {"directory": d}, "data": {"id": "frm_9", "sessionID": "ses_9"}}
+    calls = node_plugin(s, "v2", {"directory": d, "steps": [{"event": form}, {"sleep": 1500}, {"event": cancel}], "wait": 3000})
+    wait_for(lambda: ends(), 15)
+    settle("the plugin's hooks (form.cancelled)")
+    rid = alert_rids()
+    s.check("opencode 2.x plugin: subscribes form.replied and form.cancelled",
+            calls and {"form.replied", "form.cancelled"} <= set(calls[1].get("subscribed") or []), str(calls)[:300])
+    end_ok("opencode 2.x plugin: form.cancelled", rid[0] if rid else None)
 
 
 PW_FAKE = r"""#!/bin/sh
@@ -9638,7 +9983,7 @@ TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t
          t_usage_claude, t_usage_window, t_usage_claude_big, t_usage_claude_huge, t_usage_statusline, t_usage_relay_policy, t_usage_delivery, t_usage_codex, t_codex_hooks, t_gemini, t_notify,
          t_cli_wrapper, t_notify_no_tty, t_agy, t_agy_schedule, t_agy_paths, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
-         t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_plan_watch, t_plan_approved, t_v2_link_waits, t_v2_held, t_v2_held_bg, t_v2_not_sent,
+         t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_plan_approved, t_v2_link_waits, t_v2_held, t_v2_held_bg, t_v2_not_sent,
          t_v2_state, t_v2_state_turns, t_sub_sessions, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot_hooks, t_copilot, t_copilot_schedules,
          t_v2_versions, t_v2_claude_question_once, t_hooks_removed_plugin]
 

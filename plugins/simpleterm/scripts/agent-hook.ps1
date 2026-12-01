@@ -1754,6 +1754,7 @@ function New-Job([string]$kind) {
         hbkind = [string]$Script:HbKind; hbapid = [string]$Script:HbApid; hbres = [string]$Script:HbRes
         tpath = [string]$Script:TPath; rawsid = [string]$Script:RawSid; tool = [string]$Script:Tool; ntype = [string]$Script:NType
         fp = [string]$Script:Fp; t0 = [string]$Script:T0; ingrrid = [string]$Script:IngRrid
+        awsid = [string]$Script:AwSid; awwho = [string]$Script:AwWho; tuid = [string]$Script:ToolUseId
     }
 }
 
@@ -1876,6 +1877,9 @@ function Restore-Job($job) {
     if (Test-UInt $job.t0) { $Script:T0 = [int64]$job.t0 }
     $Script:IngRrid = [string]$job.ingrrid
     if (-not (Test-Hex $Script:IngRrid 16)) { $Script:IngRrid = '' }
+    $Script:AwSid = [string]$job.awsid
+    $Script:AwWho = [string]$job.awwho
+    $Script:ToolUseId = [string]$job.tuid
 }
 
 function Test-LaterStillDue($job) {
@@ -2052,7 +2056,11 @@ function Invoke-Child([string]$name) {
         }
         'ask' {
             if (Test-UInt $job.wait) { Start-Sleep -Seconds ([int]$job.wait) }
-            if (Test-Once ([string]$job.key)) { Send-Now 'question' $Script:Rid 'all' '' '' }
+            if (Test-Once ([string]$job.key)) {
+                # Kept before it goes out; it ends with that call (if/relay-wait-ends#agents).
+                Save-AwAlert $Script:Rid ('c ' + $Script:ToolUseId)
+                Send-Now 'question' $Script:Rid 'all' '' ''
+            }
         }
         'resolved' {
             # Tunnels one by one (they come first), relays all started before any is completed: one that
@@ -2061,6 +2069,8 @@ function Invoke-Child([string]$name) {
             foreach ($item in ([string]$job.items).Split([char]10)) {
                 $x = $item.Split([char]9)
                 if ($x.Length -lt 5) { continue }
+                # A kept wait's end names its own request (Close-AwWaits).
+                if ($x.Length -ge 6) { $Script:ReqId = $x[5] }
                 $lk = Read-Link (US $x[0])
                 if ($null -eq $lk) { continue }
                 if ($lk.kind -ceq 'tunnel') { Send-Result $lk $x[1] $x[2] $x[3] $x[4]; continue }
@@ -5424,6 +5434,135 @@ function Invoke-RqReject($L, [string]$why, [int64]$start) {
 # Ends the request: the request-level result to every tunnel that took it, then to every
 # relay link it went to (Send-Result), from a detached child ($out; $dl the link whose
 # decision applied, $act) (rq_finish).
+# --- alert-only waits (SimpleTerm if/relay-wait-ends#alert-only, #window), as aw_keep / aw_end in agent-hook.sh ---
+# Record run/aw.<agent>.<session>.<m|a<agent_id>>.<rid>: req.id, how the waiting call's tool end is known
+# (c <call id>, t <tool name> with f lines of the tool input's facts, n), then l <rid> <link file> per relay link.
+
+function Get-AwSan([string]$v) {
+    $v = [regex]::Replace($v, '[^A-Za-z0-9._:-]', '')
+    if ($v.Length -gt 200) { $v = $v.Substring(0, 200) }
+    return $v
+}
+
+function Get-AwMatch([string]$m) {
+    if ($m.StartsWith('c ', $Ord) -or $m.StartsWith('r ', $Ord)) {
+        $v = Get-AwSan $m.Substring(2)
+        if ($v) { return $m.Substring(0, 2) + $v }
+        return 'n'
+    }
+    if ($m -ceq 't') { return 't ' + (Get-AwSan $Script:Tool) }
+    return 'n'
+}
+
+function Get-AwTin([string]$m) {
+    if ($m -cne 't') { return '' }
+    Initialize-Facts
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($l in ([string]$Script:FactsText).Split([char]10)) {
+        $f = $l.Split([char]9)
+        if ($f.Length -ge 3 -and $f[0].StartsWith('tool_input.', $Ord) -and $f[1] -cne 'j') { [void]$sb.Append('f ' + $l + "`n") }
+    }
+    $t = $sb.ToString()
+    if ($t.Length -gt 65536) { $t = $t.Substring(0, 65536) }
+    return $t
+}
+
+# Keeps wait $rid (req.id $reqId) on relay link entries "<rid> <link file, bytes>"; before its alert goes out.
+function Save-AwWait([string]$rid, [string]$reqId, [string]$m, $entries) {
+    if (-not $Script:AwSid -or -not (Test-Hex $rid 16) -or $entries.Count -eq 0) { return }
+    $t = (Get-AwSan $reqId) + "`n" + (Get-AwMatch $m) + "`n" + (Get-AwTin $m)
+    foreach ($e in $entries) { $t += 'l ' + $e + "`n" }
+    [void](Write-FileB (Join-Path $RunDir ('aw.' + $Script:Agent + '.' + $Script:AwSid + '.' + $Script:AwWho + '.' + $rid)) $t)
+}
+
+# An alert-only wait: this run's alert $rid to every relay link.
+function Save-AwAlert([string]$rid, [string]$m) {
+    $e = @()
+    foreach ($file in $Script:LinkFiles) {
+        $link = Read-Link $file
+        if ($null -eq $link -or $link.kind -ceq 'tunnel') { continue }
+        $e += ($rid + ' ' + (BS $file))
+    }
+    Save-AwWait $rid (Get-SpecS 'req.id') $m $e
+}
+
+# Whether this tool end is the end of the waiting call of record text $text: the same call id, or the same
+# tool name and the same value in every field both tool inputs have (at least one).
+function Test-AwToolEnd([string]$text) {
+    $l = $text.Split([char]10)
+    if ($l.Length -lt 2) { return $false }
+    $m = $l[1]
+    if ($m.StartsWith('c ', $Ord)) { return ($m.Length -gt 2 -and $m.Substring(2) -ceq (Get-AwSan $Script:ToolUseId)) }
+    if (-not $m.StartsWith('t ', $Ord) -or $m.Length -le 2 -or $m.Substring(2) -cne (Get-AwSan $Script:Tool)) { return $false }
+    $A = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal)
+    $B = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal)
+    $FA = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    $FB = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    foreach ($x in $l) {
+        if (-not $x.StartsWith('f ', $Ord)) { continue }
+        $y = $x.Substring(2)
+        $k = $y.Split([char]9)[0]
+        $A[$k] = $y.Substring($k.Length)
+        [void]$FA.Add($k.Split('.')[1])
+    }
+    Initialize-Facts
+    foreach ($x in ([string]$Script:FactsText).Split([char]10)) {
+        $f = $x.Split([char]9)
+        if ($f.Length -lt 3 -or -not $f[0].StartsWith('tool_input.', $Ord) -or $f[1] -ceq 'j') { continue }
+        $B[$f[0]] = $x.Substring($f[0].Length)
+        [void]$FB.Add($f[0].Split('.')[1])
+    }
+    $n = 0
+    foreach ($k in $A.Keys) {
+        if (-not $FB.Contains($k.Split('.')[1])) { continue }
+        if (-not $B.ContainsKey($k) -or $B[$k] -cne $A[$k]) { return $false }
+        $n++
+    }
+    foreach ($k in $B.Keys) { if ($FA.Contains($k.Split('.')[1]) -and -not $A.ContainsKey($k)) { return $false } }
+    return ($n -gt 0)
+}
+
+# Ends the kept waits of this hook's session and sub-agent with $out (gone from the main session: every wait
+# of the session), from a child, the answers not read. One older than the relay keeps a request (1 hour,
+# if/relay-http#limits) is dropped unsent.
+function Close-AwWaits([string]$out) {
+    if (-not $Script:AwSid) { return }
+    $pre = 'aw.' + $Script:Agent + '.' + $Script:AwSid + '.'
+    if (-not ($out -ceq 'gone' -and $Script:AwWho -ceq 'm')) { $pre += $Script:AwWho + '.' }
+    try { $files = @([IO.Directory]::GetFiles($RunDir, $pre + '*')) } catch { return }
+    $items = @()
+    foreach ($f in $files) {
+        $name = [IO.Path]::GetFileName($f)
+        if (-not (Test-Hex $name.Substring($name.LastIndexOf('.') + 1) 16)) { continue }
+        if ($Script:AwToolEnd -and -not (Test-AwToolEnd ([string](Read-FileB $f)))) { continue }
+        $x = $f + '.x' + $PID
+        try { [IO.File]::Move($f, $x) } catch { continue }
+        $old = $false
+        try { $old = ([IO.File]::GetLastWriteTimeUtc($x) -lt [DateTime]::UtcNow.AddMinutes(-60)) } catch { }
+        $t = [string](Read-FileB $x)
+        Remove-FileQ $x
+        if ($old) { continue }
+        $l = $t.Split([char]10)
+        $q = Get-AwSan $l[0]
+        foreach ($y in $l) {
+            if (-not $y.StartsWith('l ', $Ord)) { continue }
+            $sp = $y.IndexOf(' ', 2)
+            if ($sp -lt 0) { continue }
+            $r = $y.Substring(2, $sp - 2)
+            $lf = $y.Substring($sp + 1)
+            if (-not (Test-Hex $r 16) -or -not $lf) { continue }
+            $items += ($lf + $Tab + 'req' + $Tab + $out + $Tab + $r + $Tab + '' + $Tab + $q)
+        }
+    }
+    if ($items.Count -eq 0) { return }
+    Write-Log ('wait-end out=' + $out + ' n=' + $items.Count)
+    Initialize-Common
+    Initialize-Facts
+    $job = New-Job 'resolved'
+    $job.items = ($items -join "`n")
+    Start-Child $job
+}
+
 function Complete-Request($links, [string]$out, $dl, [string]$act) {
     if ($Script:RqMark) { Remove-FileQ $Script:RqMark }
     foreach ($L in $links) {
@@ -5431,6 +5570,7 @@ function Complete-Request($links, [string]$out, $dl, [string]$act) {
     }
     if (-not $Script:ReqId) { return }
     $items = @()
+    $awe = @()
     foreach ($pass in @('tunnel', 'relay')) {
         foreach ($L in $links) {
             $fr = ''
@@ -5451,7 +5591,14 @@ function Complete-Request($links, [string]$out, $dl, [string]$act) {
             if ($out -ceq 'applied' -and -not [object]::ReferenceEquals($L, $dl)) { $fo = 'other'; $fa = '' }
             if ($fo -ceq 'window') { $fa = $Script:RqWin }
             $items += ((BS $L.f) + $Tab + 'req' + $Tab + $fo + $Tab + $fr + $Tab + $fa)
+            if ($out -ceq 'window' -and $pass -ceq 'relay') { $awe += ($fr + ' ' + (BS $L.f)) }
         }
+    }
+    # Handed back to the agent window: its relay copies stay, kept as alert-only waits (if/relay-wait-ends#window).
+    if ($awe.Count -gt 0) {
+        $am = 'n'
+        if ($Script:HookEvent -ceq 'PermissionRequest') { $am = 't' }
+        Save-AwWait $Script:Rid $Script:ReqId $am $awe
     }
     if ($items.Count -eq 0) { return }
     $job = New-Job 'resolved'
@@ -7125,7 +7272,7 @@ function Read-HookFields($kv) {
         elseif ($p -ceq 'prompt_id' -or $p -ceq 'turn_id' -or $p -ceq 'message_id' -or $p -ceq 'executionNum') { $Script:Tid = $v }
         elseif ($p -ceq 'permission_mode' -or $p -ceq 'permissionMode') { $Script:PMode = $v }
         elseif ($p -ceq 'toolName') { if (-not $Script:Tool) { $Script:Tool = $v } }
-        elseif ($p -ceq 'toolUseId') { $Script:ToolUseId = $v }
+        elseif ($p -ceq 'toolUseId' -or $p -ceq 'tool_use_id') { $Script:ToolUseId = $v }
         elseif ($p -ceq 'transcriptPath') { if (-not $Script:TPath) { $Script:TPath = $v } }
         elseif ($p -ceq 'hook_event_name') { $Script:HookEvent = $v }
         elseif ($p -ceq 'hookEventName') { if (-not $Script:HookEvent) { $Script:HookEvent = $v } }
@@ -7241,6 +7388,8 @@ function Invoke-Event {
             # The MCP form and its URL form have a measured record of their window (`waiting`, `input
             # needed`, written before the notification: if/ssh-tunnel-wait#open-window).
             if ($nt -ceq 'elicitation_dialog' -or $nt -ceq 'elicitation_url_dialog') { Set-HeldPrep 'claude_form' } else { Set-HeldPrep '' }
+            # The form is kept before its alert goes out; it names no call (if/relay-wait-ends#agents).
+            if ($nt -cne 'agent_needs_input') { Save-AwAlert $Script:Rid 'n' }
             Send-Background 'question'
         }
         return
@@ -7682,12 +7831,12 @@ try {
         $want = @('hook_event_name', 'notification_type', 'tool_name', 'tool_input.command', 'tool_input.file_path', 'tool_input.url',
             'tool_input.description', 'tool_input.questions.0.question', 'session_id', 'cwd', 'message', 'last_assistant_message', 'error',
             'transcript_path', 'context_tokens', 'model', 'to_model', 'prompt', 'source', 'stop_hook_active', 'is_interrupt', 'agent_id',
-            'prompt_id', 'permission_mode', 'agent_type', 'reason', 'request_id', 'oc', 'parent_session_id', 'message_id', 'title')
+            'prompt_id', 'permission_mode', 'agent_type', 'reason', 'request_id', 'oc', 'parent_session_id', 'message_id', 'title', 'tool_use_id')
         foreach ($i in 0..9) { foreach ($k in @('id', 'type', 'description', 'command')) { $want += 'background_tasks.' + $i + '.' + $k } }
         foreach ($i in 0..4) { foreach ($k in @('id', 'schedule', 'prompt')) { $want += 'session_crons.' + $i + '.' + $k } }
     } elseif ($Agent -ceq 'codex') {
         $want = @('hook_event_name', 'tool_name', 'tool_input.command', 'tool_input.file_path', 'tool_input.description', 'session_id', 'cwd',
-            'last_assistant_message', 'transcript_path', 'stop_hook_active', 'turn_id', 'permission_mode', 'prompt', 'source', 'status')
+            'last_assistant_message', 'transcript_path', 'stop_hook_active', 'turn_id', 'permission_mode', 'prompt', 'source', 'status', 'tool_use_id')
     } elseif ($Agent -ceq 'codex-notify') {
         $want = @('type', 'cwd', 'last-assistant-message', 'input-messages.0')
     } elseif ($Agent -ceq 'grok') {
@@ -7791,6 +7940,23 @@ try {
         elseif ($Script:HookEvent -ceq 'UserPromptSubmit') { Close-PlanQuestions 'terminal'; Close-ApprovedPlan }
         elseif (-not ($Script:HookEvent -ceq 'Stop' -and $Script:Last.StartsWith('{"title":', $Ord))) { Close-PlanQuestions 'terminal' }
     }
+    # Alert-only waits and requests handed back to the window (SimpleTerm if/relay-wait-ends#alert-only, #agents):
+    # kept per raw session id and sub-agent; the session's first ending hook ends them.
+    $Script:AwSid = ''
+    if ($Script:RawSid) { $Script:AwSid = $Script:Sid }
+    $Script:AwWho = 'm'
+    if ($Script:AgentId) {
+        $aww = [regex]::Replace($Script:AgentId, '[^A-Za-z0-9_-]', '_')
+        if ($aww.Length -gt 80) { $aww = $aww.Substring(0, 80) }
+        $Script:AwWho = 'a' + $aww
+    }
+    $Script:AwToolEnd = $false
+    if (@('claude:PostToolUse', 'claude:PostToolUseFailure', 'codex:PostToolUse') -ccontains $ev0) { $Script:AwToolEnd = $true; Close-AwWaits 'terminal' }
+    elseif (@('claude:Stop', 'claude:StopFailure', 'claude:UserPromptSubmit', 'codex:UserPromptSubmit') -ccontains $ev0) { Close-AwWaits 'terminal' }
+    elseif ($ev0 -ceq 'codex:Stop' -and -not $Script:Last.StartsWith('{\"title\":', $Ord)) { Close-AwWaits 'terminal' }
+    elseif ($ev0 -ceq 'claude:SubagentStop' -and $Script:AwWho -cne 'm') { Close-AwWaits 'terminal' }
+    elseif ($ev0 -ceq 'claude:SessionEnd' -or $ev0 -ceq 'codex:SessionEnd') { Close-AwWaits 'gone' }
+    $Script:AwToolEnd = $false
     # The heartbeat of the session's record (SimpleTerm if/session-record#files): every hook event.
     if (@('UserPromptSubmit', 'SessionStart', 'SessionEnd') -cnotcontains $Script:HookEvent) { Update-SessBeat }
     Invoke-Event

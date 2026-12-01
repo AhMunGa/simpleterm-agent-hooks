@@ -30,6 +30,13 @@
         "timeoutSec": 10
       }
     ],
+    "postToolUse": [
+      {
+        "type": "command",
+        "bash": "sh -c 'for d in \"${PLUGIN_ROOT:-}\" \"${COPILOT_PLUGIN_ROOT:-}\" \"${CLAUDE_PLUGIN_ROOT:-}\" \"${COPILOT_HOME:-$HOME/.copilot}\"/installed-plugins/*/simpleterm-copilot \"${COPILOT_HOME:-$HOME/.copilot}\"/installed-plugins/_direct/*; do [ -n \"$d\" ] && [ -f \"$d/scripts/agent-hook.sh\" ] && [ -f \"$d/plugin.json\" ] || continue; case $(head -c 4096 \"$d/plugin.json\") in *'\"'\"'\"simpleterm-copilot\"'\"'\"'*) exec sh \"$d/scripts/agent-hook.sh\" copilot \"$0\" ;; esac; done; exit 0' postToolUse",
+        "timeoutSec": 10
+      }
+    ],
     "agentStop": [
       {
         "type": "command",
