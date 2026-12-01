@@ -790,7 +790,10 @@ function Start-Relay($link, [string]$method, [string]$path, [string]$body, [int]
             $bytes = $Latin1.GetBytes($body)
             $req.ContentType = 'application/json'
             $req.ContentLength = $bytes.Length
-            $stream = $req.GetRequestStream()
+            # The stream asked for asynchronously: on .NET Framework (Windows PowerShell 5.1) a request whose stream
+            # came from GetRequestStream stays synchronous, and BeginGetResponse then waits for the answer
+            # (measured on the Windows test PC: 3.1 s in BeginGetResponse for a tunnel that answers after 3 s).
+            $stream = $req.EndGetRequestStream($req.BeginGetRequestStream($null, $null))
             $ph += ',' + $sw.ElapsedMilliseconds
             $stream.Write($bytes, 0, $bytes.Length)
             $stream.Close()
@@ -1637,6 +1640,7 @@ function New-Ingest($link, [string]$rid, [string]$ev, [string]$nonce) {
     $nh = ''
     if ($nonce) { $nh = Get-Sha256Hex $nonce }
     $pt = Get-Plaintext $link $rid $ev $nonce
+    if ($Script:ResDiag) { Write-Log ('resolved-child plain=' + ([string]$pt).Length + ' v2=' + $Script:V2) }
     $meta = $Script:LastMeta
     # Test only: the plaintext before it is sealed, to compare the sh and the
     # PowerShell hook byte for byte (SimpleTerm if/event-v2-limits#shrinking): one
@@ -2078,6 +2082,9 @@ function Invoke-Child([string]$name) {
             # A resolved is a v2 event only: the job of an alert-only wait's end (Close-AwWaits) comes from a run
             # that built no v2 event itself (sh: aw_post sets V2=1).
             $Script:V2 = $true
+            # Diagnostics while Windows PowerShell 5.1 loses these (winfix): each step of this child in the log.
+            $Script:ResDiag = $true
+            Write-Log ('resolved-child start items=' + ([string]$job.items).Split([char]10).Length)
             # Tunnels one by one (they come first), relays all started before any is completed: one that
             # never answers delays no other's end.
             $ops = New-Object 'System.Collections.Generic.List[object]'
@@ -2087,11 +2094,14 @@ function Invoke-Child([string]$name) {
                 # A kept wait's end names its own request (Close-AwWaits).
                 if ($x.Length -ge 6) { $Script:ReqId = $x[5] }
                 $lk = Read-Link (US $x[0])
-                if ($null -eq $lk) { continue }
+                if ($null -eq $lk) { Write-Log 'resolved-child no-link'; continue }
+                Write-Log ('resolved-child link=' + (Short $lk.link) + ' kind=' + $lk.kind + ' scope=' + $x[1] + ' out=' + $x[2])
                 if ($lk.kind -ceq 'tunnel') { Send-Result $lk $x[1] $x[2] $x[3] $x[4]; continue }
                 $op = Send-Result $lk $x[1] $x[2] $x[3] $x[4] -Start
+                Write-Log ('resolved-child started=' + ($null -ne $op))
                 if ($null -ne $op) { $ops.Add($op) }
             }
+            Write-Log ('resolved-child sends=' + $ops.Count)
             foreach ($op in $ops) { try { [void](Complete-Ingest $op) } catch { Write-Log 'ingest-failed' } }
         }
         'planwatch' { Invoke-PlanWatch $job }
