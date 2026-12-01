@@ -907,11 +907,14 @@ def t_vectors(s):
 
 
 def t_background(s):
-    s.setup([(LINK_A, {"ingest_delay": 3})])
+    # Against the relay's delay, not a fixed time: Windows PowerShell 5.1 alone takes a second or two to start. A hook
+    # that waited for the relay would take the whole delay (and the done's own wait) or more.
+    delay = 8
+    s.setup([(LINK_A, {"ingest_delay": delay})])
     stop = json.dumps({"session_id": "s2", "cwd": "/w/proj", "hook_event_name": "Stop",
                        "stop_hook_active": False, "last_assistant_message": "All tests pass."})
     rc, out, err, el = s.run("claude", stop)
-    s.check("background: hook returns before the relay answers", el < 2.0, "%.2fs" % el)
+    s.check("background: hook returns before the relay answers (well within its %d s delay)" % delay, el < delay / 2, "%.2fs" % el)
     s.check("background: no stdout without SIMPLETERM", out == "", out)
     rec = wait_for(lambda: [r for r in s.records("/v1/ingest") if r.get("status") == 200], 30)
     s.check("background: ingest completed after exit", rec, str(s.records())[:300])

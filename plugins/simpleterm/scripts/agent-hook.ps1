@@ -1645,7 +1645,6 @@ function New-Ingest($link, [string]$rid, [string]$ev, [string]$nonce) {
     $nh = ''
     if ($nonce) { $nh = Get-Sha256Hex $nonce }
     $pt = Get-Plaintext $link $rid $ev $nonce
-    if ($Script:ResDiag) { Write-Log ('resolved-child plain=' + ([string]$pt).Length + ' v2=' + $Script:V2) }
     $meta = $Script:LastMeta
     # Test only: the plaintext before it is sealed, to compare the sh and the
     # PowerShell hook byte for byte (SimpleTerm if/event-v2-limits#shrinking): one
@@ -2068,11 +2067,7 @@ function Invoke-Child([string]$name) {
             if ($job.ev -cnotmatch '\A[a-z]{1,16}\z' -or -not (Test-Hex $job.rid 16) -or -not (Test-UInt $job.ts)) { return }
             Send-Now $job.ev $job.rid $job.scope $mark ([string]$job.marktext)
         }
-        'later' {
-            # Diagnostics (winfix): a later done that comes early on Windows PowerShell 5.1.
-            Write-Log ('later start kind=' + $job.lkind + ' wait=' + $job.lwait + ' job=' + $name)
-            if (Test-LaterStillDue $job) { Write-Log ('later due kind=' + $job.lkind + ' job=' + $name); Send-Later $job.ev $job.scope }
-        }
+        'later' { if (Test-LaterStillDue $job) { Send-Later $job.ev $job.scope } }
         'authwatch' {
             $v = Get-AuthWatch $job
             if ($v -ceq 'auth') { Send-Later 'auth' 'all' }
@@ -2095,9 +2090,6 @@ function Invoke-Child([string]$name) {
             # A resolved is a v2 event only: the job of an alert-only wait's end (Close-AwWaits) comes from a run
             # that built no v2 event itself (sh: aw_post sets V2=1).
             $Script:V2 = $true
-            # Diagnostics while Windows PowerShell 5.1 loses these (winfix): each step of this child in the log.
-            $Script:ResDiag = $true
-            Write-Log ('resolved-child start items=' + ([string]$job.items).Split([char]10).Length)
             # Tunnels one by one (they come first), relays all started before any is completed: one that
             # never answers delays no other's end.
             $ops = New-Object 'System.Collections.Generic.List[object]'
@@ -2107,14 +2099,11 @@ function Invoke-Child([string]$name) {
                 # A kept wait's end names its own request (Close-AwWaits).
                 if ($x.Length -ge 6) { $Script:ReqId = $x[5] }
                 $lk = Read-Link (US $x[0])
-                if ($null -eq $lk) { Write-Log 'resolved-child no-link'; continue }
-                Write-Log ('resolved-child link=' + (Short $lk.link) + ' kind=' + $lk.kind + ' scope=' + $x[1] + ' out=' + $x[2])
+                if ($null -eq $lk) { continue }
                 if ($lk.kind -ceq 'tunnel') { Send-Result $lk $x[1] $x[2] $x[3] $x[4]; continue }
                 $op = Send-Result $lk $x[1] $x[2] $x[3] $x[4] -Start
-                Write-Log ('resolved-child started=' + ($null -ne $op))
                 if ($null -ne $op) { $ops.Add($op) }
             }
-            Write-Log ('resolved-child sends=' + $ops.Count)
             foreach ($op in $ops) { try { [void](Complete-Ingest $op) } catch { Write-Log 'ingest-failed' } }
         }
         'planwatch' { Invoke-PlanWatch $job }
@@ -5618,7 +5607,6 @@ function Close-AwWaits([string]$out) {
     $job = New-Job 'resolved'
     $job.items = ($items -join "`n")
     Start-Child $job
-    Write-Log 'wait-end child started'
 }
 
 function Complete-Request($links, [string]$out, $dl, [string]$act) {
