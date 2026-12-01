@@ -48,7 +48,17 @@ RUN_DIR=$ST_DIR/run
 LOG=$ST_DIR/agent-hook.log
 LOGGED=0
 
+# A kept alert-only wait of agent $1 (SimpleTerm if/relay-wait-ends#alert-only; aw_keep), any session.
+aw_has() { # agent [session]
+  for ah_f in "$RUN_DIR"/aw."$1".${2:-}*; do [ -e "$ah_f" ] && return 0; done
+  return 1
+}
+# Copilot runs postToolUse after every tool call, for nothing but ending a kept wait: none, no work.
+# Its input (with the tool's result) is read first: an agent still writing gets a broken pipe.
+[ "$AGENT" = copilot ] && [ "$MODE" = postToolUse ] && ! aw_has copilot && { cat >/dev/null 2>&1; exit 0; }
+
 MAX_INPUT=262144
+INPUT_CUT=''
 MAX_LINKS=16
 # The plugin release of this script (the manifests carry the same).
 HOOK_VERSION=0.10.0
@@ -3073,6 +3083,9 @@ rq_finish() { # out [i] [act]
   for p in $PIDS; do kill "$p" 2>/dev/null; done
   PIDS=''
   [ -n "${REQ_ID:-}" ] || return 0
+  # Handed back to the window: its relay copies stay on the phones until the session's next ending hook
+  # (SimpleTerm if/relay-wait-ends#window).
+  [ "$1" = window ] && aw_keep_rq
   trap '' HUP
   (
     FJOBS=''
@@ -5169,9 +5182,21 @@ fi
 # Codex runs PreToolUse and PostToolUse hooks for the session record's
 # heartbeat only (SimpleTerm if/session-record#files): their large tool input or
 # output is not read, only its start (session_id and the event come first).
+# A session with a kept wait reads its PostToolUse whole: its tool input tells the waiting call's end
+# (aw_tool_ok, SimpleTerm if/relay-wait-ends#agents).
 if [ "$AGENT" = codex ]; then
   ih=$(printf '%.4096s' "$INPUT")
-  case $ih in *'"hook_event_name":"PreToolUse"'* | *'"hook_event_name":"PostToolUse"'*) INPUT=$ih ;; esac
+  case $ih in
+    *'"hook_event_name":"PreToolUse"'*) INPUT=$ih ;;
+    *'"hook_event_name":"PostToolUse"'*)
+      # The first session_id (Codex writes it first), not a tool argument's of the same name.
+      ih_s=$(printf '%s' "$ih" | awk '{
+        if (match($0, /"session_id" *: *"[^"]*"/)) { v = substr($0, RSTART, RLENGTH); sub(/^"session_id" *: *"/, "", v); sub(/"$/, "", v); printf "%s", v; exit } }' |
+        tr -c 'A-Za-z0-9_-' '_' | cut -c1-80)
+      # Cut: this input never tells a waiting call (aw_tin_ok).
+      if ! { [ -n "$ih_s" ] && aw_has codex "$ih_s."; } && [ "$ih" != "$INPUT" ]; then INPUT=$ih INPUT_CUT=1; fi
+      ;;
+  esac
 fi
 
 # Tests only (SIMPLETERM_HOOK_TEST=1): `agent-hook.sh <agent> __conf <key>`
@@ -5294,7 +5319,7 @@ case $AGENT in
     # who started a turn; stop_hook_active and is_interrupt are flags. agent_id is
     # there only when a subagent's own tool call fires the hook (foreground or
     # background; absent for the main thread).
-    WANT='hook_event_name,notification_type,tool_name,tool_input.command,tool_input.file_path,tool_input.url,tool_input.description,tool_input.questions.0.question,session_id,cwd,message,last_assistant_message,error,transcript_path,context_tokens,model,to_model,prompt,source,stop_hook_active,is_interrupt,agent_id'
+    WANT='hook_event_name,notification_type,tool_name,tool_input.command,tool_input.file_path,tool_input.url,tool_input.description,tool_input.questions.0.question,session_id,cwd,message,last_assistant_message,error,transcript_path,context_tokens,model,to_model,prompt,source,stop_hook_active,is_interrupt,agent_id,tool_use_id'
     # v2 (SimpleTerm if/hook-events-identification#identification): turn, permission mode, the
     # subagent's type, a session's end; from the OpenCode bridge its request
     # id, version family, parent session, message id, session title, who
@@ -5309,7 +5334,7 @@ case $AGENT in
     ;;
   codex)
     # status: PostModelRequest's (failed or completed).
-    WANT='hook_event_name,tool_name,tool_input.command,tool_input.file_path,tool_input.description,session_id,cwd,last_assistant_message,transcript_path,stop_hook_active,turn_id,permission_mode,prompt,source,status'
+    WANT='hook_event_name,tool_name,tool_input.command,tool_input.file_path,tool_input.description,session_id,cwd,last_assistant_message,transcript_path,stop_hook_active,turn_id,permission_mode,prompt,source,status,tool_use_id'
     ;;
   codex-notify) WANT='type,cwd,last-assistant-message,input-messages.0' ;;
   gemini)
@@ -5332,7 +5357,7 @@ case $AGENT in
   copilot)
     # GitHub Copilot CLI (camelCase; notification and Claude-format events
     # in snake_case): SimpleTerm if/hook-events.
-    WANT='hookName,hook_event_name,hookEventName,sessionId,session_id,cwd,transcriptPath,transcript_path,message,notification_type,toolName,tool_name,agentId,agent_id,agentType,agent_type,parentAgentId,parent_agent_id,stopReason,prompt,reason,error.message,error.name,error,stop_hook_active,timestamp,recoverable,errorContext,error_context'
+    WANT='hookName,hook_event_name,hookEventName,sessionId,session_id,cwd,transcriptPath,transcript_path,message,notification_type,toolName,tool_name,agentId,agent_id,agentType,agent_type,parentAgentId,parent_agent_id,stopReason,prompt,reason,error.message,error.name,error,stop_hook_active,timestamp,recoverable,errorContext,error_context,toolCallId'
     ;;
 esac
 
@@ -5888,7 +5913,7 @@ while IFS= read -r kv; do
     oc_tab.cl.[0-7]=*) id_mark_ok "${kv#*=}" && OCCL=${OCCL:+$OCCL,}${kv#*=} ;;
     view_state=*) VIEWST=${kv#*=} ;;
     toolName=*) [ -n "$TOOL" ] || TOOL=${kv#*=} ;;
-    toolUseId=*) TOOLUSEID=${kv#*=} ;;
+    toolUseId=* | tool_use_id=* | toolCallId=*) TOOLUSEID=${kv#*=} ;;
     transcriptPath=*) [ -n "$TPATH" ] || TPATH=${kv#*=} ;;
     toolCall.args.ArtifactMetadata.RequestFeedback=*) RFB=${kv#*=} ;;
     toolCall.args.Path=*) APATH=${kv#*=} ;;
@@ -5951,8 +5976,17 @@ if [ "$AGENT" = opencode ] && [ -z "$LINKS" ] && [ "${SIMPLETERM:-}" != 1 ] && [
 # Antigravity runs PreInvocation before every model call. Only the first of a
 # turn (invocationNum 0, or none given) is the turn's start (agy:PreInvocation
 # below); a later one ends here.
+# A later one still ends the session's kept alert-only waits (the answer to ask_question, aw_end): it
+# goes on to that and ends there (AW_LATE).
+AW_LATE=''
 if [ "$AGENT:$EVENT" = agy:PreInvocation ]; then
-  case $AINV in '' | 0) ;; *) finish ;; esac
+  case $AINV in
+    '' | 0) ;;
+    *)
+      aw_has agy "$(printf '%s' "$SID" | tr -c 'A-Za-z0-9_-' '_' | cut -c1-80)." || finish
+      AW_LATE=1
+      ;;
+  esac
 fi
 # Codex runs PostModelRequest after every model request: only a failed one
 # is read (codex:PostModelRequest below); any other ends here.
@@ -5987,6 +6021,12 @@ fi
 RAWSID=$SID
 SID=$(printf '%s' "$SID" | tr -c 'A-Za-z0-9_-' '_' | cut -c1-80)
 [ -n "$SID" ] || SID=nosession
+# The session whose alert-only waits this hook keeps or ends: the raw id of its own input, before a
+# sub-agent is lifted to its parent, and the sub-agent (m: none) (SimpleTerm if/relay-wait-ends#alert-only).
+AW_SID=$SID AW_WHO=m
+[ -n "$RAWSID" ] || AW_SID=''
+# A sub-agent under its own session id (Antigravity, Grok, Copilot): the id names it already (m).
+[ -n "$AGENTID" ] && [ "$AGENTID" != "$RAWSID" ] && AW_WHO=a$(printf '%s' "$AGENTID" | tr -c 'A-Za-z0-9_-' '_' | cut -c1-80)
 DIRV=$CWD
 # A subagent (its own hook events carry its id; SimpleTerm if/event-v2-turn#sub).
 SUBID=''
@@ -6033,6 +6073,238 @@ grok_top() { # id
   done
   printf '%s\n' "$gt"
 }
+
+# --- waits the phone can only show (SimpleTerm if/relay-wait-ends#alert-only, #window) ---------------
+# Record run/aw.<agent>.<raw session>.<m|a<agent_id>>.<rid>: line 1 the req.id, 2 how the waiting call's
+# tool end is known (aw_match), then `l <rid> <link file>` for each link the wait went to (tunnels are
+# skipped at its end), then for match t one `f <field> <digest>` per top-level field of the tool input.
+# Written before the alert goes out, never after its answer: an end that overtakes the alert is kept by
+# the relay (if/relay-resolved#relay).
+
+# Keeps the alert about to be sent (rid $1) to every link as a wait of this hook's session.
+aw_keep() { # rid [match: c <call id> | r <request id> | t | n]
+  [ -n "$AW_SID" ] && [ -n "$LINKS" ] && is_hex "$1" 16 || return 0
+  ak_l=$(printf '%s\n' "$LINKS" | while IFS= read -r ak_f; do [ -n "$ak_f" ] && printf 'l %s %s\n' "$1" "$ak_f"; done)
+  aw_write "$1" "$(spec_s 'req\.id')" "${2:-n}" "$ak_l$NL"
+  return 0
+}
+
+# Writes record rid $1: req.id $2, match $3 (aw_match), link lines $4; the field digests last.
+aw_write() { # rid req-id match lines
+  aw_m=$(aw_match "$3")
+  aw_d=''
+  if [ "${aw_m%% *}" = t ]; then
+    aw_d=$(aw_digests)
+    # No field to tell the call by: no tool end ends it (late, never early).
+    [ -n "$aw_d" ] || aw_m=n
+  fi
+  {
+    printf '%s\n' "$2" | tr -cd 'A-Za-z0-9._:-' | head -c 200
+    printf '\n%s\n%s' "$aw_m" "$4"
+    [ -n "$aw_d" ] && printf '%s\n' "$aw_d"
+  } >"$RUN_DIR/aw.$AGENT.$AW_SID.$AW_WHO.$1" 2>/dev/null
+}
+
+# How a tool end is known as the waiting call's end (if/relay-wait-ends#agents), the record's line 2:
+# c <call id> (the asking tool's start), t <tool name> (a request handed back from PermissionRequest:
+# the same tool name and the same value in every field both tool inputs have), r <request id> (OpenCode:
+# its answer events), n (no tool end ends it).
+aw_match() { # c id | r id | t | n
+  case $1 in
+    'c '* | 'r '*)
+      am_v=$(printf '%s' "${1#? }" | tr -cd 'A-Za-z0-9._:-' | head -c 200)
+      if [ -n "$am_v" ]; then printf '%s %s' "${1%% *}" "$am_v"; else printf n; fi
+      ;;
+    t)
+      # A tool input that is not whole never tells the call (aw_tin_ok).
+      am_v=$(printf '%s' "$TOOL" | tr -cd 'A-Za-z0-9._:-' | head -c 200)
+      if [ -n "$am_v" ] && aw_tin_ok; then printf 't %s' "$am_v"; else printf n; fi
+      ;;
+    *) printf n ;;
+  esac
+}
+
+# Whether this event's tool input is whole: its container closed (JSON_FACTS gives the tool_input j fact
+# only then), and the hook did not cut the input itself (INPUT_CUT). A cut at MAX_INPUT inside the tool
+# input leaves it open; one after it (a long tool_response) does not matter.
+aw_tin_ok() {
+  [ "$INPUT_CUT" != 1 ] || return 1
+  v2_facts
+  printf '%s\n' "$FACTS" | awk -F "$TAB" '$1 == "tool_input" && $2 == "j" { f = 1; exit } END { exit !f }'
+}
+
+# One `f <field> <digest>` line per top-level field of this event's tool input: the cksum of the field's
+# leaf facts, in the input's order (the agent writes one tool input the same way in both hooks). A fixed size, so no record is ever cut. None for more than 64 fields.
+aw_digests() {
+  v2_facts
+  ad_t=$(printf '%s\n' "$FACTS" | awk -F "$TAB" '$1 ~ /^tool_input\./ && $2 != "j" {
+    split($1, p, "."); f = p[2]; gsub(/[^A-Za-z0-9_-]/, "", f); if (f != "") print f "\t" $0 }')
+  [ -n "$ad_t" ] || return 0
+  ad_k=$(printf '%s\n' "$ad_t" | awk -F "$TAB" '!($1 in s) { s[$1] = 1; n++; print $1 } END { exit (n > 64) }') || return 0
+  for ad_f in $ad_k; do
+    printf 'f %s %s\n' "$ad_f" "$(printf '%s\n' "$ad_t" | awk -F "$TAB" -v k="$ad_f" '$1 == k' | cksum | tr ' ' '-')"
+  done
+}
+
+# Keeps the relay copies of the request this hook ends with out window (request_flow): each relay link
+# it went to (answered, or no HTTP answer), with the rid it carried there.
+aw_keep_rq() {
+  [ -n "$AW_SID" ] && [ -n "${REQ_ID:-}" ] || return 0
+  akr=''
+  i=0
+  while [ "$i" -lt "$RQ_N" ]; do
+    i=$((i + 1))
+    akr_f=$(cat "$RUN_DIR/rq.$$.$i.f" 2>/dev/null)
+    [ -n "$akr_f" ] || continue
+    if [ -f "$RUN_DIR/rq.$$.$i.st" ]; then
+      read -r kp kn kr kd kk kc kf <"$RUN_DIR/rq.$$.$i.st"
+      [ "$kk" = relay ] || continue
+      [ "$kc" = 200 ] || { [ "$kc" = 000 ] && [ "$kp" != seal ]; } || continue
+    elif [ -f "$RUN_DIR/rq.$$.$i.al" ]; then
+      kr=$RID
+    else
+      continue
+    fi
+    akr="${akr}l $kr $akr_f$NL"
+  done
+  [ -n "$akr" ] || return 0
+  case $AGENT:$EVENT in
+    opencode:*) akr_m="r ${REQIDIN:-}" ;;
+    claude:PermissionRequest | codex:PermissionRequest) akr_m=t ;;
+    *) akr_m=n ;;
+  esac
+  aw_write "$RID" "$REQ_ID" "$akr_m" "$akr"
+}
+
+# Whether this tool end is the end of the waiting call of record $1 (if/relay-wait-ends#agents): the same
+# call id, or the same tool name and the same digest in every field both tool inputs have (at least one).
+aw_tool_ok() { # record file
+  at_m=$(sed -n 2p "$1" 2>/dev/null)
+  case $at_m in
+    'c '?*) [ "${at_m#c }" = "$(printf '%s' "$TOOLUSEID" | tr -cd 'A-Za-z0-9._:-' | head -c 200)" ] ;;
+    't '?*)
+      aw_tin_ok && [ "${at_m#t }" = "$(printf '%s' "$TOOL" | tr -cd 'A-Za-z0-9._:-' | head -c 200)" ] || return 1
+      at_b=$(aw_digests)
+      [ -n "$at_b" ] || return 1
+      printf '%s\n' "$at_b" | awk -v rec="$1" '
+        BEGIN { while ((getline l < rec) > 0) { split(l, a, " "); if (a[1] == "f") A[a[2]] = a[3] } }
+        $1 == "f" && ($2 in A) { if (A[$2] != $3) bad = 1; n++ }
+        END { exit (bad || n == 0) }'
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+# Sends the request-level resolved $4 for the wait rid $2 (req.id $3) to relay link file $1.
+aw_post() { # link-file rrid req-id out
+  load_link "$1" || return 0
+  [ "$L_KIND" = tunnel ] && return 0
+  ap_rx="@.res.scope${TAB}s${TAB}req$NL@.res.req${TAB}s$TAB$3$NL@.res.rrid${TAB}s$TAB$2$NL@.res.out${TAB}s$TAB$4$NL"
+  SPEC=$( { printf '%s\n' "$FACTS"; printf '%s' "$AT"; printf '%s' "$ap_rx"; } | awk "$NORM_FN$V2_SPEC" 2>/dev/null)
+  NOMSG=1 V2=1 METAF='' WAITOV='' ING_MT='' ING_RRID=$2 ING_APPLIED=''
+  TS=$(date +%s)
+  is_uint "$TS" || TS=0
+  ap_r=$(rand_hex 8)
+  is_hex "$ap_r" 16 || return 0
+  ingest_one "$ap_r" resolved '' "$RUN_DIR/ing.$$.aw.$ap_r" >/dev/null
+  rm -f "$RUN_DIR/ing.$$.aw.$ap_r" 2>/dev/null
+}
+
+# Ends the kept waits of this hook's session and sub-agent with out $1 (gone from the main session: every
+# wait of the session), in the background, the answers not read. One older than the relay keeps a
+# request (1 hour, if/relay-http#limits) is dropped unsent.
+aw_end() { # terminal|gone
+  if [ -n "$AW_REQ" ]; then
+    # One request's answer (OpenCode): its waits in any session.
+    ae_p=$RUN_DIR/aw.$AGENT.
+    aw_has "$AGENT" || return 0
+  else
+    [ -n "$AW_SID" ] || return 0
+    ae_w=$AW_WHO.
+    [ "$1" = gone ] && [ "$AW_WHO" = m ] && ae_w=''
+    ae_p=$RUN_DIR/aw.$AGENT.$AW_SID.$ae_w
+    aw_has "$AGENT" "$AW_SID.$ae_w" || return 0
+  fi
+  ae_l=''
+  for ae_f in "$ae_p"*; do
+    # One being ended by another hook (renamed .x<pid>) has no rid at its end.
+    is_hex "${ae_f##*.}" 16 && [ -f "$ae_f" ] || continue
+    if [ -n "$AW_REQ" ]; then [ "$(sed -n 2p "$ae_f" 2>/dev/null)" = "r $AW_REQ" ] || continue; fi
+    if [ "$AW_TOOLEND" = 1 ]; then aw_tool_ok "$ae_f" || continue; fi
+    mv "$ae_f" "$ae_f.x$$" 2>/dev/null || continue
+    if [ -n "$(find "$ae_f.x$$" -mmin +60 2>/dev/null)" ]; then
+      rm -f "$ae_f.x$$" 2>/dev/null
+      continue
+    fi
+    ae_l="$ae_l$ae_f.x$$$NL"
+  done
+  [ -n "$ae_l" ] || return 0
+  log "wait-end out=$1 n=$(printf '%s' "$ae_l" | awk 'END { print NR }')"
+  trap '' HUP
+  (
+    # The common fields in the subshell only: this hook may still lift a sub-agent to its parent.
+    v2_common
+    v2_facts
+    printf '%s' "$ae_l" | while IFS= read -r ae_x; do
+      [ -n "$ae_x" ] || continue
+      ae_q=$(sed -n 1p "$ae_x" 2>/dev/null | tr -cd 'A-Za-z0-9._:-' | head -c 200)
+      while read -r ae_k ae_r ae_lf; do
+        [ "$ae_k" = l ] && is_hex "$ae_r" 16 && [ -n "$ae_lf" ] && aw_post "$ae_lf" "$ae_r" "$ae_q" "$1"
+      done <"$ae_x"
+      rm -f "$ae_x" 2>/dev/null
+    done
+  ) </dev/null >/dev/null 2>&1 &
+}
+
+# True when the event names a turn (TID) other than the one the mark has: the
+# report of a cancelled turn that came after the next turn had started (Grok
+# Build 1.0.77 documents that it can, SimpleTerm if/hook-events-turn#turn-end).
+turn_other() {
+  is_id "$TID" && [ -f "$RUN_DIR/$SID.turn" ] || return 1
+  to_id=$(sed -n 5p "$RUN_DIR/$SID.turn" 2>/dev/null)
+  [ -n "$to_id" ] && [ "$to_id" != "$TID" ]
+}
+
+# The folder's name for every event of this hook, the wait ends' included (if/event-envelope).
+CWD_BASE=$(json_trim "$CWD" 64 256 base)
+CWD_BASEF=$(json_trim "$CWD" 100000 400000 base)
+
+# The session's ending hooks end its kept alert-only waits (SimpleTerm if/relay-wait-ends#alert-only,
+# #agents): the waiting call's tool end (aw_tool_ok), a turn end, the next prompt, OpenCode's answer
+# events of that request (FormEnd, ReqEnd), and for a sub-agent's wait its own end; the session end sends gone. Never a notification, a tool start, a view
+# event, or a hook of another session or sub-agent (AW_SID, AW_WHO). Before the sub-agent branches below,
+# which end the hooks of a sub-agent under its own session id (its waits are kept under that id).
+AW_TOOLEND=0 AW_REQ=''
+case $AGENT:$EVENT in
+  claude:PostToolUse | claude:PostToolUseFailure | codex:PostToolUse | grok:PostToolUse | grok:PostToolUseFailure | \
+    copilot:postToolUse)
+    AW_TOOLEND=1
+    aw_end terminal
+    ;;
+  claude:Stop | claude:StopFailure | claude:UserPromptSubmit | codex:UserPromptSubmit | grok:Stop | grok:StopFailure | \
+    grok:UserPromptSubmit | copilot:agentStop | copilot:userPromptSubmitted | agy:PreInvocation | \
+    agy:Stop | opencode:Stop | opencode:StopFailure | opencode:UserPromptSubmit)
+    aw_end terminal
+    ;;
+  # OpenCode's answer events of one request (a form, a permission or 1.x question): that request's waits only.
+  opencode:FormEnd | opencode:ReqEnd)
+    AW_REQ=$(printf '%s' "$REQIDIN" | tr -cd 'A-Za-z0-9._:-' | head -c 200)
+    [ -n "$AW_REQ" ] && aw_end terminal
+    ;;
+  # A cancel report that came after the next prompt (turn_other) ends nothing of the new turn.
+  grok:StopCancelled) turn_other || aw_end terminal ;;
+  codex:Stop) case $LAST in '{\"title\":'*) ;; *) aw_end terminal ;; esac ;;
+  # A sub-agent's end ends its own waits only.
+  # Its agent id names the sub-agent: under the main session (a<id>) or under its own session id (m).
+  claude:SubagentStop | grok:SubagentStop | copilot:subagentStop) [ -z "$AGENTID" ] || aw_end terminal ;;
+  *:SessionEnd | *:sessionEnd) aw_end gone ;;
+esac
+# Nothing else to do for these.
+[ "$AW_LATE" = 1 ] && finish
+# Copilot's own postToolUse (not the Claude-format PostToolUse it maps to it, which keeps its heartbeat).
+case $AGENT:$EVENT in opencode:FormEnd | opencode:ReqEnd) finish ;; esac
+[ "$AGENT:$EVENT:$MODE" = copilot:postToolUse:postToolUse ] && finish
+
 case $AGENT:$EVENT in
   grok:SubagentStart | grok:SubagentStop)
     if [ "$EVENT" = SubagentStop ] && [ "$RAWSID" = "$SUBID" ]; then
@@ -6083,8 +6355,6 @@ case $AGENT:$EVENT in
     ;;
 esac
 
-CWD_BASE=$(json_trim "$CWD" 64 256 base)
-CWD_BASEF=$(json_trim "$CWD" 100000 400000 base)
 FP=$(printf '%s\t%s' "$TOOL" "$(json_trim "$DETAIL" 200 800)" | cksum | awk '{ print $1 }')
 
 # A `done` waits done_delay seconds (done_later) in case another Stop hook
@@ -6750,15 +7020,6 @@ turn_close() {
   tc1='' tc2='' tc3='' tc4='' tc5=''
   { IFS= read -r tc1; IFS= read -r tc2; IFS= read -r tc3; IFS= read -r tc4; IFS= read -r tc5; } <"$RUN_DIR/$SID.turn"
   printf '%s\n%s\n%s\n\n%s\n' "$tc1" "$tc2" "$tc3" "$tc5" >"$RUN_DIR/$SID.turn" 2>/dev/null
-}
-
-# True when the event names a turn (TID) other than the one the mark has: the
-# report of a cancelled turn that came after the next turn had started (Grok
-# Build 1.0.77 documents that it can, SimpleTerm if/hook-events-turn#turn-end).
-turn_other() {
-  is_id "$TID" && [ -f "$RUN_DIR/$SID.turn" ] || return 1
-  to_id=$(sed -n 5p "$RUN_DIR/$SID.turn" 2>/dev/null)
-  [ -n "$to_id" ] && [ "$to_id" != "$TID" ]
 }
 
 # True if every counted task was already running before the turn began.
@@ -7570,6 +7831,7 @@ case $AGENT:$EVENT in
     setmsg "${QTEXT:-$LAST}"
     rk_at oc_form "@.oc${TAB}s$TAB$OCV$NL"
     v2_prep "$RK_AT"
+    aw_keep "$RID" "r ${REQIDIN:-}"
     send_bg question
     ;;
   claude:PreToolUse)
@@ -7585,7 +7847,7 @@ case $AGENT:$EVENT in
       trap '' HUP
       (
         sleep "$w"
-        ask_once && send_bg question
+        ask_once && aw_keep "$RID" "c $TOOLUSEID" && send_bg question
       ) </dev/null >/dev/null 2>&1 &
     fi
     ;;
@@ -7616,6 +7878,7 @@ case $AGENT:$EVENT in
         hk=''
         case $NTYPE in elicitation_dialog | elicitation_url_dialog) hk=claude_form ;; esac
         held_prep "$hk"
+        [ "$NTYPE" = agent_needs_input ] || aw_keep "$RID"
         send_bg question
         ;;
     esac
@@ -7827,6 +8090,7 @@ case $AGENT:$EVENT in
         rk_at agy_ask
         v2_prep "$RK_AT"
         held_prep agy_ask
+        aw_keep "$RID"
         send_bg question
         ;;
       run_command | write_file | edit_file | read_file | call_mcp_tool)
@@ -7943,6 +8207,10 @@ EOF
     # Which tool asks next: the Notification of a permission prompt names
 # none (SimpleTerm if/hook-events#request-source).
     facts_keep pre. grokpre '^(toolName|toolUseId|toolInput)'
+    # The asking tool's call id, per tool: a parallel call's start must not replace it (aw_keep).
+    case $TOOL in
+      exit_plan_mode | ask_user_question) printf '%s' "$TOOLUSEID" >"$RUN_DIR/$SID.grokcall.$TOOL" 2>/dev/null ;;
+    esac
     ;;
   grok:PostToolUse)
     [ -n "$TOOLUSEID" ] && [ -f "$RUN_DIR/$SID.grokpre" ] &&
@@ -7971,6 +8239,12 @@ EOF
       rk_at grok_notif "@.ntype${TAB}s$TAB$nt$NL"
       v2_prep "$RK_AT"
       case $nt in plan | elicitation_dialog) held_prep grok_call ;; *) held_prep grok_perm ;; esac
+      # The plan's review and the ask end with their tool's call (its start kept it); a permission prompt
+      # names no call.
+      gn_m='' gn_f=''
+      case $nt in plan) gn_f=$RUN_DIR/$SID.grokcall.exit_plan_mode ;; elicitation_dialog) gn_f=$RUN_DIR/$SID.grokcall.ask_user_question ;; esac
+      [ -n "$gn_f" ] && [ -n "$(find "$gn_f" -mmin -10 2>/dev/null)" ] && gn_m="c $(head -c 200 "$gn_f" 2>/dev/null)"
+      aw_keep "$RID" "${gn_m:-n}"
     fi
     send_bg question
     ;;
@@ -8095,11 +8369,14 @@ EOF
         setmsg "${sm:-plan ready}"
         rk_at cop_plan
         v2_prep "$RK_AT"
+        aw_keep "$RID" "c $TOOLUSEID"
         send_bg question
         ;;
       ask_user)
         # Its notification (elicitation_dialog) carries no question.
         facts_keep pre. coppre '^toolArgs'
+        # Its call id, for the alert of its notification (aw_keep).
+        printf '%s' "$TOOLUSEID" >"$RUN_DIR/$SID.coppre.id" 2>/dev/null
         ;;
     esac
     ;;
@@ -8112,6 +8389,11 @@ EOF
     setmsg "$LAST"
     rk_at cop_notif
     v2_prep "$RK_AT"
+    # ask_user's (elicitation_dialog) ends with that call; a permission prompt names no call.
+    cn_m=n
+    [ "$NTYPE" = elicitation_dialog ] && [ -n "$(find "$RUN_DIR/$SID.coppre.id" -mmin -10 2>/dev/null)" ] &&
+      cn_m="c $(head -c 200 "$RUN_DIR/$SID.coppre.id" 2>/dev/null)"
+    aw_keep "$RID" "$cn_m"
     send_bg question
     ;;
   copilot:userPromptSubmitted)

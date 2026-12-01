@@ -34,6 +34,13 @@ function usage(info) {
   return out;
 }
 
+// The hook ends the relay copies of request id it kept after handing it back to the terminal
+// (SimpleTerm if/relay-wait-ends#window); a request it kept none for ends at once.
+function reqEnd(sessionID, id) {
+  if (!id) return;
+  runHook({ hook_event_name: "ReqEnd", session_id: String(sessionID || ""), cwd: process.cwd(), oc: "1", request_id: String(id) }, undefined);
+}
+
 function runHook(event, cwd, waits, key) {
   return new Promise((resolve) => {
     let out = "";
@@ -213,6 +220,7 @@ export const SimpleTermAgentHooks = async ({ client, directory }) => {
         const child = waits.get(id);
         if (child) child.kill("SIGTERM");
         closeRequest(id);
+        reqEnd(p.sessionID, id);
         return;
       }
       case "question.asked": {
@@ -248,6 +256,7 @@ export const SimpleTermAgentHooks = async ({ client, directory }) => {
         // Answered in the terminal first: stop waiting for a device.
         const child = waits.get(p.requestID || p.id);
         if (child) child.kill("SIGTERM");
+        reqEnd(p.sessionID, p.requestID || p.id);
         return;
       }
       case "session.idle": {
