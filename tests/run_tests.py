@@ -330,6 +330,11 @@ def busy(procs, home=None):
     for f in info:
         if len(f) < 3 or not f[0].isdigit() or int(f[0]) not in procs:
             continue
+        if IS_WIN and re.match(r"(?:\S*\\)?conhost\.exe\b", f[2].strip(), re.I):
+            # The console host Windows starts for each hidden PowerShell child (Start-Child): no work of its own,
+            # it ends with its child, which is listed itself while it runs (a parked pause keeps its console).
+            parked.add(int(f[0]))
+            continue
         m = re.match(r"(?:\S*/)?sleep (\d+)$", f[2].strip())
         try:
             age = f[1] if IS_WIN else etime_s(f[1])
@@ -2191,11 +2196,18 @@ def t_done_delay(s):
     s.check("done delay: another session's event does not cancel it", len(rec) == 1 and rec[0]["plain_json"].get("msg") == "Mine.", str(ingests(s))[:200])
     s.check("done delay: no stop_hook_active when it was not set", "stop_hook_active" not in (rec[0]["plain"] if rec else "x"), str(rec[0].get("plain") if rec else None))
     # Codex and Grok send it the same way; done_delay=0 sends at once.
-    s.setup([(LINK_A, {})], conf={"done_delay": 0})
-    t0 = time.time()
-    s.run("claude", stop)
-    rec = wait_for(lambda: ingests(s, "done"), 20)
-    s.check("done delay: done_delay=0 -> at once", rec and rec[0]["received"] - t0 < 2.5, str([round(r["received"] - t0, 2) for r in rec]))
+    # "At once": without the 3 s wait the default gives in the same environment (the PowerShell hook's send starts a
+    # child process, which Windows PowerShell 5.1 takes a second or two to start: no fixed limit holds there).
+    took = []
+    for delay in (0, None):
+        s.setup([(LINK_A, {})], conf={"done_delay": delay})
+        t0 = time.time()
+        s.run("claude", stop)
+        rec = wait_for(lambda: ingests(s, "done"), 20)
+        took.append(rec[0]["received"] - t0 if rec else None)
+    s.check("done delay: done_delay=0 -> at once (2 s or more before the default's 3 s wait)",
+            None not in took and took[0] <= took[1] - 2,
+            "done_delay=0 %s, default %s" % tuple(None if t is None else round(t, 2) for t in took))
     s.setup([(LINK_A, {})], conf={"done_delay": None})
     t0 = time.time()
     # Codex registers no event that would come within moments to cancel the wait: at once (0), the flag still passed on.
@@ -4610,7 +4622,8 @@ def v2_run_case(s, case, conf=None, want_n=0):
         dump.mkdir()
         outs = []
         for st in case["steps"]:
-            inp = json.dumps(st["input"], ensure_ascii=bool(case.get("ascii"))).replace("HOMEP", str(s.home))
+            # HOMEP inside a JSON string: escaped (a Windows home has backslashes).
+            inp = json.dumps(st["input"], ensure_ascii=bool(case.get("ascii"))).replace("HOMEP", json.dumps(str(s.home))[1:-1])
             if case.get("raw"):
                 # Bytes JSON cannot carry (not UTF-8): placeholders in the input, replaced here.
                 inp = inp.encode()
@@ -4656,12 +4669,31 @@ def v2_expected():
     return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
 
 
+def v2_diff(miss, extra):
+    """Where a missing plaintext and the unexpected one of the same link and event first differ (the lines are long
+    and a report keeps only their start), then the counts."""
+    out = []
+    for m in miss[:2]:
+        key = " ".join(m.split(" ", 2)[:2])
+        g = next((x for x in extra if x.startswith(key + " ")), None)
+        if g is None:
+            out.append("missing %s (none such got): %s" % (key, m[:300]))
+            continue
+        i = next((k for k in range(min(len(m), len(g))) if m[k] != g[k]), min(len(m), len(g)))
+        out.append("%s differs at %d: want ...%r... got ...%r..." % (key, i, m[max(0, i - 60):i + 80], g[max(0, i - 60):i + 80]))
+    out.append("%d missing, %d unexpected; first unexpected: %s" % (len(miss), len(extra), (extra[:1] or [""])[0][:300]))
+    return " | ".join(out)
+
+
 def t_v2_fixtures(s):
     """Per agent and version (SimpleTerm if/hook-events): the plaintext each link gets, byte for byte (the PowerShell
     hook must give the same bytes: SimpleTerm if/event-v2-limits#shrinking), and what the hook prints."""
     exp = v2_expected()
     for case in v2_cases():
         if s.kind == "ps1" and case["agent"] not in V2_PS1_AGENTS:
+            continue
+        if IS_WIN and case.get("bins"):
+            # Its stand-in agents are #!/bin/sh scripts (as the usage-ask cases in WIN_SKIP).
             continue
         want = exp.get(case["name"])
         got, outs = v2_run_case(s, case, want_n=len(want["plain"]) if want else 0)
@@ -4670,8 +4702,7 @@ def t_v2_fixtures(s):
             continue
         miss = [x for x in want["plain"] if x not in got]
         extra = [x for x in got if x not in want["plain"]]
-        s.check("v2 fixture %s: plaintexts" % case["name"], not miss and not extra,
-                ("missing: %s | unexpected: %s" % (miss[:1], extra[:1]))[:1500])
+        s.check("v2 fixture %s: plaintexts" % case["name"], not miss and not extra, v2_diff(miss, extra))
         s.check("v2 fixture %s: output" % case["name"], [o.strip() for o in outs] == want["stdout"], str(outs)[:400])
 
 
@@ -7617,8 +7648,9 @@ def t_v2_held(s):
                 # answer. An order, not a time limit: a loaded machine does not change it.
                 s.check("held: two tunnels: sent at once (the slow tunnel does not delay the other)",
                         b[1]["received"] < a[1]["responded"],
-                        "the other copy came %.2f s after the slow one, which answered after %.2f s"
-                        % (b[1]["received"] - a[1]["received"], a[1]["responded"] - a[1]["received"]))
+                        "the other copy came %.2f s after the slow one, which answered after %.2f s; hook log: %s"
+                        % (b[1]["received"] - a[1]["received"], a[1]["responded"] - a[1]["received"],
+                           " / ".join(l for l in s.log_text().splitlines() if "held" in l or "relay-start" in l)[-1200:]))
             else:
                 s.check("held: two tunnels: both told again", False, "%d %d" % (len(perms()), len(tctl2("/_ctl/records")["records"])))
         finally:

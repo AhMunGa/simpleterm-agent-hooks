@@ -770,6 +770,7 @@ try {
 # request header.
 function Start-Relay($link, [string]$method, [string]$path, [string]$body, [int]$timeoutSec) {
     $op = @{ req = $null; ar = $null; until = [DateTime]::UtcNow.AddSeconds($timeoutSec); link = $link; failed = $false }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
     try {
         $req = [System.Net.HttpWebRequest]::Create($link.relay + $path)
         $op.req = $req
@@ -780,6 +781,11 @@ function Start-Relay($link, [string]$method, [string]$path, [string]$body, [int]
         $req.ReadWriteTimeout = $timeoutSec * 1000
         $req.Headers['Authorization'] = 'Bearer ' + $link.link + '.' + $link.secret
         if ($method -eq 'POST') {
+            # .NET Framework (Windows PowerShell 5.1) holds a POST body back for a "100 Continue" (Expect) and
+            # buffers the request stream; written straight out, the request is on the wire when this returns, so
+            # several links' sends overlap (PowerShell 7 does neither).
+            try { $req.ServicePoint.Expect100Continue = $false } catch { }
+            try { $req.AllowWriteStreamBuffering = $false } catch { }
             $bytes = $Latin1.GetBytes($body)
             $req.ContentType = 'application/json'
             $req.ContentLength = $bytes.Length
@@ -791,6 +797,8 @@ function Start-Relay($link, [string]$method, [string]$path, [string]$body, [int]
     } catch {
         $op.failed = $true
     }
+    # Test only: how long the start held the hook (the sends of several links overlap only if it is short).
+    if ($env:SIMPLETERM_HOOK_TEST -eq '1') { Write-Log ('relay-start ' + $path + ' link=' + (Short $link.link) + ' ms=' + $sw.ElapsedMilliseconds) }
     return $op
 }
 
@@ -2063,6 +2071,9 @@ function Invoke-Child([string]$name) {
             }
         }
         'resolved' {
+            # A resolved is a v2 event only: the job of an alert-only wait's end (Close-AwWaits) comes from a run
+            # that built no v2 event itself (sh: aw_post sets V2=1).
+            $Script:V2 = $true
             # Tunnels one by one (they come first), relays all started before any is completed: one that
             # never answers delays no other's end.
             $ops = New-Object 'System.Collections.Generic.List[object]'

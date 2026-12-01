@@ -21,6 +21,8 @@ target=$1
 shift
 SSH=${SSH:-ssh}
 SCP=${SCP:-scp}
+# A dead connection ends a step within about 2 minutes instead of holding the run open.
+SSHO='-o ServerAliveInterval=30 -o ServerAliveCountMax=4'
 here=$(cd "$(dirname "$0")/.." && pwd)
 name=st-pstest-$(date +%Y%m%d-%H%M%S)-$$
 local_dir=${WIN_REMOTE_OUT:-$(mktemp -d "${TMPDIR:-/tmp}/win-remote.XXXXXX")}
@@ -35,7 +37,7 @@ done
 # PowerShell script $1 on the target, its output on stdout.
 remote_ps() {
   enc=$(printf '%s' "$1" | iconv -f UTF-8 -t UTF-16LE | base64 | tr -d '\n')
-  $SSH -n "$target" "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $enc"
+  $SSH $SSHO -n "$target" "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $enc"
 }
 
 pre='$ProgressPreference = "SilentlyContinue"; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
@@ -55,8 +57,21 @@ esac
 rq=$(printf '%s' "$rd" | sed "s/'/''/g")    # inside a PowerShell '...' string
 rs=$(printf '%s' "$rd" | tr '\\' '/')       # for scp
 
+out="$local_dir/$name.log"
+fetched=0
+# The run's output, once: after the run step, and from cleanup when that step did not get there (it failed, or the
+# run was stopped).
+fetch() {
+  [ "$fetched" = 0 ] || return 0
+  fetched=1
+  $SCP $SSHO -q "$target:$rs/out.txt" "$out" || echo "(no out.txt)" >"$out"
+  $SCP $SSHO -q "$target:$rs/err.txt" "$out.err" 2>/dev/null || : >"$out.err"
+  echo "== output: $out"
+}
+
 cleanup() {
   trap - EXIT INT TERM
+  fetch || :
   echo "== cleanup of $rd"
   remote_ps "$pre"'$d = '"'$rq'"'; $n = "'"$name"'"
 function Ours { @(Get-CimInstance Win32_Process | Where-Object { ([string]$_.CommandLine).Contains($n) -or ([string]$_.ExecutablePath).Contains($n) }) }
@@ -77,7 +92,7 @@ trap 'exit 130' INT TERM
 zip="$local_dir/$name.zip"
 git -C "$here" archive --format=zip -o "$zip" HEAD
 echo "== $(git -C "$here" rev-parse --short HEAD) to $rd"
-$SCP -q "$zip" "$target:$rs/st.zip"
+$SCP $SSHO -q "$zip" "$target:$rs/st.zip"
 
 remote_ps "$pre"'$ErrorActionPreference = "Stop"
 $d = '"'$rq'"'
@@ -92,9 +107,7 @@ $p = Start-Process -FilePath py -ArgumentList $a -WorkingDirectory (Join-Path $d
 $p.WaitForExit()
 "exit=" + $p.ExitCode' | tr -d '\r' >"$local_dir/$name.exit" || true
 
-out="$local_dir/$name.log"
-$SCP -q "$target:$rs/out.txt" "$out" || echo "(no out.txt)" >"$out"
-$SCP -q "$target:$rs/err.txt" "$out.err" 2>/dev/null || : >"$out.err"
+fetch
 cat "$out"
 if [ -s "$out.err" ]; then echo "== stderr"; cat "$out.err"; fi
 code=$(sed -n 's/^exit=//p' "$local_dir/$name.exit")
