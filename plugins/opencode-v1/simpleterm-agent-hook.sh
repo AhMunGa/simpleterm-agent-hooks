@@ -5176,7 +5176,7 @@ else
   # The rest of a larger input is read and dropped: an agent still writing
   # to a hook that ended gets a broken pipe (Codex 0.165: "failed to write
   # hook stdin").
-  [ "${#INPUT}" -lt $((MAX_INPUT - 4096)) ] || { INPUT_CUT=1; cat >/dev/null 2>&1; }
+  [ "${#INPUT}" -lt $((MAX_INPUT - 4096)) ] || cat >/dev/null 2>&1
 fi
 
 # Codex runs PreToolUse and PostToolUse hooks for the session record's
@@ -5189,8 +5189,12 @@ if [ "$AGENT" = codex ]; then
   case $ih in
     *'"hook_event_name":"PreToolUse"'*) INPUT=$ih ;;
     *'"hook_event_name":"PostToolUse"'*)
-      ih_s=$(printf '%s' "$ih" | sed -n 's/.*"session_id" *: *"\([^"]*\)".*/\1/p' | head -n 1 | tr -c 'A-Za-z0-9_-' '_' | cut -c1-80)
-      [ -n "$ih_s" ] && aw_has codex "$ih_s." || INPUT=$ih
+      # The first session_id (Codex writes it first), not a tool argument's of the same name.
+      ih_s=$(printf '%s' "$ih" | awk '{
+        if (match($0, /"session_id" *: *"[^"]*"/)) { v = substr($0, RSTART, RLENGTH); sub(/^"session_id" *: *"/, "", v); sub(/"$/, "", v); printf "%s", v; exit } }' |
+        tr -c 'A-Za-z0-9_-' '_' | cut -c1-80)
+      # Cut: this input never tells a waiting call (aw_tin_ok).
+      if ! { [ -n "$ih_s" ] && aw_has codex "$ih_s."; } && [ "$ih" != "$INPUT" ]; then INPUT=$ih INPUT_CUT=1; fi
       ;;
   esac
 fi
@@ -6112,12 +6116,21 @@ aw_match() { # c id | r id | t | n
       if [ -n "$am_v" ]; then printf '%s %s' "${1%% *}" "$am_v"; else printf n; fi
       ;;
     t)
-      # A tool input cut at MAX_INPUT never tells the call (its last field would be missing).
+      # A tool input that is not whole never tells the call (aw_tin_ok).
       am_v=$(printf '%s' "$TOOL" | tr -cd 'A-Za-z0-9._:-' | head -c 200)
-      if [ -n "$am_v" ] && [ "$INPUT_CUT" != 1 ]; then printf 't %s' "$am_v"; else printf n; fi
+      if [ -n "$am_v" ] && aw_tin_ok; then printf 't %s' "$am_v"; else printf n; fi
       ;;
     *) printf n ;;
   esac
+}
+
+# Whether this event's tool input is whole: its container closed (JSON_FACTS gives the tool_input j fact
+# only then), and the hook did not cut the input itself (INPUT_CUT). A cut at MAX_INPUT inside the tool
+# input leaves it open; one after it (a long tool_response) does not matter.
+aw_tin_ok() {
+  [ "$INPUT_CUT" != 1 ] || return 1
+  v2_facts
+  printf '%s\n' "$FACTS" | awk -F "$TAB" '$1 == "tool_input" && $2 == "j" { f = 1; exit } END { exit !f }'
 }
 
 # One `f <field> <digest>` line per top-level field of this event's tool input: the cksum of the field's
@@ -6170,7 +6183,7 @@ aw_tool_ok() { # record file
   case $at_m in
     'c '?*) [ "${at_m#c }" = "$(printf '%s' "$TOOLUSEID" | tr -cd 'A-Za-z0-9._:-' | head -c 200)" ] ;;
     't '?*)
-      [ "$INPUT_CUT" != 1 ] && [ "${at_m#t }" = "$(printf '%s' "$TOOL" | tr -cd 'A-Za-z0-9._:-' | head -c 200)" ] || return 1
+      aw_tin_ok && [ "${at_m#t }" = "$(printf '%s' "$TOOL" | tr -cd 'A-Za-z0-9._:-' | head -c 200)" ] || return 1
       at_b=$(aw_digests)
       [ -n "$at_b" ] || return 1
       printf '%s\n' "$at_b" | awk -v rec="$1" '
@@ -6252,6 +6265,10 @@ turn_other() {
   [ -n "$to_id" ] && [ "$to_id" != "$TID" ]
 }
 
+# The folder's name for every event of this hook, the wait ends' included (if/event-envelope).
+CWD_BASE=$(json_trim "$CWD" 64 256 base)
+CWD_BASEF=$(json_trim "$CWD" 100000 400000 base)
+
 # The session's ending hooks end its kept alert-only waits (SimpleTerm if/relay-wait-ends#alert-only,
 # #agents): the waiting call's tool end (aw_tool_ok), a turn end, the next prompt, OpenCode's answer
 # events of that request (FormEnd, ReqEnd), and for a sub-agent's wait its own end; the session end sends gone. Never a notification, a tool start, a view
@@ -6278,7 +6295,8 @@ case $AGENT:$EVENT in
   grok:StopCancelled) turn_other || aw_end terminal ;;
   codex:Stop) case $LAST in '{\"title\":'*) ;; *) aw_end terminal ;; esac ;;
   # A sub-agent's end ends its own waits only.
-  claude:SubagentStop | grok:SubagentStop | copilot:subagentStop) [ "$AW_WHO" = m ] || aw_end terminal ;;
+  # Its agent id names the sub-agent: under the main session (a<id>) or under its own session id (m).
+  claude:SubagentStop | grok:SubagentStop | copilot:subagentStop) [ -z "$AGENTID" ] || aw_end terminal ;;
   *:SessionEnd | *:sessionEnd) aw_end gone ;;
 esac
 # Nothing else to do for these.
@@ -6337,8 +6355,6 @@ case $AGENT:$EVENT in
     ;;
 esac
 
-CWD_BASE=$(json_trim "$CWD" 64 256 base)
-CWD_BASEF=$(json_trim "$CWD" 100000 400000 base)
 FP=$(printf '%s\t%s' "$TOOL" "$(json_trim "$DETAIL" 200 800)" | cksum | awk '{ print $1 }')
 
 # A `done` waits done_delay seconds (done_later) in case another Stop hook

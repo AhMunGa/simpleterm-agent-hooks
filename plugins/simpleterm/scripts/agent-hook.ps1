@@ -5445,6 +5445,15 @@ function Get-AwSan([string]$v) {
     return $v
 }
 
+# Whether this event's tool input is whole: its container closed (Get-Facts gives the tool_input j fact only
+# then), and the hook did not cut the input itself (InputCut). A cut at MaxInput inside the tool input leaves
+# it open; one after it (a long tool_response) does not matter.
+function Test-AwTinOk {
+    if ($Script:InputCut) { return $false }
+    Initialize-Facts
+    return ($Nl + [string]$Script:FactsText).Contains($Nl + 'tool_input' + $Tab + 'j' + $Tab)
+}
+
 function Get-AwMatch([string]$m) {
     if ($m.StartsWith('c ', $Ord) -or $m.StartsWith('r ', $Ord)) {
         $v = Get-AwSan $m.Substring(2)
@@ -5452,9 +5461,9 @@ function Get-AwMatch([string]$m) {
         return 'n'
     }
     if ($m -ceq 't') {
-        # A tool input cut at MaxInput never tells the call (its last field would be missing).
+        # A tool input that is not whole never tells the call (Test-AwTinOk).
         $v = Get-AwSan $Script:Tool
-        if ($v -and -not $Script:InputCut) { return 't ' + $v }
+        if ($v -and (Test-AwTinOk)) { return 't ' + $v }
     }
     return 'n'
 }
@@ -5516,7 +5525,7 @@ function Test-AwToolEnd([string]$text) {
     if ($l.Length -lt 2) { return $false }
     $m = $l[1]
     if ($m.StartsWith('c ', $Ord)) { return ($m.Length -gt 2 -and $m.Substring(2) -ceq (Get-AwSan $Script:ToolUseId)) }
-    if ($Script:InputCut -or -not $m.StartsWith('t ', $Ord) -or $m.Length -le 2 -or $m.Substring(2) -cne (Get-AwSan $Script:Tool)) { return $false }
+    if (-not (Test-AwTinOk) -or -not $m.StartsWith('t ', $Ord) -or $m.Length -le 2 -or $m.Substring(2) -cne (Get-AwSan $Script:Tool)) { return $false }
     $A = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal)
     foreach ($x in $l) {
         $y = $x.Split(' ')
@@ -7776,8 +7785,6 @@ try {
         # The rest of a larger input is read and dropped: an agent still
         # writing to a hook that ended gets a broken pipe (sh: cat >/dev/null).
         if ($total -ge $buf.Length) {
-            # Cut at MaxInput: its tool input never tells a waiting call (Get-AwMatch, Test-AwToolEnd).
-            $Script:InputCut = $true
             $rest = New-Object byte[] 65536
             try { while ($stream.Read($rest, 0, $rest.Length) -gt 0) { } } catch { }
         }
@@ -7800,7 +7807,8 @@ try {
                 if ($ks.Length -gt 80) { $ks = $ks.Substring(0, 80) }
                 try { $kept = ($ks.Length -gt 0 -and @([IO.Directory]::GetFiles($RunDir, 'aw.codex.' + $ks + '.*')).Count -gt 0) } catch { }
             }
-            if (-not $kept) { $Script:InputB = $ih }
+            # Cut: this input never tells a waiting call (Test-AwTinOk).
+            if (-not $kept) { $Script:InputB = $ih; $Script:InputCut = $true }
         }
     }
 

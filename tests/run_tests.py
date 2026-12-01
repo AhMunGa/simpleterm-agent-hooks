@@ -5927,11 +5927,14 @@ def t_wait_ends_alert(s):
     def settle(what):
         s.settle("the hook's sends (%s)" % what)
 
-    def end_ok(what, rid, out="terminal", n=1, req=None):
+    def end_ok(what, rid, out="terminal", n=1, req=None, same_cwd=True):
         e = [r for r in ends() if r["body"].get("rrid") == rid]
+        # The end carries the alert's folder name (if/event-envelope; PR #29 review round 2, L3).
+        acwd = [(r.get("plain_json") or {}).get("cwd") for r in ingests(s) if r["body"].get("ev") != "resolved" and r["body"].get("rid") == rid]
         s.check("wait end %s: resolved %s for the alert's rid" % (what, out),
                 len(e) == n and all(res(r).get("out") == out and res(r).get("scope") == "req" and res(r).get("rrid") == rid
-                                    and "applied" not in r["body"] and (req is None or res(r).get("req") == req) for r in e),
+                                    and "applied" not in r["body"] and (req is None or res(r).get("req") == req)
+                                    and (not same_cwd or (acwd and acwd[0] and (r.get("plain_json") or {}).get("cwd") == acwd[0])) for r in e),
                 str([(r["link"][:8], res(r), r["body"].get("rrid")) for r in ends()])[:500] + " want " + str(rid))
 
     def none_yet(what):
@@ -6120,6 +6123,32 @@ def t_wait_ends_alert(s):
     run("codex", dict(cx, hook_event_name="Stop", stop_hook_active=False, last_assistant_message="stub reply"))
     settle("codex Stop")
     end_ok("codex handed-back query -> Stop", rid[0] if rid else None)
+    # A tool argument named session_id (round 2, L1): the session is the first session_id, so the input is read
+    # whole; another call with a different long value ends nothing, the waiting call's end does.
+    s.setup([relay], conf={"codex_wait": 20})
+    bti = {"session_id": "browser-7", "selector": "#q", "text": "a" * 5000}
+    run("codex", dict(cx, hook_event_name="PermissionRequest", tool_name="mcp__browser__type", tool_input=bti))
+    settle("codex browser type")
+    rid = alert_rids("permission")
+    run("codex", dict(cx, hook_event_name="PostToolUse", tool_name="mcp__browser__type", tool_input=dict(bti, text="b" * 5000),
+                      tool_response="ok", tool_use_id="call_b"))
+    settle("codex other call")
+    none_yet("codex handed-back tool with its own session_id: another call with a long different value")
+    run("codex", dict(cx, hook_event_name="PostToolUse", tool_name="mcp__browser__type", tool_input=bti, tool_response="ok", tool_use_id="call_a"))
+    settle("codex PostToolUse")
+    end_ok("codex handed-back tool with its own session_id -> its PostToolUse", rid[0] if rid else None)
+    # A whole tool input followed by a 300 000-char tool_response (round 2, L2): the input past the hook's limit is
+    # cut after the tool input, which still tells the call.
+    s.setup([(LINK_A, {"fmt": 2})], conf={"claude_wait": 2})
+    eti = {"file_path": "/w/proj/a.py", "old_string": "x = 1", "new_string": "x = 2", "replace_all": False}
+    run("claude", dict(cl, hook_event_name="PermissionRequest", permission_mode="default", tool_name="Edit", tool_input=eti))
+    settle("claude Edit")
+    rid = alert_rids("permission")
+    run("claude", dict(post, tool_name="Edit", tool_input=eti, tool_use_id="toolu_e",
+                       tool_response={"filePath": "/w/proj/a.py", "oldString": "x = 1", "newString": "x = 2", "originalFile": "y" * 300000}))
+    settle("PostToolUse")
+    end_ok("claude handed-back Edit -> its PostToolUse with a 300 000-char tool_response", rid[0] if rid else None)
+
     # A 70 000-char Write handed back on two relay links: a well-formed record (links before the field digests,
     # no cut), and its PostToolUse ends it on both.
     big = (LINK_A, {"fmt": 2, "push": "sent", "max_body": 1 << 20})
@@ -6254,6 +6283,18 @@ def t_wait_ends_alert(s):
         dict(genv, GROK_HOOK_EVENT="session_end"))
     settle("grok sub-agent SessionEnd")
     end_ok("grok sub-agent under its own id: permission_prompt -> its SessionEnd", rid[0] if rid else None, "gone")
+    # Its own SubagentStop (session id = subagentId), with no SessionEnd after it (round 2, L4).
+    for gnote in (gsub, dict(gsub, subagentId=GS)):
+        s.setup([relay])
+        run("claude", dict(gnote, hookEventName="notification", hook_event_name="Notification", notificationType="permission_prompt",
+                           message="Permission needed", level="info", timestamp="2026-12-01T08:01:00.0Z"), dict(genv, GROK_HOOK_EVENT="notification"))
+        settle("grok sub-agent permission_prompt")
+        rid = alert_rids()
+        run("claude", dict(gsub, subagentId=GS, hookEventName="subagent_stop", hook_event_name="SubagentStop", timestamp="2026-12-01T08:01:09.0Z"),
+            dict(genv, GROK_HOOK_EVENT="subagent_stop"))
+        settle("grok sub-agent SubagentStop")
+        end_ok("grok sub-agent under its own id: permission_prompt%s -> its SubagentStop" % (" with subagentId" if "subagentId" in gnote else ""),
+               rid[0] if rid else None)
     # Copilot: a sub-agent's permission prompt under its own sessionId, then its agentStop (sessionId = agentId, parentAgentId).
     CS = "2b8bb664-8b88-426d-a079-519b4e6c0cf0"
     s.setup([relay])
@@ -6373,7 +6414,7 @@ def t_wait_ends_alert(s):
                           "wait": 3000})
     wait_for(lambda: ends(), 15)
     settle("the plugin's hook (permission.replied)")
-    end_ok("opencode 2.x plugin: permission.replied of a handed-back request", rid[0] if rid else None)
+    end_ok("opencode 2.x plugin: permission.replied of a handed-back request", rid[0] if rid else None, same_cwd=False)
     # Through the plugin: form.created, then form.cancelled (Esc) of that session.
     s.setup([relay])
     d = str(s.tmp)
