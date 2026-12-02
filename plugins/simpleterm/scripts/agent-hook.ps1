@@ -84,7 +84,12 @@ function Write-Log([string]$text) {
     try {
         if (-not [IO.Directory]::Exists($StDir)) { return }
         $line = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', $Inv) + ' ' + $Agent + ' ' + $text + "`n"
-        [IO.File]::AppendAllText($LogPath, $line, $Latin1)
+        # Windows refuses a second writer while another process appends or trims the log (a sharing
+        # violation): a few tries, or the line of a hook and its background child running together is lost.
+        for ($try = 0; $try -lt 10; $try++) {
+            try { [IO.File]::AppendAllText($LogPath, $line, $Latin1); break }
+            catch [IO.IOException] { Start-Sleep -Milliseconds 30 }
+        }
         $Script:Logged = $true
     } catch { }
 }
@@ -770,6 +775,8 @@ try {
 # request header.
 function Start-Relay($link, [string]$method, [string]$path, [string]$body, [int]$timeoutSec) {
     $op = @{ req = $null; ar = $null; until = [DateTime]::UtcNow.AddSeconds($timeoutSec); link = $link; failed = $false }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $ph = ''
     try {
         $req = [System.Net.HttpWebRequest]::Create($link.relay + $path)
         $op.req = $req
@@ -780,17 +787,35 @@ function Start-Relay($link, [string]$method, [string]$path, [string]$body, [int]
         $req.ReadWriteTimeout = $timeoutSec * 1000
         $req.Headers['Authorization'] = 'Bearer ' + $link.link + '.' + $link.secret
         if ($method -eq 'POST') {
+            # .NET Framework (Windows PowerShell 5.1) holds a POST body back for a "100 Continue" (Expect) and
+            # buffers the request stream; written straight out, the request is on the wire when this returns, so
+            # several links' sends overlap (PowerShell 7 does neither).
+            try { $req.ServicePoint.Expect100Continue = $false } catch { }
+            try { $req.AllowWriteStreamBuffering = $false } catch { }
             $bytes = $Latin1.GetBytes($body)
             $req.ContentType = 'application/json'
             $req.ContentLength = $bytes.Length
-            $stream = $req.GetRequestStream()
+            # The stream asked for asynchronously: on .NET Framework (Windows PowerShell 5.1) a request whose stream
+            # came from GetRequestStream stays synchronous, and BeginGetResponse then waits for the answer
+            # (measured on the Windows test PC: 3.1 s in BeginGetResponse for a tunnel that answers after 3 s).
+            # Async calls ignore Timeout on .NET Framework: the connect gets the start's own deadline, or a host that
+            # drops the connection would hold the hook for the OS connect timeout (about 21 s).
+            $sar = $req.BeginGetRequestStream($null, $null)
+            $left = [int][Math]::Max(1, ($op.until - [DateTime]::UtcNow).TotalMilliseconds)
+            if (-not $sar.AsyncWaitHandle.WaitOne($left)) { try { $req.Abort() } catch { }; throw 'connect timeout' }
+            $stream = $req.EndGetRequestStream($sar)
+            $ph += ',' + $sw.ElapsedMilliseconds
             $stream.Write($bytes, 0, $bytes.Length)
             $stream.Close()
+            $ph += ',' + $sw.ElapsedMilliseconds
         }
         $op.ar = $req.BeginGetResponse($null, $null)
     } catch {
         $op.failed = $true
     }
+    # A start that held the hook a second or more (the sends of several links overlap only if it is short):
+    # the time after each step (connect, body, response started), in ms.
+    if ($sw.ElapsedMilliseconds -ge 1000) { Write-Log ('relay-start slow link=' + (Short $link.link) + ' ms=' + $ph.TrimStart(',') + ',' + $sw.ElapsedMilliseconds) }
     return $op
 }
 
@@ -1770,7 +1795,11 @@ function Read-Job([string]$name) {
     if ($name -cnotmatch '\Ajob\.[0-9]+\.[0-9a-f]{8}\z') { return $null }
     $path = Join-Path $RunDir $name
     $t = Read-FileB $path
-    Remove-FileQ $path
+    # Removed for sure: Windows refuses a delete while something else (a virus scan) has the new file open.
+    for ($i = 0; $i -lt 20 -and [IO.File]::Exists($path); $i++) {
+        try { [IO.File]::Delete($path) } catch { Start-Sleep -Milliseconds 100 }
+    }
+    if ([IO.File]::Exists($path)) { Write-Log ('job-not-removed ' + $name) }
     if ($null -eq $t) { return $null }
     $job = @{}
     foreach ($line in $t.Split([char]10)) {
@@ -2034,7 +2063,7 @@ function Send-Later([string]$ev, [string]$scope) {
 
 function Invoke-Child([string]$name) {
     $job = Read-Job $name
-    if ($null -eq $job) { return }
+    if ($null -eq $job) { Write-Log ('child no-job ' + $name); return }
     Restore-Job $job
     switch -CaseSensitive ([string]$job.kind) {
         'send' {
@@ -2063,6 +2092,9 @@ function Invoke-Child([string]$name) {
             }
         }
         'resolved' {
+            # A resolved is a v2 event only: the job of an alert-only wait's end (Close-AwWaits) comes from a run
+            # that built no v2 event itself (sh: aw_post sets V2=1).
+            $Script:V2 = $true
             # Tunnels one by one (they come first), relays all started before any is completed: one that
             # never answers delays no other's end.
             $ops = New-Object 'System.Collections.Generic.List[object]'
@@ -2889,7 +2921,7 @@ function Send-Result($link, [string]$scope, [string]$out, [string]$rrid, [string
             $op = Start-Ingest $link $rr 'resolved' ''
             if (-not $Start) { [void](Complete-Ingest $op); $op = $null }
         }
-    } catch { Write-Log 'ingest-failed' }
+    } catch { Write-Log ('ingest-failed ' + $_.Exception.GetType().Name + ' line ' + $_.InvocationInfo.ScriptLineNumber) }
     $Script:Spec = $save[0]
     $Script:NoMsg = $save[1]
     $Script:WaitOv = $save[2]
@@ -7717,7 +7749,8 @@ try {
         $Script:Ts = '0'
         $Script:BgVal = ''
         $Script:UsageSeq = ''
-        if ($ScriptArgs.Count -gt 2) { Invoke-Child ([string]$ScriptArgs[2]) }
+        # A child that fails says where (only the error's type and line: no event data in the log).
+        if ($ScriptArgs.Count -gt 2) { try { Invoke-Child ([string]$ScriptArgs[2]) } catch { Write-Log ('child-failed ' + $_.Exception.GetType().Name + ' line ' + $_.InvocationInfo.ScriptLineNumber) } }
         Trim-Log
         exit 0
     }
