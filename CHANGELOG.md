@@ -2,6 +2,11 @@
 
 ## 0.11.0 - 2026-12-02
 
+- **Codex's "Implement this plan?" alert closes on the device when the picker closes** (SimpleTerm
+  `if/relay-resolved`, `spec/plan-confirm-away`, issue AhMunGa/simple-term#1137, PR #27). The plan question now ends
+  with `resolved`: when the hook runs in the Codex screen it watches its own pane in tmux or herdr, the session's next
+  hook ends it, and answer 2 ends it through the approved plan it reads; in a plain tab and under Codex's shared
+  server, 3 and Esc end it at the session's next prompt. Needs relay R8.
 - **A session's alert level decides what reaches the relay** (SimpleTerm `if/session-alerts-hook`,
   `if/session-alerts-file`, `if/event-v2-turn#state-alerts`, `#alerts-skipped`, issue AhMunGa/simple-term#1181).
   The app's bell on a session (all, needs reply, none) is kept in `~/.simpleterm/session-alerts`; both hooks (sh,
