@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 - 2026-12-02
 
 - **A session's alert level decides what reaches the relay** (SimpleTerm `if/session-alerts-hook`,
   `if/session-alerts-file`, `if/event-v2-turn#state-alerts`, `#alerts-skipped`, issue AhMunGa/simple-term#1181).
