@@ -1,0 +1,179 @@
+# Session alert vectors, copied verbatim from the SimpleTerm interface specs (main c4083d8fe); tests/run_tests.py
+# reads them for the sh and the PowerShell hook (t_alerts_vectors, t_alerts_relay). Notation: if/session-alerts-file#vectors
+# (\t is a TAB, \n an LF; a file with the header v=1 also holds the agent lines of claude-code, codex and opencode
+# right after the header unless the row says otherwise). Do not edit a row here: change the spec, then copy it again.
+
+== markers if/session-alerts-file#vectors-marker
+M1  mux=tmux pane=%13 msock=/tmp/tmux-1000/default            -> tmux %13
+M2  mux=tmux pane=%13 msock=/tmp/tmux-1000/work               -> tmux %13 work
+M3  mux=tmux pane=%13 msock=/run/user/1000/tmux-1000/work     -> tmux %13 run:work
+M4  mux=tmux pane=%13 msock=/run/user/1000/tmux-1000/default  -> tmux %13
+M5  mux=tmux pane=%13 (no msock)                              -> -
+M6  mux=herdr pane=w1:p3                                      -> herdr w1:p3
+M7  mux=herdr pane=w1:p3 msess=dev                            -> herdr w1:p3 dev
+M8  mux=screen tab={"st":"c","why":"mux"}                     -> -
+M9  tab={"st":"a","tm":"st1-0123456789abcdef"}                -> tab st1-0123456789abcdef
+M10 tab={"st":"c","why":"daemon"}                             -> -
+
+== read if/session-alerts-file#vectors-read
+R1  F="v=1\nclaude-code\ts1\t-\tnone\t100\n"
+    claude-code | s1 | -        -> none
+    codex       | s1 | -        -> none found
+R2  F="v=1\ncodex\ts1\t-\tall\t200\ncodex\ts1\t-\tnone\t100\n"
+    codex | s1 | -              -> none          (file order, not at)
+R3  F="v=1\nclaude-code\ts1\ttmux %3\tall\t100\n"
+    claude-code | s2 | tmux %3       -> all      (step 2)
+    claude-code | s2 | tmux %3 work  -> none found
+    codex       | s2 | tmux %3       -> none found
+    claude-code | (no sid) | tmux %3 -> all
+R4  F="v=1\nclaude-code\ts1\ttmux %3\tnone\t100\nclaude-code\ts2\ttmux %3\tall\t100\n"
+    claude-code | s1 | tmux %3  -> none          (step 1 before step 2)
+R5  F="v=2\nclaude-code\ts1\t-\tnone\t100\n"
+    claude-code | s1 | -        -> all           (not in use; never written)
+R6  F="claude-code\ts1\t-\tnone\t100\n"
+    claude-code | s1 | -        -> all           (not in use)
+R7  F="v=1\ncodex\ts1\t-\tall\t100\ncodex\ts1\t-\tloud\t200\ncodex\ts1\t-\tnone\n"
+    codex | s1 | -              -> all           (unknown level and four fields are not read)
+R8  F="v=1\ncodex\ts1\t-\tnone\t100\textra\n"
+    codex | s1 | -              -> none
+R9  F="v=1\ncodex\t-\ttab st1-0123456789abcdef\tall\t100\n"
+    codex | s9 | tab st1-0123456789abcdef  -> all
+R10 F="v=1\ncodex\t-\t-\tall\t100\n"
+    codex | s9 | -              -> none found    (sid - needs a marker)
+R11 F="v=1\nagent\tcodex\tv=1\n"
+    codex | s1 | -              -> none found    (an agent line is no session)
+R12 F="v=1\ncodex\ts1\t-\tnone\t100\n"   (no agent lines)
+    codex | s1 | -              -> all           (the levels do not apply)
+R13 F="v=1\nopencode\tses_a\ttmux %3\tnone\t100\n"
+    opencode | ses_a | tmux %3  -> none
+    opencode | ses_b | tmux %3  -> none found    (no step 2)
+
+== app-writes if/session-alerts-file#vectors-write
+W0 app, first state with alerts from claude-code, file absent
+   after  "v=1\nagent\tclaude-code\tv=1\n"
+W5 app sets claude-code s1, marker tmux %3, to all, now 300
+   before "v=1\nclaude-code\ts1\ttmux %3\tnone\t100\ncodex\tc1\ttmux %3\tnone\t100\n"
+   after  "v=1\ncodex\tc1\ttmux %3\tnone\t100\nclaude-code\ts1\ttmux %3\tall\t300\n"
+W6 app sets codex s9, marker tab st1-0123456789abcdef, to none, now 300
+   before "v=1\ncodex\t-\ttab st1-0123456789abcdef\tall\t100\n"
+   after  "v=1\ncodex\ts9\ttab st1-0123456789abcdef\tnone\t300\n"
+W7 app sets codex (no sid), marker herdr w1:p3, to all, file absent, now 300
+   after  "v=1\nagent\tcodex\tv=1\ncodex\t-\therdr w1:p3\tall\t300\n"
+W8 unknown sid, a line with a sid is there: app sets claude-code (no sid), marker tmux %3, to all, now 300
+   before "v=1\nclaude-code\ts1\ttmux %3\tnone\t100\n"
+   after  "v=1\nclaude-code\t-\ttmux %3\tall\t300\n"
+   hook   lookup claude-code | s1 | tmux %3 -> all  (step 2)
+W9 old sid after the hook moved the line: app sets claude-code s1, marker tmux %3, to all, now 300
+   before "v=1\nclaude-code\ts2\ttmux %3\tnone\t200\n"
+   after  "v=1\nclaude-code\ts1\ttmux %3\tall\t300\n"
+   hook   lookup claude-code | s2 | tmux %3 -> all  (step 2; the hook then moves the line to s2)
+W10 app sets opencode ses_b, marker tmux %3, to all, now 300
+   before "v=1\nopencode\tses_a\ttmux %3\tnone\t100\nopencode\tses_b\ttmux %3\tnone\t100\n"
+   after  "v=1\nopencode\tses_a\ttmux %3\tnone\t100\nopencode\tses_b\ttmux %3\tall\t300\n"
+   hook   lookup opencode | ses_a | tmux %3 -> none; opencode | ses_c | tmux %3 -> none found
+
+== hook if/session-alerts-hook#vectors
+W1 hook, running event of claude-code s2, marker tmux %3, now 200
+   before "v=1\nclaude-code\ts1\ttmux %3\tnone\t100\ncodex\tc1\t-\tall\t150\n"
+   after  "v=1\ncodex\tc1\t-\tall\t150\nclaude-code\ts2\ttmux %3\tnone\t200\n"
+W2 hook, state ended of claude-code s0, marker tmux %3, now 200
+   before "v=1\nclaude-code\ts1\ttmux %3\tnone\t100\n"
+   after  unchanged
+W3 hook, running event of claude-code s2, marker -, now 200
+   before "v=1\nclaude-code\ts1\t-\tnone\t100\n"
+   after  unchanged
+W4 hook, running event of codex s9, marker tab st1-0123456789abcdef, now 200
+   before "v=1\ncodex\t-\ttab st1-0123456789abcdef\tall\t100\textra\n"
+   after  "v=1\ncodex\ts9\ttab st1-0123456789abcdef\tall\t200\textra\n"
+W11 hook, running event of opencode ses_b with bg 1, marker tmux %3, now 200
+   before "v=1\nopencode\tses_a\ttmux %3\tnone\t100\n"
+   after  unchanged; the level of ses_b is that of #default
+W12 hook, screen-change state of opencode ses_b without bg, marker tmux %3, now 200
+   before "v=1\nopencode\tses_a\ttmux %3\tnone\t100\n"
+   after  unchanged
+W13 hook of codex without its agent line, done of c1, marker -, now 200
+   before "v=1\nagent\tclaude-code\tv=1\ncodex\tc1\t-\tnone\t100\n"   (these agent lines only)
+   after  the done goes to the relay links; state carries "alerts":"all"
+W14 hook, running event of claude-code s1 resumed at marker tmux %2, now 200
+   before "v=1\nclaude-code\ts1\ttmux %1\tall\t100\ncodex\tc1\t-\tnone\t150\n"
+   after  "v=1\ncodex\tc1\t-\tnone\t150\nclaude-code\ts1\ttmux %2\tall\t100\n"
+W15 hook, then a running event of claude-code s9, marker tmux %1, now 210
+   before the result of W14
+   after  unchanged; s9 has no line
+W16 hook, state ended of claude-code s1, marker tmux %2, now 200
+   before "v=1\nclaude-code\ts1\ttmux %1\tall\t100\n"
+   after  unchanged
+W17 hook, running event of claude-code s1, marker -, now 200
+   before "v=1\nclaude-code\ts1\ttmux %1\tall\t100\n"
+   after  unchanged
+W18 hook, running event of claude-code s1, marker tmux %1, now 200
+   before "v=1\nclaude-code\ts1\ttmux %1\tnone\t100\n"
+   after  unchanged; level none
+W19 app sets claude-code (no sid), marker tmux %2, to all, now 150
+   before "v=1\nclaude-code\ts1\ttmux %1\tnone\t100\n"
+   after  "v=1\nclaude-code\ts1\ttmux %1\tnone\t100\nclaude-code\t-\ttmux %2\tall\t150\n"
+W20 hook, running event of claude-code s1, marker tmux %2, now 200
+   before the result of W19
+   lookup claude-code | s1 | tmux %2 -> all   (app and hook, newer choice)
+   after  "v=1\nclaude-code\ts1\ttmux %2\tall\t100\n"
+W21 hook, running event of claude-code s1, marker tmux %3, now 200
+   before the result of W19
+   after  "v=1\nclaude-code\t-\ttmux %2\tall\t150\nclaude-code\ts1\ttmux %3\tnone\t100\n"
+W22 hook, running event of claude-code s9, marker tmux %1, now 200, s1 resumed elsewhere without an event yet
+   before "v=1\nclaude-code\ts1\ttmux %1\tnone\t100\n"
+   after  "v=1\nclaude-code\ts9\ttmux %1\tnone\t200\n"
+W23 hook, running event of claude-code s1, marker tmux %2, now 200
+   before "v=1\nclaude-code\t-\ttmux %1\tall\t100\n"
+   after  unchanged; s1 has no line
+W24 hook, state ended of claude-code s0, marker tmux %1, now 200
+   before "v=1\nclaude-code\t-\ttmux %1\tall\t100\n"
+   after  unchanged
+W25 hook, running event of claude-code s1, marker tmux %3, now 310
+   before the result of W8
+   after  "v=1\nclaude-code\ts1\ttmux %3\tall\t310\n"
+W26 app sets claude-code s1, marker tmux %1, to all, now 300; it still shows none, another device wrote all
+   before "v=1\nclaude-code\ts1\ttmux %1\tall\t250\n"
+   after  not written
+W27 hook, running event of opencode ses_a, marker tmux %5, now 200
+   before "v=1\nopencode\tses_a\ttmux %3\tnone\t100\n"
+   after  unchanged; level none
+W28 hook, state ended of opencode ses_a, marker tmux %3, now 200
+   before "v=1\nopencode\tses_a\ttmux %3\tnone\t100\n"
+   after  unchanged
+W29 hook, running event of claude-code s1, marker tmux %2, now 200
+   before "v=1\nclaude-code\t-\ttmux %2\tall\t90\nclaude-code\ts1\ttmux %1\tnone\t100\n"
+   lookup claude-code | s1 | tmux %2 -> none  (the - line is before the sid line)
+   after  "v=1\nclaude-code\t-\ttmux %2\tall\t90\nclaude-code\ts1\ttmux %2\tnone\t100\n"
+W30 hook, running event of claude-code s1, marker tmux %1, now 200
+   before "v=1\nclaude-code\ts1\ttmux %1\tall\t100\nclaude-code\ts0\ttmux %1\tnone\t150\n"
+   after  "v=1\nclaude-code\ts0\ttmux %1\tnone\t150\nclaude-code\ts1\ttmux %1\tall\t100\n"
+W31 hook, then a running event of claude-code s2, marker tmux %1, now 210
+   before the result of W30
+   after  "v=1\nclaude-code\ts0\ttmux %1\tnone\t150\nclaude-code\ts2\ttmux %1\tall\t210\n"
+W32 hook, state ended of claude-code s1, marker tmux %1, now 200
+   before "v=1\nclaude-code\ts1\ttmux %1\tall\t100\nclaude-code\ts0\ttmux %1\tnone\t150\n"
+   after  unchanged
+W33 hook, running event of claude-code s2 after /clear at marker tmux %2, now 200
+   before "v=1\nclaude-code\ts1\ttmux %1\tall\t100\n"
+   after  unchanged; s2 has no line
+W34 app sets claude-code s1, marker tmux %2, to all, now 150
+   before "v=1\nclaude-code\ts1\ttmux %1\tall\t100\n"
+   after  not written
+
+== skipped if/event-v2-turn#alerts-skipped
+S1 count file "2 0 1", claude-code done kept back at needs-reply, now 200
+   count file "3 0 1"; log line "relay-skip 200 claude-code done needs-reply"
+S2 permission kept back at none
+   count file unchanged; one log line
+S3 done with turn.asks true at needs-reply
+   sent to the relay links; no count, no log line
+S4 file not in use, or without the hook's own agent line
+   nothing kept back: no count, no log line; state has "alerts":"all" and the stored counts
+S5 no relay link, done at none
+   nothing kept back: no count, no log line
+S6 permission sent at needs-reply, level changed to none, the request ends
+   the resolved goes to the relay links that got the permission
+S7 permission at none, the request ends
+   no permission and no resolved to a relay link
+S8 permission with wait hidden at none, no tunnel answers
+   nothing is sent to a relay link or waited for; the agent's window shows

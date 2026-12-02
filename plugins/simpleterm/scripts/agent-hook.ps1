@@ -1266,6 +1266,9 @@ function Get-Spec([string]$text) {
     if ((SpP 'rkind').Length -gt 0) { SpReq (SpP 'rkind') }
     if ((SpP 'turn') -ceq '1') { SpTurn }
     SpS 'st' (SpP 'st') $false
+    SpS 'alerts' (SpP 'alerts') $false
+    $ask = (SpP 'askip').Split(' ')
+    if ($ask.Length -eq 3) { SpO 'alerts_skipped'; SpR 'alerts_skipped.done' $ask[0]; SpR 'alerts_skipped.error' $ask[1]; SpR 'alerts_skipped.info' $ask[2] }
     if ((SpP 'res.scope').Length -gt 0) {
         SpO 'res'
         foreach ($k in @('scope', 'req', 'rrid', 'out', 'act', 'win')) { SpS ('res.' + $k) (SpP ('res.' + $k)) $false }
@@ -1736,12 +1739,15 @@ function Send-Now([string]$ev, [string]$rid, [string]$scope, [string]$markName, 
     # (held); this child then stays and tells it again (Invoke-HeldBg, held_bg).
     $undecidable = ($Nl + [string]$Script:Spec + $Nl).Contains($Nl + 'req.wait' + $Tab + 's' + $Tab + 'none' + $Nl) -or $Script:HbKind -ceq 'claude_ask'
     $held = New-Object 'System.Collections.Generic.List[object]'
+    # The session's alert level may keep it from the relay links (SimpleTerm if/session-alerts-hook#levels).
+    $noRelay = ($scope -cne 'tunnel' -and (Test-AlRelays) -and (Test-AlHold $ev $rid))
     foreach ($file in (Get-LinkFiles)) {
         $link = Read-Link $file
         if ($null -eq $link) { continue }
         $pass = 'relay'
         if ($link.kind -ceq 'tunnel') { $pass = 'tunnel' }
         if ($scope -cne 'all' -and $scope -cne $pass) { continue }
+        if ($noRelay -and $pass -ceq 'relay') { continue }
         try { $preps[$pass].Add((New-Ingest $link $rid $ev '')) } catch { Write-Log 'ingest-failed' }
     }
     foreach ($pass in @('tunnel', 'relay')) {
@@ -1839,6 +1845,8 @@ function Send-Background([string]$ev, [string]$eventRid, [string]$scope, [string
     if ($eventRid -ceq $Script:Rid) { $Script:RidUsed = $true }
     if (-not $eventRid) { return }
     if (-not $scope) { $scope = 'all' }
+    # Decided before the child starts, so the run's later steps read it (Open-PlanQuestion).
+    if ($scope -cne 'tunnel' -and (Test-AlRelays)) { [void](Test-AlHold $ev $eventRid) }
     $job = New-Job 'send'
     $job.ev = $ev
     $job.rid = $eventRid
@@ -1909,6 +1917,8 @@ function Restore-Job($job) {
     $Script:AwSid = [string]$job.awsid
     $Script:AwWho = [string]$job.awwho
     $Script:ToolUseId = [string]$job.tuid
+    # A detached send moves no alert line: its hook run did (Invoke-AlSync).
+    $Script:AlSync = $true
 }
 
 function Test-LaterStillDue($job) {
@@ -2353,6 +2363,8 @@ function Initialize-Common {
             $Script:AT += '@.tab.cl' + $Tab + 's' + $Tab + ',' + ($Script:IdCl -join ',') + $Nl
         }
     }
+    # The session's alert line follows it before any level is read (SimpleTerm if/session-alerts-hook#continuity).
+    Invoke-AlSync
 }
 
 # The multiplexer the agent runs in and the id of its pane there (SimpleTerm
@@ -2803,6 +2815,344 @@ function Initialize-V2([string]$extra) {
     Update-Spec ($extra + '@.tms' + $Tab + 's' + $Tab + (Get-Tms) + $Nl)
 }
 
+# --- session alert levels (SimpleTerm if/session-alerts-file, if/session-alerts-hook), as al_* in agent-hook.sh ---
+# ~/.simpleterm/session-alerts holds a level per agent session (all, needs-reply, none); the app writes it.
+# The level decides only what goes to relay links (Test-AlHold); tunnels get every event, and every state
+# carries the level (alerts) and what it kept back (alerts_skipped). A failed read or write never fails
+# the hook: it goes on with what it read, else as with no line (all), and logs the error kind only.
+$Script:AlF = Join-Path $StDir 'session-alerts'
+$Script:AlSkip = Join-Path $StDir 'relay-skip'
+$Script:AlSync = $false; $Script:AlInit = $false; $Script:AlSid = ''; $Script:AlMk = '-'; $Script:AlBg = ''; $Script:AlOk = $false
+$Script:AlUse = 'no'; $Script:AlHas = $false; $Script:AlFound = '-'; $Script:AlLvl = 'all'
+
+# The relay-skip and sessions file name of session id $s (SimpleTerm if/session-record#files).
+function Get-AlName([string]$s) {
+    if ($s.Contains(':')) { return (Get-Sha256Hex $s).Substring(0, 32) }
+    return $s
+}
+
+# chmod for a file or folder the hook makes (not on Windows; .NET 7+ only).
+function Set-AlMode([string]$path, [int]$mode) {
+    if ($IsWin) { return }
+    try { [IO.File]::SetUnixFileMode($path, $mode) } catch { }
+}
+
+# Replaces $dst with $tmp in one step (rename).
+function Move-AlFile([string]$tmp, [string]$dst) {
+    # [NullString]: a $null for a [string] parameter would be passed as '' (no backup file).
+    if ([IO.File]::Exists($dst)) { [IO.File]::Replace($tmp, $dst, [System.Management.Automation.Language.NullString]::Value) } else { [IO.File]::Move($tmp, $dst) }
+}
+
+# The session's marker (SimpleTerm if/session-alerts-file#marker) from the values the hook sends: $Script:AlMk.
+function Set-AlMarker {
+    $Script:AlMk = '-'
+    if ($env:SIMPLETERM_HOOK_TEST -eq '1' -and $env:SIMPLETERM_HOOK_TEST_ALMK) { $Script:AlMk = BS $env:SIMPLETERM_HOOK_TEST_ALMK; return }
+    Get-Tab
+    $m = '-'
+    if ($Script:MuxV -ceq 'tmux') {
+        if ($Script:PaneV -and $Script:MSock) {
+            $i = $Script:MSock.LastIndexOf('/')
+            $s = $Script:MSock.Substring($i + 1)
+            $d = ''
+            if ($i -ge 0) { $d = $Script:MSock.Substring(0, $i) }
+            if ($d -cmatch '\A/run/user/([^/]+)/tmux-(.+)\z' -and $Matches[1] -ceq $Matches[2]) { $s = 'run:' + $s }
+            if ($s -ceq 'default' -or $s -ceq 'run:default') { $m = 'tmux ' + $Script:PaneV } else { $m = 'tmux ' + $Script:PaneV + ' ' + $s }
+        }
+    } elseif ($Script:MuxV -ceq 'herdr') {
+        if ($Script:PaneV -and $Script:MSess) { $m = 'herdr ' + $Script:PaneV + ' ' + $Script:MSess }
+        elseif ($Script:PaneV) { $m = 'herdr ' + $Script:PaneV }
+    } elseif (-not $Script:MuxV) {
+        if ($Script:IdSt -ceq 'a' -and $Script:IdTm) { $m = 'tab ' + $Script:IdTm }
+    }
+    if ($m.Length -gt 300 -or $m -cmatch '[\t\r\n]') { $m = '-' }
+    $Script:AlMk = $m
+}
+
+# The session id and the marker, once.
+function Initialize-Al {
+    if ($Script:AlInit) { return }
+    $Script:AlInit = $true
+    if (Test-Id $Script:RawSid) { $Script:AlSid = $Script:RawSid }
+    Set-AlMarker
+}
+
+# One line of the file (SimpleTerm if/session-alerts-file#fields): ty S (a session line that is read), A (an
+# agent line; ag: its agent when it is read) or U (not read).
+function New-AlLine([string]$raw) {
+    $o = @{ raw = $raw; ty = 'U'; a = ''; s = ''; m = ''; l = ''; t = ''; x = ''; ag = ''; gone = $false }
+    $F = $raw.Split([char]9)
+    $nf = $F.Length
+    if ($raw.Length -eq 0) { $nf = 0 }
+    if ($nf -ge 1 -and $F[0] -ceq 'agent') {
+        $o.ty = 'A'
+        if ($nf -eq 3 -and $F[2] -ceq 'v=1' -and $F[1] -cmatch '\A[a-z0-9-]{1,32}\z') { $o.ag = $F[1] }
+        return $o
+    }
+    if ($nf -lt 5 -or $raw.Length -gt 511) { return $o }
+    if ($F[0] -cnotmatch '\A[a-z0-9-]{1,32}\z') { return $o }
+    if ($F[1] -cnotmatch '\A[A-Za-z0-9._:-]{1,128}\z') { return $o }
+    if ($F[2].Length -eq 0 -or $F[2].Length -gt 300 -or $F[2].Contains([string][char]13)) { return $o }
+    if ($F[1] -ceq '-' -and $F[2] -ceq '-') { return $o }
+    if (@('all', 'needs-reply', 'none') -cnotcontains $F[3]) { return $o }
+    if ($F[4] -cnotmatch '\A[0-9]{1,12}\z') { return $o }
+    $o.ty = 'S'; $o.a = $F[0]; $o.s = $F[1]; $o.m = $F[2]; $o.l = $F[3]; $o.t = $F[4]
+    for ($k = 5; $k -lt $nf; $k++) { $o.x += [string][char]9 + $F[$k] }
+    return $o
+}
+
+function Get-AlText($o) { return ($o.a + [char]9 + $o.s + [char]9 + $o.m + [char]9 + $o.l + [char]9 + $o.t + $o.x) }
+
+# Reads the file for this session (Initialize-Al first) and, with $move, $clean or $refresh, writes what
+# changed: the line of SimpleTerm if/session-alerts-file#match, the moves of if/session-alerts-hook#states, the
+# refresh and cleanup of #cleanup there ($clean: a session start's) and the caps (if/session-alerts-file#caps).
+# Sets $Script:AlUse (yes|no|later), AlHas (its agent line), AlFound and AlLvl, the level that applies.
+function Invoke-AlRun([bool]$move, [bool]$clean, [bool]$refresh) {
+    $Script:AlUse = 'no'; $Script:AlHas = $false; $Script:AlFound = '-'; $Script:AlLvl = 'all'
+    $f = $Script:AlF
+    $z = 0
+    $lnk = $false
+    try {
+        if (-not [IO.File]::Exists($f)) { return }
+        $fi = New-Object IO.FileInfo($f)
+        $z = $fi.Length
+        $lnk = (($fi.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)
+    } catch { Write-Log 'alerts read-failed'; return }
+    # Written only when it is a plain file within the limit (if/session-alerts-hook#writing).
+    if ($lnk -or $z -gt 65536) { $move = $false; $clean = $false; $refresh = $false }
+    $t = Read-HeadB $f 65536
+    if ($t.Length -eq 0) { return }
+    $cut = ($z -gt 65536 -and $t[$t.Length - 1] -ne [char]10)
+    $raw = $t.Split([char]10)
+    $nr = $raw.Length
+    if ($raw[$nr - 1] -ceq '') { $nr-- }
+    $hdr = $raw[0]
+    if ($hdr -cne 'v=1') {
+        if ($hdr.StartsWith('v=', $Ord)) { $Script:AlUse = 'later' }
+        return
+    }
+    $L = New-Object 'System.Collections.Generic.List[object]'
+    for ($i = 1; $i -lt $nr; $i++) { $L.Add((New-AlLine $raw[$i])) }
+    if ($cut -and $L.Count -gt 0) { $L.RemoveAt($L.Count - 1) }
+    $agent = $Script:App
+    $sid = $Script:AlSid
+    $mk = $Script:AlMk
+    $now = [int64]$Script:Now
+    $has = $false
+    foreach ($o in $L) { if ($o.ty -ceq 'A' -and $o.ag -ceq $agent) { $has = $true } }
+    $shared = ($agent -ceq 'opencode' -or $Script:AlBg -ceq '1')
+    $n = $L.Count
+    $s = -1; $nc = -1; $p = -1
+    if ($sid) { for ($i = 0; $i -lt $n; $i++) { if ($L[$i].ty -ceq 'S' -and $L[$i].a -ceq $agent -and $L[$i].s -ceq $sid) { $s = $i } } }
+    if ($s -ge 0 -and $mk -cne '-' -and $L[$s].m -cne $mk -and -not $shared) {
+        for ($i = $s + 1; $i -lt $n; $i++) { if ($L[$i].ty -ceq 'S' -and $L[$i].a -ceq $agent -and $L[$i].s -ceq '-' -and $L[$i].m -ceq $mk) { $nc = $i } }
+    }
+    if ($s -lt 0 -and $mk -cne '-' -and -not $shared) {
+        for ($i = 0; $i -lt $n; $i++) { if ($L[$i].ty -ceq 'S' -and $L[$i].a -ceq $agent -and $L[$i].m -ceq $mk) { $p = $i } }
+    }
+    $lv = '-'
+    if ($s -ge 0) { if ($nc -ge 0) { $lv = $L[$nc].l } else { $lv = $L[$s].l } } elseif ($p -ge 0) { $lv = $L[$p].l }
+    $ch = $false
+    $w = -1
+    if ($move -and $sid -and $mk -cne '-' -and -not $shared) {
+        $from = -1
+        if ($s -lt 0 -and $p -ge 0) { $L[$p].s = $sid; $L[$p].t = [string]$now; $from = $p }
+        elseif ($s -ge 0 -and $L[$s].m -cne $mk) {
+            $L[$s].m = $mk
+            if ($nc -ge 0) { $L[$s].l = $L[$nc].l; $L[$nc].gone = $true }
+            $from = $s
+        } elseif ($s -ge 0) {
+            for ($i = $s + 1; $i -lt $n; $i++) { if ($L[$i].ty -ceq 'S' -and $L[$i].a -ceq $agent -and $L[$i].m -ceq $mk) { $from = $s; break } }
+        }
+        if ($from -ge 0) {
+            $c = $L[$from].Clone()
+            $c.raw = Get-AlText $c
+            $L[$from].gone = $true
+            $L.Add($c)
+            $w = $L.Count - 1
+            $s = $w
+            $ch = $true
+        }
+    }
+    if ($refresh -and $s -ge 0 -and ($now - [int64]$L[$s].t) -gt 86400) { $L[$s].t = [string]$now; $L[$s].raw = Get-AlText $L[$s]; $ch = $true; $w = $s }
+    if ($ch -or $clean) {
+        $sd = Join-Path $StDir 'sessions'
+        for ($i = 0; $i -lt $L.Count; $i++) {
+            $o = $L[$i]
+            if ($o.ty -cne 'S' -or $o.gone -or $i -eq $w -or ($now - [int64]$o.t) -le 604800) { continue }
+            if ($o.s -cne '-') {
+                $b = Join-Path (Join-Path $sd $o.a) (Get-AlName $o.s)
+                if ([IO.File]::Exists($b + '.json') -or [IO.File]::Exists($b + '.beat')) { continue }
+            }
+            $o.gone = $true
+            $ch = $true
+        }
+    }
+    if ($ch) {
+        $cnt = 0
+        $by = 4
+        foreach ($o in $L) { if (-not $o.gone) { $cnt++; $by += $o.raw.Length + 1 } }
+        for ($i = 0; $i -lt $L.Count -and ($cnt -gt 200 -or $by -gt 65536); $i++) {
+            if (-not $L[$i].gone -and $L[$i].ty -ceq 'U') { $L[$i].gone = $true; $cnt--; $by -= $L[$i].raw.Length + 1 }
+        }
+        while ($cnt -gt 200 -or $by -gt 65536) {
+            $old = -1
+            for ($i = 0; $i -lt $L.Count; $i++) {
+                if (-not $L[$i].gone -and $L[$i].ty -ceq 'S' -and $i -ne $w -and ($old -lt 0 -or [int64]$L[$i].t -lt [int64]$L[$old].t)) { $old = $i }
+            }
+            if ($old -lt 0) { break }
+            $L[$old].gone = $true; $cnt--; $by -= $L[$old].raw.Length + 1
+        }
+    }
+    $Script:AlUse = 'yes'
+    $Script:AlHas = $has
+    $Script:AlFound = $lv
+    if ($has) { $Script:AlLvl = 'needs-reply'; if ($lv -cne '-') { $Script:AlLvl = $lv } }
+    if (-not $ch) { return }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append($hdr + "`n")
+    foreach ($o in $L) { if (-not $o.gone) { [void]$sb.Append($o.raw + "`n") } }
+    $tmp = $f + '.' + $PID
+    try {
+        [IO.File]::WriteAllText($tmp, $sb.ToString(), $Latin1)
+        Set-AlMode $tmp 384
+        Move-AlFile $tmp $f
+    } catch {
+        Remove-FileQ $tmp
+        Write-Log 'alerts write-failed'
+    }
+}
+
+# Once per run, before the level is read (Initialize-Common): the moves of SimpleTerm
+# if/session-alerts-hook#continuity (none for a session's end or an ended session), the refresh, and at a
+# session start the cleanup and that of old count files (if/event-v2-turn#alerts-skipped).
+function Invoke-AlSync {
+    if ($Script:AlSync) { return }
+    $Script:AlSync = $true
+    Initialize-Al
+    $m = $true; $r = $true; $c = $false
+    if ($Script:App -ceq 'opencode' -or $Script:AlBg -ceq '1' -or -not $Script:AlSid) { $m = $false }
+    $e = [string]$Script:HookEvent
+    if ($e -ceq 'SessionStart') { $c = $true }
+    elseif ($e -ceq 'UserPromptSubmit') { } # a resume: its .ended goes (Start-Sess)
+    elseif ($e -ceq 'SessionEnd') { $m = $false; $r = $false }
+    elseif ($Script:AlSid -and [IO.File]::Exists((Join-Path (Join-Path (Join-Path $StDir 'sessions') $Script:App) ((Get-AlName $Script:AlSid) + '.ended')))) { $m = $false; $r = $false }
+    Invoke-AlRun $m $c $r
+    if (-not $c) { return }
+    $old = [DateTime]::UtcNow.AddDays(-7)
+    try {
+        if ([IO.Directory]::Exists($Script:AlSkip)) {
+            foreach ($d in [IO.Directory]::GetDirectories($Script:AlSkip)) {
+                foreach ($x in [IO.Directory]::GetFiles($d)) { if ([IO.File]::GetLastWriteTimeUtc($x) -lt $old) { Remove-FileQ $x } }
+            }
+        }
+        $old = [DateTime]::UtcNow.AddMinutes(-60)
+        foreach ($x in [IO.Directory]::GetFiles($RunDir, 'alh.*')) { if ([IO.File]::GetLastWriteTimeUtc($x) -lt $old) { Remove-FileQ $x } }
+    } catch { }
+}
+
+# The session's alert line moves at every event of a session, before the event is handled and whether or
+# not anything is sent (SimpleTerm if/session-alerts-hook#continuity).
+function Invoke-AlEarly {
+    if (-not $Script:RawSid) { return }
+    if (-not [IO.File]::Exists($Script:AlF) -and $Script:HookEvent -cne 'SessionStart') { return }
+    Invoke-AlSync
+}
+
+# The kept-back counts of this session, "<done> <error> <info>" (a missing file is three zeros); $null when
+# they cannot be read.
+function Get-AlCounts {
+    if (-not $Script:AlSid) { return $null }
+    $f = Join-Path (Join-Path $Script:AlSkip $Script:App) (Get-AlName $Script:AlSid)
+    try { if (-not [IO.File]::Exists($f) -and -not [IO.Directory]::Exists($f)) { return '0 0 0' } } catch { return $null }
+    $v = Read-HeadB $f 64
+    if ($v -cnotmatch '\A[0-9]{1,6} [0-9]{1,6} [0-9]{1,6}\n?\z') { return $null }
+    return $v.TrimEnd([char]10)
+}
+
+# The parameter lines of a state's alerts and alerts_skipped (SimpleTerm if/event-v2-turn#state-alerts).
+function Get-AlStateAt {
+    Initialize-Common
+    Invoke-AlRun $false $false $false
+    $o = '@.alerts' + $Tab + 's' + $Tab + $Script:AlLvl + $Nl
+    $c = Get-AlCounts
+    if ($null -ne $c) { $o += '@.askip' + $Tab + 's' + $Tab + $c + $Nl }
+    return $o
+}
+
+# Whether a usable relay link (not a tunnel) is among the links.
+function Test-AlRelays {
+    foreach ($file in $Script:LinkFiles) {
+        $link = Read-Link $file
+        if ($null -ne $link -and $link.kind -cne 'tunnel') { return $true }
+    }
+    return $false
+}
+
+# Whether the level now keeps event $ev from every relay link (SimpleTerm if/session-alerts-hook#levels); when it
+# does, the event is logged and counted (Add-AlSkipped). One answer per event rid (run/alh.<rid>): its
+# request, its notify-only copy and its detached send ask again.
+function Test-AlHold([string]$ev, [string]$rid) {
+    if (@('resolved', 'notify', 'test', 'usage') -ccontains $ev) { return $false }
+    $hf = ''
+    if (Test-Hex $rid 16) {
+        $hf = Join-Path $RunDir ('alh.' + $rid)
+        $hv = (Read-HeadB $hf 64).TrimEnd([char]10)
+        if ($hv.EndsWith(' 1', $Ord)) { return $true }
+        if ($hv.EndsWith(' 0', $Ord)) { return $false }
+    }
+    Initialize-Al
+    Invoke-AlRun $false $false $false
+    $wait = (@('permission', 'question', 'auth') -ccontains $ev) -or
+        ($ev -ceq 'done' -and ($Nl + [string]$Script:Spec + $Nl).Contains($Nl + 'turn.asks' + $Tab + 'r' + $Tab + 'true' + $Nl))
+    $hold = ($Script:AlLvl -ceq 'none' -or ($Script:AlLvl -ceq 'needs-reply' -and -not $wait))
+    if ($hf) { if ($hold) { [void](Write-FileB $hf ($ev + " 1`n")) } else { [void](Write-FileB $hf ($ev + " 0`n")) } }
+    if ($hold) { Add-AlSkipped $ev }
+    return $hold
+}
+
+# Logs and counts the kept-back event $ev at level AlLvl (SimpleTerm if/event-v2-turn#alerts-skipped).
+function Add-AlSkipped([string]$ev) {
+    try {
+        if (-not [IO.Directory]::Exists($Script:AlSkip)) { [void][IO.Directory]::CreateDirectory($Script:AlSkip) }
+        Set-AlMode $Script:AlSkip 448
+        $lf = Join-Path $Script:AlSkip 'log'
+        $new = -not [IO.File]::Exists($lf)
+        [IO.File]::AppendAllText($lf, ('relay-skip ' + $Script:Now + ' ' + $Script:App + ' ' + $ev + ' ' + $Script:AlLvl + "`n"), $Latin1)
+        if ($new) { Set-AlMode $lf 384 }
+        $lines = $Latin1.GetString([IO.File]::ReadAllBytes($lf)).Split([char]10)
+        $n = $lines.Length
+        if ($n -gt 0 -and $lines[$n - 1] -ceq '') { $n-- }
+        if ($n -gt 5000) {
+            $tmp = $lf + '.' + $PID
+            [IO.File]::WriteAllText($tmp, (($lines[($n - 5000)..($n - 1)] -join "`n") + "`n"), $Latin1)
+            Set-AlMode $tmp 384
+            Move-AlFile $tmp $lf
+        }
+    } catch { Write-Log 'alerts skip-log-failed' }
+    if (@('permission', 'question', 'auth') -ccontains $ev -or -not $Script:AlSid) { return }
+    $c = Get-AlCounts
+    if ($null -eq $c) { $c = '0 0 0' }
+    $k = $c.Split(' ')
+    $d = [int64]$k[0]; $e = [int64]$k[1]; $i = [int64]$k[2]
+    if ($ev -ceq 'done') { $d++ } elseif ($ev -ceq 'error') { $e++ } else { $i++ }
+    if ($d -gt 999999) { $d = 999999 }
+    if ($e -gt 999999) { $e = 999999 }
+    if ($i -gt 999999) { $i = 999999 }
+    $dir = Join-Path $Script:AlSkip $Script:App
+    $f = Join-Path $dir (Get-AlName $Script:AlSid)
+    $tmp = $f + '.' + $PID
+    try {
+        if (-not [IO.Directory]::Exists($dir)) { [void][IO.Directory]::CreateDirectory($dir) }
+        Set-AlMode $dir 448
+        [IO.File]::WriteAllText($tmp, ([string]$d + ' ' + $e + ' ' + $i + "`n"), $Latin1)
+        Set-AlMode $tmp 384
+        Move-AlFile $tmp $f
+    } catch {
+        Remove-FileQ $tmp
+        Write-Log 'alerts count-failed'
+    }
+}
+
 # --- states and results to the tunnel (SimpleTerm if/event-v2-turn#state, if/ssh-tunnel-wait#resolved) -----------------------
 
 function Test-HasTunnel {
@@ -2852,7 +3202,9 @@ function Send-State([string]$st, [string]$extra, [switch]$Sync) {
     $ss = $Script:Spec
     $sx = $Script:V2X
     $sm = $Script:NoMsg
-    Initialize-V2 ($extra + '@.st' + $Tab + 's' + $Tab + $st + $Nl)
+    # The level and what it kept back (SimpleTerm if/event-v2-turn#state-alerts), read now.
+    $sa = Get-AlStateAt
+    Initialize-V2 ($extra + '@.st' + $Tab + 's' + $Tab + $st + $Nl + $sa)
     $Script:NoMsg = $true
     $f2 = ''
     if ($sp -ge 0) { $f2 = $sl.Split(' ')[1] }
@@ -4834,6 +5186,12 @@ function Invoke-Judge($L) {
 # nonce), waitov $waitov, relay time $maxtime (rq_send). Each link's state goes
 # to $L.st: push, nonce, rid, dec, kind, code, fmt; its META to $L.meta.
 function Send-RqPass($links, [string]$pass, [bool]$dec, [string]$waitov, [string]$ev, [int64]$maxtime, [string]$rid) {
+    # A request the alert level keeps from the relay links waits on none of them (SimpleTerm
+    # if/session-alerts-hook#levels).
+    if ($pass -cne 'tunnel' -and (Test-AlRelays) -and (Test-AlHold $ev $rid)) {
+        if ($pass -ceq 'relay') { return }
+        $pass = 'tunnel'
+    }
     $pending = New-Object 'System.Collections.Generic.List[object]'
     foreach ($L in $links) {
         $link = Read-Link $L.f
@@ -5541,6 +5899,11 @@ function Save-AwWait([string]$rid, [string]$reqId, [string]$m, $entries) {
 
 # An alert-only wait: this run's alert $rid to every relay link.
 function Save-AwAlert([string]$rid, [string]$m) {
+    # None for an alert the level keeps from every relay link (SimpleTerm if/session-alerts-hook#levels): the send's
+    # own answer for this rid (Test-AlHold, run/alh.<rid>), never a second read of the file, so a level changed in
+    # between keeps no wait for a relay link the alert never reached (and keeps one for a link it did). Every alert
+    # kept here is a question.
+    if ((Test-AlRelays) -and (Test-AlHold 'question' $rid)) { return }
     $e = @()
     foreach ($file in $Script:LinkFiles) {
         $link = Read-Link $file
@@ -5721,7 +6084,9 @@ function Invoke-RequestFlow([string]$ev, [string]$mode) {
         Send-RqPass $links 'tunnel' $true '' $ev 5 $Script:Rid
         $took = $false
         foreach ($L in $links) { if ($null -ne $L.st -and $L.st.kind -ceq 'tunnel' -and $L.st.code -ceq '200') { $took = $true } }
-        if ($took) {
+        if ($took -and (Test-AlRelays) -and (Test-AlHold $ev $Script:Rid)) {
+            # The level keeps the notify-only copy from the relay links too (SimpleTerm if/session-alerts-hook#levels).
+        } elseif ($took) {
             # The app is connected: other devices get an alert without buttons,
             # so a decision there is never left unheard.
             # Its end reaches them too (.al, Complete-Request).
@@ -6890,7 +7255,7 @@ function Get-SpecS([string]$p) {
 # Sends the request-level resolved $out for question $rrid (req.id $reqId) to every link, tunnels first; a
 # relay link's body carries rrid (New-Ingest). -Now: here (a detached child already), else from a child.
 # -OtherSid/-OtherApp: the question's own sid and app from its record, when another session ends it (rule 3).
-function Send-PlanEnd([string]$rrid, [string]$reqId, [string]$out, [switch]$Now, [string]$OtherSid = '', [string]$OtherApp = '') {
+function Send-PlanEnd([string]$rrid, [string]$reqId, [string]$out, [switch]$Now, [string]$OtherSid = '', [string]$OtherApp = '', [string]$Scope = 'all') {
     if ($Script:LinkFiles.Count -eq 0) { return }
     $r = New-RandomHex 8
     if (-not (Test-Hex $r 16)) { return }
@@ -6913,7 +7278,7 @@ function Send-PlanEnd([string]$rrid, [string]$reqId, [string]$out, [switch]$Now,
     $Script:IngMt = ''
     $Script:Ts = [string](Now-Epoch)
     try {
-        if ($Now) { Send-Now 'resolved' $r 'all' '' '' } else { Send-Background 'resolved' $r 'all' '' '' }
+        if ($Now) { Send-Now 'resolved' $r $Scope '' '' } else { Send-Background 'resolved' $r $Scope '' '' }
     } catch { Write-Log 'ingest-failed' }
     $Script:Spec = $save[0]; $Script:NoMsg = $save[1]; $Script:Ts = $save[2]; $Script:V2 = $save[3]
     $Script:IngRrid = $save[4]; $Script:WaitOv = $save[5]; $Script:IngMt = $save[6]; $Script:App = $save[7]
@@ -6930,7 +7295,8 @@ function Close-PlanQuestion([string]$rid, [string]$out, [switch]$Now, [string]$S
     $q = $l[0]
     if ($q.Length -gt 200) { $q = $q.Substring(0, 200) }
     $q = [regex]::Replace($q, '[^A-Za-z0-9._:-]', '')
-    $os = ''; $oa = ''
+    $os = ''; $oa = ''; $sc = 'all'
+    if ($l.Length -ge 6 -and $l[5] -ceq 'norelay') { $sc = 'tunnel' }
     if ($Session -cne $Script:Sid) {
         if ($l.Length -ge 5) { $os = $l[3]; $oa = $l[4] }
     }
@@ -6941,7 +7307,7 @@ function Close-PlanQuestion([string]$rid, [string]$out, [switch]$Now, [string]$S
     if ($old) { return $true }
     if ($Session -cne $Script:Sid -and (-not (Test-Id $os) -or $oa -cnotmatch '\A[a-z0-9-]+\z')) { return $true }
     Write-Log ('plan-end rid=' + $rid + ' out=' + $out)
-    Send-PlanEnd $rid $q $out -Now:$Now -OtherSid $os -OtherApp $oa
+    Send-PlanEnd $rid $q $out -Now:$Now -OtherSid $os -OtherApp $oa -Scope $sc
     return $true
 }
 
@@ -7112,7 +7478,12 @@ function Read-PlanPane([string]$mux, [string]$pane, [string]$sock, [int]$max = 5
 # clears).
 function Open-PlanQuestion([string]$rid, [string]$reqId, [string]$fp, [string]$cwd) {
     if ($Script:LinkFiles.Count -eq 0 -or -not (Test-Hex $rid 16)) { return }
-    if (-not (Write-FileB (Join-Path $RunDir ('pq.' + $Script:Sid + '.' + $rid)) ($reqId + "`n" + $fp + "`n" + $cwd + "`n" + [string]$Script:RawSid + "`n" + $Script:App + "`n"))) { return }
+    # Line 6: norelay when the alert level kept the question from every relay link (SimpleTerm
+    # if/session-alerts-hook#levels): its end goes to the tunnels only, and without one no watch starts.
+    $pr = 'relay'
+    if ((Read-HeadB (Join-Path $RunDir ('alh.' + $rid)) 64).TrimEnd([char]10).EndsWith(' 1', $Ord)) { $pr = 'norelay' }
+    if (-not (Write-FileB (Join-Path $RunDir ('pq.' + $Script:Sid + '.' + $rid)) ($reqId + "`n" + $fp + "`n" + $cwd + "`n" + [string]$Script:RawSid + "`n" + $Script:App + "`n" + $pr + "`n"))) { return }
+    if ($pr -ceq 'norelay' -and -not (Test-HasTunnel)) { return }
     if (@('tmux', 'herdr') -cnotcontains $Script:MuxV -or -not $Script:PaneV) { return }
     $sock = ''
     if ($Script:MuxV -ceq 'tmux') {
@@ -7769,6 +8140,20 @@ try {
         'notify' { $App = 'script' }
         default { exit 0 }
     }
+    # Tests only: `agent-hook.ps1 <agent> __alerts <sid> [bg]` prints the line found for session <sid> (empty: none
+    # known) at the marker of the environment (or SIMPLETERM_HOOK_TEST_ALMK) and the level that applies,
+    # "<found or -> <level>"; `__almarker` prints the marker (SimpleTerm if/session-alerts-file#vectors; as in agent-hook.sh).
+    if ($env:SIMPLETERM_HOOK_TEST -eq '1' -and ($Mode -ceq '__alerts' -or $Mode -ceq '__almarker')) {
+        $Script:AlInit = $true
+        Set-AlMarker
+        if ($Mode -ceq '__almarker') { Write-Out (US $Script:AlMk); exit 0 }
+        if ($ScriptArgs.Count -gt 2) { $Script:AlSid = [string]$ScriptArgs[2] }
+        if ($ScriptArgs.Count -gt 3) { $Script:AlBg = [string]$ScriptArgs[3] }
+        $Script:Now = Now-Epoch
+        Invoke-AlRun $false $false $false
+        Write-Out ($Script:AlFound + ' ' + $Script:AlLvl)
+        exit 0
+    }
     $Script:UsageSeq = ''
     $Script:BgVal = ''
     $Script:UsageJson = ''
@@ -7858,6 +8243,7 @@ try {
     if ($env:SIMPLETERM_HOOK_TEST -eq '1') {
         if ($env:SIMPLETERM_HOOK_TEST_RID) { $Script:Rid = BS $env:SIMPLETERM_HOOK_TEST_RID }
         if ($env:SIMPLETERM_HOOK_TEST_TS) { $Script:Ts = BS $env:SIMPLETERM_HOOK_TEST_TS }
+        if ([string]$env:SIMPLETERM_HOOK_TEST_NOW -cmatch '\A[0-9]{1,12}\z') { $Script:Now = [int64][string]$env:SIMPLETERM_HOOK_TEST_NOW }
     }
     if (-not (Test-Hex $Script:Rid 16)) { $Script:Rid = '' }
     if (-not (Test-UInt $Script:Ts)) { $Script:Ts = '0' }
@@ -8023,6 +8409,7 @@ try {
     elseif ($ev0 -ceq 'claude:SubagentStop' -and $Script:AwWho -cne 'm') { Close-AwWaits 'terminal' }
     elseif ($ev0 -ceq 'claude:SessionEnd' -or $ev0 -ceq 'codex:SessionEnd') { Close-AwWaits 'gone' }
     $Script:AwToolEnd = $false
+    Invoke-AlEarly
     # The heartbeat of the session's record (SimpleTerm if/session-record#files): every hook event.
     if (@('UserPromptSubmit', 'SessionStart', 'SessionEnd') -cnotcontains $Script:HookEvent) { Update-SessBeat }
     Invoke-Event

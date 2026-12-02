@@ -4754,6 +4754,12 @@ def v2_run_case(s, case, conf=None, want_n=0):
                 got.append("%s %s %s" % (V2_LINK_NAMES.get(link, link), ev, text))
         return sorted(got), outs
     finally:
+        # The case's stand-in agents go with it: a later case's usage ask would run them.
+        for name in case.get("bins", {}):
+            try:
+                (s.bin / name).unlink()
+            except OSError:
+                pass
         if tun:
             tun.terminate()
             tun.wait(5)
@@ -10511,6 +10517,581 @@ def copies_check():
     return bad
 
 
+
+# --- session alert levels (SimpleTerm if/session-alerts-file, if/session-alerts-hook, if/event-v2-turn#alerts-skipped) ---
+
+AL_APP = {"claude-code": "claude", "codex": "codex", "opencode": "opencode"}
+AL_AGENTS = "agent\tclaude-code\tv=1\nagent\tcodex\tv=1\nagent\topencode\tv=1\n"
+
+
+def al_sections():
+    """The blocks of tests/fixtures/session-alerts/vectors.txt (the spec's rows, verbatim), by section name."""
+    secs, cur = {}, None
+    for line in (HERE / "fixtures" / "session-alerts" / "vectors.txt").read_text(encoding="utf-8").split("\n"):
+        if line.startswith("== "):
+            cur = line.split()[1]
+            secs[cur] = []
+        elif cur and line.strip():
+            secs[cur].append(line)
+    return secs
+
+
+def al_rows(lines, pre):
+    """[(id, [first line rest, continuation lines...])]: a row starts with its id (M1, R3, W14, S8)."""
+    rows = []
+    for line in lines:
+        m = re.match(r"(%s\d+)\s+(.*)$" % pre, line)
+        if m:
+            rows.append((m.group(1), [m.group(2)]))
+        elif rows:
+            rows[-1][1].append(line.strip())
+    return rows
+
+
+def al_file(q, note=""):
+    """The file of quoted vector text q: \t and \n unescaped, the implicit agent lines right after a v=1 header unless
+    the row says "no agent lines" or "these agent lines only" (if/session-alerts-file#vectors)."""
+    t = q.replace("\\t", "\t").replace("\\n", "\n")
+    if t.startswith("v=1\n") and "no agent lines" not in note and "these agent lines only" not in note:
+        t = "v=1\n" + AL_AGENTS + t[4:]
+    return t
+
+
+def al_queries(text):
+    """The lookups "agent | sid | marker -> level" in a row's text: [(agent, sid, marker, want)]; (no sid) is ""."""
+    out = []
+    for m in re.finditer(r"([a-z-]+)\s*\|\s*(.+?)\s*\|\s*(.+?)\s*->\s*(none found|all|needs-reply|none)", text):
+        sid = "" if m.group(2) == "(no sid)" else m.group(2)
+        out.append((m.group(1), sid, m.group(3), m.group(4)))
+    return out
+
+
+def al_lookup(s, agent, sid, marker, bg=""):
+    """The hook's own lookup (agent-hook <agent> __alerts <sid> [bg]): (line found or "-", level that applies)."""
+    args = ("__alerts", sid) + ((bg,) if bg else ())
+    rc, out, err, el = s.run(AL_APP.get(agent, agent), "", {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_ALMK": marker}, args=args)
+    p = out.strip().split(" ")
+    return (p[0], p[1]) if len(p) == 2 else ("?", out + err[-200:])
+
+
+def al_check_lookup(s, name, q, got):
+    agent, sid, marker, want = q
+    ok = got[0] == "-" if want == "none found" else got[1] == want
+    s.check("%s: lookup %s | %s | %s -> %s" % (name, agent, sid or "(no sid)", marker, want), ok, str(got))
+
+
+def al_event(agent, kind, sid, bg):
+    """A hook input of the kind a vector names: a running event (prompt), a state ended (SessionEnd) or an OpenCode screen
+    change (View)."""
+    if agent == "claude-code":
+        return cc_event(sid, "SessionEnd", reason="other") if kind == "end" else cc_event(sid, "UserPromptSubmit", prompt="go on")
+    if agent == "codex":
+        d = {"session_id": sid, "cwd": "/w/repo", "hook_event_name": "SessionEnd" if kind == "end" else "UserPromptSubmit"}
+        if kind != "end":
+            d.update(prompt="go on", turn_id="11111111-2222-4333-8444-555555555555")
+        return json.dumps(d)
+    d = {"session_id": sid, "cwd": "/w/o", "oc": "2", "oc_tab": {"bind": "one", "bg": 1 if bg else 0}}
+    if kind == "view":
+        d.update(hook_event_name="View", view_state="running")
+    elif kind == "end":
+        d.update(hook_event_name="SessionEnd")
+    else:
+        d.update(hook_event_name="UserPromptSubmit", prompt="go on")
+    return json.dumps(d)
+
+
+def al_path(s):
+    return s.home / ".simpleterm" / "session-alerts"
+
+
+def al_put(s, text):
+    p = al_path(s)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    if p.is_symlink() or p.exists():
+        p.unlink()
+    p.write_bytes(text.encode("latin-1"))
+    return p
+
+
+def al_run(s, agent, kind, sid, marker, now, bg=False):
+    shutil.rmtree(s.home / ".simpleterm" / "sessions", ignore_errors=True)
+    env = {"SIMPLETERM": "1", "SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_NOW": str(now), "SIMPLETERM_HOOK_TEST_ALMK": marker}
+    return s.run(AL_APP[agent], al_event(agent, kind, sid, bg), env)
+
+
+def t_alerts_vectors(s):
+    """SimpleTerm if/session-alerts-file#vectors and if/session-alerts-hook#vectors, from tests/fixtures/session-alerts/vectors.txt:
+    the markers (M1-M10) from the hook environment, the lookups (R1-R13 and the hook lookups of W8-W10, W20, W29) and every
+    hook edit (W1-W4, W11-W34 but the app writes W19, W26, W34; W13 is in t_alerts_relay) through a real hook run: the
+    file after it byte for byte, "unchanged" also as not written (same inode). The PowerShell hook serves no OpenCode."""
+    secs = al_sections()
+    s.setup([])
+    ps = s.kind == "ps1"
+    # Markers.
+    for vid, (desc,) in al_rows(secs["markers"], "M"):
+        lhs, want = [x.strip() for x in desc.split("->")]
+        kv = dict(re.findall(r"(\w+)=(\S+)", lhs))
+        env, agent = {"SIMPLETERM_HOOK_TEST": "1"}, "claude"
+        if kv.get("mux") == "tmux":
+            env.update(TMUX=kv.get("msock", "") + ",4242,0", TMUX_PANE=kv["pane"])
+        elif kv.get("mux") == "herdr":
+            env.update(HERDR_ENV="1", HERDR_PANE_ID=kv["pane"])
+            if "msess" in kv:
+                env["HERDR_SESSION"] = kv["msess"]
+        elif kv.get("mux") == "screen":
+            env["STY"] = "4242.pts-0.box"
+        tab = json.loads(kv["tab"]) if "tab" in kv and not kv.get("mux") else None
+        if tab and tab.get("st") == "a":
+            env["LC_SIMPLETERM_TAB"] = tab["tm"]
+        elif tab and tab.get("why") == "daemon":
+            # A Codex hook whose host cannot be read is in the daemon (if/hook-tab-identity): st c, though the marker is set.
+            env["LC_SIMPLETERM_TAB"], agent = MK_A, "codex"
+        rc, out, err, el = s.run(agent, "", env, args=("__almarker",))
+        s.check("alerts %s: %s -> %s" % (vid, lhs, want), out.strip() == want, out + err[-200:])
+    # Lookups.
+    for vid, lines in al_rows(secs["read"], "R"):
+        m = re.match(r'F="(.*)"\s*(.*)$', lines[0])
+        al_put(s, al_file(m.group(1), m.group(2)))
+        for q in al_queries("\n".join(lines[1:])):
+            if ps and q[0] == "opencode":
+                continue
+            al_check_lookup(s, "alerts " + vid, q, al_lookup(s, q[0], q[1], q[2]))
+    results = {}
+    for vid, lines in al_rows(secs["app-writes"], "W"):
+        after = [x for x in lines if x.startswith("after ")]
+        if after:
+            m = re.search(r'"(.*)"', after[0])
+            results[vid] = al_file(m.group(1)) if m else None
+        for x in lines:
+            if x.startswith("hook ") and "lookup" in x:
+                al_put(s, results[vid])
+                for q in al_queries(x):
+                    if ps and q[0] == "opencode":
+                        continue
+                    al_check_lookup(s, "alerts %s (hook)" % vid, q, al_lookup(s, q[0], q[1], q[2]))
+    # The hook's edits.
+    for vid, lines in al_rows(secs["hook"], "W"):
+        head = lines[0]
+        if head.startswith("app "):
+            # An app write (W19, W26, W34): only its result, the file a later row starts from.
+            ma = re.search(r'"(.*)"', [x for x in lines if x.startswith("after ")][0])
+            mb = re.search(r'"(.*)"', [x for x in lines if x.startswith("before ")][0])
+            results[vid] = al_file((ma or mb).group(1))
+            continue
+        if "without its agent line" in head:
+            continue
+        m = re.search(r" of (claude-code|codex|opencode) ([A-Za-z0-9._:-]+)", head)
+        agent, sid = m.group(1), m.group(2)
+        kind = "end" if "state ended" in head else "view" if "screen-change" in head else "run"
+        marker = re.search(r"marker (.+?), now", head).group(1)
+        now = int(re.search(r"now (\d+)", head).group(1))
+        bg = "with bg 1" in head
+        before_l = [x for x in lines if x.startswith("before ")][0]
+        after_l = [x for x in lines if x.startswith("after ")][0]
+        mb = re.search(r'"(.*)"', before_l)
+        before = al_file(mb.group(1)) if mb else results.get(re.search(r"result of (W\d+)", before_l).group(1))
+        ma = re.search(r'"(.*)"', after_l)
+        want = al_file(ma.group(1)) if ma else before
+        results[vid] = want
+        if ps and agent == "opencode":
+            continue
+        for x in lines:
+            if x.startswith("lookup "):
+                al_put(s, before)
+                for q in al_queries(x):
+                    al_check_lookup(s, "alerts %s (before the event)" % vid, q, al_lookup(s, q[0], q[1], q[2]))
+        p = al_put(s, before)
+        ino = p.stat().st_ino
+        rc, out, err, el = al_run(s, agent, kind, sid, marker, now, bg)
+        got = p.read_bytes().decode("latin-1") if p.exists() else None
+        what = "unchanged" if not ma else "as written"
+        ok = got == want and (ma or p.stat().st_ino == ino)
+        s.check("alerts %s: %s %s of %s %s at %s, file %s" % (vid, agent, kind, sid, marker, now, what), ok,
+                "got %r want %r rc=%s %s" % (got, want, rc, err[-200:]))
+        lv = re.search(r"level (all|needs-reply|none)\b", after_l)
+        if lv:
+            g = al_lookup(s, agent, sid, marker, "1" if bg else "")
+            s.check("alerts %s: then the level of %s is %s" % (vid, sid, lv.group(1)), g[1] == lv.group(1), str(g))
+        nl = re.search(r"(\S+) has no line", after_l)
+        if nl:
+            g = al_lookup(s, agent, nl.group(1), marker)
+            s.check("alerts %s: then %s has no line" % (vid, nl.group(1)), g[0] == "-", str(g))
+        if "that of #default" in after_l:
+            g = al_lookup(s, agent, sid, marker, "1" if bg else "")
+            s.check("alerts %s: then %s has the #default level (needs-reply)" % (vid, sid), g == ("-", "needs-reply"), str(g))
+
+
+def t_alerts_file(s):
+    """SimpleTerm if/session-alerts-hook#writing and #cleanup, if/session-alerts-file#caps, #read-only: a hook writes only a
+    plain file of at most 65536 bytes whose first line is v=1 (a symbolic link, a larger file or a later v= is read or not,
+    and never written), through a temporary file and a rename with mode 600; a step-1 line older than a day gets at=now; a
+    write and a session start drop read lines older than 7 days with no session record (sid - has none), never agent lines
+    or lines not read; the caps drop lines not read first, then the oldest, never the line written."""
+    s.setup([])
+    st = s.home / ".simpleterm"
+    day, week, now = 86400, 604800, 2000000000
+    tmux3 = "tmux %3"
+    # A move writes through a temporary file: mode 600, the bytes as they are (a later level word, a byte above 127).
+    before = "v=1\n" + AL_AGENTS + "claude-code\ts1\ttmux %%3\tnone\t%d\textra\xe9\ncodex\tc1\t-\tloud\t5\n" % (now - 10)
+    p = al_put(s, before)
+    p.chmod(0o644)
+    al_run(s, "claude-code", "run", "s2", tmux3, now)
+    got = p.read_bytes().decode("latin-1")
+    s.check("alerts file: a sid move keeps further fields and lines not read, byte for byte",
+            got == "v=1\n" + AL_AGENTS + "codex\tc1\t-\tloud\t5\nclaude-code\ts2\ttmux %%3\tnone\t%d\textra\xe9\n" % now, repr(got))
+    if s.kind == "sh" or os.name != "nt":
+        s.check("alerts file: written with mode 600", (p.stat().st_mode & 0o777) == 0o600, oct(p.stat().st_mode))
+    s.check("alerts file: no temporary file left", sorted(x.name for x in st.iterdir() if x.name.startswith("session-alerts")) == ["session-alerts"],
+            str(list(st.iterdir())))
+    # Not written: a symbolic link, a file over 65536 bytes, a later v=, a first line that is not v=.
+    target = s.tmp / "alerts-target"
+    if hasattr(os, "symlink"):
+        target.write_bytes(before.encode("latin-1"))
+        p.unlink()
+        os.symlink(str(target), str(p))
+        al_run(s, "claude-code", "run", "s2", tmux3, now)
+        s.check("alerts file: a symbolic link is read, never written", p.is_symlink() and target.read_bytes().decode("latin-1") == before,
+                repr(target.read_bytes()[:200]))
+        s.check("alerts file: through a symbolic link the line is read", al_lookup(s, "claude-code", "s1", tmux3) == ("none", "none"),
+                str(al_lookup(s, "claude-code", "s1", tmux3)))
+        p.unlink()
+    big = "v=1\n" + AL_AGENTS + "claude-code\ts1\ttmux %3\tnone\t5\n"
+    i = 0
+    while len(big) < 65400:
+        big += "codex\tp%d\t-\tall\t%d\n" % (i, now)
+        i += 1
+    # A line cut by the 65536th byte is not read: cut in its at, what is left would read as a line.
+    big += "#" * (65506 - len(big) - 1) + "\n" + "claude-code\tcutx\tx\tall\t" + "1" * 10 + "\n" + "codex\tafter\t-\tall\t5\n"
+    al_put(s, big)
+    al_run(s, "claude-code", "run", "s2", tmux3, now)
+    s.check("alerts file: over 65536 bytes it is never written", al_path(s).read_bytes().decode("latin-1") == big, "")
+    s.check("alerts file: over 65536 bytes the lines within the first 65536 count",
+            al_lookup(s, "claude-code", "s1", tmux3) == ("none", "none"), str(al_lookup(s, "claude-code", "s1", tmux3)))
+    s.check("alerts file: a line cut by the 65536th byte is not read", big.index("cutx") < 65536 < big.index("cutx") + 30
+            and al_lookup(s, "claude-code", "cutx", "x")[0] == "-", str(al_lookup(s, "claude-code", "cutx", "x")))
+    for name, text in (("a later v=", "v=2\n" + AL_AGENTS + "claude-code\ts1\ttmux %3\tnone\t5\n"),
+                       ("no v= first line", "claude-code\ts1\ttmux %3\tnone\t5\n"),
+                       ("v=1 with CR", "v=1\r\n" + AL_AGENTS + "claude-code\ts1\ttmux %3\tnone\t5\n")):
+        al_put(s, text)
+        al_run(s, "claude-code", "run", "s2", tmux3, now)
+        s.check("alerts file: %s: not written, level all" % name, al_path(s).read_bytes().decode("latin-1") == text
+                and al_lookup(s, "claude-code", "s2", tmux3)[1] == "all", repr(al_path(s).read_bytes()[:80]))
+    # Refresh: a step-1 line more than a day old gets at=now in place; a day old exactly stays.
+    rows = "claude-code\ts1\ttmux %3\tnone\t{}\ncodex\tc1\t-\tall\t{}\n"
+    al_put(s, "v=1\n" + AL_AGENTS + rows.format(now - day - 1, now - day - 1))
+    al_run(s, "claude-code", "run", "s1", tmux3, now)
+    s.check("alerts file: a step-1 line older than a day gets at=now in place",
+            al_path(s).read_bytes().decode() == "v=1\n" + AL_AGENTS + rows.format(now, now - day - 1), al_path(s).read_text())
+    al_put(s, "v=1\n" + AL_AGENTS + rows.format(now - day, now - day))
+    ino = al_path(s).stat().st_ino
+    al_run(s, "claude-code", "run", "s1", tmux3, now)
+    s.check("alerts file: a line a day old is not refreshed (not written)", al_path(s).stat().st_ino == ino, al_path(s).read_text())
+    # Cleanup at a session start: read lines older than 7 days without a session record go (sid - has none); a line
+    # with a record, an agent line and a line not read stay.
+    rec = st / "sessions" / "codex"
+    old = now - week - 1
+    text = ("v=1\n" + AL_AGENTS + "codex\tgone\t-\tnone\t%d\ncodex\tkept\t-\tnone\t%d\ncodex\t-\ttab %s\tnone\t%d\n"
+            "codex\tx\t-\tsoon\t%d\nclaude-code\tnew\t-\tall\t%d\n" % (old, old, MK_A, old, old, now - week))
+    al_put(s, text)
+    shutil.rmtree(st / "sessions", ignore_errors=True)
+    rec.mkdir(parents=True)
+    (rec / "kept.beat").write_text("")
+    env = {"SIMPLETERM": "1", "SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_NOW": str(now), "SIMPLETERM_HOOK_TEST_ALMK": "-"}
+    s.run("claude", cc_event("start1", "SessionStart", source="startup"), env)
+    s.check("alerts file: a session start drops old lines without a record, keeps the rest",
+            al_path(s).read_text() == "v=1\n" + AL_AGENTS + "codex\tkept\t-\tnone\t%d\ncodex\tx\t-\tsoon\t%d\nclaude-code\tnew\t-\tall\t%d\n"
+            % (old, old, now - week), al_path(s).read_text())
+    # Any other event does not clean without a write of its own.
+    al_put(s, text)
+    ino = al_path(s).stat().st_ino
+    s.run("claude", cc_event("start1", "UserPromptSubmit", prompt="go"), env)
+    s.check("alerts file: no cleanup without a write or a session start", al_path(s).stat().st_ino == ino, al_path(s).read_text())
+    # Caps: 200 lines after the header; lines not read go first, then the smallest at, never the line written or an
+    # agent line.
+    lines = ["codex\tbad%d\t-\tloud\t1" % i for i in range(2)] + ["codex\tc%d\t-\tall\t%d" % (i, now - 100 + i) for i in range(196)]
+    al_put(s, "v=1\n" + AL_AGENTS + "claude-code\ts1\ttmux %3\tnone\t1\n" + "\n".join(lines) + "\n")
+    al_run(s, "claude-code", "run", "s2", tmux3, now)
+    got = al_path(s).read_text().split("\n")[1:-1]
+    s.check("alerts file: a write within the caps (3 agent lines and 198 more) drops lines not read first",
+            len(got) == 200 and not any("\tbad" in x for x in got) and got[-1] == "claude-code\ts2\ttmux %%3\tnone\t%d" % now
+            and got[:3] == AL_AGENTS.strip().split("\n"), str(got[:6]) + str(len(got)))
+    lines = ["codex\tc%d\t-\tall\t%d" % (i, now - 300 + i) for i in range(198)]
+    al_put(s, "v=1\n" + AL_AGENTS + "claude-code\ts1\ttmux %3\tnone\t1\n" + "\n".join(lines) + "\n")
+    al_run(s, "claude-code", "run", "s2", tmux3, now)
+    got = al_path(s).read_text().split("\n")[1:-1]
+    s.check("alerts file: over the line cap the smallest at goes, never the line written",
+            len(got) == 200 and "codex\tc1\t-\tall\t%d" % (now - 299) not in got and "codex\tc2\t-\tall\t%d" % (now - 298) in got
+            and got[-1] == "claude-code\ts2\ttmux %%3\tnone\t%d" % now, str(got[:5]) + str(len(got)))
+    # An ended session (its record's .ended) moves no line at any event; a resume (UserPromptSubmit, SessionStart) moves
+    # it again and drops .ended (SimpleTerm if/session-alerts-hook#continuity; the place move of W14, and the refresh of a
+    # line more than a day old).
+    sd = st / "sessions" / "claude-code"
+    shutil.rmtree(st / "sessions", ignore_errors=True)
+    sd.mkdir(parents=True)
+    (sd / "s1.beat").write_text("")
+    (sd / "s1.ended").write_text("")
+    al_put(s, "v=1\n" + AL_AGENTS + "claude-code\ts1\ttmux %1\tall\t100\n")
+    ino = al_path(s).stat().st_ino
+    e2 = dict(env, SIMPLETERM_HOOK_TEST_ALMK="tmux %2")
+    s.run("claude", cc_event("s1", "PreToolUse", tool_name="Bash", tool_input={"command": "ls"}, tool_use_id="toolu_e1"), e2)
+    s.check("alerts file: an ended session's event moves no line", al_path(s).stat().st_ino == ino
+            and al_path(s).read_text().endswith("claude-code\ts1\ttmux %1\tall\t100\n"), al_path(s).read_text())
+    s.run("claude", cc_event("s1", "UserPromptSubmit", prompt="go on"), e2)
+    s.check("alerts file: a resume (UserPromptSubmit) moves it and drops .ended",
+            al_path(s).read_text().endswith("claude-code\ts1\ttmux %%2\tall\t%d\n" % now) and not (sd / "s1.ended").exists(),
+            al_path(s).read_text() + str(list(sd.iterdir())))
+    (sd / "s1.ended").write_text("")
+    s.run("claude", cc_event("s1", "SessionStart", source="resume"), dict(env, SIMPLETERM_HOOK_TEST_ALMK="tmux %3"))
+    s.check("alerts file: a resume (SessionStart) moves it and drops .ended",
+            al_path(s).read_text().endswith("claude-code\ts1\ttmux %%3\tall\t%d\n" % now) and not (sd / "s1.ended").exists(),
+            al_path(s).read_text() + str(list(sd.iterdir())))
+
+
+def t_alerts_relay(s):
+    """SimpleTerm if/session-alerts-hook#levels and if/event-v2-turn#alerts-skipped, #state-alerts: the vectors S1-S8 and W13
+    (tests/fixtures/session-alerts/vectors.txt) with a tunnel and a relay link. The level holds back relay sends only: the
+    tunnel gets every event; a kept-back event is counted per session (done, error, info) and logged, a wait logged only;
+    resolved goes to the relay links that got the request whatever the level is by then and to none that did not; a request
+    kept from the relays waits on none of them. Every state, sub_start and sub_stop carries alerts and, with a sid, the
+    stored counts."""
+    secs = al_sections()
+    vec = dict(al_rows(secs["skipped"], "S"))
+    tun, tctl = s.spawn_mock()
+    st = s.home / ".simpleterm"
+    skip = st / "relay-skip"
+    ask = "Should I use A or B?"
+
+    def setup(tunnel=True, relay=True, decide=None, conf=None):
+        links = ([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url, "fmt": 2})] if tunnel else []) + ([(LINK_A, {"fmt": 2})] if relay else [])
+        # No usage ask at a Stop or StopFailure with the tunnel live: an earlier case may leave a stand-in agent
+        # in the suite's bin, which the ask would run and wait on.
+        s.setup(links, conf=dict({"claude_wait": 6, "usage_ask": "off"}, **(conf or {})))
+        tl = dict(LINK_T, unknown_error="unknown")
+        if decide:
+            tl.update(decision=decide, after=1)
+        tctl("/_ctl/reset", {})
+        tctl("/_ctl/config", {"links": {LINK_T["id"]: tl}})
+
+    def evs(recs, sid):
+        return [(r["body"]["ev"], r.get("plain_json") or {}) for r in recs
+                if r["path"] == "/v1/ingest" and (r.get("plain_json") or {}).get("sid") == sid]
+
+    def relay(sid):
+        return [e for e, _ in evs(s.records(), sid)]
+
+    def tunnel(sid):
+        return evs(tctl("/_ctl/records")["records"], sid)
+
+    def level(text):
+        al_put(s, text)
+
+    def counts(sid):
+        f = skip / "claude-code" / sid
+        return f.read_text() if f.exists() else None
+
+    def log_lines():
+        f = skip / "log"
+        return f.read_text().splitlines() if f.exists() else []
+
+    def stop(sid, last="All tests pass.", now=200):
+        env = {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_NOW": str(now)}
+        s.run("claude", cc_event(sid, "Stop", stop_hook_active=False, last_assistant_message=last, background_tasks=[], session_crons=[]), env)
+
+    def line(sid, lvl):
+        return "v=1\n" + AL_AGENTS + "claude-code\t%s\t-\t%s\t100\n" % (sid, lvl)
+
+    try:
+        # S1: a done kept back at needs-reply: counted and logged; the tunnel still gets it.
+        setup()
+        level(line("sa1", "needs-reply"))
+        (skip / "claude-code").mkdir(parents=True)
+        (skip / "claude-code" / "sa1").write_text("2 0 1\n")
+        stop("sa1")
+        wait_for(lambda: any(e == "done" for e, _ in tunnel("sa1")), 15)
+        s.settle("S1")
+        s.check("alerts S1: %s -> %s" % (vec["S1"][0], vec["S1"][1]), counts("sa1") == "3 0 1\n"
+                and log_lines() == ["relay-skip 200 claude-code done needs-reply"], str((counts("sa1"), log_lines())))
+        s.check("alerts S1: no done to the relay, the done to the tunnel", "done" not in relay("sa1")
+                and any(e == "done" for e, _ in tunnel("sa1")), str((relay("sa1"), [e for e, _ in tunnel("sa1")])))
+        if s.kind == "sh" or os.name != "nt":  # Windows has no permission bits: the profile's inherited ACL applies (as the alerts file)
+            mode = (skip / "claude-code" / "sa1").stat().st_mode & 0o777, skip.stat().st_mode & 0o777, (skip / "log").stat().st_mode & 0o777
+            s.check("alerts S1: count file and log 600, folder 700", mode == (0o600, 0o700, 0o600), str([oct(x) for x in mode]))
+        # The next state carries the level and the counts (if/event-v2-turn#state-alerts), keys in order.
+        s.run("claude", cc_event("sa1", "UserPromptSubmit", prompt="go on"), {"SIMPLETERM_HOOK_TEST": "1"})
+        wait_for(lambda: any(e == "state" for e, _ in tunnel("sa1")), 15)
+        s.settle("S1 state")
+        raw = [r.get("plain") for r in tctl("/_ctl/records")["records"] if r["path"] == "/v1/ingest" and r["body"]["ev"] == "state"
+               and (r.get("plain_json") or {}).get("sid") == "sa1"]
+        s.check("alerts: a state carries alerts and alerts_skipped after st", bool(raw) and
+                '"st":"running","alerts":"needs-reply","alerts_skipped":{"done":3,"error":0,"info":1}' in raw[-1], str(raw)[:400])
+        s.check("alerts: the relay gets no state", "state" not in relay("sa1"), str(relay("sa1")))
+        # sub_start and sub_stop carry alerts too.
+        sub = lambda name: json.dumps({"session_id": "sa1", "cwd": "/w", "hook_event_name": name, "agent_id": "ag1", "agent_type": "explore"})
+        s.run("claude", sub("SubagentStart"), {})
+        s.run("claude", sub("SubagentStop"), {})
+        wait_for(lambda: len([1 for e, p in tunnel("sa1") if p.get("st") in ("sub_start", "sub_stop")]) >= 2, 15)
+        s.settle("sub states")
+        subs = [p.get("alerts") for e, p in tunnel("sa1") if p.get("st") in ("sub_start", "sub_stop")]
+        s.check("alerts: sub_start and sub_stop carry alerts", subs == ["needs-reply", "needs-reply"], str(subs))
+        # S3: a done that asks goes at needs-reply; not counted or logged.
+        stop("sa1", last=ask)
+        wait_for(lambda: "done" in relay("sa1"), 15)
+        s.settle("S3")
+        asks = [p.get("turn", {}).get("asks") for e, p in evs(s.records(), "sa1") if e == "done"]
+        s.check("alerts S3: %s -> %s" % (vec["S3"][0], vec["S3"][1]), asks == [True] and counts("sa1") == "3 0 1\n" and len(log_lines()) == 1,
+                str((asks, counts("sa1"), log_lines())))
+        # S2: a permission at none: not to the relay, logged, not counted; the tunnel waits as before.
+        level(line("sa1", "none"))
+        s.run("claude", v2_perm(session="sa1"), {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_NOW": "300"})
+        s.settle("S2")
+        s.check("alerts S2: %s -> %s" % (vec["S2"][0], vec["S2"][1]), counts("sa1") == "3 0 1\n" and log_lines()[1:] == ["relay-skip 300 claude-code permission none"],
+                str((counts("sa1"), log_lines())))
+        s.check("alerts S2: the tunnel got the permission, the relay nothing", "permission" not in relay("sa1")
+                and any(e == "permission" for e, _ in tunnel("sa1")), str(relay("sa1")))
+        # An error kept back at none counts as error, another event as info (a notification here).
+        s.run("claude", cc_event("sa1", "StopFailure", error="server_error", last_assistant_message="x"), {"SIMPLETERM_HOOK_TEST": "1"})
+        s.settle("error")
+        s.check("alerts: an error kept back counts as error", counts("sa1") == "3 1 1\n" and "error" not in relay("sa1"),
+                str((counts("sa1"), relay("sa1"))))
+        # S4: a file not in use, or without the hook's own agent line: nothing kept back; state alerts all with the counts.
+        for name, text in (("not in use", "v=2\n" + AL_AGENTS + "claude-code\tsa1\t-\tnone\t100\n"),
+                           ("no own agent line", "v=1\nagent\tcodex\tv=1\nclaude-code\tsa1\t-\tnone\t100\n")):
+            setup()
+            level(text)
+            (skip / "claude-code").mkdir(parents=True)
+            (skip / "claude-code" / "sa1").write_text("3 1 1\n")
+            n0 = len(log_lines())
+            stop("sa1")
+            wait_for(lambda: "done" in relay("sa1"), 15)
+            s.run("claude", cc_event("sa1", "UserPromptSubmit", prompt="go on"), {"SIMPLETERM_HOOK_TEST": "1"})
+            wait_for(lambda: any(e == "state" for e, _ in tunnel("sa1")), 15)
+            s.settle("S4")
+            sts = [p for e, p in tunnel("sa1") if e == "state"]
+            s.check("alerts S4 (%s): %s -> %s" % (name, vec["S4"][0], vec["S4"][1]), "done" in relay("sa1") and len(log_lines()) == n0
+                    and counts("sa1") == "3 1 1\n" and bool(sts) and sts[-1].get("alerts") == "all"
+                    and sts[-1].get("alerts_skipped") == {"done": 3, "error": 1, "info": 1}, str((relay("sa1"), sts[-1:] if sts else None)))
+        # W13: the hook of an agent without its agent line sends as all.
+        hook_rows = dict(al_rows(secs["hook"], "W"))
+        w13 = hook_rows["W13"]
+        setup()
+        level(al_file(re.search(r'"(.*)"', w13[1]).group(1), w13[1]))
+        s.run("codex", json.dumps({"session_id": "c1", "cwd": "/w/repo", "hook_event_name": "Stop", "turn_id": "t1",
+                                   "last_assistant_message": "Done.", "stop_hook_active": False}), {"SIMPLETERM_HOOK_TEST": "1"})
+        wait_for(lambda: "done" in [e for e, _ in evs(s.records(), "c1")], 15)
+        s.run("codex", json.dumps({"session_id": "c1", "cwd": "/w/repo", "hook_event_name": "UserPromptSubmit", "prompt": "go", "turn_id": "t2"}),
+              {"SIMPLETERM_HOOK_TEST": "1"})
+        wait_for(lambda: any(e == "state" for e, _ in tunnel("c1")), 15)
+        s.settle("W13")
+        sts = [p.get("alerts") for e, p in tunnel("c1") if e == "state"]
+        s.check("alerts W13: %s" % w13[2], "done" in [e for e, _ in evs(s.records(), "c1")] and sts[-1:] == ["all"], str(sts))
+        # S5: no relay link: nothing kept back.
+        setup(relay=False)
+        level(line("sa5", "none"))
+        n0 = len(log_lines())
+        stop("sa5")
+        wait_for(lambda: any(e == "done" for e, _ in tunnel("sa5")), 15)
+        s.settle("S5")
+        s.check("alerts S5: %s -> %s" % (vec["S5"][0], vec["S5"][1]), counts("sa5") is None and len(log_lines()) == n0, str((counts("sa5"), log_lines())))
+        # S6: a permission sent at needs-reply; the level becomes none; the tunnel decides: the relay that got it hears its end.
+        setup(decide="allow")
+        level(line("sa6", "needs-reply"))
+        p = s.start("claude", v2_perm(session="sa6"), {"SIMPLETERM_HOOK_TEST": "1"})
+        wait_for(lambda: "permission" in relay("sa6"), 10)
+        level(line("sa6", "none"))
+        rc, out, err, el = s.finish(p)
+        wait_for(lambda: "resolved" in relay("sa6"), 10)
+        s.settle("S6")
+        s.check("alerts S6: %s -> %s" % (vec["S6"][0], vec["S6"][1]), relay("sa6") == ["permission", "resolved"]
+                and behavior(out).get("behavior") == "allow", str((relay("sa6"), out[-200:])))
+        # S7: a permission at none, the tunnel decides: no permission and no resolved to the relay.
+        setup(decide="allow")
+        level(line("sa7", "none"))
+        rc, out, err, el = s.run("claude", v2_perm(session="sa7"), {"SIMPLETERM_HOOK_TEST": "1"})
+        s.settle("S7")
+        s.check("alerts S7: %s -> %s" % (vec["S7"][0], vec["S7"][1]), relay("sa7") == [] and behavior(out).get("behavior") == "allow"
+                and any(e == "resolved" for e, _ in tunnel("sa7")), str((relay("sa7"), out[-200:])))
+        # S8: a hidden request (a subagent's) at none and no tunnel: nothing sent or waited for; the window shows.
+        setup(tunnel=False)
+        level(line("sa8", "none"))
+        rc, out, err, el = s.run("claude", v2_perm(session="sa8", agent_id="a42a3936ffcdae563", agent_type="general-purpose"),
+                                 {"SIMPLETERM_HOOK_TEST": "1"})
+        s.settle("S8")
+        s.check("alerts S8: %s -> %s" % (vec["S8"][0], vec["S8"][1]), relay("sa8") == [] and out.strip() == "" and el < 5,
+                "relay %s out %r %.1fs" % (relay("sa8"), out[-200:], el))
+        # The same at needs-reply with a tunnel that takes it: the notify-only question still goes to the relay.
+        setup(decide="allow")
+        level(line("sa9", "needs-reply"))
+        rc, out, err, el = s.run("claude", v2_perm(session="sa9", agent_id="a42a3936ffcdae563", agent_type="general-purpose"),
+                                 {"SIMPLETERM_HOOK_TEST": "1"})
+        wait_for(lambda: "question" in relay("sa9"), 10)
+        s.settle("hidden at needs-reply")
+        s.check("alerts: hidden at needs-reply: the relay gets the notify-only question", "question" in relay("sa9"), str(relay("sa9")))
+        # A failed count write changes no send: the count folder is a file.
+        setup()
+        level(line("sb1", "needs-reply"))
+        shutil.rmtree(skip, ignore_errors=True)
+        skip.write_text("not a folder")
+        stop("sb1")
+        wait_for(lambda: any(e == "done" for e, _ in tunnel("sb1")), 15)
+        s.settle("count failure")
+        s.check("alerts: a failed count changes no send", "done" not in relay("sb1") and any(e == "done" for e, _ in tunnel("sb1")),
+                str(relay("sb1")))
+        skip.unlink()
+        # An alert-only wait follows the send's own answer for its rid (run/alh.<rid>, written by the first ask), never a
+        # second read of the file: a level changed between the two reads stands here as an answer the file does not give.
+        run_dir = st / "run"
+        cl_elicit = lambda sid: cc_event(sid, "Notification", message="Claude Code needs your input", notification_type="elicitation_dialog")
+        aw_recs = lambda rid: [p for p in run_dir.glob("aw.*") if p.name.endswith("." + rid)]
+        for sid, lvl, ans, rid in (("sr1", "all", "1", "d1d1d1d1d1d1d1d1"), ("sr2", "none", "0", "d1d1d1d1d1d1d1d2")):
+            setup(tunnel=False)
+            level(line(sid, lvl))
+            run_dir.mkdir(parents=True, exist_ok=True)
+            (run_dir / ("alh." + rid)).write_text("question %s\n" % ans)
+            s.run("claude", cl_elicit(sid), {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_RID": rid})
+            if ans == "0":
+                wait_for(lambda: "question" in relay(sid), 10)
+            s.settle("alert-only wait (%s)" % lvl)
+            kept = aw_recs(rid)
+            if ans == "1":
+                s.check("alerts: an alert-only wait kept from the relay by its rid's answer keeps no wait (file says all)",
+                        "question" not in relay(sid) and kept == [], str((relay(sid), [p.name for p in kept])))
+            else:
+                lines = kept[0].read_text().splitlines() if kept else []
+                s.check("alerts: an alert-only wait sent by its rid's answer keeps its relay wait (file says none)",
+                        "question" in relay(sid) and any(x.startswith("l %s " % rid) for x in lines), str((relay(sid), lines)))
+        # A plan question kept from every relay link (none): its record says norelay, and its end goes to the tunnel only.
+        # At needs-reply it goes to the relay (a wait), and so does its end. Codex's plan, read from its rollout.
+        tid = "11111111-2222-4333-8444-555555555555"
+        for sid, lvl, rid in (("pqn", "none", "e1e1e1e1e1e1e1e1"), ("pqr", "needs-reply", "e1e1e1e1e1e1e1e2")):
+            setup()
+            level("v=1\n" + AL_AGENTS + "codex\t%s\t-\t%s\t100\n" % (sid, lvl))
+            ro = write(s.tmp / ("rollout-%s.jsonl" % sid), '{"type":"event_msg","payload":{"type":"item_completed","turn_id":"%s",'
+                       '"item":{"type":"Plan","id":"p1","text":"1. Add the test\\n2. Ship it"}}}\n' % tid)
+            cx = lambda name, r, **kw: s.run("codex", json.dumps(dict({"session_id": sid, "cwd": "/w/repo", "hook_event_name": name, "turn_id": tid}, **kw)),
+                                             {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_RID": r})
+            cx("Stop", rid, last_assistant_message="Plan.", transcript_path=str(ro))
+            wait_for(lambda: any(e == "question" for e, _ in tunnel(sid)), 15)
+            s.settle("plan question (%s)" % lvl)
+            rec = run_dir / ("pq.%s.%s" % (sid, rid))
+            rl = rec.read_text().split("\n") if rec.exists() else []
+            cx("UserPromptSubmit", "e1e1e1e1e1e1e1ef", prompt="go on")
+            wait_for(lambda: any(e == "resolved" for e, _ in tunnel(sid)), 15)
+            s.settle("plan question's end (%s)" % lvl)
+            t_res = [p.get("res", {}).get("out") for e, p in tunnel(sid) if e == "resolved"]
+            r_res = [p.get("res", {}).get("out") for e, p in evs(s.records(), sid) if e == "resolved"]
+            if lvl == "none":
+                s.check("alerts: a plan question at none: tunnel only, record line 6 norelay, its end to the tunnel only",
+                        "question" not in relay(sid) and rl[5:6] == ["norelay"] and t_res == ["terminal"] and r_res == [],
+                        str((relay(sid), rl[5:6], t_res, r_res)))
+            else:
+                s.check("alerts: a plan question at needs-reply: to the relay, record line 6 relay, its end to both",
+                        "question" in relay(sid) and rl[5:6] == ["relay"] and t_res == ["terminal"] and r_res == ["terminal"],
+                        str((relay(sid), rl[5:6], t_res, r_res)))
+    finally:
+        tun.terminate()
+        tun.wait(5)
+
+
 TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t_timeout, t_multi_link,
          t_tunnel, t_revoked, t_missing_deps, t_simpleterm_gating, t_local_answer, t_same_second_prompt, t_notifications, t_background_work, t_background_work_kinds, t_background_screen_values, t_background_screen_clear, t_question_while_background, t_copilot_session_end, t_usage_ask_deadline, t_service_shells, t_user_prompt_old_tasks, t_schedules, t_schedule_end, t_done_delay, t_background_events_and_badges, t_small_audit_fixes, t_codex_goal, t_agent_gone, t_events,
          t_hostile_input, t_log, t_argv, t_external_printf,
@@ -10519,7 +11100,7 @@ TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
          t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_plan_approved, t_v2_link_waits, t_v2_held, t_v2_held_bg, t_v2_not_sent,
          t_v2_state, t_v2_state_turns, t_sub_sessions, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot_hooks, t_copilot, t_copilot_schedules,
-         t_v2_versions, t_v2_claude_question_once, t_hooks_removed_plugin]
+         t_v2_versions, t_v2_claude_question_once, t_hooks_removed_plugin, t_alerts_vectors, t_alerts_file, t_alerts_relay]
 
 # The cases where the shell and openssl meet (the compat set): the openssl calls (random hex, SHA-256 read
 # by awk, the HMAC whose key blocks printf writes, the AES-256-CBC envelope and dext, base64 both ways),
