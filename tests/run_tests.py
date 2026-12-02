@@ -10890,8 +10890,9 @@ def t_alerts_relay(s):
                 and log_lines() == ["relay-skip 200 claude-code done needs-reply"], str((counts("sa1"), log_lines())))
         s.check("alerts S1: no done to the relay, the done to the tunnel", "done" not in relay("sa1")
                 and any(e == "done" for e, _ in tunnel("sa1")), str((relay("sa1"), [e for e, _ in tunnel("sa1")])))
-        mode = (skip / "claude-code" / "sa1").stat().st_mode & 0o777, skip.stat().st_mode & 0o777, (skip / "log").stat().st_mode & 0o777
-        s.check("alerts S1: count file and log 600, folder 700", mode == (0o600, 0o700, 0o600), str([oct(x) for x in mode]))
+        if s.kind == "sh" or os.name != "nt":  # Windows has no permission bits: the profile's inherited ACL applies (as the alerts file)
+            mode = (skip / "claude-code" / "sa1").stat().st_mode & 0o777, skip.stat().st_mode & 0o777, (skip / "log").stat().st_mode & 0o777
+            s.check("alerts S1: count file and log 600, folder 700", mode == (0o600, 0o700, 0o600), str([oct(x) for x in mode]))
         # The next state carries the level and the counts (if/event-v2-turn#state-alerts), keys in order.
         s.run("claude", cc_event("sa1", "UserPromptSubmit", prompt="go on"), {"SIMPLETERM_HOOK_TEST": "1"})
         wait_for(lambda: any(e == "state" for e, _ in tunnel("sa1")), 15)
