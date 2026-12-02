@@ -6397,10 +6397,10 @@ grok_top() { # id
 aw_keep() { # rid [match: c <call id> | r <request id> | t | n]
   [ -n "$AW_SID" ] && [ -n "$LINKS" ] && is_hex "$1" 16 || return 0
   # None for an alert the level keeps from every relay link (SimpleTerm if/session-alerts-hook#levels): its
-  # waits are relay waits only (aw_post).
-  v2_common
-  al_run 0 0 0
-  [ "$AL_LVL" = none ] && return 0
+  # waits are relay waits only (aw_post). The send's own answer for this rid (al_hold, run/alh.<rid>), never a
+  # second read of the file: a level changed in between must not keep a wait for a relay link the alert never
+  # reached, or keep none for one it did. Every alert kept here is a question.
+  al_relays && al_hold question "$1" && return 0
   ak_l=$(printf '%s\n' "$LINKS" | while IFS= read -r ak_f; do [ -n "$ak_f" ] && printf 'l %s %s\n' "$1" "$ak_f"; done)
   aw_write "$1" "$(spec_s 'req\.id')" "${2:-n}" "$ak_l$NL"
   return 0

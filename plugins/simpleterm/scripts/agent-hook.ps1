@@ -5899,10 +5899,11 @@ function Save-AwWait([string]$rid, [string]$reqId, [string]$m, $entries) {
 
 # An alert-only wait: this run's alert $rid to every relay link.
 function Save-AwAlert([string]$rid, [string]$m) {
-    # None for an alert the level keeps from every relay link (SimpleTerm if/session-alerts-hook#levels).
-    Initialize-Al
-    Invoke-AlRun $false $false $false
-    if ($Script:AlLvl -ceq 'none') { return }
+    # None for an alert the level keeps from every relay link (SimpleTerm if/session-alerts-hook#levels): the send's
+    # own answer for this rid (Test-AlHold, run/alh.<rid>), never a second read of the file, so a level changed in
+    # between keeps no wait for a relay link the alert never reached (and keeps one for a link it did). Every alert
+    # kept here is a question.
+    if ((Test-AlRelays) -and (Test-AlHold 'question' $rid)) { return }
     $e = @()
     foreach ($file in $Script:LinkFiles) {
         $link = Read-Link $file

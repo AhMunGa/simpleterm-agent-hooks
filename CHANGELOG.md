@@ -1,5 +1,41 @@
 # Changelog
 
+## Unreleased
+
+- **A session's alert level decides what reaches the relay** (SimpleTerm `if/session-alerts-hook`,
+  `if/session-alerts-file`, `if/event-v2-turn#state-alerts`, `#alerts-skipped`, issue AhMunGa/simple-term#1181).
+  The app's bell on a session (all, needs reply, none) is kept in `~/.simpleterm/session-alerts`; both hooks (sh,
+  PowerShell) read it before every relay send. Needs reply, the default for an agent the app has enabled, sends only
+  waits and a `done` that asks you something; none sends nothing to the relay. SSH tunnels and terminal signals are
+  never filtered, `resolved` always reaches the relay links that got the request, and a request kept from every
+  relay link waits on none of them (an alert-only wait, the plan question, the hidden copy). Without the file or the
+  agent's own line in it, everything goes as before. The hook moves a session's line with it (a new session id after
+  `/clear`, a resume elsewhere, a move between a tab and tmux or herdr; not for OpenCode, an ended session or a
+  background session) and rewrites only a plain file of at most 65536 bytes that starts `v=1`, through a temporary
+  file at mode 600. What a level kept back is counted per session (`relay-skip/<agent>/<session>`, done, error,
+  info) and logged (`relay-skip/log`, 5000 lines); `state`, `sub_start` and `sub_stop` carry `alerts` and
+  `alerts_skipped`. Tested against the spec's vectors in both hooks (`tests/fixtures/session-alerts`), the sh hook
+  on Linux and macOS and the PowerShell hook on Windows PowerShell 5.1 (Windows 10). Measured with the six agents
+  (stub model, mock relay): in a short session needs reply cut relay sends from 5 to 2 and none to 0, the tunnel got
+  the same at every level.
+- **The end of a request reaches the relay links too, so the phone's "waiting for an answer" alert clears**
+  (SimpleTerm `if/relay-wait-ends#decidable`, `if/relay-resolved`, issue AhMunGa/simple-term#1137, PR #28). A
+  request the hook waited on (Claude Code's approvals, questions and plan checks, Codex approvals, OpenCode approvals
+  and questions, Antigravity tool approvals) that ends in the terminal, with the agent, or by another device's or
+  link's decision now sends its end to every relay link that got it, not only to the SSH tunnel; the deciding link
+  gets `applied`, so its own device gets no closing push. A relay that did not answer still hears the end; a
+  refusal does not. Needs relay R9 (before it, the deciding device's alert closes too).
+- **Alerts the phone can only show, and requests handed to the agent's window, clear at the session's next ending
+  hook** (SimpleTerm `if/relay-wait-ends#window`, `#alert-only`, `#agents`, PR #29), for all six agents: the
+  waiting call's own end, the turn's end, the next prompt or a sub-agent's end (OpenCode: the request's answer event);
+  the session's end sends `gone`. Copilot now registers `postToolUse`, which ends at once when nothing waits
+  (median 0.008 s). A kept wait older than an hour is dropped unsent.
+- **Windows PowerShell 5.1 runs the tests on a real Windows PC, with fixes for what it found** (SimpleTerm
+  `if/relay-wait-ends#compatibility`, PR #30). The end of an alert-only wait went out without its result in every
+  PowerShell (now v2); on 5.1 two tunnels were sent one after the other (the request stream is now taken
+  asynchronously, with a connect deadline); a log line written by the hook and its background child at once is no
+  longer lost; job files are removed reliably; a failure is logged with its error type and line only.
+
 ## 0.10.0 - 2026-11-25
 
 - **OpenCode 2.x: alerts, requests and states name the tab that shows the session** (SimpleTerm

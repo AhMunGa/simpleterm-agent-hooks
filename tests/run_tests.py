@@ -10822,6 +10822,29 @@ def t_alerts_file(s):
     s.check("alerts file: over the line cap the smallest at goes, never the line written",
             len(got) == 200 and "codex\tc1\t-\tall\t%d" % (now - 299) not in got and "codex\tc2\t-\tall\t%d" % (now - 298) in got
             and got[-1] == "claude-code\ts2\ttmux %%3\tnone\t%d" % now, str(got[:5]) + str(len(got)))
+    # An ended session (its record's .ended) moves no line at any event; a resume (UserPromptSubmit, SessionStart) moves
+    # it again and drops .ended (SimpleTerm if/session-alerts-hook#continuity; the place move of W14, and the refresh of a
+    # line more than a day old).
+    sd = st / "sessions" / "claude-code"
+    shutil.rmtree(st / "sessions", ignore_errors=True)
+    sd.mkdir(parents=True)
+    (sd / "s1.beat").write_text("")
+    (sd / "s1.ended").write_text("")
+    al_put(s, "v=1\n" + AL_AGENTS + "claude-code\ts1\ttmux %1\tall\t100\n")
+    ino = al_path(s).stat().st_ino
+    e2 = dict(env, SIMPLETERM_HOOK_TEST_ALMK="tmux %2")
+    s.run("claude", cc_event("s1", "PreToolUse", tool_name="Bash", tool_input={"command": "ls"}, tool_use_id="toolu_e1"), e2)
+    s.check("alerts file: an ended session's event moves no line", al_path(s).stat().st_ino == ino
+            and al_path(s).read_text().endswith("claude-code\ts1\ttmux %1\tall\t100\n"), al_path(s).read_text())
+    s.run("claude", cc_event("s1", "UserPromptSubmit", prompt="go on"), e2)
+    s.check("alerts file: a resume (UserPromptSubmit) moves it and drops .ended",
+            al_path(s).read_text().endswith("claude-code\ts1\ttmux %%2\tall\t%d\n" % now) and not (sd / "s1.ended").exists(),
+            al_path(s).read_text() + str(list(sd.iterdir())))
+    (sd / "s1.ended").write_text("")
+    s.run("claude", cc_event("s1", "SessionStart", source="resume"), dict(env, SIMPLETERM_HOOK_TEST_ALMK="tmux %3"))
+    s.check("alerts file: a resume (SessionStart) moves it and drops .ended",
+            al_path(s).read_text().endswith("claude-code\ts1\ttmux %%3\tall\t%d\n" % now) and not (sd / "s1.ended").exists(),
+            al_path(s).read_text() + str(list(sd.iterdir())))
 
 
 def t_alerts_relay(s):
@@ -11014,6 +11037,56 @@ def t_alerts_relay(s):
         s.check("alerts: a failed count changes no send", "done" not in relay("sb1") and any(e == "done" for e, _ in tunnel("sb1")),
                 str(relay("sb1")))
         skip.unlink()
+        # An alert-only wait follows the send's own answer for its rid (run/alh.<rid>, written by the first ask), never a
+        # second read of the file: a level changed between the two reads stands here as an answer the file does not give.
+        run_dir = st / "run"
+        cl_elicit = lambda sid: cc_event(sid, "Notification", message="Claude Code needs your input", notification_type="elicitation_dialog")
+        aw_recs = lambda rid: [p for p in run_dir.glob("aw.*") if p.name.endswith("." + rid)]
+        for sid, lvl, ans, rid in (("sr1", "all", "1", "d1d1d1d1d1d1d1d1"), ("sr2", "none", "0", "d1d1d1d1d1d1d1d2")):
+            setup(tunnel=False)
+            level(line(sid, lvl))
+            run_dir.mkdir(parents=True, exist_ok=True)
+            (run_dir / ("alh." + rid)).write_text("question %s\n" % ans)
+            s.run("claude", cl_elicit(sid), {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_RID": rid})
+            if ans == "0":
+                wait_for(lambda: "question" in relay(sid), 10)
+            s.settle("alert-only wait (%s)" % lvl)
+            kept = aw_recs(rid)
+            if ans == "1":
+                s.check("alerts: an alert-only wait kept from the relay by its rid's answer keeps no wait (file says all)",
+                        "question" not in relay(sid) and kept == [], str((relay(sid), [p.name for p in kept])))
+            else:
+                lines = kept[0].read_text().splitlines() if kept else []
+                s.check("alerts: an alert-only wait sent by its rid's answer keeps its relay wait (file says none)",
+                        "question" in relay(sid) and any(x.startswith("l %s " % rid) for x in lines), str((relay(sid), lines)))
+        # A plan question kept from every relay link (none): its record says norelay, and its end goes to the tunnel only.
+        # At needs-reply it goes to the relay (a wait), and so does its end. Codex's plan, read from its rollout.
+        tid = "11111111-2222-4333-8444-555555555555"
+        for sid, lvl, rid in (("pqn", "none", "e1e1e1e1e1e1e1e1"), ("pqr", "needs-reply", "e1e1e1e1e1e1e1e2")):
+            setup()
+            level("v=1\n" + AL_AGENTS + "codex\t%s\t-\t%s\t100\n" % (sid, lvl))
+            ro = write(s.tmp / ("rollout-%s.jsonl" % sid), '{"type":"event_msg","payload":{"type":"item_completed","turn_id":"%s",'
+                       '"item":{"type":"Plan","id":"p1","text":"1. Add the test\\n2. Ship it"}}}\n' % tid)
+            cx = lambda name, r, **kw: s.run("codex", json.dumps(dict({"session_id": sid, "cwd": "/w/repo", "hook_event_name": name, "turn_id": tid}, **kw)),
+                                             {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_RID": r})
+            cx("Stop", rid, last_assistant_message="Plan.", transcript_path=str(ro))
+            wait_for(lambda: any(e == "question" for e, _ in tunnel(sid)), 15)
+            s.settle("plan question (%s)" % lvl)
+            rec = run_dir / ("pq.%s.%s" % (sid, rid))
+            rl = rec.read_text().split("\n") if rec.exists() else []
+            cx("UserPromptSubmit", "e1e1e1e1e1e1e1ef", prompt="go on")
+            wait_for(lambda: any(e == "resolved" for e, _ in tunnel(sid)), 15)
+            s.settle("plan question's end (%s)" % lvl)
+            t_res = [p.get("res", {}).get("out") for e, p in tunnel(sid) if e == "resolved"]
+            r_res = [p.get("res", {}).get("out") for e, p in evs(s.records(), sid) if e == "resolved"]
+            if lvl == "none":
+                s.check("alerts: a plan question at none: tunnel only, record line 6 norelay, its end to the tunnel only",
+                        "question" not in relay(sid) and rl[5:6] == ["norelay"] and t_res == ["terminal"] and r_res == [],
+                        str((relay(sid), rl[5:6], t_res, r_res)))
+            else:
+                s.check("alerts: a plan question at needs-reply: to the relay, record line 6 relay, its end to both",
+                        "question" in relay(sid) and rl[5:6] == ["relay"] and t_res == ["terminal"] and r_res == ["terminal"],
+                        str((relay(sid), rl[5:6], t_res, r_res)))
     finally:
         tun.terminate()
         tun.wait(5)

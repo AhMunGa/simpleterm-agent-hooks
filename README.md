@@ -601,6 +601,20 @@ fields and skip the rest). The contract is in the SimpleTerm app's specs (`index
   at most every 30 seconds) and an `.ended` file after the session ended, for the app's "resume"
   list. 30 days, 200 records at most. Not for OpenCode 2.x (its service cannot tell a SimpleTerm
   session from another).
+- **Alert levels per session** (SimpleTerm `if/session-alerts-hook`, `if/session-alerts-file`, issue
+  AhMunGa/simple-term#1181): the app's bell on a session writes `~/.simpleterm/session-alerts`, and
+  the hook reads it before every relay send. **All** sends as before; **needs reply** (the default
+  for an agent the app has enabled) sends only waits (permission, question, plan, sign-in) and a
+  `done` whose last message asks you something; **none** sends nothing to the relay. SSH tunnels and
+  terminal signals always get everything, and `resolved` always reaches the relay links that got the
+  request. Without the file, or without the agent's own line in it, everything goes as before. The
+  hook keeps a session's line with the session across `/clear`, a resume and a move between a tab
+  and tmux or herdr, and only rewrites a file that is there (`v=1`, at most 65536 bytes, never
+  through a symbolic link). What a level kept back is counted per session in
+  `~/.simpleterm/relay-skip/<agent>/<session>` (done, error, info; 7 days) and logged in
+  `~/.simpleterm/relay-skip/log` (event, agent and level only, the last 5000 lines). Every `state`,
+  `sub_start` and `sub_stop` carries `alerts` (the level that applies) and, with a session id,
+  `alerts_skipped` (those counts), after `st`.
 
 ## `simpleterm notify`
 
