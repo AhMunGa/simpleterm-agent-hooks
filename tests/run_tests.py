@@ -1011,6 +1011,10 @@ def t_tunnel(s):
         tunnel({}, conf={"claude_wait": 40})
         p = s.start("claude", perm_input())
         s.check("tunnel gone: request reached the tunnel", wait_for(tunnel_ingests, 10))
+        # Ended while the hook waits: its decision poll has arrived (recorded on arrival). Ended as soon as the ingest
+        # is recorded, a slow hook (Windows PowerShell 5.1) can still be reading the ingest's answer and never wait.
+        s.check("tunnel gone: the hook waits on the tunnel",
+                wait_for(lambda: [r for r in tctl("/_ctl/records")["records"] if r["path"] == "/v1/decision"], 10))
         tun.terminate()
         tun.wait(5)
         rc, out, err, el = s.finish(p, 60)
