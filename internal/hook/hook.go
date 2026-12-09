@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
@@ -89,7 +90,7 @@ type Hook struct {
 	Al      alertState
 
 	input     string
-	logged    bool
+	logged    int32 // atomic: links are sent to side by side
 	conf      *string
 	jobs      []Job
 	askReport usage.Report
@@ -128,14 +129,14 @@ func (h *Hook) log(words ...string) {
 		a = "?"
 	}
 	_ = sys.Append(h.logFile(), time.Now().UTC().Format("2006-01-02T15:04:05Z")+" "+a+" "+strings.Join(words, " ")+"\n")
-	h.logged = true
+	atomic.StoreInt32(&h.logged, 1)
 }
 
 func (h *Hook) logFile() string { return filepath.Join(h.StDir, "agent-hook.log") }
 
 // trimLog keeps the last 200 lines.
 func (h *Hook) trimLog() {
-	if !h.logged {
+	if atomic.LoadInt32(&h.logged) == 0 {
 		return
 	}
 	b, err := os.ReadFile(h.logFile())

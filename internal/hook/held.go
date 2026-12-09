@@ -37,7 +37,8 @@ func (h *Hook) heldPrep(kind string) {
 	if kind == "" || !h.hasTunnel() || (strings.HasPrefix(kind, "claude_") && h.AgentID != "") {
 		return
 	}
-	h.Hb.Pid, h.Hb.Base = agentPid(), h.resNotes()
+	h.Hb.Pid, _ = agentPid()
+	h.Hb.Base = h.resNotes()
 }
 
 func testInt(name string, def int64) int64 {

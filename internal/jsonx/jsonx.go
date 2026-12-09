@@ -19,14 +19,19 @@ type Line struct {
 	V string
 }
 
-// maxDepth bounds the nesting that is named; deeper values are passed over.
-const maxDepth = 256
+// maxDepth and maxPath bound what is named; deeper values, and those below longer keys, are
+// passed over.
+const (
+	maxDepth = 256
+	maxPath  = 2048
+)
 
 type level struct {
 	arr    bool
 	key    string
 	expect bool // an object's next string is a key
 	index  int
+	far    bool // not named
 	prefix string
 	start  int
 }
@@ -45,6 +50,10 @@ func walk(s string, emit func(path string, t byte, v string) bool, closed func(p
 			return k
 		}
 		return l.prefix + "." + k
+	}
+	near := func() bool {
+		l := &st[len(st)-1]
+		return len(st) < maxDepth && !l.far && len(l.prefix)+len(l.key) <= maxPath
 	}
 	n := len(s)
 	for i := 0; i < n; {
@@ -68,17 +77,19 @@ func walk(s string, emit func(path string, t byte, v string) bool, closed func(p
 			}
 			i++
 		case '{', '[':
-			p := ""
-			if len(st) > 0 && len(st) < maxDepth {
-				p = path()
+			p, far := "", false
+			if len(st) > 0 {
+				if far = !near(); !far {
+					p = path()
+				}
 			}
-			st = append(st, level{arr: c == '[', expect: c == '{', prefix: p, start: i})
+			st = append(st, level{arr: c == '[', expect: c == '{', far: far, prefix: p, start: i})
 			i++
 		case '}', ']':
 			if len(st) > 0 {
 				l := st[len(st)-1]
 				st = st[:len(st)-1]
-				if closed != nil && len(st) > 0 && len(st) < maxDepth && !closed(l.prefix, l.start, i+1) {
+				if closed != nil && len(st) > 0 && !l.far && !closed(l.prefix, l.start, i+1) {
 					return
 				}
 			}
@@ -103,7 +114,7 @@ func walk(s string, emit func(path string, t byte, v string) bool, closed func(p
 				l.key = str
 				continue
 			}
-			if len(st) < maxDepth && !emit(path(), 's', str) {
+			if near() && !emit(path(), 's', str) {
 				return
 			}
 		default:
@@ -111,7 +122,7 @@ func walk(s string, emit func(path string, t byte, v string) bool, closed func(p
 			for j < n && strings.IndexByte(" \t\r\n,:}]", s[j]) < 0 {
 				j++
 			}
-			if len(st) > 0 && len(st) < maxDepth && !emit(path(), 'r', s[i:j]) {
+			if len(st) > 0 && near() && !emit(path(), 'r', s[i:j]) {
 				return
 			}
 			i = j

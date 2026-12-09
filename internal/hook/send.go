@@ -145,7 +145,7 @@ func (h *Hook) post(ctx context.Context, l *links.Link, ev, body string, limit t
 	// The last event to a tunnel and its answer: a usage ask needs the app connected
 	// (if/usage-ask#conditions).
 	if l.Tunnel {
-		_ = sys.Write(links.LastFile(h.runDir(), l.ID), itoa(time.Now().Unix())+" "+code3(code)+"\n")
+		links.Sent(h.runDir(), l.ID, code3(code))
 	}
 	if push == "" {
 		push = "-"

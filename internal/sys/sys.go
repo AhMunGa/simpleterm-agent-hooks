@@ -17,8 +17,13 @@ import (
 
 const Windows = runtime.GOOS == "windows"
 
+// Testing lets the test-only overrides in: a program built with -tags hooktest, and Go tests
+// that set it. A released program has none of them: they name other addresses for a login
+// and for updates, and fix the values that stop a replay.
+var Testing = testBuild
+
 // Test tells whether the test-only overrides apply.
-func Test() bool { return os.Getenv("SIMPLETERM_HOOK_TEST") == "1" }
+func Test() bool { return Testing && os.Getenv("SIMPLETERM_HOOK_TEST") == "1" }
 
 // TestEnv is test-only override SIMPLETERM_HOOK_TEST_<name>, "" outside tests.
 func TestEnv(name string) string {
@@ -145,6 +150,25 @@ func Lines(s string, fn func(string)) {
 	sc.Buffer(nil, len(s)+1)
 	for sc.Scan() {
 		fn(sc.Text())
+	}
+}
+
+// EachLine calls fn for every line of a file that can be large, with at most its first MiB.
+func EachLine(path string, fn func([]byte)) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	r := bufio.NewReaderSize(f, 1<<20)
+	for rest := false; ; {
+		l, err := r.ReadSlice('\n')
+		if len(l) > 0 && !rest {
+			fn(bytes.TrimSuffix(l, []byte("\n")))
+		}
+		if rest = errors.Is(err, bufio.ErrBufferFull); err != nil && !rest {
+			return
+		}
 	}
 }
 

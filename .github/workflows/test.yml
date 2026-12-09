@@ -51,7 +51,7 @@ jobs:
       - name: The shells agents may use
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -qy zsh ksh fish
-      - run: ${{ matrix.python }} -I tests/run_tests.py ${{ matrix.args }}
+      - run: ${{ matrix.python }} -I tests/run_tests.py --jobs 4 ${{ matrix.args }}
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20

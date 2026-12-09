@@ -164,6 +164,9 @@ func run(a []string) int {
 	case "__bg":
 		hook.RunJobs(arg(1))
 	case "__test":
+		if !sys.Testing {
+			return misuse()
+		}
 		hook.TestMode(arg(1), arg(2), a[min(3, len(a)):])
 	case "help", "--help", "-h":
 		fmt.Print(help)

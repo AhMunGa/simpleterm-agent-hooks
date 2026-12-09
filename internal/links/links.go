@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -35,17 +36,54 @@ func (l *Link) Short() string { return l.ID[:8] }
 // live is how long an answer of a tunnel counts (if/usage-ask#conditions).
 const live = 10 * time.Minute
 
-// LastFile holds the second and the HTTP code of the last event to a tunnel.
+// LastFile holds the last event to a tunnel: its second, its HTTP code and the second of the
+// last one that was taken (0: none).
 func LastFile(runDir, id string) string {
-	return filepath.Join(runDir, "tun."+id[:8]+".last")
+	return filepath.Join(runDir, "tun."+id+".last")
 }
 
+// Sent keeps how a tunnel answered an event.
+func Sent(runDir, id string, code string) {
+	f, now := LastFile(runDir, id), time.Now().Unix()
+	ok := now
+	if code != "200" {
+		_, _, ok = last(runDir, id)
+	}
+	_ = sys.Write(f, strconv.FormatInt(now, 10)+" "+code+" "+strconv.FormatInt(ok, 10)+"\n")
+}
+
+func last(runDir, id string) (at int64, code string, taken int64) {
+	p := strings.Fields(sys.Line(LastFile(runDir, id), 1))
+	if len(p) < 2 {
+		return 0, "", 0
+	}
+	at, _ = sys.Uint(p[0])
+	if len(p) > 2 {
+		taken, _ = sys.Uint(p[2])
+	} else if p[1] == "200" {
+		taken = at
+	}
+	return at, p[1], taken
+}
+
+// maxRelays is how many relay links come before tunnels that are not known to be there.
+const maxRelays = 12
+
+// How much there is to say for a tunnel.
+const (
+	answers = iota // it took the last event, within the last minutes
+	untried        // written since the last try: a new connection
+	before         // it took an event within a day
+	silent
+)
+
 // List names the link files in use (a hex id each), Max at most. A revoked link takes
-// no place. When there are more, files of connections that ended long ago must not push
-// out a device that is there (AhMunGa/simple-term#327): first the tunnels that answered
-// lately, then relays and tunnels not tried since they were written, by turns and the
-// newest first (a phone's relay link is older than the tunnel files that each connection
-// leaves), last the tunnels that did not answer.
+// no place. When there are more, files of connections that ended must not push out a
+// device that is there (AhMunGa/simple-term#327). A device has one relay link and a tunnel
+// per connection, whose ids start with the same 8 characters (if/link-files#tunnel-variant),
+// and one way to a device is enough. So first one tunnel of each device that answers, then
+// the relays, then the best tunnel of every other device, and only then second ones. Of
+// tunnels that stay silent the one that waited longest goes first, so each is tried again.
 func List(dir, runDir string) []string {
 	es, err := os.ReadDir(dir)
 	if err != nil {
@@ -66,59 +104,72 @@ func List(dir, runDir string) []string {
 		return all
 	}
 	type ranked struct {
-		file string
-		at   time.Time
+		file, dev string
+		class     int
+		at        time.Time
+		nth       int // of its device
 	}
-	var up, relays, fresh, down []ranked
+	var relays, tunnels []ranked
+	now := time.Now()
 	for _, f := range all {
 		l, _ := Load(f, runDir)
 		st, err := os.Stat(f)
 		if l == nil || err != nil {
 			continue
 		}
-		r := ranked{f, st.ModTime()}
+		r := ranked{file: f, dev: l.ID[:8], at: st.ModTime()}
 		if !l.Tunnel {
 			relays = append(relays, r)
 			continue
 		}
-		p := strings.Fields(sys.Line(LastFile(runDir, l.ID), 1))
-		var tried time.Time
-		if len(p) == 2 {
-			if t, ok := sys.Uint(p[0]); ok {
-				tried = time.Unix(t, 0)
-			}
-		}
-		ago := time.Since(tried)
+		at, code, taken := last(runDir, l.ID)
+		tried, ok := time.Unix(at, 0), time.Unix(taken, 0)
 		switch {
-		// Written again since (a new connection), or never tried. The second of the try
-		// and the file's time can be the same.
-		case tried.IsZero() || r.at.After(tried.Add(time.Second)):
-			fresh = append(fresh, r)
-		case p[1] != "200":
-			down = append(down, r)
-		case ago < live && ago > -time.Minute:
-			r.at = tried
-			up = append(up, r)
+		// The second of the try and the file's time can be the same.
+		case at == 0 || r.at.After(tried.Add(time.Second)):
+			r.class = untried
+		case code == "200" && now.Sub(tried) < live && now.Sub(tried) > -time.Minute:
+			r.class, r.at = answers, tried
+		case now.Sub(ok) < 24*time.Hour:
+			r.class, r.at = before, ok
 		default:
-			r.at = tried
-			fresh = append(fresh, r)
+			r.class, r.at = silent, tried
 		}
+		tunnels = append(tunnels, r)
 	}
-	for _, g := range [...][]ranked{up, relays, fresh, down} {
-		sort.SliceStable(g, func(i, j int) bool { return g[i].at.After(g[j].at) })
+	sort.SliceStable(relays, func(i, j int) bool { return relays[i].at.After(relays[j].at) })
+	better := func(a, b ranked) bool {
+		switch {
+		case a.class != b.class:
+			return a.class < b.class
+		case a.class == silent:
+			return a.at.Before(b.at)
+		}
+		return a.at.After(b.at)
+	}
+	sort.SliceStable(tunnels, func(i, j int) bool { return better(tunnels[i], tunnels[j]) })
+	seen := map[string]int{}
+	for k := range tunnels {
+		tunnels[k].nth = seen[tunnels[k].dev]
+		seen[tunnels[k].dev]++
+	}
+	sort.SliceStable(tunnels, func(i, j int) bool {
+		if a, b := tunnels[i].nth, tunnels[j].nth; a != b {
+			return a < b
+		}
+		return better(tunnels[i], tunnels[j])
+	})
+	n := 0
+	for n < len(tunnels) && tunnels[n].nth == 0 && tunnels[n].class == answers {
+		n++
 	}
 	var out []string
-	take := func(g []ranked) {
+	k := min(len(relays), maxRelays)
+	for _, g := range [...][]ranked{tunnels[:n], relays[:k], tunnels[n:], relays[k:]} {
 		for _, r := range g {
 			out = append(out, r.file)
 		}
 	}
-	take(up)
-	for k := 0; k < max(len(relays), len(fresh)); k++ {
-		take(relays[min(k, len(relays)):min(k+1, len(relays))])
-		take(fresh[min(k, len(fresh)):min(k+1, len(fresh))])
-	}
-	take(down)
 	return out[:min(len(out), Max)]
 }
 

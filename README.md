@@ -1058,15 +1058,16 @@ its own home folder.
 ```sh
 go vet ./... && go test -race ./...
 python3 -I tests/run_tests.py                  # every case; --only t_name for one, --race for Go's race detector
-python3 -I tests/run_tests.py --bin <file>     # a program built before
+python3 -I tests/run_tests.py --bin <file>     # a program built before (go build -tags hooktest)
 scripts/build-release.sh                       # every system, into dist/
 tests/win-remote.sh <ssh target>               # the cases on a Windows PC
 ```
 
-Test-only variables: with `SIMPLETERM_HOOK_TEST=1`, `SIMPLETERM_HOOK_TEST_IV`, `_NONCE`, `_RID`, `_TS` and `_NOW`
+Test-only variables: a program built with `-tags hooktest`, as the tests build it, takes them; a released one has none
+of them. With `SIMPLETERM_HOOK_TEST=1`, `SIMPLETERM_HOOK_TEST_IV`, `_NONCE`, `_RID`, `_TS` and `_NOW`
 replace the random values and the clock so the envelope can be compared with the protocol test vectors,
 `SIMPLETERM_HOOK_TEST_PLAIN=<folder>` keeps each plaintext before it is sealed (one file per event and link).
-They are ignored otherwise. `SIMPLETERM_HOOK_TEST_IDBIN=<folder>` hands the tab identity stand-ins for every
+`SIMPLETERM_HOOK_TEST_IDBIN=<folder>` hands the tab identity stand-ins for every
 read of another process (`ps`, `tmux`, `proc/`, `root/`); `none` turns those reads off and is honored always (the
 suite sets it, so that no case reads the processes of the machine it runs on).
 

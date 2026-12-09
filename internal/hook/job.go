@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
@@ -110,7 +111,7 @@ func RunJobs(path string) {
 	}
 	wg.Wait()
 	for k := range jobs {
-		if jobs[k].H.logged {
+		if atomic.LoadInt32(&jobs[k].H.logged) != 0 {
 			jobs[k].H.trimLog()
 			break
 		}

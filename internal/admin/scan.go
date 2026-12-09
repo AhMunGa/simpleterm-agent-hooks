@@ -164,8 +164,9 @@ func (s *scanner) codex() *Agent {
 	a.State = "installed"
 	es, _ := os.ReadDir(cache)
 	for _, e := range es {
-		if e.IsDir() {
-			a.Version = cleanVersion(e.Name())
+		// Codex can leave the folder of an older version behind.
+		if v := e.Name(); e.IsDir() && reVersion.MatchString(v) && (a.Version == "" || newer(v, a.Version)) {
+			a.Version = cleanVersion(v)
 		}
 	}
 	t, ok := read(filepath.Join(dir, "config.toml"))

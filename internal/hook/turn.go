@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -117,14 +118,15 @@ func (h *Hook) noteTurn() {
 func (h *Hook) paused() bool { return sys.IsFile(h.run(h.Sid + ".bg")) }
 
 // turnCleanup removes run files nobody needs a day later. Kept: the holds of an ask
-// (until the credentials change), the stopped versions and the failure counts; and for
+// (until the credentials change), the stopped versions, the failure counts and the sign-ins a
+// vendor refused; and for
 // 30 days the mark of a pause still on the screen. Folders (usage-cache) stay.
 func (h *Hook) turnCleanup() {
 	h.ensureCLI()
 	es, _ := os.ReadDir(h.runDir())
 	for _, e := range es {
 		n := e.Name()
-		if !e.Type().IsRegular() || (strings.HasPrefix(n, "ask.") &&
+		if !e.Type().IsRegular() || strings.HasPrefix(n, "vendor.") || (strings.HasPrefix(n, "ask.") &&
 			(strings.HasSuffix(n, ".auth") || strings.HasSuffix(n, ".off") || strings.HasSuffix(n, ".fail"))) {
 			continue
 		}
@@ -564,15 +566,11 @@ func (h *Hook) lateDone(j *Job) {
 // goalActive: while a Codex /goal is active Codex starts the next turn itself, and each
 // turn ends with a Stop; the turns between are not done (measured with 0.165.0).
 func goalActive(rollout string) bool {
-	b, err := os.ReadFile(rollout)
-	if err != nil {
-		return false
-	}
 	active, called := false, false
-	sys.Lines(string(b), func(l string) {
-		if strings.Contains(l, "\"type\":\"thread_goal_updated\"") {
-			active, called = strings.Contains(l, "\"status\":\"active\""), false
-		} else if strings.Contains(l, "\"name\":\"update_goal\"") {
+	sys.EachLine(rollout, func(l []byte) {
+		if bytes.Contains(l, []byte("\"type\":\"thread_goal_updated\"")) {
+			active, called = bytes.Contains(l, []byte("\"status\":\"active\"")), false
+		} else if bytes.Contains(l, []byte("\"name\":\"update_goal\"")) {
 			called = true
 		}
 	})

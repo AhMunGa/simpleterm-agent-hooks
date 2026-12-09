@@ -250,7 +250,8 @@ func (h *Hook) inWorkspace(esc string) bool {
 	if p == "" || has(strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == filepath.Separator }), "..") {
 		return false
 	}
-	if !filepath.IsAbs(p) {
+	// (Windows: \x and C:x are not absolute, and not below the folder agy runs in either.)
+	if !filepath.IsAbs(p) && !os.IsPathSeparator(p[0]) && filepath.VolumeName(p) == "" {
 		return true
 	}
 	for _, w := range h.In.Workspaces {

@@ -28,8 +28,9 @@ New:
 Fixed:
 
 - **A device that is connected is no longer left out when many old link files have piled up** (AhMunGa/simple-term#327). At
-  most 16 links count. They were the first 16 by name; now revoked links take no place, tunnels that answered lately come
-  first, then relays and new tunnels, and tunnels that did not answer last.
+  most 16 links count. They were the first 16 by name. Now revoked links take no place, every device gets one way to it
+  before any gets a second (a tunnel that answers, else its relay link or its newest tunnel), and silent tunnels are
+  tried again in turn.
 - The AES key was on the command line of `openssl enc` for a few milliseconds. No key leaves the program now, and answers
   are compared in constant time everywhere.
 - A herdr pane of another server (`HERDR_SOCKET_PATH`) no longer counts the clients of the usual one (AhMunGa/simple-term#959).

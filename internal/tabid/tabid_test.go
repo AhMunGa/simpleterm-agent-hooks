@@ -86,6 +86,9 @@ func (e envSpy) Env(pid int, name string) (string, bool) {
 // A user with the usual herdr server and another one, both with a default session and
 // one named s2 (AhMunGa/simple-term#959): a pane of the other server names no client.
 func TestHerdrClientsByServer(t *testing.T) {
+	if sys.Windows {
+		t.Skip("no client is looked for there, and these are no absolute paths")
+	}
 	procs := envSpy{table{
 		client(10, "herdr", mkA, map[string]string{}),
 		client(11, "herdr --session s2", mkB, map[string]string{}),

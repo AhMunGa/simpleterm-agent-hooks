@@ -97,7 +97,7 @@ zip="$local_dir/$name.zip"
 git -C "$here" archive --format=zip -o "$zip" HEAD
 mkdir "$local_dir/$name"
 git -C "$here" archive HEAD | tar -x -C "$local_dir/$name"
-(cd "$local_dir/$name" && CGO_ENABLED=0 GOOS=windows GOARCH="${WIN_ARCH:-amd64}" go build -trimpath -o "$local_dir/$name.exe" ./cmd/simpleterm-hook)
+(cd "$local_dir/$name" && CGO_ENABLED=0 GOOS=windows GOARCH="${WIN_ARCH:-amd64}" go build -tags hooktest -trimpath -o "$local_dir/$name.exe" ./cmd/simpleterm-hook)
 echo "== $(git -C "$here" rev-parse --short HEAD) to $rd"
 $SCP $SSHO -q "$zip" "$target:$rs/st.zip"
 $SCP $SSHO -q "$local_dir/$name.exe" "$target:$rs/simpleterm-hook.exe"

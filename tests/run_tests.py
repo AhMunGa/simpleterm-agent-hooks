@@ -4524,7 +4524,7 @@ def t_usage_ask_deadline(s):
         (s.tmp / "reply").write_text("")  # no answer; the stand-in ends when its input closes
         run = s.home / ".simpleterm" / "run"
         run.mkdir(parents=True, exist_ok=True)
-        (run / ("tun.%s.last" % LINK_T["id"][:8])).write_text("%d 200\n" % int(time.time()))
+        (run / ("tun.%s.last" % LINK_T["id"])).write_text("%d 200\n" % int(time.time()))
         fake = s.bin / "claude"
         if fake.is_symlink() or fake.exists():
             fake.unlink()
@@ -4611,7 +4611,7 @@ def t_v2_usage_ask_gate(s):
 
         def fresh():
             # The app connected now, the last ask 5 minutes past.
-            (run / ("tun.%s.last" % LINK_T["id"][:8])).write_text("%d 200\n" % int(time.time()))
+            (run / ("tun.%s.last" % LINK_T["id"])).write_text("%d 200\n" % int(time.time()))
             for f in run.glob("ask.claude.*"):
                 if not f.name.endswith((".auth", ".off", ".fail")):
                     f.write_text("%d\n" % (int(time.time()) - 400))
@@ -4875,7 +4875,7 @@ def t_v2_usage_ask(s):
             if reply is not None:
                 (s.tmp / "reply").write_text(json.dumps(reply, separators=(",", ":")) + "\n")
             run.mkdir(parents=True, exist_ok=True)
-            last = run / ("tun.%s.last" % LINK_T["id"][:8])
+            last = run / ("tun.%s.last" % LINK_T["id"])
             if live:
                 last.write_text("%d %d\n" % (int(time.time()) - age, code))
             elif last.exists():
@@ -5070,7 +5070,7 @@ def t_v2_usage_ask_refresh(s):
                 (s.tmp / "delay").write_text(str(delay))
             run.mkdir(parents=True, exist_ok=True)
             # The app connected now; no ask before.
-            (run / ("tun.%s.last" % LINK_T["id"][:8])).write_text("%d 200\n" % int(time.time()))
+            (run / ("tun.%s.last" % LINK_T["id"])).write_text("%d 200\n" % int(time.time()))
             fake = s.bin / agent
             fake.write_text(FAKE_ASKER)
             fake.chmod(0o755)
@@ -10435,6 +10435,50 @@ def cli_jwt(exp):
     return enc({"alg": "none"}) + "." + enc({"exp": exp, "email": "me@example.com", "t": CLI_SECRET}) + "."
 
 
+def t_release_build(s):
+    """The program as it is released (no -tags hooktest) has no test-only override: no value an event's replay protection
+    needs can be fixed, and no other address can be named for a login or an update."""
+    go = shutil.which("go")
+    if not go:
+        s.check("release build: go is there to build it", False)
+        return
+    rel = s.tmp / ("release" + EXE)
+    subprocess.run([go, "build", "-trimpath", "-o", str(rel), "./cmd/simpleterm-hook"], cwd=str(ROOT), env=dict(os.environ, CGO_ENABLED="0"), check=True)
+    s.setup([(LINK_A, {"push": "disabled"})], conf={"done_delay": 0})
+    env = s.env(dict(V2_PIN, SIMPLETERM_HOOK_TEST_PLAIN=str(s.tmp)))
+    p = s.proc_run([str(rel), "hook", "claude"], input=cc_event("rel", "Stop", stop_hook_active=False, last_assistant_message="x", background_tasks=[], session_crons=[]).encode(),
+                   env=env, cwd=str(s.tmp), timeout=60)
+    got = wait_for(lambda: ingests(s), 20)
+    s.check("release build: the event goes, its id not the pinned one", p.returncode == 0 and got and got[0]["body"]["rid"] != V2_RID, str(got)[:300])
+    p = s.proc_run([str(rel), "__test", "home", "claude"], env=env, cwd=str(s.tmp), timeout=60, stdin=subprocess.DEVNULL)
+    s.check("release build: no test mode", p.returncode == 2 and p.stdout == b"", "%s %r" % (p.returncode, p.stdout))
+
+
+def t_command_ended(s):
+    """The agent ends a waiting hook: it ends the shell it started, and the program behind it hears nothing of that
+    itself. Its wait ends all the same, the devices are told (gone), and a decision that comes later is not applied."""
+    perm = {"claude": v2_perm(session="ended"), "codex": json.dumps({"session_id": "ended-cx", "turn_id": "t1", "cwd": "/w/api", "hook_event_name": "PermissionRequest",
+            "tool_name": "Bash", "tool_input": {"command": "npm test"}, "permission_mode": "default"})}
+    for a, ev, c, w, kinds in registered():
+        if a not in perm or ev != "PermissionRequest" or " signal" in c:
+            continue
+        for name, argv in [x for k in kinds[:None if IS_WIN else 1] for x in shell_lines(k)]:
+            s.setup([(LINK_A, {"fmt": 2, "decision": "allow", "after": 6})], conf={"claude_wait": 60, "codex_wait": 60})
+            p = s.popen(argv(w if IS_WIN else c), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=s.env(), cwd=str(s.tmp))
+            p.stdin.write(perm[a].encode())
+            p.stdin.close()
+            wait_for(lambda: s.records("/v1/decision"), 30)
+            p.terminate()
+            t0 = time.time()
+            end = wait_for(lambda: ingests(s, "resolved"), 15)
+            res = ((end or [{}])[0].get("plain_json") or {}).get("res") or {}
+            s.check("command ended: %s in %s -> the devices hear it (gone)" % (a, name), res.get("out") == "gone" and "applied" not in (end or [{}])[0].get("body", {"applied": 1}),
+                    "%s after %.1f s; %s" % (res, time.time() - t0, s.log_text()[-300:]))
+            s.settle("the hook's end")
+            s.check("command ended: %s in %s -> nothing printed, one end" % (a, name), p.stdout.read() == b"" and len(ingests(s, "resolved")) == 1, str(len(ingests(s, "resolved"))))
+            p.wait(10)
+
+
 def t_cli(s):
     """version, help, misuse and the ask stub: their output and exit codes."""
     s.setup([])
@@ -10777,7 +10821,7 @@ def t_install(s):
 
 TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t_timeout, t_multi_link,
          t_tunnel, t_revoked, t_simpleterm_gating, t_local_answer, t_same_second_prompt, t_notifications, t_background_work, t_background_work_kinds, t_background_screen_values, t_background_screen_clear, t_question_while_background, t_copilot_session_end, t_usage_ask_deadline, t_service_shells, t_user_prompt_old_tasks, t_schedules, t_schedule_end, t_done_delay, t_background_events_and_badges, t_small_audit_fixes, t_codex_goal, t_agent_gone, t_events,
-         t_hostile_input, t_log, t_commands, t_argv, t_cli, t_usage_read, t_usage_active, t_usage_vendor, t_scan_doctor, t_install, t_opencode_sub,
+         t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_cli, t_usage_read, t_usage_active, t_usage_vendor, t_scan_doctor, t_install, t_opencode_sub,
          t_usage_claude, t_usage_window, t_usage_claude_big, t_usage_claude_huge, t_usage_relay_policy, t_usage_delivery, t_usage_codex, t_notify,
          t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
@@ -10790,6 +10834,8 @@ WIN_QUIET = 1
 
 # The cases a Windows run leaves out, and why: they need what only a POSIX system has (main prints them).
 WIN_SKIP = {
+    "t_notify": "it needs a pseudo-terminal (t_notify_no_tty runs)",
+    "t_copilot_session_end": "it needs a pseudo-terminal",
     "t_usage_active": "its stand-in agent is a #!/bin/sh script",
     "t_usage_ask_deadline": "its stand-in agent is a #!/bin/sh script",
     "t_v2_usage_ask": "its stand-in agents are #!/bin/sh scripts",
@@ -10999,10 +11045,10 @@ def run_in_own_group(run):
 
 
 def build(race):
-    """The program of this checkout, in a folder of the run's."""
+    """The program of this checkout with the test-only overrides (-tags hooktest), in a folder of the run's."""
     out = Path(tempfile.mkdtemp(prefix="st-hookbin-")) / ("simpleterm-hook" + EXE)
     env = dict(os.environ, CGO_ENABLED="1" if race else "0")
-    subprocess.run(["go", "build"] + (["-race"] if race else ["-trimpath"]) + ["-o", str(out), "./cmd/simpleterm-hook"], cwd=str(ROOT), env=env, check=True)
+    subprocess.run(["go", "build", "-tags", "hooktest"] + (["-race"] if race else ["-trimpath"]) + ["-o", str(out), "./cmd/simpleterm-hook"], cwd=str(ROOT), env=env, check=True)
     return out
 
 
@@ -11015,7 +11061,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", action="append", help="test function name (repeatable)")
     ap.add_argument("--jobs", type=int, default=max(2, min(8, (os.cpu_count() or 4) // 2)), help="suites that run side by side")
-    ap.add_argument("--bin", help="the program to test (default: built from this checkout)")
+    ap.add_argument("--bin", help="the program to test, built with -tags hooktest (default: built from this checkout)")
     ap.add_argument("--race", action="store_true", help="build the program with Go's race detector")
     ap.add_argument("--openssl", help="the openssl of the mock relay (default: openssl in PATH)")
     ap.add_argument("--regen-v2", action="store_true", help="write tests/fixtures/v2/expected.json from the program and exit")

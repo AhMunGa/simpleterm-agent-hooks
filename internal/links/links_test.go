@@ -31,7 +31,12 @@ func (f fixture) put(id, kind string, age time.Duration) string {
 
 func (f fixture) last(id string, ago time.Duration, code string) {
 	f.t.Helper()
-	if err := os.WriteFile(LastFile(f.run, id), fmt.Appendf(nil, "%d %s\n", time.Now().Add(-ago).Unix(), code), 0o600); err != nil {
+	at := time.Now().Add(-ago).Unix()
+	taken := at
+	if code != "200" {
+		taken = 0
+	}
+	if err := os.WriteFile(LastFile(f.run, id), fmt.Appendf(nil, "%d %s %d\n", at, code, taken), 0o600); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -45,7 +50,80 @@ func has(list []string, f string) bool {
 	return false
 }
 
-func id(n int) string { return fmt.Sprintf("%08x%024d", n, 0) }
+func id(n int64) string { return fmt.Sprintf("%08x%024d", n, 0) }
+
+// tab is the id of a device's nth tunnel: the device's tag, then a random part.
+func tab(dev, n int64) string { return fmt.Sprintf("%08x%024x", dev, n+1) }
+
+// One missed answer must not cost a device its place for good.
+func TestListTriesAgain(t *testing.T) {
+	day := 24 * time.Hour
+	f := fixture{t, t.TempDir(), t.TempDir()}
+	for n := range int64(40) {
+		f.put(tab(n, 0), "kind=tunnel", time.Hour)
+		f.last(tab(n, 0), time.Minute+time.Duration(n)*time.Second, "000")
+	}
+	asleep := f.put(tab(100, 0), "kind=tunnel", 5*day)
+	Sent(f.run, tab(100, 0), "200")
+	Sent(f.run, tab(100, 0), "000")
+	if got := List(f.dir, f.run); !has(got, asleep) {
+		t.Error("a device that answered today and missed one event is left out")
+	}
+	// The others are tried in turn.
+	seen := map[string]bool{}
+	for range 4 {
+		for _, p := range List(f.dir, f.run) {
+			seen[p] = true
+			f.last(strings.TrimSuffix(filepath.Base(p), ".conf"), 0, "000")
+		}
+		// (The file's time has seconds.)
+		es, _ := os.ReadDir(f.run)
+		for _, e := range es {
+			p := filepath.Join(f.run, e.Name())
+			b, _ := os.ReadFile(p)
+			var at, taken int64
+			var code string
+			_, _ = fmt.Sscan(string(b), &at, &code, &taken)
+			_ = os.WriteFile(p, fmt.Appendf(nil, "%d %s %d\n", at-10, code, taken), 0o600)
+		}
+	}
+	if len(seen) != 41 {
+		t.Errorf("%d of 41 tunnels were tried in 4 events", len(seen))
+	}
+}
+
+// A device with many connections takes one place before every other device has one.
+func TestListOnePlacePerDevice(t *testing.T) {
+	f := fixture{t, t.TempDir(), t.TempDir()}
+	var want []string
+	for n := range int64(30) {
+		f.put(tab(1, n), "kind=tunnel", time.Hour)
+		f.last(tab(1, n), time.Second, "200")
+	}
+	for n := range int64(9) {
+		want = append(want, f.put(id(1000+n), "", 90*24*time.Hour+time.Duration(n)*time.Hour))
+	}
+	for n := range int64(5) {
+		f.put(tab(50+n, 0), "kind=tunnel", time.Hour)
+		want = append(want, f.put(tab(50+n, 1), "kind=tunnel", time.Minute))
+	}
+	got := List(f.dir, f.run)
+	for _, p := range want {
+		if !has(got, p) {
+			t.Errorf("%s is left out", filepath.Base(p))
+		}
+	}
+	if len(got) != Max || !strings.HasPrefix(filepath.Base(got[0]), "00000001") {
+		t.Errorf("%d links, first %s", len(got), filepath.Base(got[0]))
+	}
+}
+
+// What one tunnel of a device answered says nothing of the device's other ones.
+func TestLastFilePerTunnel(t *testing.T) {
+	if LastFile("r", tab(1, 0)) == LastFile("r", tab(1, 1)) {
+		t.Error("two tunnels of one device share a file")
+	}
+}
 
 // Many files of ended connections, all before the live ones by name
 // (AhMunGa/simple-term#327): the devices that are there keep their place.
@@ -53,7 +131,7 @@ func TestListKeepsLiveLinks(t *testing.T) {
 	day := 24 * time.Hour
 	for _, stale := range []string{"failed", "untried", "answered long ago"} {
 		f := fixture{t, t.TempDir(), t.TempDir()}
-		for n := range 40 {
+		for n := range int64(40) {
 			f.put(id(n), "kind=tunnel", 2*day+time.Duration(n)*time.Minute)
 			switch stale {
 			case "failed":
@@ -95,7 +173,7 @@ func TestListKeepsLiveLinks(t *testing.T) {
 // Revoked links take no place, and up to Max every other one counts.
 func TestListRevokedTakeNoPlace(t *testing.T) {
 	f := fixture{t, t.TempDir(), t.TempDir()}
-	for n := range 30 {
+	for n := range int64(30) {
 		f.put(id(n), "", 0)
 		if err := os.WriteFile(Revoked(f.run, id(n)), nil, 0o600); err != nil {
 			t.Fatal(err)

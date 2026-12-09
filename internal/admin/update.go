@@ -35,7 +35,7 @@ const (
 var (
 	ext       = map[bool]string{true: ".exe"}[sys.Windows]
 	pointer   = "simpleterm-hook" + ext
-	previous  = "simpleterm-hook.prev"
+	previous  = "simpleterm-hook.prev" + ext
 	reVersion = regexp.MustCompile("^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.]+)?$")
 	reSum     = regexp.MustCompile("^([0-9a-f]{64}) [ *](.+)$")
 )
@@ -66,6 +66,9 @@ func current(dir string) (v, target string) {
 	}
 	return says(p), target
 }
+
+// answers is current; a test puts a program there that does not answer.
+var answers = current
 
 // newer compares two versions; a pre-release comes before its release.
 func newer(a, b string) bool {
@@ -99,36 +102,41 @@ func installed(dir string) (out []string) {
 	return out
 }
 
-// point makes the command run the file name (in dir). What was there and has no versioned
-// file is kept as simpleterm-hook.prev.
+// point makes the command run the file name (in dir). Until the last step the command runs
+// what it ran. A program there that has no versioned file is kept as simpleterm-hook.prev.
 func point(dir, name string) error {
 	p := filepath.Join(dir, pointer)
 	tmp := filepath.Join(dir, "."+pointer+"."+strconv.Itoa(os.Getpid()))
 	defer os.Remove(tmp)
+	_ = os.Remove(tmp)
+	var err error
+	if sys.Windows {
+		err = copyFile(filepath.Join(dir, name), tmp)
+	} else {
+		err = os.Symlink(name, tmp)
+	}
+	if err != nil {
+		return err
+	}
 	st, err := os.Lstat(p)
-	if err == nil && st.Mode().IsRegular() && !sys.Windows {
-		if err := os.Rename(p, filepath.Join(dir, previous)); err != nil {
+	there := err == nil
+	if there && st.Mode().IsRegular() && (!sys.Windows || !sys.IsFile(filepath.Join(dir, versioned(says(p))))) {
+		if err := keep(dir, p); err != nil {
 			return err
 		}
 	}
 	if !sys.Windows {
-		if err := os.Symlink(name, tmp); err != nil {
-			return err
-		}
 		return os.Rename(tmp, p)
 	}
-	if err := copyFile(filepath.Join(dir, name), tmp); err != nil {
-		return err
-	}
 	old := filepath.Join(dir, "simpleterm-hook.old-"+strconv.FormatInt(time.Now().UnixNano()/100, 10)+".exe")
-	if st != nil {
+	if there {
 		// A program that runs can be moved, not replaced.
 		if err := sys.Rename(p, old); err != nil {
 			return err
 		}
 	}
 	if err := sys.Rename(tmp, p); err != nil {
-		if st != nil {
+		if there {
 			_ = sys.Rename(old, p)
 		}
 		return err
@@ -138,6 +146,17 @@ func point(dir, name string) error {
 		_ = os.Remove(f) // refused while something runs from it
 	}
 	return nil
+}
+
+// keep makes a copy of the program p as simpleterm-hook.prev.
+func keep(dir, p string) error {
+	f := filepath.Join(dir, previous)
+	tmp := filepath.Join(dir, "."+previous+"."+strconv.Itoa(os.Getpid())+ext)
+	defer os.Remove(tmp)
+	if err := copyFile(p, tmp); err != nil {
+		return err
+	}
+	return sys.Rename(tmp, f)
 }
 
 func copyFile(from, to string) error {
@@ -167,11 +186,17 @@ func put(dir, file, v string) error {
 	if err := point(dir, versioned(v)); err != nil {
 		return err
 	}
-	if now, _ := current(dir); now != v {
-		if target != "" {
+	if now, _ := answers(dir); now != v {
+		switch prev := filepath.Join(dir, previous); {
+		case target != "":
 			_ = point(dir, target)
-		} else if was != "" && sys.IsFile(filepath.Join(dir, versioned(was))) {
+		case was != "" && sys.IsFile(filepath.Join(dir, versioned(was))):
 			_ = point(dir, versioned(was))
+		case was != "" && sys.IsFile(prev):
+			// On Windows a copy goes back through point; elsewhere the file itself.
+			if f := filepath.Join(dir, versioned(was)); sys.Rename(prev, f) == nil {
+				_ = point(dir, versioned(was))
+			}
 		}
 		return errors.New("the new program does not answer; the old one stays")
 	}

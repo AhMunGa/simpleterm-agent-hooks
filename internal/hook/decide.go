@@ -119,25 +119,26 @@ func procs() sys.Procs {
 }
 
 // agentPid is the agent: the nearest ancestor that is not a shell (hooks run under
-// sh -c, Codex's under $SHELL -lc), 0 when it cannot be read.
-func agentPid() int {
+// sh -c, Codex's under $SHELL -lc), 0 when it cannot be read. shells are those between.
+func agentPid() (agent int, shells []int) {
 	t, pid := procs(), os.Getppid()
 	for n := 0; n < 4 && pid > 1; n++ {
 		p, ok := t.Get(pid)
 		if !ok {
-			return 0
+			return 0, shells
 		}
 		switch strings.ToLower(strings.TrimPrefix(sys.Base(p.Comm), "-")) {
 		case "sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "fish", "busybox", "cmd", "powershell", "pwsh", "conhost":
+			shells = append(shells, pid)
 			pid = p.Ppid
 		default:
-			return pid
+			return pid, shells
 		}
 	}
 	if pid > 1 {
-		return pid
+		return pid, shells
 	}
-	return 0
+	return 0, shells
 }
 
 // resFile holds what the session did since: "<second> turn -" for a prompt,

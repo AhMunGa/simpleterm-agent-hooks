@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -83,6 +84,9 @@ func setup(t *testing.T) (*page, string) {
 	p := &page{}
 	srv := httptest.NewServer(p)
 	t.Cleanup(srv.Close)
+	was := sys.Testing
+	t.Cleanup(func() { sys.Testing = was })
+	sys.Testing = true
 	t.Setenv("SIMPLETERM_HOOK_TEST", "1")
 	t.Setenv("SIMPLETERM_HOOK_TEST_RELEASES", srv.URL+"/releases")
 	return p, installDir()
@@ -151,27 +155,51 @@ func TestUpdate(t *testing.T) {
 	inUse(t, dir, "0.13.1")
 }
 
-// What was there as a plain file is kept for a way back.
+// What was there as a plain file is kept for a way back, and stays in use when the update fails.
 func TestUpdateOverAPlainFile(t *testing.T) {
 	p, dir := setup(t)
-	if err := sys.MkPrivate(filepath.Dir(dir), dir); err != nil {
-		t.Fatal(err)
+	plain := func() {
+		t.Helper()
+		_ = os.RemoveAll(dir)
+		if err := sys.MkPrivate(filepath.Dir(dir), dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, pointer), program(t, "0.12.0"), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, pointer), program(t, "0.12.0"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	plain()
 	p.version, p.file = "0.12.1", program(t, "0.12.1")
 	if err := Update(false); err != nil {
 		t.Fatal(err)
 	}
 	inUse(t, dir, "0.12.1")
-	if sys.Windows {
-		return // the copy is replaced
-	}
 	if err := Rollback(); err != nil {
 		t.Fatal(err)
 	}
 	inUse(t, dir, "0.12.0")
+
+	// The new program runs, but not through the command.
+	plain()
+	answers = func(string) (string, string) { return "", "" }
+	err := Update(false)
+	answers = current
+	if err == nil {
+		t.Error("an update that does not answer: no error")
+	}
+	inUse(t, dir, "0.12.0")
+
+	// The command cannot be changed.
+	plain()
+	if err := os.MkdirAll(filepath.Join(dir, "."+pointer+"."+strconv.Itoa(os.Getpid()), "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := Update(false); err == nil {
+		t.Error("no link possible: no error")
+	}
+	if v, _ := current(dir); v != "0.12.0" {
+		t.Errorf("no link possible: %q is in use", v)
+	}
 }
 
 func TestNewer(t *testing.T) {

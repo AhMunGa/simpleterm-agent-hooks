@@ -2,6 +2,7 @@ package hook
 
 import (
 	"context"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -46,6 +47,50 @@ type request struct {
 	miss     int
 	again    time.Time
 	pending  bool // OpenCode's bridge listed the request when the wait began
+	parent   int
+	shells   []int
+}
+
+// stopped tells whether the agent ended this wait: it signalled the program, or ended the
+// shell that runs it. The registered commands go on after the program (; exit 0), so the
+// shell stays between the agent and the program and a signal to it alone comes no further.
+func (r *request) stopped() bool {
+	if r.ctx.Err() != nil || (r.parent > 0 && os.Getppid() != r.parent) {
+		return true
+	}
+	for _, p := range r.shells {
+		if !sys.Alive(p) {
+			return true
+		}
+	}
+	return false
+}
+
+// watch ends the wait when the agent did.
+func (r *request) watch(cancel func()) {
+	t := time.NewTicker(250 * time.Millisecond)
+	defer t.Stop()
+	for !r.stopped() {
+		select {
+		case <-t.C:
+		case <-r.ctx.Done():
+		}
+	}
+	cancel()
+}
+
+// ended tells how a wait that the agent ended is over.
+func (r *request) ended() (choice, *reqLink, string) {
+	if r.w.pid > 0 && !sys.Alive(r.w.pid) {
+		r.h.log("permission agent-gone")
+		return choice{}, nil, "gone"
+	}
+	r.h.log("permission signal")
+	// The bridge ends the hook when its prompt was answered.
+	if r.h.Agent == "opencode" {
+		return choice{}, nil, "terminal"
+	}
+	return choice{}, nil, "gone"
 }
 
 // Addressed is one result event for one link.
@@ -85,7 +130,8 @@ func (h *Hook) wait(ev, mode string) {
 	r := &request{h: h, ev: ev, mode: mode, id: h.Spec.S("req.id"), win: h.Spec.S("req.win"), base: h.resNotes(),
 		// The limit counts from the hook's start.
 		deadline: time.Unix(h.Start+limit, 0), ctx: ctx, got: make(chan gotVerdict, 4*links.Max),
-		w: &claudeWindow{h: h, pid: agentPid()}, again: h.T0.Add(5 * time.Second)}
+		w: &claudeWindow{h: h}, again: h.T0.Add(5 * time.Second), parent: os.Getppid()}
+	r.w.pid, r.shells = agentPid()
 	h.RidUsed = true
 	r.pending = h.Agent == "opencode" && has(h.openOthers(""), r.id)
 	// A subagent's request has no mark: its window opens after its hook ends [measured
@@ -97,6 +143,7 @@ func (h *Hook) wait(ev, mode string) {
 	// bridge when its prompt was answered): print nothing, leave the decision to it.
 	stop := sys.OnEnd(cancel)
 	defer stop()
+	go r.watch(cancel)
 	// The first look at the agent's window, before anything is sent: a link can take
 	// seconds to answer, and an answer at the terminal in that time would leave no look
 	// with the window open.
@@ -281,6 +328,9 @@ func (r *request) loop() (c choice, from *reqLink, out string) {
 				c, res := r.judge(g.k, g.v)
 				switch res {
 				case "apply", "window":
+					if r.stopped() {
+						return r.ended()
+					}
 					if local() {
 						return choice{}, nil, "terminal"
 					}
@@ -293,11 +343,7 @@ func (r *request) loop() (c choice, from *reqLink, out string) {
 			}
 		}
 		if r.ctx.Err() != nil {
-			h.log("permission signal")
-			if h.Agent == "opencode" {
-				return choice{}, nil, "terminal"
-			}
-			return choice{}, nil, "gone"
+			return r.ended()
 		}
 		waiting := r.heldAgain()
 		for _, k := range r.links {

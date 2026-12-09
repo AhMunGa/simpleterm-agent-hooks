@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 )
 
 // No test here reads a real login: HOME and the agents' folders are the test's, and the
@@ -102,6 +104,9 @@ func TestVendorAnswers(t *testing.T) {
 		_, _ = w.Write([]byte(body))
 	}))
 	defer srv.Close()
+	was := sys.Testing
+	t.Cleanup(func() { sys.Testing = was })
+	sys.Testing = true
 	t.Setenv("SIMPLETERM_HOOK_TEST", "1")
 	t.Setenv("SIMPLETERM_HOOK_TEST_VENDOR_URL", srv.URL+"/b?format=credits")
 	body = fmt.Sprintf(`{"config":{"monthlyLimit":{"val":"200"},"used":{"val":50},"billingPeriodEnd":"%s"}}`, iso)

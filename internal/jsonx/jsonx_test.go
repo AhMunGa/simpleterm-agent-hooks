@@ -3,6 +3,7 @@ package jsonx
 import (
 	"encoding/json"
 	"strconv"
+	"strings"
 	"testing"
 	"unicode/utf8"
 )
@@ -45,6 +46,21 @@ func TestFacts(t *testing.T) {
 	}
 	if v := Decode(m["tool_input.command"].V); v != `printf "a\n" `+string([]rune{0xe9, ' ', 0x1f600}) {
 		t.Errorf("command %q", v)
+	}
+}
+
+// A long key above many values must not be repeated for each of them.
+func TestFactsLongPath(t *testing.T) {
+	long := strings.Repeat("k", 120000)
+	s := `{"a":1,"` + long + `":[` + strings.Repeat("1,", 60000) + `1],"b":{"` + long + `":{"x":[1,2]},"c":"d"},"e":2}`
+	n, size := 0, 0
+	for _, l := range Facts(s) {
+		n++
+		size += len(l.P)
+	}
+	m := Map(Facts(s))
+	if n != 3 || size > 100 || m["a"].V != "1" || m["b.c"].V != "d" || m["e"].V != "2" {
+		t.Errorf("%d values, %d bytes of paths", n, size)
 	}
 }
 
