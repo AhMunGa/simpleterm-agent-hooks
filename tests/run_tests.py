@@ -10923,6 +10923,8 @@ def run_suite(suite, cases, lock):
             if sem:
                 sem.release()
         TIMES[t.__name__] = time.time() - t0
+        if os.environ.get("CI"):
+            print("   %s done in %.0f s (%s)" % (t.__name__, TIMES[t.__name__], suite.name), file=sys.stderr, flush=True)
     # Every hook output of every case, not one case's: Claude Code drops a whole terminalSequence for one sequence
     # outside its allowlist, and an output check alone never sees that (SimpleTerm hist/hook-events#e28).
     if suite.seq_n:
@@ -11117,6 +11119,10 @@ def main():
         print("TOTAL FAILURES:", failed + 1)
         sys.exit(1)
 
+    if os.environ.get("CI"):
+        # Where every thread stands, should a run on a CI machine not end.
+        import faulthandler
+        faulthandler.dump_traceback_later(2100, exit=False)
     stop = threading.Event()
     watcher = threading.Thread(target=watch, args=(stop,), daemon=True)
     watcher.start()
