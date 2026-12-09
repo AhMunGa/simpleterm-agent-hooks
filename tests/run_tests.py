@@ -2734,7 +2734,8 @@ def t_usage_window(s):
     # CLAUDE_CODE_MAX_CONTEXT_TOKENS with a leading zero is still a JSON number.
     s.ctl("/_ctl/reset", {})
     got = osc("w4", "PostModelSwitch", env={"CLAUDE_CODE_MAX_CONTEXT_TOKENS": "0200000"}, to_model="claude-opus-5-5", context_tokens=52000)
-    rec = wait_for(lambda: ingests(s, "usage"), 20)
+    # w4's own: a background send of a run before may land after the reset.
+    rec = wait_for(lambda: [r for r in ingests(s, "usage") if (r.get("plain_json") or {}).get("sid") == "w4"], 20)
     p = rec[0].get("plain_json") if rec else None
     s.check("usage window: a leading zero in CLAUDE_CODE_MAX_CONTEXT_TOKENS is dropped",
             got == U + "ctx=52000 win=200000 src=hook" and isinstance(p, dict) and p["ctx"].get("win") == 200000,
@@ -11640,8 +11641,10 @@ def t_tunnel_first_waits(s):
         # The app decides at once; the phone's relay holds its answer 6 s.
         route_links(s, tctl, tunnel_opts={"decision": "allow", "after": 0.3}, relays=((LINK_A, {"ingest_delay": 6}),))
         beh, ended, txt = perm("route-1")
+        # The relay records a request once it has answered (6 s); its end too. Waited for, not settled (Windows).
+        ra = wait_for(lambda: [r for r in ingests(s, "permission") if "responded" in r], 30) or []
+        wait_for(lambda: ingests(s, "resolved"), 30)
         s.settle("the ends")
-        ra = ingests(s, "permission")
         s.check("first waits: the tunnel's decision counts before the relay has answered", beh == "allow" and ra and "responded" in ra[0]
                 and ended < ra[0]["responded"], "%s %s %s" % (beh, [(round(ended - r["received"], 2), r.get("responded")) for r in ra], txt[-300:]))
         s.check("first waits: the relay that was in flight hears the end (other), naming its rid",
@@ -11676,8 +11679,9 @@ def t_tunnel_first_waits(s):
         route_links(s, tctl, tunnel_opts={"decision": "allow", "after": 0.3}, relays=((LINK_A, {"ingest_delay": 6}),))
         rc, out, err, el = ask_finish(ask_start(s, "Deploy?", "--timeout", "40"))
         ended = time.time()
+        ra = wait_for(lambda: [r for r in ingests(s, "permission") if "responded" in r], 30) or []
+        wait_for(lambda: ingests(s, "resolved"), 30)
         s.settle("the ends")
-        ra = ingests(s, "permission")
         s.check("first waits: ask: the app's answer counts before the relay has answered, and the relay hears other",
                 rc == 0 and ra and "responded" in ra[0] and ended < ra[0]["responded"] and res_of(ingests(s, "resolved")) == [("other", ra[0]["body"]["rid"])],
                 "%s %s %s %r" % (rc, [(round(ended - r["received"], 2), r.get("responded")) for r in ra], res_of(ingests(s, "resolved")), err[-300:]))

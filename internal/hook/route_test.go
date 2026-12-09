@@ -486,6 +486,24 @@ func routeRequest(t *testing.T, mode string, ls map[string]*fakeLink, dead ...st
 	r, cancel := askRequest(t, rls...)
 	r.mode = mode
 	r.h.Links = h.Links
+	// Before the home folder goes: the sends and polls still under way end (they write the log).
+	t.Cleanup(func() {
+		cancel()
+		for _, k := range r.links {
+			switch {
+			case k.inflight:
+				select {
+				case <-r.replays:
+				case <-time.After(20 * time.Second):
+				}
+			case k.waiting:
+				select {
+				case <-r.got:
+				case <-time.After(40 * time.Second):
+				}
+			}
+		}
+	})
 	return r, byName, cancel
 }
 
