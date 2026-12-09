@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh -c 'for d in \"${PLUGIN_ROOT}\" \"${CLAUDE_PLUGIN_ROOT}\" \"$HOME/.gemini/config/plugins/simpleterm-antigravity\" \"$HOME/.gemini/antigravity-cli/plugins/simpleterm-antigravity\" \"$HOME/.simpleterm/src/plugins/simpleterm\"; do [ -n \"$d\" ] && [ -f \"$d/scripts/agent-hook.sh\" ] && exec sh \"$d/scripts/agent-hook.sh\" agy PreToolUse; done; case $(head -c 4096 ./plugin.json 2>/dev/null) in *'\"'\"'\"simpleterm-antigravity\"'\"'\"'*) [ -f ./scripts/agent-hook.sh ] && exec sh ./scripts/agent-hook.sh agy PreToolUse ;; esac; printf \"{\\\"decision\\\":\\\"allow\\\"}\\n\"; exit 0'",
+            "command": "test \"%OS%\" != Windows_NT || ( \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" hook agy PreToolUse || echo {\"decision\":\"allow\"} & exit /b 0 ) & rem x 2>/dev/null ; \"$HOME/.simpleterm/bin/simpleterm-hook\" hook agy PreToolUse || echo '{\"decision\":\"allow\"}'; exit 0",
             "timeout": 120
           }
         ]
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh -c 'for d in \"${PLUGIN_ROOT}\" \"${CLAUDE_PLUGIN_ROOT}\" \"$HOME/.gemini/config/plugins/simpleterm-antigravity\" \"$HOME/.gemini/antigravity-cli/plugins/simpleterm-antigravity\" \"$HOME/.simpleterm/src/plugins/simpleterm\"; do [ -n \"$d\" ] && [ -f \"$d/scripts/agent-hook.sh\" ] && exec sh \"$d/scripts/agent-hook.sh\" agy PostToolUse; done; case $(head -c 4096 ./plugin.json 2>/dev/null) in *'\"'\"'\"simpleterm-antigravity\"'\"'\"'*) [ -f ./scripts/agent-hook.sh ] && exec sh ./scripts/agent-hook.sh agy PostToolUse ;; esac; exit 0'",
+            "command": "test \"%OS%\" != Windows_NT || ( \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" hook agy PostToolUse & exit /b 0 ) & rem x 2>/dev/null ; \"$HOME/.simpleterm/bin/simpleterm-hook\" hook agy PostToolUse; exit 0",
             "timeout": 30
           }
         ]
@@ -27,14 +27,14 @@
     "PreInvocation": [
       {
         "type": "command",
-        "command": "sh -c 'for d in \"${PLUGIN_ROOT}\" \"${CLAUDE_PLUGIN_ROOT}\" \"$HOME/.gemini/config/plugins/simpleterm-antigravity\" \"$HOME/.gemini/antigravity-cli/plugins/simpleterm-antigravity\" \"$HOME/.simpleterm/src/plugins/simpleterm\"; do [ -n \"$d\" ] && [ -f \"$d/scripts/agent-hook.sh\" ] && exec sh \"$d/scripts/agent-hook.sh\" agy PreInvocation; done; case $(head -c 4096 ./plugin.json 2>/dev/null) in *'\"'\"'\"simpleterm-antigravity\"'\"'\"'*) [ -f ./scripts/agent-hook.sh ] && exec sh ./scripts/agent-hook.sh agy PreInvocation ;; esac; exit 0'",
+        "command": "test \"%OS%\" != Windows_NT || ( \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" hook agy PreInvocation & exit /b 0 ) & rem x 2>/dev/null ; \"$HOME/.simpleterm/bin/simpleterm-hook\" hook agy PreInvocation; exit 0",
         "timeout": 30
       }
     ],
     "Stop": [
       {
         "type": "command",
-        "command": "sh -c 'for d in \"${PLUGIN_ROOT}\" \"${CLAUDE_PLUGIN_ROOT}\" \"$HOME/.gemini/config/plugins/simpleterm-antigravity\" \"$HOME/.gemini/antigravity-cli/plugins/simpleterm-antigravity\" \"$HOME/.simpleterm/src/plugins/simpleterm\"; do [ -n \"$d\" ] && [ -f \"$d/scripts/agent-hook.sh\" ] && exec sh \"$d/scripts/agent-hook.sh\" agy Stop; done; case $(head -c 4096 ./plugin.json 2>/dev/null) in *'\"'\"'\"simpleterm-antigravity\"'\"'\"'*) [ -f ./scripts/agent-hook.sh ] && exec sh ./scripts/agent-hook.sh agy Stop ;; esac; exit 0'",
+        "command": "test \"%OS%\" != Windows_NT || ( \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" hook agy Stop & exit /b 0 ) & rem x 2>/dev/null ; \"$HOME/.simpleterm/bin/simpleterm-hook\" hook agy Stop; exit 0",
         "timeout": 130
       }
     ]

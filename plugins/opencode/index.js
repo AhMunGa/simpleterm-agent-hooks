@@ -4,23 +4,26 @@
 //   opencode plugin add 'github:AhMunGa/simpleterm-agent-hooks#release::path:plugins/opencode'
 // or copy this directory to ~/.config/opencode/plugins/simpleterm/.
 //
-// The work is done by agent-hook.sh next to this file (the same script as the
-// Claude Code and Codex plugin), run as `sh agent-hook.sh opencode` with a
-// Claude-shaped event on stdin. For a permission request it waits for a
+// The work is done by ~/.simpleterm/bin/simpleterm-hook (the same program as for
+// the other agents), run as `simpleterm-hook hook opencode` with a Claude-shaped
+// event on stdin and without a shell. For a permission request it waits for a
 // device's answer and prints {"decision":"allow"|"deny"}; whichever answers
-// first, the device or the terminal prompt, wins. No imports from OpenCode.
+// first, the device or the terminal prompt, wins. Without the program every
+// hook is a "no decision". No imports from OpenCode.
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 
+const WINDOWS = process.platform === "win32";
+// The home folder as the program takes it (on Windows HOME may be another shell's).
+const HOME = WINDOWS ? homedir() : process.env.HOME || homedir();
 // The suite's stand-in hook (tests only).
 const HOOK =
   process.env.SIMPLETERM_HOOK_TEST === "1" && process.env.SIMPLETERM_OC_HOOK
     ? process.env.SIMPLETERM_OC_HOOK
-    : join(dirname(fileURLToPath(import.meta.url)), "agent-hook.sh");
+    : join(HOME, ".simpleterm", "bin", WINDOWS ? "simpleterm-hook.exe" : "simpleterm-hook");
 const TYPES = [
   "permission.asked",
   "permission.replied",
@@ -184,22 +187,8 @@ const replied = (globalThis.__simpletermReplied ??= new Set());
 // ~/.simpleterm/run/oc.<session>.pending.
 const pending = (globalThis.__simpletermPending ??= new Map());
 
-// The session's tokens and cost as OpenCode keeps them (session info `cost`
-// and `tokens`), for the usage event's `cost` (SimpleTerm if/usage-report#agents).
-function usage(info) {
-  const out = {};
-  if (typeof info?.cost === "number" && Number.isFinite(info.cost) && info.cost >= 0) out.cost = info.cost;
-  const t = info?.tokens;
-  if (t && typeof t === "object") {
-    const n = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
-    out.tokens_in = n(t.input) + n(t.cache?.read) + n(t.cache?.write);
-    out.tokens_out = n(t.output) + n(t.reasoning);
-  }
-  return out;
-}
-
 function pendingFile(sessionID) {
-  const st = join(process.env.HOME || homedir(), ".simpleterm");
+  const st = join(HOME, ".simpleterm");
   if (!existsSync(st)) return null;
   const run = join(st, "run");
   try {
@@ -357,10 +346,11 @@ function runHook(event, cwd, waits, key, job, env) {
       return;
     }
     try {
-      child = spawn("sh", [HOOK, "opencode"], {
+      child = spawn(HOOK, ["hook", "opencode"], {
         cwd: cwd || process.cwd(),
         env: env || process.env,
         stdio: ["pipe", "pipe", "ignore"],
+        windowsHide: true,
       });
     } catch {
       resolve(null);
@@ -384,6 +374,15 @@ function runHook(event, cwd, waits, key, job, env) {
     child.stdin.on("error", () => {});
     child.stdin.end(JSON.stringify(event));
   });
+}
+
+// Ends a hook that waits for an answer nobody needs any more. It then tells the
+// devices. Windows has no such signal (kill() ends a process without a word):
+// the hook sees there that its request is gone from the pending file, and is
+// ended only if it did not.
+function stopWaiting(child) {
+  if (!WINDOWS) child.kill("SIGTERM");
+  else setTimeout(() => child.kill(), 5000).unref();
 }
 
 async function sessionInfo(ctx, sessionID) {
@@ -653,7 +652,7 @@ function rememberDir(sessionID, dir) {
 function removeRecord(sessionID) {
   const sid = String(sessionID || "");
   if (!/^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/.test(sid)) return;
-  const dir = join(process.env.HOME || homedir(), ".simpleterm", "sessions", "opencode");
+  const dir = join(HOME, ".simpleterm", "sessions", "opencode");
   for (const ext of [".json", ".beat", ".ended"]) {
     try {
       rmSync(join(dir, sid + ext), { force: true });
@@ -734,9 +733,9 @@ export default {
         // Answered (in the terminal, or by us): stop waiting for a device.
         // Every instance looks; the waiting one may not see this event first.
         const child = waits.get(d.requestID);
-        if (child) child.kill("SIGTERM");
         remember(replied, d.requestID, 500); // a request still waiting on the session lane is dropped
         closeRequest(d.requestID);
+        if (child) stopWaiting(child);
         // The hook ends that request's relay copies kept after it was handed back to the terminal
         // (SimpleTerm if/relay-wait-ends#window); a request it kept none for ends at once.
         if (d.requestID && firstSeen(event.id)) {
@@ -803,7 +802,8 @@ export default {
           // Stop, so a long turn is not announced done by that pause's timer.
           return inLane(d.sessionID, async (job) => {
             const info = await sessionInfo(ctx, d.sessionID);
-            if (job.abandoned || info.parentID) return; // given up on, or a subagent's session
+            if (job.abandoned) return; // given up on
+            if (info.parentID) return subagent("SubagentStart", d.sessionID, info, cwd, job);
             const t = await tabbed(ctx, d.sessionID, { hook_event_name: "UserPromptSubmit", session_id: d.sessionID, cwd, oc: "2" });
             if (job.abandoned) return;
             await runHook(t.input, cwd, undefined, undefined, job, t.env);
@@ -811,6 +811,11 @@ export default {
         case "session.execution.succeeded":
         case "session.execution.failed":
           return inLane(d.sessionID, (job) => turnEnd(event, d, cwd, running, open, by, job));
+        case "session.execution.interrupted":
+          return inLane(d.sessionID, async (job) => {
+            const info = await sessionInfo(ctx, d.sessionID);
+            if (!job.abandoned && info.parentID) await subagent("SubagentStop", d.sessionID, info, cwd, job);
+          });
         case "form.created": {
           // data: { form: { id, sessionID, title, metadata: {kind}, fields, ... } }:
           // a question (kind question) is answered in the terminal until the
@@ -847,10 +852,29 @@ export default {
       }
     }
 
+    // A subagent works in a session of its own (a child session): its start and
+    // end belong to the session on the screen (SimpleTerm if/event-v2-turn#sub).
+    async function subagent(name, sessionID, info, cwd, job) {
+      const root = await rootOf(ctx, sessionID);
+      if (job.abandoned || root === sessionID) return;
+      const t = await tabbed(ctx, root, {
+        hook_event_name: name,
+        session_id: root,
+        cwd,
+        oc: "2",
+        agent_id: sessionID,
+        agent_type: typeof info.agent === "string" && info.agent ? info.agent : "subagent",
+        ...(typeof info.title === "string" && info.title ? { agent_name: info.title } : {}),
+        ...(info.parentID !== root ? { parent_agent_id: info.parentID } : {}),
+      });
+      if (job.abandoned) return;
+      await runHook(t.input, cwd, undefined, undefined, job, t.env);
+    }
+
     async function turnEnd(event, d, cwd, running, open, by, job) {
       const info = await sessionInfo(ctx, d.sessionID);
       sessions.parent.set(d.sessionID, info.parentID || "");
-      if (info.parentID) return; // a subagent's session
+      if (info.parentID) return job.abandoned ? undefined : subagent("SubagentStop", d.sessionID, info, cwd, job);
       const failed = event.type === "session.execution.failed";
       if (!failed && (await hasRunningChild(ctx, d.sessionID, running))) return;
       const background = failed ? [] : await openShellsOf(ctx, d.sessionID, open);
@@ -881,7 +905,6 @@ export default {
               ...(background.length ? { background_tasks: background } : {}),
               ...(by ? { turn_by: by } : {}),
               ...(crons.length ? { session_crons: crons } : {}),
-              ...usage(info),
             },
       );
       if (job.abandoned) return;

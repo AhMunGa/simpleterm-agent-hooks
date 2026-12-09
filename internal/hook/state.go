@@ -1,0 +1,212 @@
+package hook
+
+import (
+	"context"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/links"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
+)
+
+// What scan and doctor tell of the hooks' own state. Nothing here is a secret or a text of
+// the user's.
+
+// Settings are the values of agent-hook.conf as the hooks take them.
+func Settings() map[string]any {
+	h := New("notify", "")
+	if h == nil {
+		return map[string]any{}
+	}
+	return map[string]any{
+		"claude_wait": h.waitCap("claude"), "codex_wait": h.waitCap("codex"), "agy_wait": h.waitCap("agy"), "opencode_wait": h.waitCap("opencode"),
+		"poll_wait": h.pollWait(), "done_delay": h.confInt("done_delay", 3), "bg_done_after": h.confInt("bg_done_after", 600),
+		"ask_delay": h.confInt("ask_delay", 2), "codex_goal_check": h.confInt("codex_goal_check", 5),
+		"usage": h.usageOn(), "usage_ask": h.confOn("usage_ask"), "usage_ask_codex": h.confOn("usage_ask_codex"),
+	}
+}
+
+// LinkTest is how one link answered.
+type LinkTest struct {
+	Link  string `json:"link"`
+	Kind  string `json:"kind"`  // relay or tunnel
+	State string `json:"state"` // ok, revoked, refused, no_answer, error or bad_file
+	HTTP  int    `json:"http,omitempty"`
+	MS    int64  `json:"ms,omitempty"`
+	Fmt   int    `json:"fmt,omitempty"`
+	Last  *Last  `json:"last,omitempty"`
+	Test  string `json:"test,omitempty"` // the push result of --send-test
+}
+
+// Last is the last event a tunnel was sent.
+type Last struct {
+	At   int64 `json:"at"`
+	HTTP int64 `json:"http"`
+}
+
+// TestLinks asks every link for a decision on a request that does not exist: one that is
+// reachable and takes this host says so. With test it also sends a test alert.
+func TestLinks(test bool) []LinkTest {
+	h := New("notify", "")
+	if h == nil {
+		return []LinkTest{}
+	}
+	es, _ := os.ReadDir(h.linkDir())
+	var files []string
+	for _, e := range es {
+		if id, ok := strings.CutSuffix(e.Name(), ".conf"); ok && wire.IsHex(id, 32) && len(files) < 64 {
+			files = append(files, h.linkDir()+string(os.PathSeparator)+e.Name())
+		}
+	}
+	out := make([]LinkTest, len(files))
+	var wg sync.WaitGroup
+	for k, f := range files {
+		id := f[len(f)-37 : len(f)-5]
+		t := &out[k]
+		t.Link, t.Kind = id[:8], "relay"
+		if tunnelKind(f) {
+			t.Kind = "tunnel"
+			p := strings.Fields(sys.Line(links.LastFile(h.runDir(), id), 1) + " - -")
+			if at, ok := sys.Uint(p[0]); ok {
+				code, _ := sys.Uint(p[1])
+				t.Last = &Last{at, code}
+			}
+		}
+		if _, err := os.Stat(links.Revoked(h.runDir(), id)); err == nil {
+			t.State = "revoked"
+			continue
+		}
+		l, _ := links.Load(f, h.runDir())
+		if l == nil {
+			t.State = "bad_file"
+			continue
+		}
+		if t.Fmt = 1; l.Fmt2 {
+			t.Fmt = 2
+		}
+		wg.Go(func() { h.testLink(l, t, test) })
+	}
+	wg.Wait()
+	return out
+}
+
+func (h *Hook) testLink(l *links.Link, t *LinkTest, test bool) {
+	limit := 10 * time.Second
+	if l.Tunnel {
+		limit = 3 * time.Second
+	}
+	t0 := time.Now()
+	code, body := l.Do(context.Background(), "GET", "/v1/decision?rid="+wire.RandHex(8)+"&wait=0", "", limit, 4096)
+	t.HTTP, t.MS = code, time.Since(t0).Milliseconds()
+	word := jsonx.GetMap(body, "error")["error"]
+	switch {
+	case code == 0:
+		t.State = "no_answer"
+	case code == 410:
+		t.State = "revoked"
+	case code == 401 || code == 403:
+		t.State = "refused"
+	case code == 200 || (code == 404 && (word == "not-found" || word == "unknown")):
+		t.State = "ok"
+	default:
+		t.State = "error"
+	}
+	if !test || t.State != "ok" {
+		return
+	}
+	c := h.fork()
+	c.MsgF = "This is a test alert from simpleterm-hook doctor."
+	a := c.ingest(context.Background(), l, c.newEvent("test", wire.RandHex(8)), 0)
+	t.Test = a.push
+}
+
+// AskState is where the usage asks of one agent stand.
+type AskState struct {
+	Agent     string `json:"agent"`
+	CfgHash   string `json:"cfgHash"`
+	At        int64  `json:"at,omitempty"`   // when the cache's values were true
+	Last      int64  `json:"last,omitempty"` // when the last ask started
+	Err       string `json:"err,omitempty"`
+	Stopped   bool   `json:"stopped"`
+	SignedOut bool   `json:"signed_out"`
+}
+
+// AskStates reads the ask files and the cache of the agents.
+func AskStates(agents []string) []AskState {
+	out := []AskState{}
+	h := New("notify", "")
+	if h == nil {
+		return out
+	}
+	for _, n := range agents {
+		a := usage.AccountOf(n)
+		s := AskState{Agent: n, CfgHash: a.Hash()}
+		slot := h.run("ask." + n + "." + s.CfgHash)
+		s.Last, _ = sys.Uint(sys.Line(slot, 1))
+		s.SignedOut = sys.IsFile(slot + ".auth")
+		e, ok := usage.CacheIn(h.StDir).Load(a)
+		if ok {
+			s.At = e.At
+			if e.Err != nil {
+				s.Err = *e.Err
+			}
+		}
+		if n == "claude" || n == "codex" || n == "agy" {
+			if exe := resolve(FindAgent(n)); exe != "" {
+				if v := h.askVersion(n, exe); v != "" {
+					s.Stopped = h.askStopped(n, v) || h.askFails(n, v) >= 3
+				}
+			}
+		}
+		if ok || s.Last > 0 || s.Stopped || s.SignedOut {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// TabState is what the tab detection says of the terminal doctor runs in.
+type TabState struct {
+	St  string `json:"st"`
+	Why string `json:"why,omitempty"`
+	Mux string `json:"mux,omitempty"`
+	App bool   `json:"simpleterm"` // a SimpleTerm session
+}
+
+// Tab runs the tab detection.
+func Tab() TabState {
+	h := New("notify", "")
+	if h == nil {
+		return TabState{}
+	}
+	t := h.tab()
+	return TabState{t.St, t.Why, t.Mux, os.Getenv("SIMPLETERM") == "1"}
+}
+
+// AlertState is the file of the sessions' alert levels.
+type AlertState struct {
+	File  string `json:"file"` // none, ok, newer or unreadable
+	Lines int    `json:"lines"`
+}
+
+// Alerts looks at ~/.simpleterm/session-alerts.
+func Alerts() AlertState {
+	h := New("notify", "")
+	if h == nil || sys.Size(h.alertFile()) < 0 {
+		return AlertState{File: "none"}
+	}
+	s, err := sys.Head(h.alertFile(), alertsMax)
+	head, rest, _ := strings.Cut(s, "\n")
+	switch {
+	case err != nil || !strings.HasPrefix(head, "v="):
+		return AlertState{File: "unreadable"}
+	case head != "v=1":
+		return AlertState{File: "newer"}
+	}
+	return AlertState{"ok", strings.Count(rest, "\n")}
+}

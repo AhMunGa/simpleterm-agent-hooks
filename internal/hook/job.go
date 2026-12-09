@@ -1,0 +1,161 @@
+package hook
+
+import (
+	"encoding/gob"
+	"errors"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
+)
+
+// Job is work that goes on after the hook has answered the agent. There is no
+// daemon: a run writes its jobs to one file that only the user can read and starts
+// one detached child (simpleterm-hook __bg <file>), which deletes the file, does the
+// jobs side by side and ends. Every kind of job has a limit of its own.
+type Job struct {
+	Kind       string
+	H          *Hook
+	Ev         *Event
+	Scope      string // send: all, tunnel or relay
+	NoRelay    bool   // send: the session's level keeps it from the relays
+	File, Text string // send: written once a link took the event
+	To         []Addressed
+	A          []string
+	N          int64
+}
+
+// later adds a job with this run's state as it is now.
+func (h *Hook) later(j Job) {
+	c := *h
+	c.jobs = nil
+	j.H = &c
+	h.jobs = append(h.jobs, j)
+}
+
+// flush starts the child for the jobs so far.
+func (h *Hook) flush() {
+	if len(h.jobs) == 0 {
+		return
+	}
+	jobs := h.jobs
+	h.jobs = nil
+	path := h.run("job." + strconv.Itoa(os.Getpid()) + "." + wire.RandHex(4))
+	if err := writeJobs(path, jobs); err != nil {
+		h.log("job write-failed")
+		_ = os.Remove(path)
+		return
+	}
+	if err := spawn(h.runDir(), "__bg", path); err != nil {
+		h.log("job start-failed")
+		_ = os.Remove(path)
+	}
+}
+
+func writeJobs(path string, jobs []Job) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	return errors.Join(gob.NewEncoder(f).Encode(jobs), f.Close())
+}
+
+// spawn starts this program again, detached, with nothing of the agent's: no
+// standard streams and not its folder.
+func spawn(dir string, args ...string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	mk := func() *exec.Cmd {
+		c := exec.Command(exe, args...)
+		c.Dir = dir
+		sys.Detach(c)
+		return c
+	}
+	c := mk()
+	if err = c.Start(); err != nil {
+		c = mk()
+		if !sys.DetachAgain(c) {
+			return err
+		}
+		if err = c.Start(); err != nil {
+			return err
+		}
+	}
+	return c.Process.Release()
+}
+
+// RunJobs is the child: simpleterm-hook __bg <file>.
+func RunJobs(path string) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	var jobs []Job
+	err = gob.NewDecoder(f).Decode(&jobs)
+	_ = f.Close()
+	_ = os.Remove(path)
+	if err != nil {
+		return
+	}
+	sys.IgnoreHup()
+	var wg sync.WaitGroup
+	for k := range jobs {
+		wg.Go(func() { jobs[k].do() })
+	}
+	wg.Wait()
+	for k := range jobs {
+		if jobs[k].H.logged {
+			jobs[k].H.trimLog()
+			break
+		}
+	}
+}
+
+func (j *Job) do() {
+	h := j.H
+	defer func() {
+		if recover() != nil {
+			h.log("job", j.Kind, "failed")
+		}
+		h.flush()
+	}()
+	switch j.Kind {
+	case "send":
+		h.deliver(j)
+	case "state":
+		h.lateState(j)
+	case "results":
+		h.sendResults(j.To)
+	case "auth":
+		h.runAuthWatch(j)
+	case "askpre":
+		h.askLater(j)
+	case "plan":
+		h.planWatch(j.A[0])
+	case "done", "bgdone", "goal":
+		h.lateDone(j)
+	case "ask":
+		h.askJob(j)
+	case "version":
+		h.runVersion(j.A[0], j.A[1])
+	}
+}
+
+// runVersion asks an executable for its version (15 seconds at most): the first
+// dotted number, as the output's form is not measured (hist/event-v2#m16).
+func (h *Hook) runVersion(agent, exe string) {
+	c := h.run("ver." + agent)
+	defer os.Remove(c + ".lock")
+	out, _ := probeOutput(h, exe, "--version")
+	v := reDotted.FindString(strings.ToValidUTF8(out[:min(len(out), 4096)], ""))
+	if !verOK(v) {
+		v = ""
+	}
+	_ = sys.Replace(c, exe+"\n"+v+"\n", 0o600)
+}

@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/agent-hook.sh\" claude",
+            "command": "~/.simpleterm/bin/simpleterm-hook hook claude; exit 0",
             "timeout": 10
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/agent-hook.sh\" claude",
+            "command": "~/.simpleterm/bin/simpleterm-hook hook claude; exit 0",
             "timeout": 10
           }
         ]
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/agent-hook.sh\" claude",
+            "command": "~/.simpleterm/bin/simpleterm-hook hook claude; exit 0",
             "timeout": 10,
             "onFailure": "continue"
           }
@@ -39,7 +39,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/agent-hook.sh\" claude",
+            "command": "~/.simpleterm/bin/simpleterm-hook hook claude; exit 0",
             "timeout": 10,
             "onFailure": "continue"
           }
@@ -51,13 +51,13 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/agent-hook.sh\" claude",
+            "command": "~/.simpleterm/bin/simpleterm-hook hook claude; exit 0",
             "timeout": 600,
             "onFailure": "continue"
           },
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/agent-hook.sh\" claude signal",
+            "command": "~/.simpleterm/bin/simpleterm-hook hook claude signal; exit 0",
             "timeout": 10,
             "onFailure": "continue"
           }
@@ -69,7 +69,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/agent-hook.sh\" claude",
+            "command": "~/.simpleterm/bin/simpleterm-hook hook claude; exit 0",
             "timeout": 10
           }
         ]
@@ -80,7 +80,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/agent-hook.sh\" claude",
+            "command": "~/.simpleterm/bin/simpleterm-hook hook claude; exit 0",
             "timeout": 10
           }
         ]
@@ -92,7 +92,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/agent-hook.sh\" claude",
+            "command": "~/.simpleterm/bin/simpleterm-hook hook claude; exit 0",
             "timeout": 10
           }
         ]
@@ -103,7 +103,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/agent-hook.sh\" claude",
+            "command": "~/.simpleterm/bin/simpleterm-hook hook claude; exit 0",
             "timeout": 10
           }
         ]
@@ -114,7 +114,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/agent-hook.sh\" claude",
+            "command": "~/.simpleterm/bin/simpleterm-hook hook claude; exit 0",
             "timeout": 10
           }
         ]
@@ -125,7 +125,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/agent-hook.sh\" claude",
+            "command": "~/.simpleterm/bin/simpleterm-hook hook claude; exit 0",
             "timeout": 10
           }
         ]
@@ -136,7 +136,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/agent-hook.sh\" claude",
+            "command": "~/.simpleterm/bin/simpleterm-hook hook claude; exit 0",
             "timeout": 10
           }
         ]
@@ -147,7 +147,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/agent-hook.sh\" claude",
+            "command": "~/.simpleterm/bin/simpleterm-hook hook claude; exit 0",
             "timeout": 10
           }
         ]
@@ -158,7 +158,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/agent-hook.sh\" claude",
+            "command": "~/.simpleterm/bin/simpleterm-hook hook claude; exit 0",
             "timeout": 10
           }
         ]
@@ -169,7 +169,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/agent-hook.sh\" claude",
+            "command": "~/.simpleterm/bin/simpleterm-hook hook claude; exit 0",
             "timeout": 10
           }
         ]
@@ -180,7 +180,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/agent-hook.sh\" claude",
+            "command": "~/.simpleterm/bin/simpleterm-hook hook claude; exit 0",
             "timeout": 10
           }
         ]

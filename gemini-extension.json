@@ -1,5 +1,0 @@
-{
-  "name": "simpleterm",
-  "version": "0.11.0",
-  "description": "SimpleTerm agent hooks for Gemini CLI: alerts in the SimpleTerm app when Gemini needs your permission or finishes a turn"
-}

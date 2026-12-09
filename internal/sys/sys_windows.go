@@ -1,0 +1,173 @@
+package sys
+
+import (
+	"os"
+	"os/exec"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+	"unsafe"
+)
+
+const (
+	createNoWindow      = 0x08000000
+	createNewGroup      = 0x00000200
+	createBreakaway     = 0x01000000
+	processQueryLimited = 0x1000
+	stillActive         = 259
+	infoCommandLine     = 60
+)
+
+// Hidden keeps a console window from opening.
+func Hidden(c *exec.Cmd) {
+	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
+}
+
+// Detach makes c outlive this process, its console and, where that is allowed,
+// the job object the agent put the hook in.
+func Detach(c *exec.Cmd) {
+	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow | createNewGroup | createBreakaway}
+}
+
+// DetachAgain: a job that allows no breakaway refuses the start; the child then
+// stays in it (Codex keeps the helpers of a hook that ended in time).
+func DetachAgain(c *exec.Cmd) bool {
+	if c.SysProcAttr == nil || c.SysProcAttr.CreationFlags&createBreakaway == 0 {
+		return false
+	}
+	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow | createNewGroup}
+	return true
+}
+
+// OwnGroup makes c the leader of a process group of its own.
+func OwnGroup(c *exec.Cmd) {
+	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow | createNewGroup}
+}
+
+// Group is a started command and what it started.
+type Group struct{ pid int }
+
+// GroupOf is the group of c.
+func GroupOf(c *exec.Cmd) *Group { return &Group{c.Process.Pid} }
+
+// Alive tells whether the command runs.
+func (g *Group) Alive() bool { return Alive(g.pid) }
+
+// Kill ends the command and every process under it.
+func (g *Group) Kill() {
+	root := os.Getenv("SystemRoot")
+	if root == "" {
+		root = "C:\\Windows"
+	}
+	_, _ = Output(5*time.Second, root+"\\System32\\taskkill.exe", "/T", "/F", "/PID", strconv.Itoa(g.pid))
+	if p, err := os.FindProcess(g.pid); err == nil && Alive(g.pid) {
+		_ = p.Kill()
+	}
+}
+
+// Close lets go of the group.
+func (g *Group) Close() {}
+
+// Alive tells whether process pid runs.
+func Alive(pid int) bool {
+	if pid <= 4 {
+		return false
+	}
+	h, err := syscall.OpenProcess(processQueryLimited, false, uint32(pid))
+	if err != nil {
+		return err == syscall.ERROR_ACCESS_DENIED
+	}
+	defer syscall.CloseHandle(h)
+	var code uint32
+	return syscall.GetExitCodeProcess(h, &code) == nil && code == stillActive
+}
+
+// OnEnd calls fn once on Ctrl+C. Windows ends a process without a word
+// otherwise.
+func OnEnd(fn func()) (stop func()) {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, os.Interrupt)
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ch:
+			fn()
+		case <-done:
+		}
+	}()
+	return func() { signal.Stop(ch); close(done) }
+}
+
+// IgnoreHup does nothing here.
+func IgnoreHup() {}
+
+// Terminal opens the console for writing.
+func Terminal() (*os.File, error) { return os.OpenFile("CONOUT$", os.O_RDWR, 0) }
+
+func ownFile(os.FileInfo) bool { return true }
+
+// Umask does nothing: the profile's access list applies.
+func Umask() {}
+
+// Table is this system's process table. No other process's environment is read.
+func Table() Procs { return &winProcs{} }
+
+type winProcs struct{ all map[int]Proc }
+
+func (w *winProcs) load() {
+	if w.all != nil {
+		return
+	}
+	w.all = map[int]Proc{}
+	h, err := syscall.CreateToolhelp32Snapshot(syscall.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return
+	}
+	defer syscall.CloseHandle(h)
+	var e syscall.ProcessEntry32
+	e.Size = uint32(unsafe.Sizeof(e))
+	for err = syscall.Process32First(h, &e); err == nil; err = syscall.Process32Next(h, &e) {
+		p := Proc{int(e.ProcessID), int(e.ParentProcessID), syscall.UTF16ToString(e.ExeFile[:])}
+		w.all[p.Pid] = p
+	}
+}
+
+func (w *winProcs) Get(pid int) (Proc, bool) {
+	w.load()
+	p, ok := w.all[pid]
+	return p, ok
+}
+
+var ntQuery = syscall.NewLazyDLL("ntdll.dll").NewProc("NtQueryInformationProcess")
+
+// Args is the command line (Windows 8.1 and later give it to a limited query).
+func (w *winProcs) Args(pid int) string {
+	h, err := syscall.OpenProcess(processQueryLimited, false, uint32(pid))
+	if err != nil {
+		return ""
+	}
+	defer syscall.CloseHandle(h)
+	b := make([]uint64, 8200) // a UNICODE_STRING and its text, 64 KiB at most
+	var n uint32
+	if r, _, _ := ntQuery.Call(uintptr(h), infoCommandLine, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)*8), uintptr(unsafe.Pointer(&n))); r != 0 {
+		return ""
+	}
+	chars := int(*(*uint16)(unsafe.Pointer(&b[0]))) / 2
+	head := 2 // UNICODE_STRING: two lengths, then a pointer, in uint16 units
+	if unsafe.Sizeof(uintptr(0)) == 8 {
+		head = 8
+	} else {
+		head = 4
+	}
+	text := unsafe.Slice((*uint16)(unsafe.Pointer(&b[0])), len(b)*4)
+	if head+chars > len(text) {
+		return ""
+	}
+	return strings.ReplaceAll(syscall.UTF16ToString(text[head:head+chars]), "\"", "")
+}
+
+func (w *winProcs) TTY(int) string                 { return "" }
+func (w *winProcs) Env(int, string) (string, bool) { return "", false }
+func (w *winProcs) Named(string) []int             { return nil }

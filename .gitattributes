@@ -1,0 +1,2 @@
+# The same bytes on every system: fixtures are compared byte for byte, and a CR would break the sh scripts.
+* -text

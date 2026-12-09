@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs the PowerShell cases of tests/run_tests.py on a Windows test PC over SSH, in a new timestamped folder
+# Runs tests/run_tests.py on a Windows test PC over SSH, in a new timestamped folder
 # under %USERPROFILE%\simpleterm-test (made when missing and kept between runs); the run's folder is removed at
 # the end (WIN_REMOTE_KEEP=1 keeps it). Nothing else on the machine is touched: no policy, profile, PATH,
 # program or service; the suite gives every hook its own HOME inside the run's folder and stops before any
@@ -7,11 +7,12 @@
 #
 #   tests/win-remote.sh <ssh target> [run_tests.py arguments...]
 #
-# The tree is this checkout's HEAD (git archive). The target's SSH default shell may be cmd or PowerShell:
+# The tree is this checkout's HEAD (git archive), the program is built from it here (go; WIN_ARCH=arm64 for such a
+# PC). The target's SSH default shell may be cmd or PowerShell:
 # every remote step is one powershell -EncodedCommand. The caller's ssh setup applies (config, agent); SSH and
 # SCP may name other commands (with options). WIN_REMOTE_OUT: the local folder for the output (default: a new
 # temporary folder). The remote run is
-#   py -3 -I tests\run_tests.py --no-sh --ps51 powershell.exe --openssl "C:\Program Files\Git\usr\bin\openssl.exe" [arguments]
+#   py -3 -I tests\run_tests.py --bin simpleterm-hook.exe --openssl "C:\Program Files\Git\usr\bin\openssl.exe" [arguments]
 # with TEMP and TMP in the folder and no CLAUDE_CONFIG_DIR, CODEX_HOME, GROK_HOME or XDG_CONFIG_HOME. Never a bare
 # bash or sh on the target (bash.exe there may be WSL's).
 set -eu
@@ -24,7 +25,7 @@ SCP=${SCP:-scp}
 # A dead connection ends a step within about 2 minutes instead of holding the run open.
 SSHO='-o ServerAliveInterval=30 -o ServerAliveCountMax=4'
 here=$(cd "$(dirname "$0")/.." && pwd)
-name=st-pstest-$(date +%Y%m%d-%H%M%S)-$$
+name=st-hooktest-$(date +%Y%m%d-%H%M%S)-$$
 local_dir=${WIN_REMOTE_OUT:-$(mktemp -d "${TMPDIR:-/tmp}/win-remote.XXXXXX")}
 mkdir -p "$local_dir"
 
@@ -94,8 +95,12 @@ rs=$(printf '%s' "$rd" | tr '\\' '/')       # for scp
 
 zip="$local_dir/$name.zip"
 git -C "$here" archive --format=zip -o "$zip" HEAD
+mkdir "$local_dir/$name"
+git -C "$here" archive HEAD | tar -x -C "$local_dir/$name"
+(cd "$local_dir/$name" && CGO_ENABLED=0 GOOS=windows GOARCH="${WIN_ARCH:-amd64}" go build -trimpath -o "$local_dir/$name.exe" ./cmd/simpleterm-hook)
 echo "== $(git -C "$here" rev-parse --short HEAD) to $rd"
 $SCP $SSHO -q "$zip" "$target:$rs/st.zip"
+$SCP $SSHO -q "$local_dir/$name.exe" "$target:$rs/simpleterm-hook.exe"
 
 remote_ps "$pre"'$ErrorActionPreference = "Stop"
 $d = '"'$rq'"'
@@ -104,7 +109,7 @@ $t = Join-Path $d "tmp"
 New-Item -ItemType Directory -Path $t | Out-Null
 $env:TEMP = $t; $env:TMP = $t
 foreach ($k in "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME", "XDG_CONFIG_HOME") { Remove-Item -LiteralPath ("Env:" + $k) -ErrorAction SilentlyContinue }
-$a = '"'-3 -I tests\run_tests.py --no-sh --ps51 powershell.exe --openssl \"C:\Program Files\Git\usr\bin\openssl.exe\"$extra'"'
+$a = '"'-3 -I tests\run_tests.py --bin ..\simpleterm-hook.exe --openssl \"C:\Program Files\Git\usr\bin\openssl.exe\"$extra'"'
 $p = Start-Process -FilePath py -ArgumentList $a -WorkingDirectory (Join-Path $d "tree") -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $d "out.txt") -RedirectStandardError (Join-Path $d "err.txt")
 [void]$p.Handle
 $p.WaitForExit()

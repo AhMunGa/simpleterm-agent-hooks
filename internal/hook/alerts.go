@@ -1,0 +1,521 @@
+package hook
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
+)
+
+// ~/.simpleterm/session-alerts holds a level per agent session (all, needs-reply,
+// none); the app writes it (if/session-alerts-file, if/session-alerts-hook). The
+// level decides only what goes to relay links; tunnels get every event, and every
+// state carries the level and what it kept back. A failed read or write never fails
+// the hook: it goes on with what it read, else as with no line (all).
+
+const alertsMax = 65536
+
+type alertState struct {
+	Synced bool
+	Sid    string // "": not known
+	Mk     string // the session's marker, "-": none
+	Bg     bool
+	Found  string // the level of its line, "-": none
+	Lvl    string // the level that applies
+}
+
+type alertLine struct {
+	text                  string
+	session               bool
+	agent, sid, mk, level string
+	at                    int64
+	atText, rest          string
+	gone                  bool
+}
+
+func (l *alertLine) write() {
+	l.text = strings.Join([]string{l.agent, l.sid, l.mk, l.level, l.atText}, "\t") + l.rest
+}
+func (l *alertLine) touch(now int64) { l.at, l.atText = now, itoa(now) }
+
+func isAgentName(v string) bool {
+	for i := 0; i < len(v); i++ {
+		if c := v[i]; (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+			return false
+		}
+	}
+	return v != "" && len(v) <= 32
+}
+
+type alertIn struct {
+	text                 string // the file's first 64 KiB
+	cut                  bool   // its last line is cut by that edge
+	agent, sid, mk       string
+	bg                   bool
+	now                  int64
+	move, clean, refresh bool
+	norec                map[[2]string]bool // old lines without a session record
+}
+
+type alertOut struct {
+	use     string // yes, no, later (a newer format)
+	has     bool   // the agent's own line is there
+	level   string // of the session's line, "-": none
+	changed bool
+	olds    [][2]string
+	text    string
+}
+
+// alertRun finds the session's line (if/session-alerts-file#match), makes the moves
+// of if/session-alerts-hook#states, the refresh, the cleanup and the caps.
+func alertRun(in alertIn) alertOut {
+	lines := strings.Split(in.text, "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	out := alertOut{use: "no", level: "-"}
+	if len(lines) == 0 || lines[0] != "v=1" {
+		if len(lines) > 0 && strings.HasPrefix(lines[0], "v=") {
+			out.use = "later"
+		}
+		return out
+	}
+	out.use = "yes"
+	lines = lines[1:]
+	if in.cut && len(lines) > 0 {
+		lines = lines[:len(lines)-1]
+	}
+	ls := make([]*alertLine, 0, len(lines)+1)
+	for _, t := range lines {
+		l := &alertLine{text: t}
+		ls = append(ls, l)
+		f := strings.Split(t, "\t")
+		if f[0] == "agent" {
+			if len(f) == 3 && f[2] == "v=1" && isAgentName(f[1]) && f[1] == in.agent {
+				out.has = true
+			}
+			// Kept as a line of its own kind, not one a cap may take first.
+			l.agent = "agent"
+			continue
+		}
+		if len(f) < 5 || len(t) > 511 || !isAgentName(f[0]) || !wire.IsID(f[1]) ||
+			f[2] == "" || len(f[2]) > 300 || strings.Contains(f[2], "\r") || (f[1] == "-" && f[2] == "-") ||
+			(f[3] != "all" && f[3] != "needs-reply" && f[3] != "none") {
+			continue
+		}
+		at, ok := sys.Uint(f[4])
+		if !ok {
+			continue
+		}
+		l.session, l.agent, l.sid, l.mk, l.level, l.at, l.atText = true, f[0], f[1], f[2], f[3], at, f[4]
+		if len(f) > 5 {
+			l.rest = "\t" + strings.Join(f[5:], "\t")
+		}
+	}
+	mine := func(l *alertLine) bool { return l.session && l.agent == in.agent }
+	tied := in.mk != "-" && in.agent != "opencode" && !in.bg
+	s, next, pane := -1, -1, -1
+	if in.sid != "" {
+		for i, l := range ls {
+			if mine(l) && l.sid == in.sid {
+				s = i
+			}
+		}
+	}
+	if tied {
+		for i, l := range ls {
+			if !mine(l) || l.mk != in.mk {
+				continue
+			}
+			if s < 0 {
+				pane = i
+			} else if ls[s].mk != in.mk && i > s && l.sid == "-" {
+				next = i
+			}
+		}
+	}
+	switch {
+	case next >= 0:
+		out.level = ls[next].level
+	case s >= 0:
+		out.level = ls[s].level
+	case pane >= 0:
+		out.level = ls[pane].level
+	}
+	var kept *alertLine // the session's line after a change: no cap takes it
+	again := func(i int) int {
+		c := *ls[i]
+		c.write()
+		ls[i].gone = true
+		ls = append(ls, &c)
+		kept, out.changed = &c, true
+		return len(ls) - 1
+	}
+	if in.move && in.sid != "" && tied {
+		switch {
+		case s < 0 && pane >= 0:
+			ls[pane].sid = in.sid
+			ls[pane].touch(in.now)
+			s = again(pane)
+		case s >= 0 && ls[s].mk != in.mk:
+			ls[s].mk = in.mk
+			if next >= 0 {
+				ls[s].level = ls[next].level
+				ls[next].gone = true
+			}
+			s = again(s)
+		case s >= 0:
+			for _, l := range ls[s+1:] {
+				if mine(l) && l.mk == in.mk {
+					s = again(s)
+					break
+				}
+			}
+		}
+	}
+	if in.refresh && s >= 0 && in.now-ls[s].at > 86400 {
+		ls[s].touch(in.now)
+		ls[s].write()
+		kept, out.changed = ls[s], true
+	}
+	var old []*alertLine
+	for _, l := range ls {
+		if l.session && !l.gone && l != kept && in.now-l.at > 604800 {
+			old = append(old, l)
+			if l.sid != "-" {
+				out.olds = append(out.olds, [2]string{l.agent, l.sid})
+			}
+		}
+	}
+	if out.changed || in.clean {
+		for _, l := range old {
+			if l.sid == "-" || in.norec[[2]string{l.agent, l.sid}] {
+				l.gone, out.changed = true, true
+			}
+		}
+	}
+	if !out.changed {
+		return out
+	}
+	// The caps: 200 lines, 64 KiB. Lines that cannot be read go first, then the
+	// sessions seen longest ago.
+	n, size := 0, len("v=1\n")
+	for _, l := range ls {
+		if !l.gone {
+			n++
+			size += len(l.text) + 1
+		}
+	}
+	over := func() bool { return n > 200 || size > alertsMax }
+	drop := func(l *alertLine) {
+		l.gone = true
+		n--
+		size -= len(l.text) + 1
+	}
+	for _, l := range ls {
+		if !over() {
+			break
+		}
+		if !l.gone && !l.session && l.agent == "" {
+			drop(l)
+		}
+	}
+	for over() {
+		var o *alertLine
+		for _, l := range ls {
+			if !l.gone && l.session && l != kept && (o == nil || l.at < o.at) {
+				o = l
+			}
+		}
+		if o == nil {
+			break
+		}
+		drop(o)
+	}
+	var b strings.Builder
+	b.WriteString("v=1\n")
+	for _, l := range ls {
+		if !l.gone {
+			b.WriteString(l.text + "\n")
+		}
+	}
+	out.text = b.String()
+	return out
+}
+
+func (h *Hook) alertFile() string { return filepath.Join(h.StDir, "session-alerts") }
+func (h *Hook) skipDir() string   { return filepath.Join(h.StDir, "relay-skip") }
+
+// recName is the file name of a session id (if/session-record#files).
+func recName(sid string) string {
+	if strings.Contains(sid, ":") {
+		return wire.Sha256(sid)[:32]
+	}
+	return sid
+}
+
+// alertMarker is the session's marker (if/session-alerts-file#marker), from the
+// values the hook sends.
+func (h *Hook) alertMarker() string {
+	if m := sys.TestEnv("ALMK"); m != "" {
+		return m
+	}
+	t, mk := h.tab(), "-"
+	switch t.Mux {
+	case "tmux":
+		if t.Pane == "" || t.MSock == "" {
+			break
+		}
+		dir, name := "", t.MSock
+		if k := strings.LastIndexByte(t.MSock, '/'); k >= 0 {
+			dir, name = t.MSock[:k], t.MSock[k+1:]
+		}
+		if r, ok := strings.CutPrefix(dir, "/run/user/"); ok {
+			if u, _, _ := strings.Cut(r, "/"); dir == "/run/user/"+u+"/tmux-"+u {
+				name = "run:" + name
+			}
+		}
+		mk = "tmux " + t.Pane
+		if name != "default" && name != "run:default" {
+			mk += " " + name
+		}
+	case "herdr":
+		if t.Pane == "" {
+			break
+		}
+		mk = "herdr " + t.Pane
+		if t.MSess != "" {
+			mk += " " + t.MSess
+		}
+	case "":
+		if t.St == "a" && t.Tm != "" {
+			mk = "tab " + t.Tm
+		}
+	}
+	if len(mk) > 300 || strings.ContainsAny(mk, "\t\r\n") {
+		return "-"
+	}
+	return mk
+}
+
+// alertLevel reads the file for this session and, with move, clean or refresh,
+// writes what changed.
+func (h *Hook) alertLevel(move, clean, refresh bool) {
+	h.Al.Found, h.Al.Lvl = "-", "all"
+	f := h.alertFile()
+	size := sys.Size(f)
+	if size < 0 {
+		return
+	}
+	text, err := sys.Head(f, alertsMax)
+	if err != nil {
+		h.log("alerts read-failed")
+		return
+	}
+	// Written only when it is a plain file within the limit
+	// (if/session-alerts-hook#writing).
+	if st, err := os.Lstat(f); err != nil || !st.Mode().IsRegular() || size > alertsMax {
+		move, clean, refresh = false, false, false
+	}
+	in := alertIn{text: text, cut: size > alertsMax && !strings.HasSuffix(text, "\n"), agent: h.App, sid: h.Al.Sid,
+		mk: h.Al.Mk, bg: h.Al.Bg, now: h.Now, move: move, clean: clean, refresh: refresh}
+	out := alertRun(in)
+	h.Al.Found = out.level
+	if out.use == "yes" && out.has {
+		h.Al.Lvl = "needs-reply"
+		if out.level != "-" {
+			h.Al.Lvl = out.level
+		}
+	}
+	if !out.changed && !clean {
+		return
+	}
+	// Old lines go only without a session record: once more with those.
+	for _, o := range out.olds {
+		b := filepath.Join(h.StDir, "sessions", o[0], recName(o[1]))
+		if !sys.IsFile(b+".json") && !sys.IsFile(b+".beat") {
+			if in.norec == nil {
+				in.norec = map[[2]string]bool{}
+			}
+			in.norec[o] = true
+		}
+	}
+	if in.norec != nil {
+		out = alertRun(in)
+	}
+	if out.changed && sys.Replace(f, out.text, 0o600) != nil {
+		h.log("alerts write-failed")
+	}
+}
+
+func (h *Hook) starts() bool { return h.Event == "SessionStart" || h.Event == "sessionStart" }
+
+// alertSync, once a run and before a level is read: the moves of
+// if/session-alerts-hook#continuity, the refresh, and at a session start the cleanup.
+func (h *Hook) alertSync() {
+	if h.Al.Synced {
+		return
+	}
+	h.Al.Synced = true
+	h.Al.Mk = h.alertMarker()
+	move, refresh, clean := h.App != "opencode" && !h.Al.Bg && h.Al.Sid != "", true, false
+	switch h.Event {
+	case "SessionStart", "sessionStart":
+		clean = true
+	case "UserPromptSubmit", "userPromptSubmitted": // a resume: its .ended goes
+	case "SessionEnd", "sessionEnd":
+		move, refresh = false, false
+	default:
+		if h.Al.Sid != "" && sys.IsFile(filepath.Join(h.StDir, "sessions", h.App, recName(h.Al.Sid)+".ended")) {
+			move, refresh = false, false
+		}
+	}
+	h.alertLevel(move, clean, refresh)
+	if clean {
+		ds, _ := os.ReadDir(h.skipDir())
+		for _, d := range ds {
+			if d.IsDir() {
+				removeOld(filepath.Join(h.skipDir(), d.Name()), "", 7*24*time.Hour)
+			}
+		}
+		removeOld(h.runDir(), "alh.", time.Hour)
+	}
+}
+
+// removeOld removes the plain files of a folder whose name starts with prefix and
+// that have not changed for age.
+func removeOld(dir, prefix string, age time.Duration) {
+	es, _ := os.ReadDir(dir)
+	for _, e := range es {
+		if !e.Type().IsRegular() || !strings.HasPrefix(e.Name(), prefix) {
+			continue
+		}
+		if st, err := e.Info(); err == nil && time.Since(st.ModTime()) > age {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
+// alertEarly moves the session's line at every event, before the event is handled
+// and whether or not anything is sent.
+func (h *Hook) alertEarly() {
+	if h.RawSid == "" || (!sys.IsFile(h.alertFile()) && !h.starts()) {
+		return
+	}
+	s := h.RawSid
+	if wire.IsID(h.SubParSession) && wire.IsID(s) {
+		s = h.SubParSession
+	}
+	if wire.IsID(s) {
+		h.Al.Sid = s
+	}
+	h.Al.Bg = h.inBackground()
+	h.alertSync()
+}
+
+// alertCounts is what the level kept back of this session: done, error, info.
+func (h *Hook) alertCounts() (c [3]int64, ok bool) {
+	if h.Al.Sid == "" {
+		return c, false
+	}
+	s, err := sys.Head(filepath.Join(h.skipDir(), h.App, recName(h.Al.Sid)), 64)
+	if os.IsNotExist(err) {
+		return c, true
+	}
+	f := strings.Fields(s)
+	if err != nil || len(f) != 3 {
+		return c, false
+	}
+	for k, v := range f {
+		if c[k], ok = sys.Uint(v); !ok || len(v) > 6 {
+			return c, false
+		}
+	}
+	return c, true
+}
+
+// alertParams are a state's alerts and alerts_skipped
+// (if/event-v2-turn#state-alerts).
+func (h *Hook) alertParams() []wire.Param {
+	h.common()
+	h.alertLevel(false, false, false)
+	ps := at(nil, "alerts", h.Al.Lvl)
+	if c, ok := h.alertCounts(); ok {
+		ps = at(ps, "askip", itoa(c[0])+" "+itoa(c[1])+" "+itoa(c[2]))
+	}
+	return ps
+}
+
+// holdRelays tells whether the level now keeps an event from every relay link
+// (if/session-alerts-hook#levels); when it does, the event is logged and counted.
+// One answer per event (its request and its notify-only copy ask again):
+// run/alh.<rid>.
+func (h *Hook) holdRelays(ev, rid string) bool {
+	switch ev {
+	case "resolved", "notify", "test", "usage":
+		return false
+	}
+	f := ""
+	if wire.IsHex(rid, 16) {
+		f = h.run("alh." + rid)
+		s, _ := sys.Head(f, 64)
+		switch s = strings.TrimSpace(s); {
+		case strings.HasSuffix(s, " 1"):
+			return true
+		case strings.HasSuffix(s, " 0"):
+			return false
+		}
+	}
+	h.common()
+	h.alertLevel(false, false, false)
+	wants := ev == "permission" || ev == "question" || ev == "auth" ||
+		(ev == "done" && h.Spec != nil && h.Spec.Has("turn.asks", "true"))
+	hold := h.Al.Lvl == "none" || (h.Al.Lvl == "needs-reply" && !wants)
+	if f != "" {
+		v := " 0\n"
+		if hold {
+			v = " 1\n"
+		}
+		_ = sys.Write(f, ev+v)
+	}
+	if hold {
+		h.skipped(ev)
+	}
+	return hold
+}
+
+// skipped logs and counts a kept-back event (if/event-v2-turn#alerts-skipped).
+func (h *Hook) skipped(ev string) {
+	dir := filepath.Join(h.skipDir(), h.App)
+	_ = sys.MkPrivate(h.skipDir())
+	lg := filepath.Join(h.skipDir(), "log")
+	if sys.Append(lg, "relay-skip "+itoa(h.Now)+" "+h.App+" "+ev+" "+h.Al.Lvl+"\n") != nil {
+		h.log("alerts skip-log-failed")
+	}
+	// A line is 30 bytes at least: no need to read a small log.
+	if sys.Size(lg) > 5000*30 {
+		if b, err := os.ReadFile(lg); err == nil {
+			if t, cut := lastLines(string(b), 5000); cut {
+				_ = sys.Replace(lg, t, 0o600)
+			}
+		}
+	}
+	if ev == "permission" || ev == "question" || ev == "auth" || h.Al.Sid == "" {
+		return
+	}
+	c, _ := h.alertCounts()
+	k := 2
+	if ev == "done" {
+		k = 0
+	} else if ev == "error" {
+		k = 1
+	}
+	c[k] = min(c[k]+1, 999999)
+	_ = sys.MkPrivate(dir)
+	if sys.Replace(filepath.Join(dir, recName(h.Al.Sid)), itoa(c[0])+" "+itoa(c[1])+" "+itoa(c[2])+"\n", 0o600) != nil {
+		h.log("alerts count-failed")
+	}
+}

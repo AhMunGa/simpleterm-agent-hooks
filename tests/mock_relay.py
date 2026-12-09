@@ -24,6 +24,7 @@ Test control endpoints (no auth, loopback only):
                         revoked,decision_http,ingest_delay,dext,unknown_error,
                         shown,qdec,push_seq}}}
   GET  /_ctl/records  every request seen, with decrypted plaintext and checks
+  GET  /_ctl/busy     {"busy": requests to the host endpoints under way}
   POST /_ctl/reset
 """
 
@@ -41,7 +42,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 LOCK = threading.Lock()
-STATE = {"links": {}, "records": [], "requests": {}}
+STATE = {"links": {}, "records": [], "requests": {}, "busy": 0}
 OPENSSL = "openssl"
 
 
@@ -122,7 +123,24 @@ class Handler(BaseHTTPRequestHandler):
             return None, None
         return lid, link
 
+    def _counted(self, fn):
+        """Runs fn; /_ctl/busy tells how many of the host endpoints' requests are under way."""
+        mine = self.path.startswith("/v1/")
+        with LOCK:
+            STATE["busy"] += mine
+        try:
+            return fn()
+        finally:
+            with LOCK:
+                STATE["busy"] -= mine
+
     def do_POST(self):
+        return self._counted(self._post)
+
+    def do_GET(self):
+        return self._counted(self._get)
+
+    def _post(self):
         url = urlparse(self.path)
         length = int(self.headers.get("Content-Length", "0"))
         raw = self.rfile.read(length) if length else b""
@@ -221,8 +239,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True, "push": "suppressed", "held": True})
         return self._send(200, {"ok": True, "push": push})
 
-    def do_GET(self):
+    def _get(self):
         url = urlparse(self.path)
+        if url.path == "/_ctl/busy":
+            with LOCK:
+                return self._send(200, {"busy": STATE["busy"]})
         if url.path == "/_ctl/records":
             with LOCK:
                 recs = list(STATE["records"])
@@ -238,6 +259,8 @@ class Handler(BaseHTTPRequestHandler):
             STATE["records"].append(rec)
         if not lid:
             return self._send(401, {"ok": False, "error": "unauthorized"})
+        if link.get("revoked"):
+            return self._send(410, {"ok": False, "error": "revoked"})
         time.sleep(float(link.get("decision_delay", 0)))
         if link.get("decision_http"):
             return self._send(int(link["decision_http"]), {"ok": False, "error": link.get("decision_error", "expired")})

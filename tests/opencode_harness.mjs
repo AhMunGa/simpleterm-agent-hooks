@@ -1,5 +1,5 @@
 // Drives the OpenCode plugins with fake OpenCode objects (tests only).
-//   node tests/opencode_harness.mjs v1|v2|tui <plugin file> '<scenario JSON>'
+//   node tests/opencode_harness.mjs v2|tui <plugin file> '<scenario JSON>'
 // scenario: {directory, env?, getDelay?, instances?: [dir], sessions: {id: info}, schedules?: {id: [Schedule.Info]},
 //            steps: [{event, gap?} | {sleep: ms} | {schedules: {id: [Schedule.Info]}}], wait: ms}
 // wait: the most to wait at the end for the plugin to finish (settle()).
@@ -42,7 +42,7 @@ async function settle(ms) {
 }
 // scenario.env: environment of the plugin (read when it loads).
 Object.assign(process.env, scenario.env || {});
-// scenario.getDelay: {sessionID: {ms, times}}: the first `times` session lookups of a session take `ms` (2.x only).
+// scenario.getDelay: {sessionID: {ms, times}}: the first `times` session lookups of a session take `ms`.
 const delays = JSON.parse(JSON.stringify(scenario.getDelay || {}));
 const schedules = { ...(scenario.schedules || {}) };
 let automations = scenario.automations || null;
@@ -68,33 +68,7 @@ function fill(v) {
 }
 const mod = await import(pathToFileURL(file).href);
 
-if (kind === "v1") {
-  const client = {
-    postSessionIdPermissionsPermissionId: async (args) => {
-      calls.push({ reply: args });
-      return { data: true };
-    },
-    session: { get: async ({ path }) => ({ data: (scenario.sessions || {})[path.id] || {} }) },
-  };
-  // scenario.raw: the client's raw HTTP (1.19), which carries a reason and the question routes.
-  if (scenario.raw) {
-    client._client = {
-      post: async (args) => {
-        calls.push({ reply: { url: args.url, path: args.path, body: args.body } });
-        return { response: { status: 200 }, data: true };
-      },
-    };
-  }
-  const entries = Object.entries(mod);
-  calls.push({ exports: entries.map(([k, v]) => [k, typeof v]) });
-  const hooks = [];
-  for (const [, fn] of entries) hooks.push(await fn({ client, directory: scenario.directory, worktree: scenario.directory, project: {}, $: null }));
-  for (const step of scenario.steps) {
-    if (step.sleep) await sleep(step.sleep);
-    else for (const h of hooks) h.event && h.event({ event: step.event });
-  }
-  await settle(scenario.wait || 1000);
-} else if (kind === "tui") {
+if (kind === "tui") {
   const def = mod.default;
   calls.push({ id: def.id, setup: typeof def.setup });
   const st = { route: scenario.route || { type: "home" }, tabs: scenario.tabs || [], enabled: scenario.enabled !== false,

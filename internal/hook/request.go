@@ -1,0 +1,650 @@
+package hook
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/links"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
+)
+
+// reqLink is one link of a request.
+type reqLink struct {
+	l       *links.Link
+	ans     answer
+	took    bool // an answer (or none in time) is known
+	marked  bool // a relay the request goes to, whether or not it has answered yet
+	nonce   string
+	rid     string
+	dec     bool
+	meta    wire.Meta
+	held    bool // a tunnel that holds it back for a wait the user is looking at
+	waiting bool
+	rejects int
+}
+
+type gotVerdict struct {
+	k *reqLink
+	v verdict
+}
+
+// request is a request that waits for a device (spec/request-wait#hook-wait).
+type request struct {
+	h        *Hook
+	ev, mode string
+	id, win  string
+	base     string // the terminal-answer notes there were
+	deadline time.Time
+	links    []*reqLink
+	ctx      context.Context
+	got      chan gotVerdict
+	w        *claudeWindow
+	miss     int
+	again    time.Time
+	pending  bool // OpenCode's bridge listed the request when the wait began
+}
+
+// Addressed is one result event for one link.
+type Addressed struct {
+	File string
+	Ev   *Event
+}
+
+func has(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+// wait sends the request in Spec and waits per link (if/ssh-tunnel-wait#link-wait);
+// then it prints the agent's answer, or nothing (its safe no-decision), and tells the
+// links how the request ended.
+//
+//	shared   every link at once, decidable (Claude Code, OpenCode)
+//	hidden   tunnels first; if one answered, the relay only gets an alert without a
+//	         nonce; otherwise the relay is decidable (Codex, agy, a Claude subagent)
+//	relay    the relay only, decidable (agy after an unanswered probe)
+//	agyplan  tunnels an alert (wait none); the fmt=2 relay decidable, the others an
+//	         alert, only when no tunnel answered and agy_wait > 0
+func (h *Hook) wait(ev, mode string) {
+	limit := h.waitCap(h.Agent)
+	// A Claude Code subagent's request has no window in the terminal while it waits,
+	// as for Codex, so at most 60 seconds (spec/request-wait-link#send-order).
+	if h.Agent == "claude" && mode == "hidden" {
+		limit = min(limit, testInt("SUB_CAP", 60))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := &request{h: h, ev: ev, mode: mode, id: h.Spec.S("req.id"), win: h.Spec.S("req.win"), base: h.resNotes(),
+		// The limit counts from the hook's start.
+		deadline: time.Unix(h.Start+limit, 0), ctx: ctx, got: make(chan gotVerdict, 4*links.Max),
+		w: &claudeWindow{h: h, pid: agentPid()}, again: h.T0.Add(5 * time.Second)}
+	h.RidUsed = true
+	r.pending = h.Agent == "opencode" && has(h.openOthers(""), r.id)
+	// A subagent's request has no mark: its window opens after its hook ends [measured
+	// 2.1.331], so a window the hook sees is another's.
+	if h.Agent == "claude" && h.AgentID == "" {
+		r.w.setMark()
+	}
+	// The agent may end the wait (Claude Code when a turn is interrupted, the OpenCode
+	// bridge when its prompt was answered): print nothing, leave the decision to it.
+	stop := sys.OnEnd(cancel)
+	defer stop()
+	// The first look at the agent's window, before anything is sent: a link can take
+	// seconds to answer, and an answer at the terminal in that time would leave no look
+	// with the window open.
+	r.w.answered()
+	for _, f := range h.Links {
+		if l := h.loadLink(f); l != nil {
+			r.links = append(r.links, &reqLink{l: l})
+		}
+	}
+	r.sendAll()
+	for _, k := range r.links {
+		r.poll(k)
+	}
+	c, from, out := r.loop()
+	cancel()
+	r.w.dropMark()
+	if from != nil && c.act != "" {
+		if s := h.emit(c); s != "" {
+			h.answered = true
+			h.print(s)
+			h.log("permission", c.act)
+			r.finish("applied", from, c.act)
+			return
+		}
+	}
+	if out == "window" && from == nil {
+		h.log("permission no-decision")
+	}
+	h.agyDefault()
+	r.finish(out, nil, "")
+}
+
+func (r *request) left() time.Duration {
+	return min(max(time.Until(r.deadline), time.Second), 20*time.Second)
+}
+
+func (r *request) sendAll() {
+	h := r.h
+	switch r.mode {
+	case "shared":
+		r.pass("all", true, "", 20*time.Second)
+	case "relay":
+		r.pass("relay", true, "", r.left())
+	case "hidden":
+		r.pass("tunnel", true, "", 5*time.Second)
+		if r.tunnelTook() {
+			// The app is connected: other devices get an alert without buttons, so a
+			// decision there is never left unheard.
+			r.alertRelays("question")
+		} else {
+			r.pass("relay", true, "", r.left())
+		}
+	case "agyplan":
+		r.pass("tunnel", false, "none", 5*time.Second)
+		if !r.tunnelTook() && h.waitCap("agy") > 0 {
+			r.pass("relay", true, "hidden", r.left())
+		} else {
+			r.alertRelays(r.ev)
+		}
+	}
+}
+
+// holds tells whether the session's alert level keeps the request from the relays.
+func (r *request) holds() bool { return r.h.hasRelay() && r.h.holdRelays(r.ev, r.h.Rid) }
+
+// alertRelays has the background child send the relays a copy nobody can decide.
+func (r *request) alertRelays(ev string) {
+	if r.holds() {
+		return
+	}
+	for _, k := range r.links {
+		if !k.l.Tunnel {
+			k.marked, k.rid = true, r.h.Rid
+		}
+	}
+	e := r.h.newEvent(ev, r.h.Rid)
+	e.WaitOv = "none"
+	r.h.later(Job{Kind: "send", Ev: e, Scope: "relay"})
+	r.h.flush()
+}
+
+// pass sends the request to the links of a kind, side by side.
+func (r *request) pass(scope string, dec bool, waitOv string, limit time.Duration) {
+	if scope != "tunnel" && r.holds() {
+		if scope == "relay" {
+			return
+		}
+		scope = "tunnel"
+	}
+	var wg sync.WaitGroup
+	for _, k := range r.links {
+		if (scope == "tunnel" && !k.l.Tunnel) || (scope == "relay" && k.l.Tunnel) {
+			continue
+		}
+		k.marked = !k.l.Tunnel
+		wg.Go(func() { r.send(k, r.h.Rid, dec, waitOv, limit) })
+	}
+	wg.Wait()
+}
+
+func newNonce() string {
+	if n := sys.TestEnv("NONCE"); n != "" {
+		return n
+	}
+	return wire.RandHex(16)
+}
+
+func (r *request) send(k *reqLink, rid string, dec bool, waitOv string, limit time.Duration) {
+	h := r.h
+	// A question is decidable only where the receiver takes decisions on questions
+	// (fmt=2). Elsewhere it is an alert, and one whose window would hide while the hook
+	// waits does not wait.
+	if r.ev == "question" && !k.l.Fmt2 && dec {
+		dec = false
+		if waitOv == "hidden" {
+			waitOv = "none"
+		}
+	}
+	e := h.newEvent(r.ev, rid)
+	e.WaitOv = waitOv
+	if dec {
+		e.Nonce = newNonce()
+	}
+	k.rid = rid
+	body, meta := h.seal(k.l, e)
+	if body == "" {
+		k.ans, k.took = answer{push: "seal"}, true
+		return
+	}
+	a := h.post(r.ctx, k.l, r.ev, body, limit)
+	if a.code == 400 && a.err == "invalid-nh" && dec && !k.l.Tunnel {
+		// The relay was rolled back (hist/relay-http#r-changes): the same rid once more,
+		// not decidable, and no wait there.
+		h.log("ingest invalid-nh link="+k.l.Short()+":", "again without a nonce")
+		dec, e.Nonce = false, ""
+		if body, meta = h.seal(k.l, e); body != "" {
+			a = h.post(r.ctx, k.l, r.ev, body, limit)
+		}
+	}
+	k.meta = meta
+	r.note(k, a, e.Nonce, dec)
+}
+
+// note keeps what a link answered.
+func (r *request) note(k *reqLink, a answer, nonce string, dec bool) {
+	k.ans, k.took, k.nonce, k.dec = a, true, nonce, dec
+	k.held = a.ok() && a.held && a.push == "suppressed" && dec && k.l.Tunnel && k.l.Fmt2 && r.mode == "shared"
+}
+
+func (r *request) tunnelTook() bool {
+	for _, k := range r.links {
+		if k.l.Tunnel && k.took && k.ans.ok() {
+			return true
+		}
+	}
+	return false
+}
+
+// poll waits on a link that took the request to wait on.
+func (r *request) poll(k *reqLink) {
+	if !k.took || k.ans.push != "sent" || !k.dec {
+		return
+	}
+	k.waiting = true
+	l, rid, nonce := k.l, k.rid, k.nonce
+	go func() { r.got <- gotVerdict{k, r.h.poll(r.ctx, l, rid, nonce, r.deadline)} }()
+}
+
+// loop waits for the first decision that applies, or for what ends the wait: out is
+// window (handed back to the agent's window), terminal or gone.
+func (r *request) loop() (c choice, from *reqLink, out string) {
+	h := r.h
+	local := func() bool { return h.answeredLocally(r.base, h.Start, h.FP) }
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		// Decisions first, as they come.
+		for more := true; more; {
+			select {
+			case g := <-r.got:
+				g.k.waiting = false
+				c, res := r.judge(g.k, g.v)
+				switch res {
+				case "apply", "window":
+					if local() {
+						return choice{}, nil, "terminal"
+					}
+					return c, g.k, "window"
+				case "bad", "changed":
+					r.reject(g.k, res)
+				}
+			default:
+				more = false
+			}
+		}
+		if r.ctx.Err() != nil {
+			h.log("permission signal")
+			if h.Agent == "opencode" {
+				return choice{}, nil, "terminal"
+			}
+			return choice{}, nil, "gone"
+		}
+		waiting := r.heldAgain()
+		for _, k := range r.links {
+			waiting = waiting || k.waiting
+		}
+		switch {
+		case !waiting:
+			return choice{}, nil, "window"
+		case local():
+			h.log("permission answered-at-terminal")
+			return choice{}, nil, "terminal"
+		case r.w.answered():
+			h.log("permission answered-at-terminal (window closed)")
+			return choice{}, nil, "terminal"
+		// Windows has no signal for the bridge to send.
+		case sys.Windows && r.pending && !has(h.openOthers(""), r.id):
+			h.log("permission answered-at-terminal (not pending)")
+			return choice{}, nil, "terminal"
+		case r.w.pid > 0 && !sys.Alive(r.w.pid):
+			h.log("permission agent-gone")
+			return choice{}, nil, "gone"
+		case !time.Now().Before(r.deadline):
+			h.log("permission timeout")
+			return choice{}, nil, "window"
+		}
+		select {
+		case g := <-r.got:
+			r.got <- g // judged at the top
+		case <-tick.C:
+		case <-r.ctx.Done():
+		}
+	}
+}
+
+// judge checks the decision a link brought (if/event-decision#validation): apply,
+// window (nothing to print: an old app's allow of a question), bad, changed, or none.
+func (r *request) judge(k *reqLink, v verdict) (choice, string) {
+	h, m := r.h, k.meta
+	id := m.Req
+	if id == "" {
+		id = r.id
+	}
+	aff := m.Aff
+	// OpenCode settles the session's other open permission requests with always and
+	// reject: these decisions are judged by the requests open now. A question's reject
+	// settles only the question.
+	if h.Agent == "opencode" && h.Event == "PermissionRequest" {
+		aff = []string{"allow_scope", "deny", "deny_reason"}
+	}
+	switch {
+	case v.r == "invalid" || (v.r != "none" && v.x == "bad"):
+		return choice{}, "bad"
+	case v.r != "allow" && v.r != "deny":
+		return choice{}, "none"
+	}
+	if v.x != "ok" {
+		// No extension (an older app, an alert's quick action): the decision's default
+		// meaning for the request.
+		c := choice{act: "allow"}
+		switch {
+		case v.r == "deny":
+			c.act = "deny"
+		case m.Win == "question":
+			return choice{}, "window"
+		case m.Win == "plan":
+			c.act = "plan_approve"
+			if h.Agent == "claude" {
+				c.mode = "default"
+			}
+		}
+		if len(aff) > 0 && c.act == "deny" && len(h.openOthers(id)) > 0 {
+			return choice{}, "changed"
+		}
+		if len(m.Can) > 0 && !has(m.Can, c.act) {
+			return choice{}, "bad"
+		}
+		return c, "apply"
+	}
+	// The extension (if/event-decision#dext-plaintext).
+	ext := jsonx.Facts(v.p)
+	x := jsonx.Map(ext)
+	if x["v"].V != "1" || x["rid"].V != k.rid || x["nonce"].V != k.nonce || x["decision"].V != v.r {
+		return choice{}, "bad"
+	}
+	// hist/event-decision#n10: the request the user saw.
+	if id == "" || x["req"].V != id {
+		return choice{}, "changed"
+	}
+	c := choice{act: x["act"].V}
+	if !has(m.Can, c.act) {
+		return choice{}, "bad"
+	}
+	want := "deny"
+	switch c.act {
+	case "allow", "allow_scope", "allow_edit", "answer", "plan_approve", "form_accept":
+		want = "allow"
+	}
+	if v.r != want {
+		return choice{}, "bad"
+	}
+	switch c.act {
+	case "allow_scope":
+		n, ok := sys.Uint(x["scope"].V)
+		if !ok || x["scope"].T != 'r' || n >= int64(m.Scopes) {
+			return choice{}, "bad"
+		}
+		// The agent's own index, where there is a map (Claude Code's suggestions;
+		// OpenCode's scope is its one pattern list).
+		if len(m.Smap) > 0 {
+			if n >= int64(len(m.Smap)) {
+				return choice{}, "bad"
+			}
+			c.orig = m.Smap[n]
+		}
+	case "plan_approve":
+		if c.mode = x["mode"].V; c.mode != "" && !has(m.Modes, c.mode) {
+			return choice{}, "bad"
+		}
+	case "deny_reason", "plan_refine":
+		if l := x["reason"]; l.T == 's' {
+			c.reason = l.V
+		}
+		if c.reason == "" || len(c.reason) > 6000 {
+			return choice{}, "bad"
+		}
+	case "answer":
+		f := askFields{path: "questions", q: "question", label: "label", free: true}
+		if h.Agent == "claude" {
+			f.path, f.object = "tool_input.questions", true
+		}
+		if c.answers = answers(h.Facts, ext, f, m.Qs); c.answers == "" {
+			return choice{}, "bad"
+		}
+	}
+	// hist/event-decision#n10: the other requests that this decision also settles were
+	// all seen.
+	if has(aff, c.act) {
+		var seen []string
+		for _, l := range ext {
+			if strings.HasPrefix(l.P, "seen.") {
+				seen = append(seen, l.V)
+			}
+		}
+		for _, o := range append(h.openOthers(id), id) {
+			if !has(seen, o) {
+				return choice{}, "changed"
+			}
+		}
+	}
+	return c, "apply"
+}
+
+// result is how a request ended for one link (if/ssh-tunnel-wait#resolved), nil when
+// that link is not told: a relay hears only a request-level end that is not "window"
+// (if/relay-wait-ends#decidable).
+func (r *request) result(k *reqLink, scope, out, what string) *Event {
+	if !k.l.Tunnel && (scope != "req" || out == "window") {
+		return nil
+	}
+	return r.h.resultEvent(scope, r.id, k.rid, out, what)
+}
+
+func (h *Hook) resultEvent(scope, id, rrid, out, what string) *Event {
+	x := []wire.Param{{K: "res.scope", V: scope}, {K: "res.req", V: id}, {K: "res.rrid", V: rrid}, {K: "res.out", V: out}}
+	switch out {
+	case "applied":
+		x = at(x, "res.act", what)
+	case "window":
+		x = at(x, "res.win", what)
+	}
+	s := wire.MakeSpec(h.Facts, h.AT, x)
+	return &Event{Rid: wire.RandHex(8), Ev: "resolved", TS: itoa(time.Now().Unix()), Spec: &s, NoMsg: true,
+		RRid: rrid, Applied: scope == "req" && out == "applied"}
+}
+
+// finish tells every link that took the request how it ended, in the background. from
+// is the link whose decision applied.
+func (r *request) finish(out string, from *reqLink, act string) {
+	if r.id == "" {
+		return
+	}
+	// Handed back to the window: its relay copies stay on the phones until the session's
+	// next ending hook (if/relay-wait-ends#window).
+	if out == "window" {
+		r.keep()
+	}
+	var to []Addressed
+	for _, k := range r.links {
+		switch {
+		case k.took && k.ans.ok():
+		case k.l.Tunnel || !k.marked:
+			continue
+		// A relay that gave no HTTP answer may hold the request: it gets the end too. A
+		// refusal and a send that was never made do not.
+		case k.took && (k.ans.code != 0 || k.ans.push == "seal"):
+			continue
+		}
+		o, what := out, act
+		if out == "applied" && k != from {
+			o, what = "other", ""
+		}
+		if o == "window" {
+			what = r.win
+		}
+		if e := r.result(k, "req", o, what); e != nil {
+			to = append(to, Addressed{k.l.File, e})
+		}
+	}
+	if len(to) > 0 {
+		r.h.later(Job{Kind: "results", To: to})
+	}
+}
+
+// sendResults sends result events, tunnels first, those of a kind side by side: one
+// that never answers delays no other's end.
+func (h *Hook) sendResults(to []Addressed) {
+	for _, tunnel := range [...]bool{true, false} {
+		var wg sync.WaitGroup
+		for _, a := range to {
+			if l := h.loadLink(a.File); l != nil && l.Tunnel == tunnel {
+				wg.Go(func() { h.ingest(context.Background(), l, a.Ev, 0) })
+			}
+		}
+		wg.Wait()
+	}
+}
+
+// reject: a decision was dropped (bad or changed, if/event-decision#link-result). That
+// link's wait ends; a tunnel of a v2 app hears it at once and gets the request again
+// under a new rid, 3 times at most.
+func (r *request) reject(k *reqLink, why string) {
+	h := r.h
+	h.log("decision link="+k.l.Short(), "dropped:", why)
+	if !k.l.Tunnel || !k.l.Fmt2 {
+		return
+	}
+	if e := r.result(k, "link", why, ""); e != nil {
+		h.ingest(r.ctx, k.l, e, 5*time.Second)
+	}
+	if k.rejects >= 3 || h.answeredLocally(r.base, h.Start, h.FP) {
+		return
+	}
+	k.rejects++
+	if h.Agent == "opencode" {
+		// The other open requests as they are now.
+		var f []jsonx.Line
+		for _, l := range h.Facts {
+			if !strings.HasPrefix(l.P, "others.") {
+				f = append(f, l)
+			}
+		}
+		for n, o := range h.openOthers(r.id) {
+			f = append(f, jsonx.Line{P: "others." + itoa(int64(n)), T: 's', V: o})
+		}
+		h.Facts = f
+		h.respec()
+	}
+	r.send(k, wire.RandHex(8), true, "", 5*time.Second)
+	r.poll(k)
+}
+
+// heldAgain: tunnels that hold the request back for a wait the user is looking at
+// (if/ssh-tunnel-wait#held) hear it again every 5 seconds while the agent's own window
+// for it is open: one new rid for them all (the app shows a rid once), a new nonce
+// each. True while one is kept.
+func (r *request) heldAgain() bool {
+	h := r.h
+	var held []*reqLink
+	for _, k := range r.links {
+		if k.held {
+			held = append(held, k)
+		}
+	}
+	if len(held) == 0 {
+		return false
+	}
+	drop := func(why string) bool {
+		h.log("held: " + why + " (stop)")
+		for _, k := range held {
+			k.held = false
+		}
+		return false
+	}
+	if h.Agent != "claude" {
+		return drop("no record of " + h.Agent + "'s window to tell it by")
+	}
+	// check is true while the window is open; keep while it is not known yet: a few
+	// seconds for the agent to record it, then a few reads that fail in a row.
+	st := r.w.look()
+	switch st {
+	case winOpen:
+		r.miss = 0
+	case winOther:
+		return drop("unknown waitingFor \"" + r.w.unk + "\" for " + h.Tool)
+	case winUnknown:
+		r.miss++
+		if (r.w.wat == "" && time.Now().Unix()-h.Start < 5) || (r.w.wat != "" && r.miss < 3) {
+			return true
+		}
+		fallthrough
+	default:
+		return drop("the window is not open")
+	}
+	if time.Now().Before(r.again) {
+		return true
+	}
+	r.again = time.Now().Add(5 * time.Second)
+	// A fresh time: the tunnel takes events within 5 minutes of now.
+	h.Now = time.Now().Unix()
+	h.TS = h.Now
+	h.respec()
+	rid := wire.RandHex(8)
+	type round struct {
+		k           *reqLink
+		body, nonce string
+		meta        wire.Meta
+	}
+	var ready []round
+	for _, k := range held {
+		if l, _ := links.Load(k.l.File, h.runDir()); l == nil {
+			k.held = false
+			continue
+		}
+		e := h.newEvent(r.ev, rid)
+		e.Nonce, e.WaitOv = newNonce(), ""
+		if b, m := h.seal(k.l, e); b != "" {
+			ready = append(ready, round{k, b, e.Nonce, m})
+		}
+	}
+	// Answered at the terminal, or the agent gone: not sent; the loop ends the request
+	// with what it finds.
+	if len(ready) == 0 || h.answeredLocally(r.base, h.Start, h.FP) || (r.w.pid > 0 && !sys.Alive(r.w.pid)) {
+		return true
+	}
+	var wg sync.WaitGroup
+	for _, o := range ready {
+		wg.Go(func() {
+			h.log("held link="+o.k.l.Short(), "again")
+			// Not ended by a signal: the results must name the rids the tunnels got.
+			a := h.post(context.Background(), o.k.l, r.ev, o.body, 5*time.Second)
+			o.k.rid, o.k.meta = rid, o.meta
+			r.note(o.k, a, o.nonce, true)
+		})
+	}
+	wg.Wait()
+	for _, o := range ready {
+		r.poll(o.k)
+	}
+	return true
+}

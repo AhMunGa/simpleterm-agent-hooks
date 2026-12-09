@@ -1,0 +1,346 @@
+package hook
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/links"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
+)
+
+// The JSON escapes of ESC and BEL, for a terminal sequence inside JSON.
+const (
+	jEsc = "\\" + "u001b"
+	jBel = "\\" + "u0007"
+)
+
+// print writes the hook's answer to the agent.
+func (h *Hook) print(s string) { _, _ = os.Stdout.WriteString(s + "\n") }
+
+// agyDefault: Antigravity gets an explicit answer from every run. PreToolUse:
+// allow, which leaves the call to its permission policy; others {} (go on).
+func (h *Hook) agyDefault() {
+	if h.Agent != "agy" || h.answered {
+		return
+	}
+	h.answered = true
+	if h.Mode == "PreToolUse" {
+		h.print("{\"decision\":\"allow\"}")
+	} else {
+		h.print("{}")
+	}
+}
+
+// --- a link's decision --------------------------------------------------------------
+
+// verdict is what a link's wait brought: allow, deny, invalid (the signature does not
+// match) or none, and its extension: none, bad or ok with its plaintext.
+type verdict struct{ r, x, p string }
+
+var decisionKeys = []string{"status", "decision", "dmac", "dext.v", "dext.iv", "dext.ct", "dext.mac", "error"}
+
+// poll long-polls one link for the decision on a request until the deadline.
+func (h *Hook) poll(ctx context.Context, l *links.Link, rid, nonce string, deadline time.Time) verdict {
+	none := verdict{r: "none", x: "none"}
+	pause := func(d time.Duration) bool {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(d):
+			return true
+		}
+	}
+	step := h.pollWait()
+	for ctx.Err() == nil {
+		left := int64(time.Until(deadline) / time.Second)
+		if !time.Now().Before(deadline) {
+			break
+		}
+		w := max(1, min(step, left))
+		began := time.Now()
+		code, resp := l.Do(ctx, "GET", "/v1/decision?rid="+rid+"&wait="+itoa(w), "", time.Duration(w+10)*time.Second, 8192)
+		if ctx.Err() != nil {
+			break
+		}
+		switch code {
+		case 200:
+			g := jsonx.GetMap(resp, decisionKeys...)
+			if g["status"] != "decided" {
+				if d := time.Second - time.Since(began); d > 0 && !pause(d) {
+					return none
+				}
+				continue
+			}
+			v := verdict{r: "invalid", x: "none"}
+			if d := g["decision"]; (d == "allow" || d == "deny") && wire.DecisionOK(l.Mac, rid, d, nonce, g["dmac"]) {
+				v.r = d
+				if g["dext.v"]+g["dext.iv"]+g["dext.ct"]+g["dext.mac"] != "" {
+					v.x = "bad"
+					if p, ok := wire.OpenDext(l.Enc, l.Mac, g["dext.v"], g["dext.iv"], g["dext.ct"], g["dext.mac"]); ok {
+						v.x, v.p = "ok", p
+					}
+				}
+			}
+			h.log("decision link="+l.Short(), "result="+v.r, "dext="+v.x)
+			return v
+		case 404, 410, 401, 403, 409:
+			h.log("decision link="+l.Short(), "http="+strconv.Itoa(code))
+			if code == 410 && jsonx.GetMap(resp, "error")["error"] == "revoked" {
+				_ = sys.Write(links.Revoked(h.runDir(), l.ID), "")
+			}
+			return none
+		case 0:
+			// The app's connection ended: nothing will answer there.
+			if l.Tunnel {
+				h.log("decision link="+l.Short(), "tunnel-gone")
+				return none
+			}
+		}
+		if !pause(2 * time.Second) {
+			break
+		}
+	}
+	return none
+}
+
+// --- the agent and its terminal -------------------------------------------------------
+
+func procs() sys.Procs {
+	if d := sys.TestEnv("PROC"); d != "" {
+		return sys.ProcFS{Dir: d}
+	}
+	return sys.Table()
+}
+
+// agentPid is the agent: the nearest ancestor that is not a shell (hooks run under
+// sh -c, Codex's under $SHELL -lc), 0 when it cannot be read.
+func agentPid() int {
+	t, pid := procs(), os.Getppid()
+	for n := 0; n < 4 && pid > 1; n++ {
+		p, ok := t.Get(pid)
+		if !ok {
+			return 0
+		}
+		switch strings.ToLower(strings.TrimPrefix(sys.Base(p.Comm), "-")) {
+		case "sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "fish", "busybox", "cmd", "powershell", "pwsh", "conhost":
+			pid = p.Ppid
+		default:
+			return pid
+		}
+	}
+	if pid > 1 {
+		return pid
+	}
+	return 0
+}
+
+// resFile holds what the session did since: "<second> turn -" for a prompt,
+// "<second> tool <fingerprint>" for a tool that ran.
+func (h *Hook) resNotes() string {
+	s, _ := os.ReadFile(h.run(h.Sid + ".res"))
+	return string(s)
+}
+
+// answeredLocally tells whether the agent moved on from a request (answered at the
+// terminal). Notes already there when the wait began (base) do not count: the prompt
+// that started this turn, or an earlier identical call, can carry the same second.
+func (h *Hook) answeredLocally(base string, since int64, fp string) bool {
+	done := false
+	sys.Lines(strings.TrimPrefix(h.resNotes(), base), func(l string) {
+		f := strings.Fields(l)
+		if len(f) < 2 {
+			return
+		}
+		if t, ok := sys.Uint(f[0]); ok && t >= since && (f[1] == "turn" || (f[1] == "tool" && len(f) > 2 && f[2] == fp)) {
+			done = true
+		}
+	})
+	return done
+}
+
+// --- decisions in the agent's own format (if/event-decision#format) ---------------------
+
+// A reason the user typed, wrapped as Claude Code reads a user's rejection: a bare
+// reason is read as script output and ignored [measured].
+const claudeDeny = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). To tell you how to proceed, the user said:\\n"
+
+// What an Antigravity Stop hook says to go on with an approved plan.
+const agyPlanOK = "The user approved the plan in SimpleTerm. Implement it now."
+
+// choice is a decision and what its extension added.
+type choice struct {
+	act                   string
+	reason, mode, answers string
+	orig                  int // the agent's own index of the chosen scope
+}
+
+// inTab: Claude Code passes terminal sequences on, and the session is in SimpleTerm.
+func (h *Hook) inTab() bool { return h.Agent == "claude" && os.Getenv("SIMPLETERM") == "1" }
+
+func (h *Hook) stateJSON(st string) string {
+	if !h.inTab() {
+		return ""
+	}
+	return ",\"terminalSequence\":\"" + jEsc + "]9;simpleterm:state=" + st + jBel + "\""
+}
+
+// emit is the text that gives the agent a decision, "" when it has none for it.
+func (h *Hook) emit(c choice) string {
+	pr := func(decision string) string {
+		return "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{" + decision + "}}" + h.stateJSON("running") + "}"
+	}
+	q := func(k, v string) string { return "\"" + k + "\":\"" + v + "\"" }
+	const denied = "Denied from SimpleTerm"
+	switch h.Agent + ":" + c.act {
+	case "claude:allow", "codex:allow":
+		return pr(q("behavior", "allow"))
+	case "claude:deny", "codex:deny":
+		return pr(q("behavior", "deny") + "," + q("message", denied))
+	case "claude:allow_scope":
+		if s := jsonx.RawSpan(h.input, "permission_suggestions."+strconv.Itoa(c.orig)); s != "" {
+			return pr(q("behavior", "allow") + ",\"updatedPermissions\":[" + s + "]")
+		}
+	case "claude:deny_reason", "claude:plan_refine":
+		return pr(q("behavior", "deny") + "," + q("message", claudeDeny+c.reason))
+	case "claude:answer":
+		if s := jsonx.RawSpan(h.input, "tool_input.questions"); s != "" && c.answers != "" {
+			return pr(q("behavior", "allow") + ",\"updatedInput\":{\"questions\":" + s + ",\"answers\":" + c.answers + "}")
+		}
+	case "claude:plan_approve":
+		if s := jsonx.RawSpan(h.input, "tool_input"); s != "" {
+			if c.mode == "accept_edits" {
+				s += ",\"updatedPermissions\":[{\"type\":\"setMode\",\"mode\":\"acceptEdits\",\"destination\":\"session\"}]"
+			}
+			return pr(q("behavior", "allow") + ",\"updatedInput\":" + s)
+		}
+	case "codex:deny_reason":
+		return pr(q("behavior", "deny") + "," + q("message", c.reason))
+	// Antigravity: auto_approve approves a call that would ask.
+	case "agy:allow":
+		return "{\"decision\":\"auto_approve\"}"
+	case "agy:deny":
+		return "{\"decision\":\"deny\"," + q("reason", denied) + "}"
+	case "agy:deny_reason":
+		return "{\"decision\":\"deny\"," + q("reason", c.reason) + "}"
+	case "agy:plan_approve":
+		return "{\"decision\":\"continue\"," + q("reason", agyPlanOK) + "}"
+	// OpenCode: the plugin's bridge replies.
+	case "opencode:allow", "opencode:deny":
+		return "{" + q("decision", c.act) + "}"
+	case "opencode:allow_scope":
+		return "{\"decision\":\"allow\",\"scope\":\"always\"}"
+	case "opencode:deny_reason":
+		return "{\"decision\":\"deny\"," + q("message", c.reason) + "}"
+	case "opencode:answer":
+		if c.answers != "" {
+			return "{\"decision\":\"answer\",\"answers\":" + c.answers + "}"
+		}
+	}
+	return ""
+}
+
+// askFields are the names an agent's questions have in its event.
+type askFields struct {
+	path, q, label string
+	free           bool // typed text is taken
+	object         bool // {question: answer} (Claude Code), else a list per question
+}
+
+// answers puts an answer decision (ext: its extension) in the agent's form: a choice
+// by its label, several as an array, typed text as it is, both joined with ", ". ""
+// when it does not fit: every question must be answered (hist/event-decision#m11),
+// choices index the original list, typed text only where the question takes it.
+func answers(facts, ext []jsonx.Line, f askFields, nq int) string {
+	e, x := jsonx.Map(facts), jsonx.Map(ext)
+	type one struct {
+		q     int
+		picks []string
+		text  string
+	}
+	var got []one
+	seen := map[int]bool{}
+	for k := 0; k < 64; k++ {
+		a := "answers." + strconv.Itoa(k)
+		ql, ok := x[a+".q"]
+		if !ok {
+			break
+		}
+		qn, ok := sys.Uint(ql.V)
+		if !ok || ql.T != 'r' || qn >= int64(nq) || seen[int(qn)] {
+			return ""
+		}
+		o := one{q: int(qn)}
+		seen[o.q] = true
+		var labels []string
+		for m := 0; m < 64; m++ {
+			b := f.path + "." + strconv.Itoa(o.q) + ".options." + strconv.Itoa(m)
+			l, ok := e[b+"."+f.label]
+			if !ok {
+				if l, ok = e[b]; !ok {
+					break
+				}
+			}
+			labels = append(labels, l.V)
+		}
+		for m := 0; m < 64; m++ {
+			p, ok := x[a+".pick."+strconv.Itoa(m)]
+			if !ok {
+				break
+			}
+			v, ok := sys.Uint(p.V)
+			if !ok || v >= int64(len(labels)) {
+				return ""
+			}
+			o.picks = append(o.picks, labels[v])
+		}
+		if t := x[a+".text"]; t.T == 's' {
+			o.text = t.V
+		}
+		if (o.text != "" && !f.free) || len(o.text) > 2400 || (len(o.picks) == 0 && o.text == "") {
+			return ""
+		}
+		got = append(got, o)
+	}
+	if len(got) == 0 || len(got) != nq {
+		return ""
+	}
+	list := func(v []string) string { return "[\"" + strings.Join(v, "\",\"") + "\"]" }
+	parts := make([]string, nq)
+	for k, o := range got {
+		all := o.picks
+		if o.text != "" {
+			all = append(all[:len(all):len(all)], o.text)
+		}
+		if !f.object {
+			parts[o.q] = list(all)
+			continue
+		}
+		v := list(all)
+		if o.text != "" || len(all) == 1 {
+			v = "\"" + strings.Join(all, ", ") + "\""
+		}
+		parts[k] = "\"" + e[f.path+"."+strconv.Itoa(o.q)+"."+f.q].V + "\":" + v
+	}
+	if f.object {
+		return "{" + strings.Join(parts, ",") + "}"
+	}
+	return "[" + strings.Join(parts, ",") + "]"
+}
+
+// openOthers lists the session's other requests that are open now: OpenCode's bridge
+// keeps them in run/oc.<session>.pending.
+func (h *Hook) openOthers(id string) (out []string) {
+	s, _ := sys.Head(filepath.Join(h.runDir(), "oc."+h.Sid+".pending"), 16384)
+	sys.Lines(s, func(l string) {
+		if wire.IsID(l) && l != id {
+			out = append(out, l)
+		}
+	})
+	return out
+}
