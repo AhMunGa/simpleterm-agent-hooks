@@ -19,11 +19,13 @@ random values so the envelope can be compared byte for byte with the relay proto
 import argparse
 import base64
 import hashlib
+import http.server
 import json
 import os
 import re
 import select
 import shutil
+import socketserver
 import signal
 import subprocess
 import sys
@@ -6287,6 +6289,8 @@ def t_plan_watch(s):
         root = fakes("tmux", [PW_IDLE, PW_DIALOG, PW_IDLE, PW_DIALOG, PW_IDLE], PW_IDLE)
         plan_stop("pw-tmux", env(root, tm_env, rid))
         s.settle("the plan watch (tmux)")
+        # (Each link hears the end on its own; on a loaded machine one can come later.)
+        wait_for(lambda: all(ends(rid)), 20)
         q = question()
         t_end, r_end = ends(rid)
         s.check("plan watch tmux: the question went", q and q["body"]["rid"] == rid and (q.get("plain_json") or {}).get("req", {}).get("win") == "plan",
@@ -10440,6 +10444,15 @@ def cli_jwt(exp):
     return enc({"alg": "none"}) + "." + enc({"exp": exp, "email": "me@example.com", "t": CLI_SECRET}) + "."
 
 
+class LocalServer(http.server.ThreadingHTTPServer):
+    """A server on a loopback address, without the name lookup of HTTPServer's own bind (socket.getfqdn): half a minute
+    on a machine whose lookups time out."""
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[0], self.server_address[1]
+
+
 def t_release_build(s):
     """The program as it is released (no -tags hooktest) has no test-only override: no value an event's replay protection
     needs can be fixed, and no other address can be named for a login or an update."""
@@ -10648,7 +10661,7 @@ def t_usage_vendor(s):
             self.send_header("Content-Length", str(len(b)))
             self.end_headers()
             self.wfile.write(b)
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), V)
+    srv = LocalServer(("127.0.0.1", 0), V)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     env = {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_VENDOR_URL": "http://127.0.0.1:%d/u" % srv.server_port}
     run = s.home / ".simpleterm" / "run"
@@ -10780,7 +10793,7 @@ def t_install(s):
             self.send_header("Content-Length", str(len(b or b"")))
             self.end_headers()
             self.wfile.write(b or b"")
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), R)
+    srv = LocalServer(("127.0.0.1", 0), R)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     s.setup([])
     bindir = s.home / ".simpleterm" / "bin"

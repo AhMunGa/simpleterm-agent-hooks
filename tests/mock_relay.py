@@ -38,6 +38,7 @@ import subprocess
 import sys
 import threading
 import time
+import socketserver
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -300,6 +301,15 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(0.1)
 
 
+class LocalServer(ThreadingHTTPServer):
+    """A server on a loopback address. HTTPServer's own bind looks the address's name up (socket.getfqdn), which takes
+    half a minute on a machine whose lookups time out (GitHub's macOS runners)."""
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[0], self.server_address[1]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=0)
@@ -310,7 +320,7 @@ def main():
     args = ap.parse_args()
     global OPENSSL
     OPENSSL = args.openssl
-    srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    srv = LocalServer(("127.0.0.1", args.port), Handler)
     srv.handle_error = lambda request, client_address: None  # hooks kill curl on exit
     srv.daemon_threads = True
     print("PORT", srv.server_address[1], flush=True)

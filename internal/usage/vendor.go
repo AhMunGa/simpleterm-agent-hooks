@@ -104,7 +104,10 @@ func claudeKeychain(a Account, account string) (it claudeItem, locked bool, err 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, securityTool, append(args, "-s", service, "-w")...).Output()
+	c := exec.CommandContext(ctx, securityTool, append(args, "-s", service, "-w")...)
+	// Something it started that keeps the output open does not hold the hook.
+	c.WaitDelay = 200 * time.Millisecond
+	out, err := c.Output()
 	if err != nil {
 		var x *exec.ExitError
 		return it, errors.As(err, &x) && x.ExitCode() == 36, err
