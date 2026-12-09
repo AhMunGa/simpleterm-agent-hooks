@@ -161,7 +161,9 @@ func (r *request) relink(grace bool) {
 	}
 	// A coarse file time (FAT: 2 seconds) can be before the hook's start.
 	r.rl = newRelinker(r.h.linkDir(), r.h.runDir(), r.h.T0.Add(-2*time.Second), ids)
-	r.replays = make(chan replayed, links.Max)
+	// Replays and the relays' first answers (relaysLater), links.Max each at most: a send never
+	// waits for the loop.
+	r.replays = make(chan replayed, 2*links.Max)
 	r.grace = grace
 	go r.rl.run(r.ctx)
 }

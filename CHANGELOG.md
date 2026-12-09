@@ -5,7 +5,7 @@
 - **`simpleterm ask`: a script asks you, on your devices and its terminal** (issue AhMunGa/simple-term#934).
   `simpleterm ask "Deploy?"` (also `simpleterm-hook ask`) sends the agents' own request (event format v2, `app`
   `script`: a `permission` whose window is `other`, or with `--choices a,b[,c]` a `question` with one question and
-  its options) to every link at once, asks on the terminal too when standard input is one, and takes the first
+  its options) to every link (the SSH tunnels first), asks on the terminal too when standard input is one, and takes the first
   answer: exit 0 approved (a choice is printed), 1 denied, 2 wrong use, 3 no answer within `--timeout` (default
   120 s, at most 3600), 4 nobody can answer (no device takes it and no terminal, or `--require-remote`; it never
   waits on a standard input that is not a terminal), 130 interrupted. `--title` names the asker (default: the
@@ -34,6 +34,25 @@
   to 6 of its ancestors and sends `tab` `{"st":"c","why":"daemon"}` with `mux` `unknown` and no `pane`, `msess` or
   `msock`; the app places the session by its id. Sessions in a tab are as before; the look costs well under a
   millisecond (on macOS one buffer for every process's arguments a run, not one each).
+- **Tunnel first: relay calls only where a device needs the push, and then without the relay's wait** (SimpleTerm
+  `if/ssh-tunnel-http#routing`, `#hold-check`, `if/relay-http#fast`). Every event goes to the SSH tunnels first;
+  the app's answer may leave out every relay link (`skip_all_relays`) or the device's own (`skip_relay_links`), or
+  hold the event the tab on screen shows (`hold_sec`, 1 to 330 s): the background child waits it out, asks the
+  tunnel (`GET /v1/hold-check?rid=`) and sends to the relays only when it was not seen (`seen:false`, 404, 503 or no
+  answer send it, with the time it goes and the same `rid`). A relay link still sent to gets `"fast":true` when the
+  tunnels were asked and none took the event, when every tunnel that took it routes it, and after a hold, so the relay
+  pushes at once instead of waiting 4 s for the app's `seen`; without a tunnel link to ask, or after an app that does
+  not route, every relay link gets it as before, without `fast` (a relay without `fast` ignores the field). Codex's and agy's alert to the relays when the app took
+  a request follows the same route.
+- **An approval in the app is no longer held up by the relay** (about 4.2 s, up to 20 s). Claude Code's and OpenCode's
+  permission requests and `simpleterm ask` went to every link at once and waited for every answer, the relay's
+  `seen` wait too, before waiting on any link; now the tunnels are asked first and waited on at once, and the relays
+  get the request beside that wait (a relay still on its way hears how the request ended). A relay link the tunnel
+  leaves out gets nothing: no request, no poll, no end. `simpleterm ask --require-remote` whose relays all refuse and
+  no tunnel takes it still exits 4 at once.
+- **A revoked link stays revoked.** The run folder's daily cleanup removed the mark of a link its relay had revoked
+  (`run/<id>.revoked`) after 24 hours, so the link was used again and every event got 410 from the relay once more.
+  The mark now stays while the link file is there.
 
 ## 0.12.0 - 2026-12-09
 

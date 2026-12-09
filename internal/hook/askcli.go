@@ -25,8 +25,9 @@ import (
 // simpleterm ask (AhMunGa/simple-term#934): a script asks the user's devices, as an agent asks
 // for an approval. The request is the agents' own (if/event-v2-request, app "script"): a yes
 // or no is a permission whose window is "other" (approve and deny), choices are one question
-// with 2 or 3 options. It goes to every link at once and waits on each that took it
-// (if/ssh-tunnel-wait#link-wait); on a terminal the user can answer there too. The first
+// with 2 or 3 options. It goes to the tunnels first, then to the relay links their answers
+// leave (if/ssh-tunnel-http#routing) without waiting for a relay's answer, and waits on each
+// link that took it (if/ssh-tunnel-wait#link-wait); on a terminal the user can answer there too. The first
 // answer counts, and every link that took the request hears how it ended (resolved): applied
 // to the device whose answer counted, other to the rest, terminal for an answer typed here,
 // gone when the program stopped (a signal, the time ran out, its shell ended). Never window:
@@ -325,6 +326,7 @@ type asker struct {
 	tty      bool // the terminal may answer: standard input and error are one
 	say      bool // standard error is a terminal: what happens is told there
 	open     bool // a prompt waits on its line
+	devices  bool // the prompt said devices were asked too
 	guard    *os.File
 	guarded  bool // the guard was started, or tried
 	deadline time.Time
@@ -457,7 +459,10 @@ func (a *asker) run(ctx context.Context, cancel func()) int {
 		go r.watch(cancel)
 		r.added = a.guardAdd
 		r.relink(true)
-		r.pass("all", true, "", 20*time.Second)
+		// The tunnels answer at once; the relays' answers come into the wait (relaysLater), so
+		// the question is on the terminal and the tunnels are waited on meanwhile.
+		r.pass("tunnel", true, "", 5*time.Second, false)
+		r.relaysLater(r.route())
 		for _, k := range r.links {
 			r.poll(k)
 		}
@@ -484,7 +489,8 @@ func (a *asker) run(ctx context.Context, cancel func()) int {
 	var lines chan string
 	if a.tty {
 		lines = a.read()
-		a.prompt(waiting() > 0, len(ls) > 0, false)
+		a.devices = waiting() > 0
+		a.prompt(a.devices, len(ls) > 0, false)
 	} else {
 		a.tell("  Sent to your SimpleTerm devices; waiting up to " + strconv.Itoa(o.Timeout) + " s. Ctrl+C cancels.\n")
 	}
@@ -556,6 +562,14 @@ func (a *asker) run(ctx context.Context, cancel func()) int {
 		if waiting() == 0 && lines == nil && r.reconnecting() && time.Now().Before(deadline) {
 			continue
 		}
+		// No device waits any more (the relays answer after the prompt shows): the terminal
+		// says so, and asks alone.
+		if lines != nil && a.devices && waiting() == 0 && !r.reconnecting() {
+			a.devices = false
+			a.end()
+			a.tell("  No SimpleTerm device can answer now.\n  Answer " + a.keys() + ": ")
+			a.open = true
+		}
 		if waiting() == 0 && lines == nil {
 			// A poll ends at the deadline itself: then the time ran out.
 			if !time.Now().Before(deadline) {
@@ -565,10 +579,25 @@ func (a *asker) run(ctx context.Context, cancel func()) int {
 			h.log("unreachable")
 			r.finish("gone", nil, "")
 			a.end()
+			if !a.waited() {
+				// The relays' answers came in: none took it.
+				a.fail("no device took the question and there is no terminal to ask on; nobody can answer")
+				return AskUnreachable
+			}
 			a.fail("no device waits for an answer any more and there is no terminal to ask on; nobody can answer")
 			return AskUnreachable
 		}
 	}
+}
+
+// waited tells whether a device took the question to answer it (sent) at some point.
+func (a *asker) waited() bool {
+	for _, k := range a.r.links {
+		if k.took && k.ans.ok() && k.ans.push == "sent" {
+			return true
+		}
+	}
+	return false
 }
 
 // stopped ends the request after a signal, or when the shell that ran the program ended.
@@ -615,13 +644,18 @@ func (a *asker) end() {
 	}
 }
 
+// keys are the answers the terminal takes.
+func (a *asker) keys() string {
+	if len(a.o.Choices) > 0 {
+		return "[1-" + strconv.Itoa(len(a.o.Choices)) + "]"
+	}
+	return "[y/N]"
+}
+
 // prompt asks on the terminal: the choices first, then where else it was asked.
 func (a *asker) prompt(devices, linked, again bool) {
 	o := a.o
-	keys := "[y/N]"
-	if len(o.Choices) > 0 {
-		keys = "[1-" + strconv.Itoa(len(o.Choices)) + "]"
-	}
+	keys := a.keys()
 	a.open = true
 	if again {
 		a.tell("  Please answer " + keys + ": ")
@@ -662,15 +696,19 @@ func (a *asker) read() chan string {
 // startGuard starts the background child that ends the request on the devices when this
 // program is ended without a chance to (SIGKILL, taskkill /F, a crash): it reads a pipe the
 // system closes with this program. Started before the request goes out, its ends go to every
-// link and name the request's first rid, which they all got (a tunnel that heard the request
-// again under another rid finds it by the first one too, if/ssh-tunnel-wait#resolved). A
-// tunnel the request goes to later (relink.go) is named to it on the pipe first (guardAdd).
+// tunnel and name the request's first rid, which they all got (a tunnel that heard the request
+// again under another rid finds it by the first one too, if/ssh-tunnel-wait#resolved). A relay
+// link gets the request only when the tunnels' answers leave it (relaysLater), and a tunnel
+// that opens later (relink.go) gets it too: each is named to the guard on the pipe before it
+// goes (guardAdd). A relay link left out is never named: it never had the request.
 func (a *asker) startGuard() {
 	h, r := a.h, a.r
 	a.guarded = true
 	var to []Addressed
 	for _, k := range r.links {
-		to = append(to, Addressed{k.l.File, h.resultEvent("req", r.id, h.Rid, "gone", "")})
+		if k.l.Tunnel || k.marked {
+			to = append(to, Addressed{k.l.File, h.resultEvent("req", r.id, h.Rid, "gone", "")})
+		}
 	}
 	deadline := a.deadline
 	rd, wr, err := os.Pipe()

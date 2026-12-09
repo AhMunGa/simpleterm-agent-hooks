@@ -121,12 +121,16 @@ func has(list []string, v string) bool {
 // then it prints the agent's answer, or nothing (its safe no-decision), and tells the
 // links how the request ended.
 //
-//	shared   every link at once, decidable (Claude Code, OpenCode)
-//	hidden   tunnels first; if one answered, the relay only gets an alert without a
-//	         nonce; otherwise the relay is decidable (Codex, agy, a Claude subagent)
+//	shared   every link, decidable (Claude Code, OpenCode): the tunnels first, then the
+//	         relays their answers leave, beside the wait on the tunnels
+//	hidden   tunnels first; if one answered, the relays it leaves only get an alert
+//	         without a nonce; otherwise the relay is decidable (Codex, agy, a Claude
+//	         subagent)
 //	relay    the relay only, decidable (agy after an unanswered probe)
 //	agyplan  tunnels an alert (wait none); the fmt=2 relay decidable, the others an
 //	         alert, only when no tunnel answered and agy_wait > 0
+//
+// Which relay links get it, and with fast, the tunnels' answers say (route).
 func (h *Hook) wait(ev, mode string) {
 	limit := h.waitCap(h.Agent)
 	// A Claude Code subagent's request has no window in the terminal while it waits,
@@ -196,28 +200,34 @@ func (r *request) left() time.Duration {
 	return min(max(time.Until(r.deadline), time.Second), 20*time.Second)
 }
 
+// sendAll sends the request. A relay link gets it with fast where the tunnels were asked and
+// none took it: no device will tell the relay it showed it (if/relay-http#fast).
 func (r *request) sendAll() {
 	h := r.h
 	switch r.mode {
 	case "shared":
-		r.pass("all", true, "", 20*time.Second)
+		// The tunnels answer at once; a relay may hold its answer seconds, and the tunnels
+		// are waited on meanwhile.
+		r.pass("tunnel", true, "", 5*time.Second, false)
+		r.relaysLater(r.route())
 	case "relay":
-		r.pass("relay", true, "", r.left())
+		// After agy's probe of the tunnels: none answered.
+		r.pass("relay", true, "", r.left(), r.tunnels())
 	case "hidden":
-		r.pass("tunnel", true, "", 5*time.Second)
+		r.pass("tunnel", true, "", 5*time.Second, false)
 		if r.tunnelTook() {
 			// The app is connected: other devices get an alert without buttons, so a
 			// decision there is never left unheard.
-			r.alertRelays("question")
+			r.alertRelays("question", r.route())
 		} else {
-			r.pass("relay", true, "", r.left())
+			r.pass("relay", true, "", r.left(), r.route().fast)
 		}
 	case "agyplan":
-		r.pass("tunnel", false, "none", 5*time.Second)
+		r.pass("tunnel", false, "none", 5*time.Second, false)
 		if !r.tunnelTook() && h.waitCap("agy") > 0 {
-			r.pass("relay", true, "hidden", r.left())
+			r.pass("relay", true, "hidden", r.left(), r.route().fast)
 		} else {
-			r.alertRelays(r.ev)
+			r.alertRelays(r.ev, r.route())
 		}
 	}
 }
@@ -225,24 +235,110 @@ func (r *request) sendAll() {
 // holds tells whether the session's alert level keeps the request from the relays.
 func (r *request) holds() bool { return r.h.hasRelay() && r.h.holdRelays(r.ev, r.h.Rid) }
 
-// alertRelays has the background child send the relays a copy nobody can decide.
-func (r *request) alertRelays(ev string) {
+// route is what the tunnels' answers to the request say of its relay links (routeOf). A
+// request waits on its tunnels and holds no relay's copy back: where a tunnel asks for a hold
+// the relays get it now, without fast, so that the relay's seen wait still spares the device
+// that holds it a second alert.
+func (r *request) route() route {
+	var ts []told
+	for _, k := range r.links {
+		if k.l.Tunnel && k.took {
+			ts = append(ts, told{k.l, k.ans})
+		}
+	}
+	rt := routeOf(ts)
+	if rt.hold > 0 && !rt.skipAll {
+		r.h.log("route ev="+r.ev, "hold"+itoa(int64(rt.hold))+": a request's relays now, without fast")
+		rt.hold, rt.holders, rt.fast = 0, nil, false
+	}
+	return rt
+}
+
+// relays are the request's relay links that route rt leaves, the others logged.
+func (r *request) relays(rt route) (left []*reqLink) {
+	n := 0
+	for _, k := range r.links {
+		switch {
+		case k.l.Tunnel:
+			continue
+		case rt.skip[k.l.ID]:
+			r.h.log("route ev="+r.ev, "skip link="+k.l.Short())
+		default:
+			left = append(left, k)
+		}
+		n++
+	}
+	if rt.skipAll && n > 0 {
+		r.h.log("route ev="+r.ev, "skip-all")
+		return nil
+	}
+	return left
+}
+
+// relaysLater sends the request, decidable, to the relay links route rt leaves, each beside
+// the loop, which takes its answer as it comes (replayDone, as a replay's) and waits on it
+// then. Until then the link is one the request goes to (marked) and one in flight: the wait
+// does not end for want of a link, and an end reaches it. A link the route leaves out is not
+// the request's: no send, no wait, no end.
+func (r *request) relaysLater(rt route) {
+	h := r.h
+	if rt.skipAll {
+		r.relays(rt)
+		return
+	}
 	if r.holds() {
 		return
 	}
-	for _, k := range r.links {
-		if !k.l.Tunnel {
-			k.marked, k.rid = true, r.h.Rid
+	left := r.relays(rt)
+	if len(left) == 0 {
+		return
+	}
+	if r.replays == nil {
+		r.replays = make(chan replayed, 2*links.Max)
+	}
+	// The sends get a copy of the run: the loop's goes on (a replay's new time).
+	c := *h
+	c.jobs = nil
+	for _, k := range left {
+		e, dec := r.event(k.l, h.Rid, true, "", rt.fast)
+		k.marked, k.inflight, k.rid = true, true, h.Rid
+		// The guard of simpleterm ask hears of it before it goes.
+		if r.added != nil {
+			r.added(k)
 		}
+		go func() {
+			d := r.sealPost(&c, k.l, e, dec, 20*time.Second)
+			d.k = k
+			r.replays <- d
+		}()
+	}
+}
+
+// alertRelays has the background child send the relay links route rt leaves a copy nobody
+// can decide.
+func (r *request) alertRelays(ev string, rt route) {
+	if rt.skipAll {
+		r.relays(rt)
+		return
+	}
+	if r.holds() {
+		return
+	}
+	left := r.relays(rt)
+	if len(left) == 0 {
+		return
+	}
+	for _, k := range left {
+		k.marked, k.rid = true, r.h.Rid
 	}
 	e := r.h.newEvent(ev, r.h.Rid)
-	e.WaitOv = "none"
-	r.h.later(Job{Kind: "send", Ev: e, Scope: "relay"})
+	e.WaitOv, e.Fast = "none", rt.fast
+	r.h.later(Job{Kind: "send", Ev: e, Scope: "relay", Skip: rt.ids()})
 	r.h.flush()
 }
 
-// pass sends the request to the links of a kind, side by side.
-func (r *request) pass(scope string, dec bool, waitOv string, limit time.Duration) {
+// pass sends the request to the links of a kind, side by side; fast to a relay link.
+func (r *request) pass(scope string, dec bool, waitOv string, limit time.Duration, fast bool) {
 	if scope != "tunnel" && r.holds() {
 		if scope == "relay" {
 			return
@@ -255,7 +351,7 @@ func (r *request) pass(scope string, dec bool, waitOv string, limit time.Duratio
 			continue
 		}
 		k.marked = !k.l.Tunnel
-		wg.Go(func() { r.send(k, r.h.Rid, dec, waitOv, limit) })
+		wg.Go(func() { r.send(k, r.h.Rid, dec, waitOv, fast, limit) })
 	}
 	wg.Wait()
 }
@@ -267,46 +363,67 @@ func newNonce() string {
 	return wire.RandHex(16)
 }
 
-func (r *request) send(k *reqLink, rid string, dec bool, waitOv string, limit time.Duration) {
-	h := r.h
-	// A question is decidable only where the receiver takes decisions on questions
-	// (fmt=2). Elsewhere it is an alert, and one whose window would hide while the hook
-	// waits does not wait.
-	if r.ev == "question" && !k.l.Fmt2 && dec {
+func (r *request) send(k *reqLink, rid string, dec bool, waitOv string, fast bool, limit time.Duration) {
+	e, dec := r.event(k.l, rid, dec, waitOv, fast)
+	k.rid = rid
+	d := r.sealPost(r.h, k.l, e, dec, limit)
+	k.meta = d.meta
+	r.note(k, d.a, d.nonce, d.dec)
+}
+
+// event is the request as it goes to link l now, and whether it is decidable there. A
+// question is decidable only where the receiver takes decisions on questions (fmt=2).
+// Elsewhere it is an alert, and one whose window would hide while the hook waits does not
+// wait.
+func (r *request) event(l *links.Link, rid string, dec bool, waitOv string, fast bool) (*Event, bool) {
+	if r.ev == "question" && !l.Fmt2 && dec {
 		dec = false
 		if waitOv == "hidden" {
 			waitOv = "none"
 		}
 	}
-	e := h.newEvent(r.ev, rid)
-	e.WaitOv = waitOv
+	e := r.h.newEvent(r.ev, rid)
+	e.WaitOv, e.Fast = waitOv, fast
 	if dec {
 		e.Nonce = newNonce()
 	}
-	k.rid = rid
-	body, meta := h.seal(k.l, e)
+	return e, dec
+}
+
+// sealPost seals event e for link l and posts it. It changes nothing of the request, so it may
+// go beside the loop, with h a copy of the run then.
+func (r *request) sealPost(h *Hook, l *links.Link, e *Event, dec bool, limit time.Duration) replayed {
+	body, meta := h.seal(l, e)
 	if body == "" {
-		k.ans, k.took = answer{push: "seal"}, true
-		return
+		return replayed{a: answer{push: "seal"}}
 	}
-	a := h.post(r.ctx, k.l, r.ev, body, limit)
-	if a.code == 400 && a.err == "invalid-nh" && dec && !k.l.Tunnel {
+	a := h.post(r.ctx, l, r.ev, body, limit)
+	if a.code == 400 && a.err == "invalid-nh" && dec && !l.Tunnel {
 		// The relay was rolled back (hist/relay-http#r-changes): the same rid once more,
 		// not decidable, and no wait there.
-		h.log("ingest invalid-nh link="+k.l.Short()+":", "again without a nonce")
+		h.log("ingest invalid-nh link="+l.Short()+":", "again without a nonce")
 		dec, e.Nonce = false, ""
-		if body, meta = h.seal(k.l, e); body != "" {
-			a = h.post(r.ctx, k.l, r.ev, body, limit)
+		if body, meta = h.seal(l, e); body != "" {
+			a = h.post(r.ctx, l, r.ev, body, limit)
 		}
 	}
-	k.meta = meta
-	r.note(k, a, e.Nonce, dec)
+	return replayed{a: a, nonce: e.Nonce, meta: meta, dec: dec}
 }
 
 // note keeps what a link answered.
 func (r *request) note(k *reqLink, a answer, nonce string, dec bool) {
 	k.ans, k.took, k.nonce, k.dec = a, true, nonce, dec
 	k.held = a.ok() && a.held && a.push == "suppressed" && dec && k.l.Tunnel && k.l.Fmt2 && r.mode == "shared"
+}
+
+// tunnels tells whether the request has a tunnel link.
+func (r *request) tunnels() bool {
+	for _, k := range r.links {
+		if k.l.Tunnel {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *request) tunnelTook() bool {
@@ -633,7 +750,7 @@ func (r *request) reject(k *reqLink, why string) {
 		h.Facts = f
 		h.respec()
 	}
-	r.send(k, wire.RandHex(8), true, "", 5*time.Second)
+	r.send(k, wire.RandHex(8), true, "", false, 5*time.Second)
 	r.poll(k)
 }
 
