@@ -92,7 +92,7 @@
  "claude_stop_bg": {
   "plain": [
    "relay1 question {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"question\",\"app\":\"claude-code\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"Tests are running in the background. Should I also fix the lint warnings?\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"872e63d5-f55f-46fa-93db-a0062d1259fb\",\"turn\":{\"end\":\"background\",\"by\":\"user\",\"asks\":true,\"bg\":[{\"id\":\"b4y66jodr\",\"kind\":\"shell\",\"desc\":\"Run tests\",\"cmd\":\"npm test\",\"new\":true,\"svc\":false,\"st\":\"running\"},{\"id\":\"a42a3936ffcdae563\",\"kind\":\"subagent\",\"desc\":\"Review the diff\",\"new\":true,\"st\":\"running\"}]},\"ts\":1793232000}",
-   "tunnel question {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"question\",\"app\":\"claude-code\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"Tests are running in the background. Should I also fix the lint warnings?\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"872e63d5-f55f-46fa-93db-a0062d1259fb\",\"tid\":\"1a533fe1-0f09-4d71-838d-6ff2442e77c3\",\"dir\":\"/home/me/work/api\",\"pm\":\"default\",\"tab\":{\"st\":\"b\"},\"tms\":1793232000123,\"turn\":{\"end\":\"background\",\"by\":\"user\",\"asks\":true,\"last\":\"Tests are running in the background. Should I also fix the lint warnings?\",\"bg\":[{\"id\":\"b4y66jodr\",\"kind\":\"shell\",\"desc\":\"Run tests\",\"cmd\":\"npm test\",\"new\":true,\"svc\":false,\"st\":\"running\"},{\"id\":\"a42a3936ffcdae563\",\"kind\":\"subagent\",\"desc\":\"Review the diff\",\"new\":true,\"st\":\"running\"}],\"crons\":[{\"sched\":\"*/5 * * * *\",\"prompt\":\"check the deploy\"}]},\"ts\":1793232000}",
+   "tunnel question {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"question\",\"app\":\"claude-code\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"Tests are running in the background. Should I also fix the lint warnings?\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"872e63d5-f55f-46fa-93db-a0062d1259fb\",\"tid\":\"1a533fe1-0f09-4d71-838d-6ff2442e77c3\",\"dir\":\"/home/me/work/api\",\"pm\":\"default\",\"tab\":{\"st\":\"b\"},\"tms\":1793232000123,\"turn\":{\"end\":\"background\",\"by\":\"user\",\"asks\":true,\"last\":\"Tests are running in the background. Should I also fix the lint warnings?\",\"bg\":[{\"id\":\"b4y66jodr\",\"kind\":\"shell\",\"desc\":\"Run tests\",\"cmd\":\"npm test\",\"new\":true,\"svc\":false,\"st\":\"running\"},{\"id\":\"a42a3936ffcdae563\",\"kind\":\"subagent\",\"desc\":\"Review the diff\",\"new\":true,\"st\":\"running\"}],\"crons\":[{\"sched\":\"*/5 * * * *\",\"prompt\":\"check the deploy\"}],\"tz\":\"UTC\",\"tzoff\":0},\"ts\":1793232000}",
    "tunnel state {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"state\",\"app\":\"claude-code\",\"host\":\"dev-box\",\"cwd\":\"api\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"872e63d5-f55f-46fa-93db-a0062d1259fb\",\"tid\":\"1a533fe1-0f09-4d71-838d-6ff2442e77c3\",\"dir\":\"/home/me/work/api\",\"pm\":\"default\",\"tab\":{\"st\":\"b\"},\"tms\":1793232000123,\"st\":\"running\",\"alerts\":\"all\",\"alerts_skipped\":{\"done\":0,\"error\":0,\"info\":0},\"ts\":1793232000}"
   ],
   "stdout": [
@@ -188,36 +188,6 @@
    "relay1 permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"opencode\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"approve edit: hello.txt\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"ses_9\",\"mux\":\"unknown\",\"req\":{\"id\":\"per_01JDX2\",\"win\":\"edit\",\"tool\":\"edit\",\"wait\":\"shared\",\"ask\":{\"path\":\"hello.txt\"},\"can\":[\"allow\"]},\"ts\":1793232000}",
    "relay2 permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"opencode\",\"host\":\"box-b\",\"cwd\":\"api\",\"msg\":\"approve edit: hello.txt\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"ses_9\",\"mux\":\"unknown\",\"req\":{\"id\":\"per_01JDX2\",\"win\":\"edit\",\"tool\":\"edit\",\"wait\":\"shared\",\"ask\":{\"path\":\"hello.txt\"},\"can\":[\"allow\",\"allow_scope\",\"deny\",\"deny_reason\"],\"scopes\":[{\"label\":\"*\",\"kind\":\"pattern\",\"dest\":\"project\"}],\"affects\":[\"allow_scope\",\"deny\",\"deny_reason\"],\"others\":[\"per_01JDX3\"]},\"ts\":1793232000}",
    "tunnel permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"opencode\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"approve edit: hello.txt\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"ses_9\",\"dir\":\"/home/me/work/api\",\"mux\":\"unknown\",\"tab\":{\"st\":\"c\",\"why\":\"daemon\"},\"tms\":1793232000123,\"req\":{\"id\":\"per_01JDX2\",\"win\":\"edit\",\"tool\":\"edit\",\"wait\":\"shared\",\"ask\":{\"path\":\"hello.txt\",\"change\":{\"form\":\"patch\",\"fmt\":\"unified\",\"text\":\"--- a/hello.txt\\n+++ b/hello.txt\\n@@ -1 +1 @@\\n-hi\\n+hello\\n\"}},\"can\":[\"allow\",\"allow_scope\",\"deny\",\"deny_reason\"],\"scopes\":[{\"label\":\"*\",\"kind\":\"pattern\",\"dest\":\"project\"}],\"affects\":[\"allow_scope\",\"deny\",\"deny_reason\"],\"others\":[\"per_01JDX3\"]},\"ts\":1793232000}"
-  ],
-  "stdout": [
-   ""
-  ]
- },
- "opencode119_bash": {
-  "plain": [
-   "relay1 permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"opencode\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"approve bash: echo a1\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"ses_9\",\"req\":{\"id\":\"per_a1\",\"win\":\"shell\",\"tool\":\"bash\",\"wait\":\"shared\",\"ask\":{\"cmd\":\"echo a1\"},\"can\":[\"allow\"]},\"ts\":1793232000}",
-   "relay2 permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"opencode\",\"host\":\"box-b\",\"cwd\":\"api\",\"msg\":\"approve bash: echo a1\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"ses_9\",\"req\":{\"id\":\"per_a1\",\"win\":\"shell\",\"tool\":\"bash\",\"wait\":\"shared\",\"ask\":{\"cmd\":\"echo a1\"},\"can\":[\"allow\",\"allow_scope\",\"deny\"],\"scopes\":[{\"label\":\"echo *\",\"kind\":\"pattern\",\"dest\":\"process\"}],\"affects\":[\"allow_scope\",\"deny\"],\"others\":[\"per_a2\"]},\"ts\":1793232000}",
-   "tunnel permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"opencode\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"approve bash: echo a1\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"ses_9\",\"tid\":\"msg_01\",\"dir\":\"/home/me/work/api\",\"tab\":{\"st\":\"b\"},\"tms\":1793232000123,\"req\":{\"id\":\"per_a1\",\"win\":\"shell\",\"tool\":\"bash\",\"wait\":\"shared\",\"ask\":{\"cmd\":\"echo a1\"},\"can\":[\"allow\",\"allow_scope\",\"deny\"],\"scopes\":[{\"label\":\"echo *\",\"kind\":\"pattern\",\"dest\":\"process\"}],\"affects\":[\"allow_scope\",\"deny\"],\"others\":[\"per_a2\"]},\"ts\":1793232000}"
-  ],
-  "stdout": [
-   ""
-  ]
- },
- "opencode10_bash": {
-  "plain": [
-   "relay1 permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"opencode\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"approve bash: echo once-1\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"ses_9\",\"req\":{\"id\":\"per_o1\",\"win\":\"shell\",\"tool\":\"bash\",\"wait\":\"shared\",\"ask\":{\"cmd\":\"echo once-1\"},\"can\":[\"allow\",\"deny\"]},\"ts\":1793232000}",
-   "relay2 permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"opencode\",\"host\":\"box-b\",\"cwd\":\"api\",\"msg\":\"approve bash: echo once-1\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"ses_9\",\"req\":{\"id\":\"per_o1\",\"win\":\"shell\",\"tool\":\"bash\",\"wait\":\"shared\",\"ask\":{\"cmd\":\"echo once-1\"},\"can\":[\"allow\",\"allow_scope\",\"deny\"],\"scopes\":[{\"label\":\"echo once-1 *\",\"kind\":\"pattern\",\"dest\":\"session\"}]},\"ts\":1793232000}",
-   "tunnel permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"opencode\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"approve bash: echo once-1\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"ses_9\",\"dir\":\"/home/me/work/api\",\"tab\":{\"st\":\"b\"},\"tms\":1793232000123,\"req\":{\"id\":\"per_o1\",\"win\":\"shell\",\"tool\":\"bash\",\"wait\":\"shared\",\"ask\":{\"cmd\":\"echo once-1\"},\"can\":[\"allow\",\"allow_scope\",\"deny\"],\"scopes\":[{\"label\":\"echo once-1 *\",\"kind\":\"pattern\",\"dest\":\"session\"}]},\"ts\":1793232000}"
-  ],
-  "stdout": [
-   ""
-  ]
- },
- "opencode119_question": {
-  "plain": [
-   "relay1 question {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"question\",\"app\":\"opencode\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"Which DB?\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"ses_9\",\"req\":{\"id\":\"que_1\",\"win\":\"question\",\"tool\":\"question\",\"wait\":\"shared\",\"ask\":{\"qs\":[{\"q\":\"Which DB?\",\"h\":\"DB\",\"multi\":false,\"free\":true,\"opts\":[{\"l\":\"SQLite\"},{\"l\":\"Postgres\"}]}]}},\"ts\":1793232000}",
-   "relay2 question {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"question\",\"app\":\"opencode\",\"host\":\"box-b\",\"cwd\":\"api\",\"msg\":\"Which DB?\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"ses_9\",\"req\":{\"id\":\"que_1\",\"win\":\"question\",\"tool\":\"question\",\"wait\":\"shared\",\"ask\":{\"qs\":[{\"q\":\"Which DB?\",\"h\":\"DB\",\"multi\":false,\"free\":true,\"opts\":[{\"l\":\"SQLite\"},{\"l\":\"Postgres\"}]}]},\"can\":[\"answer\",\"deny\"]},\"ts\":1793232000}",
-   "tunnel question {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"question\",\"app\":\"opencode\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"Which DB?\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"ses_9\",\"dir\":\"/home/me/work/api\",\"tab\":{\"st\":\"b\"},\"tms\":1793232000123,\"req\":{\"id\":\"que_1\",\"win\":\"question\",\"tool\":\"question\",\"wait\":\"shared\",\"ask\":{\"qs\":[{\"q\":\"Which DB?\",\"h\":\"DB\",\"multi\":false,\"free\":true,\"opts\":[{\"l\":\"SQLite\",\"d\":\"file\"},{\"l\":\"Postgres\",\"d\":\"server\"}]}]},\"can\":[\"answer\",\"deny\"]},\"ts\":1793232000}"
   ],
   "stdout": [
    ""
@@ -524,16 +494,6 @@
    ""
   ]
  },
- "opencode119_alone": {
-  "plain": [
-   "relay1 permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"opencode\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"approve bash: echo a1\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"ses_9\",\"req\":{\"id\":\"per_a1\",\"win\":\"shell\",\"tool\":\"bash\",\"wait\":\"shared\",\"ask\":{\"cmd\":\"echo a1\"},\"can\":[\"allow\",\"deny\"]},\"ts\":1793232000}",
-   "relay2 permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"opencode\",\"host\":\"box-b\",\"cwd\":\"api\",\"msg\":\"approve bash: echo a1\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"ses_9\",\"req\":{\"id\":\"per_a1\",\"win\":\"shell\",\"tool\":\"bash\",\"wait\":\"shared\",\"ask\":{\"cmd\":\"echo a1\"},\"can\":[\"allow\",\"allow_scope\",\"deny\",\"deny_reason\"],\"scopes\":[{\"label\":\"echo *\",\"kind\":\"pattern\",\"dest\":\"process\"}],\"affects\":[\"allow_scope\",\"deny\",\"deny_reason\"],\"others\":[]},\"ts\":1793232000}",
-   "tunnel permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"opencode\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"approve bash: echo a1\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"ses_9\",\"tid\":\"msg_01\",\"dir\":\"/home/me/work/api\",\"tab\":{\"st\":\"b\"},\"tms\":1793232000123,\"req\":{\"id\":\"per_a1\",\"win\":\"shell\",\"tool\":\"bash\",\"wait\":\"shared\",\"ask\":{\"cmd\":\"echo a1\"},\"can\":[\"allow\",\"allow_scope\",\"deny\",\"deny_reason\"],\"scopes\":[{\"label\":\"echo *\",\"kind\":\"pattern\",\"dest\":\"process\"}],\"affects\":[\"allow_scope\",\"deny\",\"deny_reason\"],\"others\":[]},\"ts\":1793232000}"
-  ],
-  "stdout": [
-   ""
-  ]
- },
  "claude_bad_utf8": {
   "plain": [
    "relay1 permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"claude-code\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"approve Bash: echo   /   /    /   /  가 ok\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"872e63d5-f55f-46fa-93db-a0062d1259fb\",\"req\":{\"id\":\"st-0123456789abcdef\",\"win\":\"shell\",\"tool\":\"Bash\",\"wait\":\"shared\",\"ask\":{\"cmd\":\"echo   /   /    /   /  가 ok\",\"desc\":\"bytes    and    \\nnext line\"},\"can\":[\"allow\",\"deny\"]},\"ts\":1793232000}",
@@ -600,15 +560,6 @@
    ""
   ]
  },
- "usage_opencode_cost": {
-  "plain": [
-   "tunnel done {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"done\",\"app\":\"opencode\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"Stub title\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"ses_9\",\"dir\":\"/home/me/work/api\",\"mux\":\"unknown\",\"tab\":{\"st\":\"c\",\"why\":\"daemon\"},\"tms\":1793232000123,\"turn\":{\"end\":\"done\",\"by\":\"unknown\"},\"ts\":1793232000}",
-   "tunnel usage {\"v\":1,\"rid\":\"a1b2c3d4e5f60718\",\"ev\":\"usage\",\"app\":\"opencode\",\"host\":\"dev-box\",\"cwd\":\"api\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"ses_9\",\"dir\":\"/home/me/work/api\",\"mux\":\"unknown\",\"tab\":{\"st\":\"c\",\"why\":\"daemon\"},\"tms\":1793232000123,\"cost\":{\"usd\":0.012345,\"tok_in\":12800,\"tok_out\":3400,\"scope\":\"session\"},\"ts\":1793232000}"
-  ],
-  "stdout": [
-   ""
-  ]
- },
  "claude_herdr": {
   "plain": [
    "relay1 permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"claude-code\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"approve Bash: npm test -- --watch=false\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"872e63d5-f55f-46fa-93db-a0062d1259fb\",\"mux\":\"herdr\",\"pane\":\"w1:p3\",\"req\":{\"id\":\"st-0123456789abcdef\",\"win\":\"shell\",\"tool\":\"Bash\",\"wait\":\"shared\",\"ask\":{\"cmd\":\"npm test -- --watch=false\",\"desc\":\"Run the test suite\"},\"can\":[\"allow\",\"deny\"]},\"ts\":1793232000}",
@@ -665,14 +616,6 @@
   "plain": [
    "relay2 permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"opencode\",\"host\":\"box-b\",\"cwd\":\"api\",\"msg\":\"approve edit: hello.txt\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"ses_9\",\"mux\":\"unknown\",\"req\":{\"id\":\"per_01JDX2\",\"win\":\"edit\",\"tool\":\"edit\",\"wait\":\"shared\",\"ask\":{\"path\":\"hello.txt\"},\"can\":[\"allow\",\"allow_scope\",\"deny\",\"deny_reason\"],\"scopes\":[{\"label\":\"*\",\"kind\":\"pattern\",\"dest\":\"project\"}],\"affects\":[\"allow_scope\",\"deny\",\"deny_reason\"],\"others\":[\"per_01JDX3\"]},\"ts\":1793232000}",
    "tunnel permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"opencode\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"approve edit: hello.txt\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"ses_9\",\"dir\":\"/home/me/work/api\",\"mux\":\"unknown\",\"tab\":{\"st\":\"c\",\"why\":\"daemon\"},\"tms\":1793232000123,\"req\":{\"id\":\"per_01JDX2\",\"win\":\"edit\",\"tool\":\"edit\",\"wait\":\"shared\",\"ask\":{\"path\":\"hello.txt\",\"change\":{\"form\":\"patch\",\"fmt\":\"unified\",\"text\":\"--- a/hello.txt\\n+++ b/hello.txt\\n@@ -1 +1 @@\\n-hi\\n+hello\\n\"}},\"can\":[\"allow\",\"allow_scope\",\"deny\",\"deny_reason\"],\"scopes\":[{\"label\":\"*\",\"kind\":\"pattern\",\"dest\":\"project\"}],\"affects\":[\"allow_scope\",\"deny\",\"deny_reason\"],\"others\":[\"per_01JDX3\"]},\"ts\":1793232000}"
-  ],
-  "stdout": [
-   ""
-  ]
- },
- "opencode119_herdr": {
-  "plain": [
-   "tunnel permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"opencode\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"approve bash: echo a1\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"ses_9\",\"tid\":\"msg_01\",\"dir\":\"/home/me/work/api\",\"mux\":\"herdr\",\"pane\":\"w1:p3\",\"tab\":{\"st\":\"c\",\"why\":\"mux\"},\"tms\":1793232000123,\"req\":{\"id\":\"per_a1\",\"win\":\"shell\",\"tool\":\"bash\",\"wait\":\"shared\",\"ask\":{\"cmd\":\"echo a1\"},\"can\":[\"allow\",\"allow_scope\",\"deny\"],\"scopes\":[{\"label\":\"echo *\",\"kind\":\"pattern\",\"dest\":\"process\"}],\"affects\":[\"allow_scope\",\"deny\"],\"others\":[\"per_a2\"]},\"ts\":1793232000}"
   ],
   "stdout": [
    ""

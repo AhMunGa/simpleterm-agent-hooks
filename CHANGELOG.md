@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.12.0 - unreleased
+
+**One program replaces the shell and PowerShell hooks.** `simpleterm-hook` (Go, standard library only, no service) does
+the work for Claude Code, Codex, OpenCode 2.x, Antigravity CLI, Grok Build and GitHub Copilot CLI on macOS, Linux, Windows,
+FreeBSD and OpenBSD. Install it first (README, "The program"): the plugins only call
+`~/.simpleterm/bin/simpleterm-hook`. Every hook command ends with 0 when the program is missing or fails, and
+Antigravity's `PreToolUse` then allows the call. The event format is unchanged but for the new optional fields below.
+
+Gone:
+
+- The Gemini CLI extension and the OpenCode 1.x plugin.
+- The status line tap (`simpleterm statusline`) and OpenCode's session tokens and cost.
+- `agent-hook.sh` (five copies), `agent-hook.ps1` and the need for `curl`, `openssl` and `awk`.
+
+New:
+
+- **Windows for all six agents** (issue AhMunGa/simple-term#1231), each through the shell its agent uses, without `.cmd` files.
+- **Limits of Antigravity CLI** (`agy usage --json`, from 1.5.22) and of Copilot's own quota cache.
+- **A usage cache on the server** (SimpleTerm `if/usage-cache`): the last limits of each account, and asks at turn ends
+  also within 24 hours after SimpleTerm looked at this server's usage. `simpleterm-hook usage read` gives them and the
+  context or cost of the open sessions in one answer; `usage ask` and `usage vendor` ask now.
+- `simpleterm-hook scan`, `doctor` and `self-update`. `ask` is reserved (it ends with 4).
+- Subagents of Codex (`SubagentStart`, `SubagentStop`) and OpenCode (child sessions) as `sub_start` and `sub_stop`; a subagent's
+  name and whether it runs in the background; a schedule's next run and the server's time zone (SSH tunnel only).
+
+Fixed:
+
+- **A device that is connected is no longer left out when many old link files have piled up** (AhMunGa/simple-term#327). At
+  most 16 links count. They were the first 16 by name. Now revoked links take no place, every device gets one way to it
+  before any gets a second (a tunnel that answers, else its relay link or its newest tunnel), and silent tunnels are
+  tried again in turn.
+- The AES key was on the command line of `openssl enc` for a few milliseconds. No key leaves the program now, and answers
+  are compared in constant time everywhere.
+- A herdr pane of another server (`HERDR_SOCKET_PATH`) no longer counts the clients of the usual one (AhMunGa/simple-term#959).
+- Grok Build: alert-only waits end on the devices, and `GROK_HOME` is followed.
+- Codex is asked for its limits when its token is valid although `last_refresh` is over 7 days old (SimpleTerm
+  `if/usage-ask-refresh#skip`).
+- Windows: Codex's own title request no longer closes an open "Implement this plan?" question on the device.
+
 ## 0.11.0 - 2026-12-02
 
 - **Codex's "Implement this plan?" alert closes on the device when the picker closes** (SimpleTerm

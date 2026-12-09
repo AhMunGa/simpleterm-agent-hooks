@@ -1,0 +1,204 @@
+// Command simpleterm-hook does the work of the SimpleTerm agent hooks plugin on the
+// server. It is no daemon: every call ends by itself. See README.md.
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/admin"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/hook"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/version"
+)
+
+const help = `usage: simpleterm-hook <command>
+
+  notify <title> [body]                      tell your SimpleTerm devices
+  usage read [--json] [--agent <name|all>]   the limits known on this host
+  usage ask --agent <claude|codex|agy>       ask the agent for its limits now
+  usage vendor --agent <claude|codex|grok|agy>
+                                             ask the vendor with the login on this host
+  scan [--json]                              agents and plugins on this host
+  doctor [--json] [--send-test]              find out why no alert arrives
+  self-update [--check|--rollback|--install]
+  version [--json]
+  hook <agent> [event]                       run by the agents (event JSON on standard input)
+`
+
+const notifyHelp = "usage: simpleterm notify <title> [body]"
+
+func fail(v ...any) int {
+	_, _ = fmt.Fprintln(os.Stderr, append([]any{"simpleterm-hook:"}, v...)...)
+	return 1
+}
+
+func misuse() int {
+	_, _ = fmt.Fprint(os.Stderr, help)
+	return 2
+}
+
+// options reads --flag and --name value; ok is false for anything that is not known.
+func options(a []string, flags, values string) (f map[string]string, ok bool) {
+	f = map[string]string{}
+	for k := 0; k < len(a); k++ {
+		n, v, has := strings.Cut(strings.TrimPrefix(a[k], "--"), "=")
+		in := func(list string) bool { return strings.Contains(" "+list+" ", " "+n+" ") }
+		switch {
+		case !strings.HasPrefix(a[k], "--") || n == "":
+			return nil, false
+		case in(flags) && !has:
+			f[n] = "1"
+		case in(values) && has:
+			f[n] = v
+		case in(values) && k+1 < len(a):
+			k++
+			f[n] = a[k]
+		default:
+			return nil, false
+		}
+	}
+	return f, true
+}
+
+func usageCmd(a []string) int {
+	if len(a) == 0 {
+		return misuse()
+	}
+	f, ok := options(a[1:], "json", "agent")
+	if !ok {
+		return misuse()
+	}
+	agents := map[string]string{"read": "all claude codex agy copilot grok", "ask": "claude codex agy", "vendor": "claude codex grok agy"}[a[0]]
+	n := f["agent"]
+	if n == "" && a[0] == "read" {
+		n = "all"
+	}
+	if n == "" || !strings.Contains(" "+agents+" ", " "+n+" ") {
+		return misuse()
+	}
+	switch a[0] {
+	case "read":
+		return hook.UsageRead(n, f["json"] != "")
+	case "ask":
+		return hook.UsageAsk(n, f["json"] != "")
+	}
+	return hook.UsageVendor(n, f["json"] != "")
+}
+
+func run(a []string) int {
+	if len(a) == 0 {
+		return misuse()
+	}
+	arg := func(k int) string {
+		if k < len(a) {
+			return a[k]
+		}
+		return ""
+	}
+	switch a[0] {
+	case "notify":
+		if len(a) < 2 {
+			_, _ = fmt.Fprintln(os.Stderr, notifyHelp)
+			return 2
+		}
+		hook.Notify(arg(1), arg(2))
+	case "usage":
+		return usageCmd(a[1:])
+	case "scan":
+		f, ok := options(a[1:], "json", "")
+		if !ok {
+			return misuse()
+		}
+		s := admin.ScanHost()
+		if f["json"] != "" {
+			fmt.Println(usage.JSON(s))
+			return 0
+		}
+		for _, g := range s.Agents {
+			fmt.Printf("%-12s %-10s %s %s\n", g.Agent, g.State, g.Version, g.Channel)
+		}
+	case "doctor":
+		f, ok := options(a[1:], "json send-test", "")
+		if !ok {
+			return misuse()
+		}
+		d := admin.Examine(f["send-test"] != "")
+		if f["json"] != "" {
+			fmt.Println(usage.JSON(d))
+			return 0
+		}
+		d.Print()
+		if !d.OK {
+			return 1
+		}
+	case "ask":
+		// Reserved (AhMunGa/simple-term#934): a question to the user's devices from a script. Its
+		// exit codes are fixed now, so that no script takes this version's answer for a yes:
+		// 0 approved, 1 denied, 3 no answer in time, 4 not possible.
+		_ = fail("ask is not available in this version")
+		return 4
+	case "self-update":
+		f, ok := options(a[1:], "check rollback install", "")
+		if !ok || len(f) > 1 {
+			return misuse()
+		}
+		do := func() error { return admin.Update(f["check"] != "") }
+		if f["rollback"] != "" {
+			do = admin.Rollback
+		} else if f["install"] != "" {
+			do = admin.Install
+		}
+		if err := do(); err != nil {
+			return fail(err)
+		}
+	case "version", "--version", "-v":
+		if arg(1) == "--json" {
+			fmt.Printf("{\"v\":1,\"version\":%q}\n", version.Version)
+		} else {
+			fmt.Println("simpleterm-hook " + version.Version)
+		}
+	case "__bg":
+		hook.RunJobs(arg(1))
+	case "__test":
+		if !sys.Testing {
+			return misuse()
+		}
+		hook.TestMode(arg(1), arg(2), a[min(3, len(a)):])
+	case "help", "--help", "-h":
+		fmt.Print(help)
+	default:
+		return misuse()
+	}
+	return 0
+}
+
+func main() {
+	sys.Umask()
+	a := os.Args[1:]
+	if len(a) > 0 && a[0] == "hook" {
+		// A hook never fails the agent: whatever goes wrong here ends with 0, and the registered
+		// command forces 0 around the program too.
+		defer func() {
+			_ = recover()
+			os.Exit(0)
+		}()
+		if len(a) > 1 {
+			mode := ""
+			if len(a) > 2 {
+				mode = a[2]
+			}
+			hook.Run(a[1], mode, a[2:], os.Stdin)
+		}
+		return
+	}
+	// ~/.simpleterm/bin/simpleterm is the same program under its older name.
+	if n := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe"); n == "simpleterm" && (len(a) == 0 || a[0] != "notify") {
+		_, _ = fmt.Fprintln(os.Stderr, notifyHelp)
+		os.Exit(2)
+	}
+	os.Exit(run(a))
+}

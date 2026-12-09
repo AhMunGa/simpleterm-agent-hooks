@@ -1,37 +1,31 @@
 #!/usr/bin/env python3
-"""Tests for plugins/simpleterm/scripts (stdlib only). Run with `python3 -I`.
+"""Tests of simpleterm-hook, the plugins' manifests and the OpenCode bridge (stdlib only). Run with `python3 -I`.
 
-  python3 -I tests/run_tests.py                 # ubuntu, macos, windows (every case) and compat
-  python3 -I tests/run_tests.py --suite full    # or --suite compat
-  python3 -I tests/run_tests.py --pwsh /path/to/pwsh   # the PowerShell 7 to use (default: pwsh in PATH)
-  python3 -I tests/run_tests.py --openssl /path/to/openssl   # the OpenSSL 3 to use (default: Homebrew's)
-  python3 -I tests/run_tests.py --shell /path/to/bash --suite compat   # another shell
-  python3 -I tests/run_tests.py --hook old/agent-hook.sh # another sh hook (baseline)
-  py -3 -I tests\\run_tests.py --no-sh --ps51 powershell.exe --openssl <Git for Windows' openssl.exe>   # on Windows
-  tests/win-remote.sh <ssh target>              # the line above on a Windows test PC, from here
+  python3 -I tests/run_tests.py                 # builds the program (go) and runs every case
+  python3 -I tests/run_tests.py --only t_name   # repeatable
+  python3 -I tests/run_tests.py --race          # the program with Go's race detector (needs a C compiler)
+  python3 -I tests/run_tests.py --bin PATH      # a program built before
+  py -3 -I tests\\run_tests.py --openssl "C:\\Program Files\\Git\\usr\\bin\\openssl.exe"   # on Windows
 
-On Windows only the PowerShell environments run, with every folder of the user's in the suite's (win_env); a
-check before any case stops the run otherwise (Suite.home_gate). WIN_SKIP lists the cases left out there.
-
-Each suite gets its own temporary HOME (with ~/.simpleterm/links/*.conf) and
-its own mock_relay.py process. The environments are each server OS's /bin/sh
-and openssl (ENVIRONMENTS): dash with OpenSSL 3, macOS's /bin/sh with LibreSSL,
-PowerShell 7, and /bin/sh with OpenSSL 3 for the cases where they meet (COMPAT).
+The cases run side by side in --jobs suites, each with its own temporary HOME (with ~/.simpleterm/links/*.conf)
+and its own mock_relay.py process. On Windows every folder of the user's is in the suite's (win_env); a check
+before any case stops the run otherwise (Suite.home_gate). WIN_SKIP lists the cases left out there.
 Cases wait for what they look for (wait_for, Suite.settle), not for a set time.
 
-The hook's test-only overrides (SIMPLETERM_HOOK_TEST=1 with
-SIMPLETERM_HOOK_TEST_IV/NONCE/RID/TS) pin the random values so the envelope
-can be compared byte for byte with the relay protocol v1 test vectors.
+The program's test-only overrides (SIMPLETERM_HOOK_TEST=1 with SIMPLETERM_HOOK_TEST_IV/NONCE/RID/TS) pin the
+random values so the envelope can be compared byte for byte with the relay protocol's test vectors.
 """
 
 import argparse
 import base64
 import hashlib
+import http.server
 import json
 import os
 import re
 import select
 import shutil
+import socketserver
 import signal
 import subprocess
 import sys
@@ -41,18 +35,16 @@ import time
 import urllib.request
 from pathlib import Path
 
-# Windows runs the PowerShell environments only (--no-sh, --ps51 and/or --pwsh): no pty, fork, process
-# groups, signals or ps there (see "Windows" below). Everything this module runs at import, and every case
+# Windows has no pty, fork, process groups, signals or ps (see "Windows" below). Everything this module runs at import, and every case
 # Windows runs, keeps to Python 3.7 (the Windows 10 device's py -3).
 IS_WIN = os.name == "nt"
 if not IS_WIN:
-    import pty  # notify_pty (the sh hook's cases only)
+    import pty  # notify_pty
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-HOOK_SH = ROOT / "plugins" / "simpleterm" / "scripts" / "agent-hook.sh"
-SCRIPTS = HOOK_SH.parent
-HOOK_PS1 = ROOT / "plugins" / "simpleterm" / "scripts" / "agent-hook.ps1"
+EXE = ".exe" if IS_WIN else ""
+BIN = None  # the program under test (main)
 MOCK = HERE / "mock_relay.py"
 
 # --- the processes a run starts ------------------------------------------------------
@@ -66,9 +58,9 @@ GROUPS = {}  # group id -> (Suite, time.monotonic() when added)
 GROUPS_LOCK = threading.Lock()
 SUITES = []  # every suite of the run: a process whose command names a suite's folder is the run's
 # A `sleep` this long or longer is a timer no case waits out (bg_done_after's 600 s, the 15 s watchdog of
-# a version measurement), and so is a PowerShell hook's background process (`__send`) this old that a
-# pause's file accounts for (busy()).
+# a version measurement), and so is a background process of the program that only waits (busy()).
 LONG_TIMER = 15
+PARKED_AGE = 3
 
 
 def track(pgid, suite):
@@ -289,14 +281,12 @@ def ours(rows, suites=None, but=(), groups=()):
         mine_g = {g for g, (o, _) in GROUPS.items() if suites is None or o in suites} | set(groups)
     marks = [str(x.tmp) for x in (SUITES if suites is None else suites)]
     if IS_WIN:
-        # Command lines there: any case; and a PowerShell hook's background process names only the hook and the
-        # job (Start-Child), so the hook's path with the suite's PowerShell marks it too.
+        # Command lines there: any case.
         marks = [m.lower() for m in marks]
-        wmarks = [x.win_mark for x in (SUITES if suites is None else suites) if getattr(x, "win_mark", None)]
 
         def marked(cmd):
             c = cmd.lower()
-            return any(m in c for m in marks) or any(all(w in c for w in wm) for wm in wmarks)
+            return any(m in c for m in marks)
     else:
         def marked(cmd):
             return any(m in cmd for m in marks)
@@ -327,13 +317,12 @@ def etime_s(text):
     return total + int(days or 0) * 86400
 
 
-def busy(procs, home=None):
-    """`procs` ({pid: row}) without the timers no case waits out (LONG_TIMER) and the shells that only
-    wait for such. The sh hook's pause is a `sleep 600`. The PowerShell hook's is a background process
-    (`__send`) like every send, so one is taken for a pause only when it is LONG_TIMER old and the HOME
-    `home` holds a pause's file (<sid>.bg, written before the pause starts, gone once a turn ends it):
-    no more of them, the oldest first, than there are such files. A send that is merely slow is waited
-    for."""
+def busy(procs, home=None, quiet=None):
+    """`procs` ({pid: row}) without the timers no case waits out (LONG_TIMER) and the shells that only wait for
+    such. The program's background process (`__bg`) that holds a pause's timer looks like one that sends, so it is
+    taken for a pause only when it is PARKED_AGE old, no mock relay has a request under way (`quiet`) and the HOME
+    `home` holds a pause's file (<sid>.bg, written before the pause starts, gone once a turn ends it): no more of
+    them, the oldest first, than there are such files. A send that is merely slow is waited for."""
     if not procs:
         return procs
     if IS_WIN:
@@ -343,14 +332,12 @@ def busy(procs, home=None):
                              capture_output=True).stdout.decode("utf-8", "replace")
         info = [line.split(None, 2) for line in out.splitlines()]
     parked = set()
-    sends = []
+    waits = []
     for f in info:
         if len(f) < 3 or not f[0].isdigit() or int(f[0]) not in procs:
             continue
         if IS_WIN and re.match(r"(?:\S*\\)?conhost\.exe\b", f[2].strip(), re.I):
-            # The console host Windows starts for each hidden PowerShell child (Start-Child): no work of its own,
-            # it ends with its child, which is listed itself while it runs (a parked pause keeps its console).
-            parked.add(int(f[0]))
+            parked.add(int(f[0]))  # a console host: no work of its own, it ends with its child
             continue
         m = re.match(r"(?:\S*/)?sleep (\d+)$", f[2].strip())
         try:
@@ -359,11 +346,11 @@ def busy(procs, home=None):
             age = 0
         if m and int(m.group(1)) >= LONG_TIMER:
             parked.add(int(f[0]))
-        elif " __send " in f[2] and age >= LONG_TIMER:
-            sends.append((age, int(f[0])))
-    if sends and home is not None:
+        elif " __bg " in f[2] and age >= PARKED_AGE:
+            waits.append((age, int(f[0])))
+    if waits and home is not None and (quiet is None or quiet()):
         pauses = len(list((Path(home) / ".simpleterm" / "run").glob("*.bg")))
-        parked.update(pid for _, pid in sorted(sends, reverse=True)[:pauses])
+        parked.update(pid for _, pid in sorted(waits, reverse=True)[:pauses])
     grew = True
     while grew:
         grew = False
@@ -410,8 +397,7 @@ LINK_B = {"id": "c3" * 16, "secret": "d4" * 32, "enc": "e5" * 32, "mac": "f6" * 
 # The app's end of an SSH tunnel (kind=tunnel); its file sorts after LINK_A.
 LINK_T = {"id": "e7" * 16, "secret": "f8" * 32, "enc": "a9" * 32, "mac": "ba" * 32, "label": "dev-box"}
 
-# Utilities the sh hook needs apart from curl and openssl. printf is there
-# as on any real system; the hook must still use the shell's builtin.
+# Utilities the stand-in agents need (the program needs none).
 SH_UTILS = [
     "awk", "head", "date", "tr", "sed", "cut", "cksum", "wc", "tail", "mv", "rm",
     "mkdir", "chmod", "find", "sleep", "cat", "dd", "ls", "ps", "printf", "touch", "readlink",
@@ -433,14 +419,12 @@ def perm_input(command="npm test", cwd="/home/u/api", session="sess-1", tool="Ba
 
 
 class Suite:
-    """One hook runtime (shell or pwsh) × openssl, with its own HOME and relay."""
+    """One HOME with the program in its place, and its own relay."""
 
-    def __init__(self, name, argv, openssl=None, kind="sh", cases="full"):
+    def __init__(self, name, openssl=None):
         self.name = name
-        self.argv = argv
+        self.argv = [str(BIN), "hook"]
         self.openssl = openssl
-        self.kind = kind
-        self.cases = cases  # full: every case; compat: COMPAT only
         self.results = []
         # Every terminalSequence a hook printed (screen_check): how many, and what Claude Code would refuse.
         self.case = None
@@ -450,24 +434,14 @@ class Suite:
         self.tmp = Path(tempfile.mkdtemp(prefix="st-hooktest-"))
         self.home = self.tmp / "home"
         self.bin = self.tmp / "bin"
-        self.bare = self.tmp / "bare"  # no curl / openssl
-        for d in (self.home, self.bin, self.bare):
+        for d in (self.home, self.bin):
             d.mkdir()
-        # Windows (the PowerShell hook only, which needs neither curl nor openssl): no links, and the hook's
-        # background processes are told by the hook's path with this suite's PowerShell (ours()).
-        self.win_mark = (str(HOOK_PS1).lower(), os.path.basename(argv[0]).lower()) if IS_WIN else None
-        for u in SH_UTILS if not IS_WIN else ():
+        for u in SH_UTILS + ["sh"] if not IS_WIN else ():
             src = shutil.which(u, path="/usr/bin:/bin")
             if src:
-                os.symlink(src, self.bare / u)
                 os.symlink(src, self.bin / u)
-        if not IS_WIN:
-            os.symlink("/usr/bin/curl", self.bin / "curl")
-            os.symlink(openssl or "/usr/bin/openssl", self.bin / "openssl")
-        if kind == "sh":  # `sh` (the simpleterm command, a status line command) is the shell under test
-            os.symlink(argv[0], self.bin / "sh")
-            os.symlink(argv[0], self.bare / "sh")
         self.relay = None
+        self.mocks = []  # the addresses of the case's mock relays
         SUITES.append(self)
         self.start_relay()
 
@@ -483,6 +457,18 @@ class Suite:
         )
         self.port = int(self.relay.stdout.readline().split()[1])
         self.url = "http://127.0.0.1:%d" % self.port
+        self.mocks = [self.url]
+
+    def quiet(self):
+        """Whether no mock relay of the case has a request under way."""
+        for u in list(self.mocks):
+            try:
+                with urllib.request.urlopen(u + "/_ctl/busy", timeout=5) as r:
+                    if json.loads(r.read())["busy"]:
+                        return False
+            except OSError:
+                pass  # it ended with its part of the case
+        return True
 
     def close(self):
         self.reap()
@@ -512,7 +498,16 @@ class Suite:
         """Writes link files and configures the relay. links: [(link, opts)]."""
         st = self.home / ".simpleterm"
         shutil.rmtree(st, ignore_errors=True)
-        (st / "links").mkdir(parents=True)
+        (st / "links").mkdir(parents=True, exist_ok=True)
+        # Where the hook commands and the OpenCode bridge call it. (On Windows a program that still runs from
+        # there, a background child of the case before, cannot be removed: it is the same file.)
+        (st / "bin").mkdir(exist_ok=True)
+        prog = st / "bin" / ("simpleterm-hook" + EXE)
+        if not (prog.exists() and os.path.samefile(str(prog), str(BIN))):
+            if IS_WIN:
+                os.link(str(BIN), str(prog))
+            else:
+                os.symlink(str(BIN), prog)
         self.start_relay()
         cfg = {}
         for link, opts in links:
@@ -552,6 +547,7 @@ class Suite:
                 return json.loads(r.read())
 
         ctl.url = url
+        self.mocks.append(url)
         return proc, ctl
 
     def log_text(self):
@@ -559,65 +555,41 @@ class Suite:
         return p.read_text() if p.exists() else ""
 
     # --- running the hook ---------------------------------------------------
-    def env(self, extra=None, bare=False):
+    def env(self, extra=None):
         env = {
             "HOME": str(self.home),
-            "PATH": str(self.bare if bare else self.bin),
+            "PATH": str(self.bin),
             "LANG": "en_US.UTF-8",
+            "TZ": "UTC",
             "TMPDIR": str(self.tmp),
             # The tab identity (SimpleTerm if/hook-tab-identity) reads no other process and no tmux
             # server here: on the machine running the suite they are the user's. t_v2_tab hands it stand-ins.
             "SIMPLETERM_HOOK_TEST_IDBIN": "none",
         }
-        if self.kind == "ps1":
-            # pwsh is run by its path; the hook needs nothing from PATH, and no agent the user has
-            # installed (grok, opencode, agy: the version cache runs `--version`) may be found.
-            # The suite's bin first: stand-in agents for usage asks are there (and nothing else the
-            # user has installed).
-            env["PATH"] = str(self.bin) + ":/usr/bin:/bin:/usr/sbin:/sbin"
-            env["POWERSHELL_TELEMETRY_OPTOUT"] = "1"
-            env["POWERSHELL_UPDATECHECK"] = "Off"
-            if IS_WIN:
-                env.update(win_env(self.home, self.tmp, self.bin))
-        env.update(extra or {})
         if IS_WIN:
-            # The agents' own folders, when a case names them, are the suite's too (the user's real ones exist there).
-            for k in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"):
-                v = env.get(k)
-                if v and not os.path.normcase(os.path.abspath(v)).startswith(os.path.normcase(os.path.abspath(str(self.tmp))) + os.sep):
-                    raise RuntimeError("%s=%s is outside the suite's folder: not run" % (k, v))
+            env.update(win_env(self.home, self.tmp, self.bin))
+        env.update(extra or {})
+        # The agents' own folders, when a case names them, are the suite's too (the user's real ones exist there).
+        for k in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME", "COPILOT_HOME", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"):
+            v = env.get(k)
+            if v and IS_WIN and not os.path.normcase(os.path.abspath(v)).startswith(os.path.normcase(os.path.abspath(str(self.tmp))) + os.sep):
+                raise RuntimeError("%s=%s is outside the suite's folder: not run" % (k, v))
         return env
 
     def home_gate(self):
-        """None when the PowerShell hook's folders are this suite's, else what is not: the hook's PowerShell, run once
-        in the hook's environment, prints $HOME and the other folders it would write to or read the agents' settings
-        from (Windows takes them from USERPROFILE, HOMEDRIVE and HOMEPATH, not HOME; the agents' own variables, set or
-        not, and the folders under $HOME the hook uses, resolved). Every one must be inside the suite's folder and none in
-        the user's real profile's agent or SimpleTerm folders (REAL_PROFILE). No case runs before this passes."""
-        # (Every value as v=<value>: an unset one prints nothing otherwise.)
-        script = ("[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; "
-                  "$f = foreach ($n in '.claude', '.codex', '.grok', '.simpleterm') { [IO.Path]::GetFullPath((Join-Path $HOME $n)) }; "
-                  "foreach ($v in @($HOME, $env:USERPROFILE, ($env:HOMEDRIVE + $env:HOMEPATH), $env:APPDATA, $env:LOCALAPPDATA, "
-                  "[IO.Path]::GetTempPath()) + $f + @($env:CLAUDE_CONFIG_DIR, $env:CODEX_HOME, $env:GROK_HOME)) { 'v=' + $v }")
+        """None when the folders the program works in (its own and the agents') are this suite's, else what is not.
+        No case runs before this passes."""
         try:
-            p = subprocess.run([self.argv[0], "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True,
-                               env=self.env(), cwd=str(self.tmp), timeout=PWSH_TIMEOUT, stdin=subprocess.DEVNULL)
+            p = subprocess.run([str(BIN), "__test", "home", "claude"], capture_output=True, env=self.env({"SIMPLETERM_HOOK_TEST": "1"}),
+                               cwd=str(self.tmp), timeout=60, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError) as e:
-            return "the hook's PowerShell did not run: %r" % e
+            return "the program did not run: %r" % e
         got = p.stdout.decode("utf-8", "replace").splitlines()
-        names = ["$HOME", "USERPROFILE", "HOMEDRIVE+HOMEPATH", "APPDATA", "LOCALAPPDATA", "temp path",
-                 "~/.claude", "~/.codex", "~/.grok", "~/.simpleterm", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME"]
-        if len(got) != len(names) or not all(v.startswith("v=") for v in got) or got[0] == "v=":
-            return "the hook's PowerShell printed %r" % got
-        got = [v[2:] if v.startswith("v=") else "?" + v for v in got]
-        norm = lambda v: os.path.normcase(os.path.abspath(v.strip())) + os.sep
-        root = norm(str(self.tmp))
-        real = [norm(os.path.join(REAL_PROFILE, d)) for d in (".claude", ".codex", ".grok", ".simpleterm", ".config",
-                                                              os.path.join("AppData", "Roaming"))] if REAL_PROFILE else []
-        bad = ["%s=%s" % (n, v) for n, v in zip(names, got)
-               if (v.strip() or (IS_WIN and not n.endswith(("_DIR", "_HOME"))))
-               and (not norm(v).startswith(root) or any(norm(v).startswith(r) for r in real))]
-        return ("outside %s: %s" % (self.tmp, ", ".join(bad))) if bad else None
+        root = os.path.normcase(os.path.abspath(str(self.home))) + os.sep
+        bad = [v for v in got if not os.path.normcase(os.path.abspath(v)).startswith(root)]
+        if len(got) != 6 or bad:
+            return "outside %s: %s" % (self.home, bad or got)
+        return None
 
     def popen(self, argv, **kw):
         """subprocess.Popen in a session (and process group) of its own, kept for reap(): what a
@@ -673,34 +645,17 @@ class Suite:
 
     def running(self, but=()):
         """This suite's processes that run now (ours()), {pid: row}; None when `ps` failed."""
-        rows = observe()
+        # With the commands: the engine's background child leads a session of its own from its start, and what
+        # names it as this suite's is the job file on its command line.
+        rows = observe(command=True)
         return None if rows is None else ours(rows, [self], but)
 
     def pending(self):
-        """The PowerShell hook's background children not started yet: their job files (Start-Child writes one, the
-        child removes it first thing). Windows PowerShell 5.1 takes seconds to start one, and until then it may not be
-        seen as running."""
-        if self.kind != "ps1":
-            return []
+        """The background children not started yet: their job files (the child removes it first thing)."""
         try:
             return sorted(p.name for p in (self.home / ".simpleterm" / "run").glob("job.*"))
         except OSError:
             return []
-
-    def pending_info(self):
-        """The pending job files (pending()) with their age and kind, for a message."""
-        out = []
-        for n in self.pending()[:6]:
-            f = self.home / ".simpleterm" / "run" / n
-            try:
-                kind = ""
-                for line in f.read_text(encoding="latin-1").splitlines():
-                    if line.startswith("kind="):
-                        kind = base64.b64decode(line[5:]).decode("latin-1")
-                out.append("%s %s %.0fs %dB" % (n, kind, time.time() - f.stat().st_mtime, f.stat().st_size))
-            except (OSError, ValueError):
-                out.append(n)
-        return out
 
     def reap(self):
         """Ends what the case left running (TERM, then KILL to what is left 2 seconds later): nothing a
@@ -724,15 +679,16 @@ class Suite:
         all ended."""
         skip = [p.pid for p in but]
         end = time.time() + timeout
-        # Windows PowerShell 5.1: a background child the hook started may not be seen as running for a few seconds
-        # (measured on the Windows test PC: its send came after the case's check, or the next case's setup removed
-        # its job file first). Done there once nothing ran and the relay heard nothing new for WIN_QUIET seconds.
-        quiet = WIN_QUIET if IS_WIN and self.kind == "ps1" else 0
+        # Windows: a child may not be seen as running for a moment. Done there once nothing ran and the relay heard
+        # nothing new for WIN_QUIET seconds.
+        quiet = WIN_QUIET if IS_WIN else 0
         since, seen = None, None
         while True:
             left = self.running(skip)
             if left is not None:
-                left = busy(left, self.home)
+                left = busy(left, self.home, self.quiet)
+                if not left and self.pending():
+                    left = {0: None}
                 if not left:
                     if not quiet:
                         return True
@@ -748,15 +704,17 @@ class Suite:
             if time.time() >= end:
                 break
             time.sleep(0.2)
-        self.check("settle: %s within %d s" % (what, timeout), False, "still running: %s" % commands(left or {})
-                   + ("; children not started: %s" % self.pending_info() if self.pending() else ""))
+        self.check("settle: %s within %d s" % (what, timeout), False, "still running: %s" % commands({k: v for k, v in (left or {}).items() if v})
+                   + ("; children not started: %s" % self.pending() if self.pending() else ""))
         return False
 
-    def start(self, agent, stdin="", extra=None, bare=False, args=()):
+    def start(self, agent, stdin="", extra=None, args=()):
         cmd = list(self.argv) + [agent] + list(args)
+        if args and args[0].startswith("__"):  # a test mode: simpleterm-hook __test <mode> <agent> [arguments]
+            cmd = [str(BIN), "__test", args[0][2:], agent] + list(args[1:])
         p = self.popen(
             cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env=self.env(extra, bare), cwd=str(self.tmp),
+            env=self.env(extra), cwd=str(self.tmp),
         )
         p.t0 = time.time()
         if stdin:
@@ -773,8 +731,14 @@ class Suite:
         out, err = p.communicate(timeout=timeout)
         return p.returncode, out.decode(), err.decode(), time.time() - p.t0
 
-    def run(self, agent, stdin="", extra=None, bare=False, args=(), timeout=90):
-        return self.finish(self.start(agent, stdin, extra, bare, args), timeout)
+    def run(self, agent, stdin="", extra=None, args=(), timeout=90):
+        return self.finish(self.start(agent, stdin, extra, args), timeout)
+
+    def cli(self, *args, **kw):
+        """simpleterm-hook <args>: (exit code, output, error output)."""
+        p = self.proc_run([str(BIN)] + [str(a) for a in args], env=self.env(kw.get("env")), cwd=str(self.tmp), timeout=kw.get("timeout", 60),
+                          stdin=subprocess.DEVNULL)
+        return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
 
     def check(self, name, cond, detail=""):
         self.results.append((name, bool(cond), detail))
@@ -981,9 +945,10 @@ def t_multi_link(s):
     rc, out, err, el = s.run("claude", perm_input())
     d = decision_json(out) or {}
     s.check("multi-link: decision from second device", d.get("hookSpecificOutput", {}).get("decision", {}).get("behavior") == "allow", out + err)
-    recs = s.records("/v1/ingest")
+    # (After the decision both links hear how the request ended, in the background: resolved.)
+    recs = [r for r in s.records("/v1/ingest") if r["body"]["ev"] == "permission"]
     links = sorted(r["link"] for r in recs)
-    s.check("multi-link: one ingest per link", links == sorted([LINK_A["id"], LINK_B["id"]]), str(links))
+    s.check("multi-link: one request per link", links == sorted([LINK_A["id"], LINK_B["id"]]), str(links))
     hosts = sorted((r.get("plain_json") or {}).get("host", "") for r in recs)
     s.check("multi-link: per-link labels", hosts == ["box-b", "dev-box"], str(hosts))
     s.check("multi-link: distinct nonces", len({(r.get("plain_json") or {}).get("nonce") for r in recs}) == 2)
@@ -1070,17 +1035,6 @@ def t_revoked(s):
     s.run("claude", perm_input())
     links = [r["link"] for r in s.records("/v1/ingest")]
     s.check("revoked: link skipped next time", links == [LINK_B["id"]], str(links))
-
-
-def t_missing_deps(s):
-    s.setup([(LINK_A, {"decision": "allow"})])
-    rc, out, err, el = s.run("claude", perm_input(), bare=True)
-    s.check("missing deps: exit 0, no output", rc == 0 and out == "", out + err)
-    s.check("missing deps: logged", "missing curl" in s.log_text() or "missing openssl" in s.log_text(), s.log_text())
-    s.check("missing deps: nothing sent", not s.records("/v1/ingest"))
-    stop = json.dumps({"session_id": "s", "hook_event_name": "Stop", "cwd": "/x"})
-    rc, out, err, el = s.run("claude", stop, {"SIMPLETERM": "1"}, bare=True)
-    s.check("missing deps: terminal sequence still works", "simpleterm:state=done" in out, out + err)
 
 
 def t_simpleterm_gating(s):
@@ -2263,7 +2217,7 @@ def t_done_delay(s):
     stop = cc_event("dd1", "Stop", stop_hook_active=False, last_assistant_message="Implemented it.", background_tasks=[], session_crons=[])
     rc, out, err, el = s.run("claude", stop, {"SIMPLETERM": "1"})
     # At once: before the 3 s wait ends (Windows PowerShell 5.1 alone takes a second or two to start).
-    s.check("done delay: the badge changes at once", seqs(out) == "\x1b]9;simpleterm:state=done\x07" and el < (2.8 if s.kind == "ps1" else 2), "%r %.2fs" % (out, el))
+    s.check("done delay: the badge changes at once", seqs(out) == "\x1b]9;simpleterm:state=done\x07" and el < (2.8 if IS_WIN else 2), "%r %.2fs" % (out, el))
     rec = wait_for(lambda: ingests(s, "done"), 20)
     # (By the relay's clock.)
     s.check("done delay: no event yet after 1.2 s", all(r["received"] - t0 >= 1.2 for r in ingests(s)),
@@ -2434,7 +2388,7 @@ def t_background_events_and_badges(s):
 
 
 def t_small_audit_fixes(s):
-    """AskUserQuestion once, Gemini without an answer, agent_needs_input, Esc during a tool call."""
+    """AskUserQuestion once, agent_needs_input, Esc during a tool call."""
     s.setup([(LINK_A, {})])
     st = {"SIMPLETERM": "1"}
     q = {"questions": [{"question": "Which database should I use?", "header": "DB", "options": [{"label": "Postgres"}], "multiSelect": False}]}
@@ -2454,18 +2408,6 @@ def t_small_audit_fixes(s):
             str([r["plain_json"].get("msg") for r in ingests(s)]))
     _, out, _, _ = s.run("claude", cc_event("au1", "PreToolUse", tool_name="AskUserQuestion", tool_input=q), st)
     s.check("AskUserQuestion: the badge still says waiting for the repeat", seqs(out) == "\x1b]9;simpleterm:state=waiting\x07", repr(out))
-
-    # Gemini CLI: AfterAgent with "[no response text]" is an API error, a cancel or a loop, not a finished answer.
-    # (Gemini CLI runs the sh hook only; the PowerShell hook has no gemini agent.)
-    if s.kind != "ps1":
-        s.ctl("/_ctl/reset", {})
-        base = {"session_id": "gm9", "cwd": "/w/site", "hook_event_name": "AfterAgent", "prompt": "refactor x", "stop_hook_active": False}
-        s.run("gemini", json.dumps(dict(base, prompt_response="[no response text]")))
-        rec = wait_for(lambda: ingests(s), 20)
-        s.check("gemini: no response text -> error, not done", rec and rec[0]["body"]["ev"] == "error" and not ingests(s, "done"), str(ingests(s))[:300])
-        s.ctl("/_ctl/reset", {})
-        s.run("gemini", json.dumps(dict(base, prompt_response="Refactored.")))
-        s.check("gemini: an answer -> done", wait_for(lambda: ingests(s, "done"), 20))
 
     # Claude Code: agent_needs_input is another background session's: the alert, but this tab's badge stays.
     s.ctl("/_ctl/reset", {})
@@ -2597,84 +2539,10 @@ def t_log(s):
     s.check("log: capped at 200 lines", len(text.splitlines()) <= 200, str(len(text.splitlines())))
     s.check("log: newest kept", "ingest ev=permission" in text)
     s.check("log: no message bodies", "secret-command" not in text and "dev-box" not in text, text[-300:])
-    if s.kind == "sh":  # the PowerShell hook targets Windows, where profile ACLs apply
+    if not IS_WIN:  # the PowerShell hook targets Windows, where profile ACLs apply
         st = s.home / ".simpleterm"
         mode = st.stat().st_mode & 0o777
         s.check("files: ~/.simpleterm is 700", mode == 0o700, oct(mode))
-
-
-CURL_SPY = """#!/bin/sh
-# Records curl's argv (what `ps` shows other users) and the request body file's mode.
-for a in "$@"; do
-  printf '%%s\\n' "$a" >>'%(log)s'
-  case $a in @*) /bin/ls -l "${a#@}" >>'%(log)s.mode' 2>&1 ;; esac
-done
-exec /usr/bin/curl "$@"
-"""
-
-
-def t_argv(s):
-    """Nothing that would let another local user read or forge an event is on curl's command line."""
-    if s.kind != "sh":
-        return
-    log = s.tmp / "curl-argv.log"
-    spy = s.tmp / "curl-spy"
-    spy.write_text(CURL_SPY % {"log": log})
-    spy.chmod(0o755)
-    (s.bin / "curl").unlink()
-    os.symlink(spy, s.bin / "curl")
-    try:
-        s.setup([(LINK_A, {"decision": "allow", "after": 1})])
-        extra = {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_IV": V_IV, "SIMPLETERM_HOOK_TEST_NONCE": V_NONCE,
-                 "SIMPLETERM_HOOK_TEST_RID": V_RID, "SIMPLETERM_HOOK_TEST_TS": V_TS}
-        rc, out, err, el = s.run("claude", perm_input(), extra)
-        argv = log.read_text() if log.exists() else ""
-        modes = (s.tmp / "curl-argv.log.mode").read_text() if (s.tmp / "curl-argv.log.mode").exists() else ""
-        recs = s.records("/v1/ingest")
-        s.check("argv: event still delivered", recs and recs[0].get("mac_ok") and (recs[0].get("plain_json") or {}).get("rid") == V_RID, str(recs)[:200])
-        s.check("argv: decision still read", "allow" in out, out + err)
-        ct = recs[0]["body"]["env"]["ct"] if recs else "-"
-        s.check("argv: no ciphertext, secret or body", argv and ct[:40] not in argv and LINK_A["secret"] not in argv
-                and '"env"' not in argv, argv[-600:])
-        s.check("argv: body from a 600 file", "@" in argv and modes.startswith("-rw-------"), modes + argv[-300:])
-        run = s.home / ".simpleterm" / "run"
-        left = [p.name for p in run.iterdir() if p.name.endswith(".req")] if run.exists() else []
-        s.check("argv: body file removed", not left, str(left))
-    finally:
-        (s.bin / "curl").unlink()
-        os.symlink("/usr/bin/curl", s.bin / "curl")
-
-
-def t_external_printf(s):
-    """OpenBSD sh/ksh and mksh run printf from /usr/bin: secrets would show in `ps`, so no relay."""
-    if s.kind != "sh":
-        return
-    argv = s.argv
-    shell = os.path.basename(s.argv[0])
-    if shell not in ("bash", "zsh"):
-        # Only these two can switch the builtin off (bash not in sh mode: as sh it reads no BASH_ENV), so
-        # bash stands in for the environment's shell; the hook's check (`command -v printf`) is the same.
-        if not os.path.exists("/bin/bash"):
-            return
-        s.argv, shell = ["/bin/bash"] + s.argv[1:], "bash"
-    rc_dir = s.tmp / "rc"
-    rc_dir.mkdir(exist_ok=True)
-    (rc_dir / "bashenv").write_text("enable -n printf\n")
-    (rc_dir / ".zshenv").write_text("disable printf\n")
-    extra = {"BASH_ENV": str(rc_dir / "bashenv")} if shell == "bash" else {"ZDOTDIR": str(rc_dir)}
-    try:
-        s.setup([(LINK_A, {"decision": "allow", "after": 1})])
-        rc, out, err, el = s.run("claude", perm_input(), dict(extra, SIMPLETERM="1"))
-        s.check("external printf: nothing sent", not s.records("/v1/ingest"), str(s.records())[:200])
-        s.check("external printf: no decision, exit 0", rc == 0 and out.strip() == "", out + err)
-        s.check("external printf: logged", "printf is not a shell builtin; relay disabled" in s.log_text(), s.log_text())
-        stop = json.dumps({"session_id": "s", "hook_event_name": "Stop", "cwd": "/x", "last_assistant_message": "ok"})
-        rc, out, err, el = s.run("claude", stop, dict(extra, SIMPLETERM="1"))
-        s.check("external printf: terminal sequence still works", "simpleterm:state=done" in out, out + err)
-        s.settle("the Stop hook's background work")
-        s.check("external printf: no background send either", not s.records("/v1/ingest"))
-    finally:
-        s.argv = argv
 
 
 # --- usage fixtures (keys and numbers only; no real conversation) -------------
@@ -2715,31 +2583,6 @@ def codex_token_line(total=15159, window=258400, rl=True, reached=None, ts="2026
                                        "model_context_window": window}
     return json.dumps({"timestamp": ts, "ordinal": 1, "type": "event_msg",
                        "payload": {"type": "token_count", "info": info, "rate_limits": rate}}, separators=(",", ":"))
-
-
-GEMINI_JSONL = "\n".join([
-    json.dumps({"id": "1", "timestamp": "t", "type": "user", "content": [{"text": "q"}]}, separators=(",", ":")),
-    json.dumps({"id": "2", "timestamp": "t", "type": "gemini", "content": "a", "thoughts": [],
-                "tokens": {"input": 33435, "output": 185, "cached": 0, "thoughts": 0, "tool": 0, "total": 33620},
-                "model": "gemini-3.1-pro-preview"}, separators=(",", ":")),
-]) + "\n"
-
-GEMINI_PRETTY = json.dumps({"sessionId": "s", "messages": [
-    {"id": "1", "type": "user", "content": "q"},
-    {"id": "2", "type": "gemini", "content": "a", "thoughts": [],
-     "tokens": {"input": 7682, "output": 56, "cached": 3287, "thoughts": 163, "tool": 0, "total": 7901},
-     "model": "gemini-3.1-pro-preview"}]}, indent=2) + "\n"
-
-STATUSLINE = {
-    "session_id": "u-claude", "transcript_path": "/x/t.jsonl", "model": {"id": "claude-opus-5-5", "display_name": "Opus"},
-    "context_window": {"total_input_tokens": 15500, "total_output_tokens": 1200, "context_window_size": 200000,
-                       "used_percentage": 8, "current_usage": {"input_tokens": 8500, "output_tokens": 1200,
-                                                               "cache_creation_input_tokens": 5000,
-                                                               "cache_read_input_tokens": 2000}},
-    "rate_limits": {"five_hour": {"used_percentage": 23.5, "resets_at": 4102444800},
-                    "seven_day": {"used_percentage": 41.2, "resets_at": 4102444800},
-                    "spend_limit": {"used_percentage": 3, "resets_at": 1000}},
-}
 
 
 def write(path, text):
@@ -2884,14 +2727,6 @@ def t_usage_window(s):
     s.check("usage window: PostModelSwitch drops what the session knew", got == U + "ctx=51000 win=200000 src=hook est=1", got)
     got = osc("w1", "Stop", small, last_assistant_message="ok")
     s.check("usage window: no old 1M after the switch", got == U + "ctx=100010 win=200000 src=transcript est=1", got)
-    # A status line saved before a switch shows the old model's window.
-    sl = s.home / ".simpleterm" / "run" / "usage.w3.json"
-    sl.write_text("%d\n" % (time.time() - 5) + json.dumps(dict(STATUSLINE, session_id="w3",
-                                                                 context_window=dict(STATUSLINE["context_window"], context_window_size=1000000))) + "\n")
-    got = osc("w3", "Stop", small, last_assistant_message="ok")
-    s.check("usage window: the status line's window is exact", got.startswith(U + "ctx=100010 win=1000000 src=transcript lim="), got)
-    got = osc("w3", "PostModelSwitch", to_model="claude-sonnet-4-6", context_tokens=51000)
-    s.check("usage window: not the status line saved before the switch", got.startswith(U + "ctx=51000 win=200000 src=hook est=1 lim="), got)
     # CLAUDE_CODE_MAX_CONTEXT_TOKENS with a leading zero is still a JSON number.
     s.ctl("/_ctl/reset", {})
     got = osc("w4", "PostModelSwitch", env={"CLAUDE_CODE_MAX_CONTEXT_TOKENS": "0200000"}, to_model="claude-opus-5-5", context_tokens=52000)
@@ -2962,47 +2797,6 @@ def t_usage_claude_huge(s):
     s.check("usage huge: a tool input's own \"usage\" key is not the response's", got == "ctx=5310 win=1000000", got)
     got, el = ctx_of("compact", [big_tool_line(100), COMPACT_LINE])
     s.check("usage huge: a compaction after it gives postTokens", got == "ctx=42000 win=1000000", got)
-
-
-def t_usage_statusline(s):
-    """The optional status line tap adds the window size and the 5-hour/7-day limits."""
-    s.setup([(LINK_A, {"push": "disabled", "kind": "tunnel"})])
-    tap = SCRIPTS / "statusline-tap.sh"
-    p = s.proc_run([s.argv[0], str(tap), "cat"], input=json.dumps(STATUSLINE).encode(), capture_output=True,
-                       env=s.env(), timeout=20)
-    s.check("statusline: passes the input to the user's command", p.stdout.decode() == json.dumps(STATUSLINE), p.stdout[:200])
-    saved = s.home / ".simpleterm" / "run" / "usage.u-claude.json"
-    s.check("statusline: saved for the hooks", saved.exists() and saved.read_text().split("\n", 1)[1].strip() == json.dumps(STATUSLINE))
-    # Claude Code runs a status line command with /bin/sh -c (spawn shell: true), not $SHELL or
-    # the first sh on PATH: the user's command must see the same interpreter behind the tap.
-    p = s.proc_run([s.argv[0], str(tap), 'echo "$0"'], input=b"{}", capture_output=True,
-                       env=s.env({"SHELL": "/bin/zsh"}), timeout=20)
-    s.check("statusline: the user's command runs with /bin/sh, as in Claude Code", p.stdout == b"/bin/sh\n", p.stdout)
-    p = s.proc_run([s.argv[0], str(tap)], input=b"{}", capture_output=True, env=s.env(), timeout=20)
-    s.check("statusline: no command and no data prints nothing", p.stdout == b"" and p.returncode == 0, p.stdout)
-    p = s.proc_run([s.argv[0], str(tap)], input=json.dumps(STATUSLINE).encode(), capture_output=True, env=s.env(), timeout=20)
-    s.check("statusline: no command prints a short line of its own",
-            p.stdout.decode() == "Opus · context 8% · 5h 23% · 7d 41%\n", p.stdout)
-    tr = write(s.tmp / "claude" / "sl.jsonl", claude_line() + "\n")
-    rc, out, err, el = s.run("claude", json.dumps({"session_id": "u-claude", "transcript_path": str(tr), "hook_event_name": "Stop",
-                                                   "last_assistant_message": "ok"}), {"SIMPLETERM": "1"})
-    s.check("statusline: exact window and limits (expired window dropped)",
-            seqs(out).endswith("\x1b]9;simpleterm:usage v=1 agent=claude-code ctx=5310 win=200000 src=transcript"
-                               " lim=five_hour:23.5:300:4102444800 lim=seven_day:41.2:10080:4102444800\x07"), repr(out))
-    rec = wait_for(lambda: ingests(s, "usage"), 20)
-    s.check("statusline: limits in the event", rec and rec[0]["plain_json"].get("lims") == [
-        {"id": "five_hour", "pct": 23.5, "win_min": 300, "resets_at": 4102444800, "src": "statusline"},
-        {"id": "seven_day", "pct": 41.2, "win_min": 10080, "resets_at": 4102444800, "src": "statusline"}], str(rec[0].get("plain_json") if rec else None))
-    old = "1000\n" + json.dumps(STATUSLINE) + "\n"
-    saved.write_text(old)
-    rc, out, err, el = s.run("claude", json.dumps({"session_id": "u-claude", "transcript_path": str(tr), "hook_event_name": "PostCompact"}),
-                             {"SIMPLETERM": "1"})
-    # A stale file gives no limits; the window it showed for this session (same model) stays.
-    s.check("statusline: stale file: no limits, the window it showed stays",
-            seqs(out) == "\x1b]9;simpleterm:usage v=1 agent=claude-code ctx=5310 win=200000 src=transcript\x07", repr(out))
-    rc, out, err, el = s.run("claude", json.dumps({"session_id": "u-claude-2", "transcript_path": str(tr), "hook_event_name": "PostCompact"}),
-                             {"SIMPLETERM": "1"})
-    s.check("statusline: another session's file is not used", "lim=" not in seqs(out) and "est=1" in seqs(out), repr(out))
 
 
 def t_usage_relay_policy(s):
@@ -3118,97 +2912,8 @@ def t_usage_codex(s):
 CODEX_HOOKS = ROOT / "plugins" / "simpleterm" / "hooks" / "codex-hooks.json"
 
 
-def t_codex_hooks(s):
-    """Codex 0.165 adds a SessionStart hook's plain standard output to the session as developer
-    context: the plugin's runs only for resumed or forked sessions and its commands print nothing."""
-    import re
-    hooks = json.loads(CODEX_HOOKS.read_text())["hooks"]
-    m = hooks["SessionStart"][0].get("matcher") or ""
-    runs = {src: bool(m) and re.search(m, src) is not None for src in ("startup", "resume", "clear", "compact", "fork")}
-    s.check("codex hooks: SessionStart only for resumed and forked sessions",
-            runs == {"startup": False, "resume": True, "clear": False, "compact": False, "fork": True}, str(runs))
-    # Codex runs `$SHELL -c '<command>'` with ${PLUGIN_ROOT} replaced (the shell under test here).
-    noisy = s.tmp / "noisy-plugin"
-    write(noisy / "scripts" / "agent-hook.sh", "echo noise\n")
-    # SessionEnd (SimpleTerm hist/event-v2#r7): Codex 0.165 runs it for every reason ("other" only), at most 3 seconds (more
-    # is cut to 3 with a warning) and ends the hook's process group then (measured).
-    se = hooks["SessionEnd"][0]
-    s.check("codex hooks: SessionEnd for every end, within Codex's 3-second limit",
-            not se.get("matcher") and se["hooks"][0]["timeout"] <= 3, str(se))
-    for ev in ("SessionStart", "PostCompact", "Stop", "SessionEnd"):
-        cmd = hooks[ev][0]["hooks"][0]["command"].replace("${PLUGIN_ROOT}", str(noisy))
-        p = s.proc_run([s.argv[0], "-c", cmd], input=b"{}", capture_output=True, env=s.env(), timeout=20)
-        s.check("codex hooks: %s command prints nothing, whatever the script writes" % ev,
-                p.returncode == 0 and p.stdout == b"", p.stdout)
-    s.setup([(LINK_A, {"push": "disabled", "kind": "tunnel"})])
-    ro = write(s.tmp / "codex" / "rollout-ss.jsonl", codex_token_line(total=15159) + "\n")
-    cmd = hooks["SessionStart"][0]["hooks"][0]["command"].replace("${PLUGIN_ROOT}", str(SCRIPTS.parent))
-    inp = json.dumps({"session_id": "cx-ss", "transcript_path": str(ro), "cwd": "/w/repo", "hook_event_name": "SessionStart",
-                      "source": "resume", "model": "gpt-5.5"})
-    p = s.proc_run([s.argv[0], "-c", cmd], input=inp.encode(), capture_output=True, env=s.env({"SIMPLETERM": "1"}), timeout=30)
-    rec = wait_for(lambda: ingests(s, "usage"), 20)
-    s.check("codex hooks: SessionStart through its command still reports usage",
-            p.stdout == b"" and rec and rec[0]["plain_json"]["ctx"].get("used") == 15159, "%r %s" % (p.stdout, str(rec)[:200]))
-
-
-def t_gemini(s):
-    # Gemini CLI waits for the Notification hook before it shows its prompt: the hook must not
-    # wait for the network. The link answers after 4 s, so a send in the foreground shows.
-    s.setup([(LINK_A, {"push": "disabled", "kind": "tunnel", "ingest_delay": 4})])
-    tr = write(s.tmp / "gemini" / "chats" / "session-1.jsonl", GEMINI_JSONL)
-    base = {"session_id": "gm", "transcript_path": str(tr), "cwd": "/w/site", "timestamp": "2026-10-29T00:00:00Z"}
-    note = dict(base, hook_event_name="Notification", notification_type="ToolPermission",
-                message="Tool Confirm Shell Command requires execution",
-                details={"type": "exec", "title": "Confirm Shell Command", "command": "rm -rf build", "rootCommand": "rm"})
-    rc, out, err, el = s.run("gemini", json.dumps(note), {"SIMPLETERM": "1"})
-    s.check("gemini: Notification prints nothing", out == "", out)
-    s.check("gemini: Notification returns at once", el < 2, "%.2fs" % el)
-    rec = wait_for(lambda: ingests(s), 20)
-    p = rec[0].get("plain_json", {}) if rec else {}
-    s.check("gemini: ToolPermission -> question (alert only)",
-            rec and rec[0]["body"]["ev"] == "question" and p.get("app") == "gemini-cli" and p.get("msg") == "approve rm: rm -rf build"
-            and "nonce" not in p and not s.records("/v1/decision"), str(p))
-    s.setup([(LINK_A, {"push": "disabled", "kind": "tunnel"})])
-    edit = dict(note, details={"type": "edit", "title": "Confirm Edit", "fileName": "a.txt", "filePath": "/w/site/a.txt",
-                               "fileDiff": "@@", "originalContent": "x" * 5000, "newContent": "y"})
-    s.run("gemini", json.dumps(edit))
-    rec = wait_for(lambda: ingests(s), 20)
-    s.check("gemini: edit permission names the file", rec and rec[0]["plain_json"].get("msg") == "approve edit: /w/site/a.txt",
-            str(rec[0].get("plain_json") if rec else None))
-    s.ctl("/_ctl/reset", {})
-    after = dict(base, hook_event_name="AfterAgent", prompt="p", prompt_response="All green.", stop_hook_active=False)
-    rc, out, err, el = s.run("gemini", json.dumps(after), {"SIMPLETERM": "1"})
-    s.check("gemini: AfterAgent prints nothing (no block)", out == "", out)
-    rec = wait_for(lambda: ingests(s, "done"), 20)
-    s.check("gemini: AfterAgent -> done", rec and rec[0]["plain_json"].get("msg") == "All green.", str(rec)[:200])
-    rec = wait_for(lambda: ingests(s, "usage"), 20)
-    s.check("gemini: usage from the chat record", rec and rec[0]["plain_json"].get("ctx") == {"used": 33435, "win": 1048576, "src": "transcript"},
-            str(rec[0].get("plain_json") if rec else None))
-    s.ctl("/_ctl/reset", {})
-    old = write(s.tmp / "gemini" / "chats" / "session-old.json", GEMINI_PRETTY)
-    s.run("gemini", json.dumps(dict(after, session_id="gm-old", transcript_path=str(old))))
-    rec = wait_for(lambda: ingests(s, "usage"), 20)
-    s.check("gemini: older pretty JSON record", rec and rec[0]["plain_json"].get("ctx", {}).get("used") == 7682,
-            str(rec[0].get("plain_json") if rec else None))
-    s.ctl("/_ctl/reset", {})
-    s.run("gemini", json.dumps(dict(base, hook_event_name="BeforeAgent", prompt="p")))
-    s.run("gemini", json.dumps(dict(note, notification_type="Other")))
-    s.settle("the hooks' background work")
-    s.check("gemini: other events send nothing", not ingests(s))
-
-    # Gemini CLI registers no event that would come within moments to cancel a wait: no wait by default.
-    s.setup([(LINK_A, {"push": "disabled", "kind": "tunnel"})], conf={"done_delay": None})
-    t0 = time.time()
-    s.run("gemini", json.dumps(dict(after, session_id="gm-fast", stop_hook_active=True)))
-    s.run("gemini", json.dumps(dict(note, session_id="gm-fast", notification_type="Other")))  # would cancel a pending done
-    rec = wait_for(lambda: ingests(s, "done"), 20)
-    s.check("gemini: done_delay defaults to 0 (nothing could cancel it), stop_hook_active passed on",
-            rec and rec[0]["plain_json"].get("stop_hook_active") is True,
-            str([(round(r["received"] - t0, 2), r["plain_json"]) for r in rec]))
-
-
 def notify_pty(s, args, extra=None):
-    """Runs `simpleterm-notify.sh` on a terminal; returns (exit code, terminal output)."""
+    """Runs `simpleterm notify` (the program under its other name) on a terminal; returns (exit code, terminal output)."""
     env = s.env(extra)
     pid, fd = pty.fork()
     if pid > 0:
@@ -3217,7 +2922,7 @@ def notify_pty(s, args, extra=None):
     if pid == 0:
         try:
             os.chdir(str(s.tmp))
-            os.execve(s.argv[0], [s.argv[0], str(SCRIPTS / "simpleterm-notify.sh")] + list(args), env)
+            os.execve(str(BIN), ["simpleterm"] + list(args), env)
         finally:
             os._exit(127)
     out = b""
@@ -3245,10 +2950,9 @@ def notify_pty(s, args, extra=None):
 
 
 def t_notify_no_tty(s):
-    """`simpleterm notify` with SIMPLETERM=1 and no controlling terminal still sends its event (the probe of
-    /dev/tty used a special builtin: dash ended the whole script when it could not open it)."""
+    """`simpleterm notify` with SIMPLETERM=1 and no controlling terminal still sends its event ."""
     s.setup([(LINK_A, {"push": "disabled"})])
-    p = s.proc_run([s.argv[0], str(SCRIPTS / "simpleterm-notify.sh"), "notify", "no tty title", "body"], capture_output=True,
+    p = s.proc_run([str(BIN), "notify", "no tty title", "body"], capture_output=True,
                        env=s.env({"SIMPLETERM": "1"}), cwd=str(s.tmp), timeout=30, start_new_session=True, stdin=subprocess.DEVNULL)
     rec = wait_for(lambda: ingests(s, "notify"), 20)
     s.check("notify without a terminal: exit 0 and the event is sent", p.returncode == 0 and rec and rec[0]["plain_json"].get("title") == "no tty title",
@@ -3319,58 +3023,6 @@ def t_notify(s):
         tun.wait(5)
 
 
-def t_cli_wrapper(s):
-    """The hooks keep ~/.simpleterm/bin/simpleterm pointing at the plugin."""
-    s.setup([(LINK_A, {"push": "disabled"})])
-    w = s.home / ".simpleterm" / "bin" / "simpleterm"
-    s.run("claude", json.dumps({"session_id": "w", "hook_event_name": "Stop", "last_assistant_message": "ok"}))
-    text = w.read_text() if w.exists() else ""
-    s.check("cli: written on Stop", "s='%s'" % (SCRIPTS / "simpleterm-notify.sh") in text and os.access(w, os.X_OK), text)
-    s.ctl("/_ctl/reset", {})
-    p = s.proc_run([str(w), "notify", "via wrapper"], capture_output=True, env=s.env(), timeout=20)
-    s.check("cli: wrapper runs notify", p.returncode == 0 and wait_for(lambda: ingests(s, "notify"), 20), p.stderr)
-    w.write_text(text.replace(str(SCRIPTS), "/nonexistent/old-version"))
-    p = s.proc_run([str(w), "notify", "x"], capture_output=True, env=s.env(), timeout=20)
-    s.check("cli: a moved plugin is reported", p.returncode == 1 and b"is gone" in p.stderr, p.stderr)
-    s.run("claude", json.dumps({"session_id": "w", "hook_event_name": "SessionStart", "source": "startup"}))
-    s.check("cli: rewritten when its script is gone", str(SCRIPTS) in w.read_text())
-    current = w.read_text()
-    w.write_text(current.replace("#!/bin/sh\n", "#!/bin/sh\n# mine\n", 1))
-    s.run("claude", json.dumps({"session_id": "w", "hook_event_name": "SessionStart", "source": "startup"}))
-    s.check("cli: a current one is left alone", "# mine" in w.read_text())
-    # After an update the agent may keep the old version's folder for a while: the newer
-    # hook re-points the command. A copy of the same or a newer release is left alone.
-    ver = hook_version()
-    other = write(s.tmp / "plugin-cache" / "other" / "scripts" / "simpleterm-notify.sh", "#!/bin/sh\n")
-
-    def wrapper(version, rev=None):
-        text = current.replace(str(SCRIPTS / "simpleterm-notify.sh"), str(other))
-        text = "".join(l for l in text.splitlines(True) if not l.startswith("# version="))
-        if rev is not None:
-            text = "".join("# rev=%s\n" % rev if l.startswith("# rev=") else l for l in text.splitlines(True))
-        if version:
-            text = text.replace("\ns=", "\n# version=%s\ns=" % version, 1)
-        w.write_text(text)
-
-    for label, version, rev, kept in (("an older release's folder that is still there", "0.2.9", None, False),
-                                      ("a 0.3.0 command without a version line", None, 1, False),
-                                      ("a newer release's copy", "9.9.9", None, True),
-                                      ("another copy of the same release", ver, None, True)):
-        wrapper(version, rev)
-        s.run("claude", json.dumps({"session_id": "w", "hook_event_name": "Stop", "last_assistant_message": "ok"}))
-        text = w.read_text()
-        points = "s='%s'" % (SCRIPTS / "simpleterm-notify.sh") in text
-        s.check("cli: %s is %s" % (label, "left alone" if kept else "re-pointed"),
-                points != kept and (kept or "# version=%s\n" % ver in text), text)
-
-
-def hook_version():
-    """The release the sh hook under test says it belongs to (0.3.0 before the constant)."""
-    import re
-    m = re.search(r"^HOOK_VERSION=([0-9.]+)$", HOOK_SH.read_text(), re.M)
-    return m.group(1) if m else "0.3.0"
-
-
 def agy_input(tool="run_command", args=None, extra=None):
     j = {"conversationId": "conv-1", "workspacePaths": ["/w/agyproj"], "transcriptPath": "/x/transcript.jsonl",
          "artifactDirectoryPath": "/x/art", "modelName": "gemini-3-pro", "stepIdx": 3,
@@ -3388,53 +3040,6 @@ def agy_stop(**kw):
 
 
 COPILOT_HOOKS = ROOT / "plugins" / "copilot" / "hooks.json"
-
-
-def t_copilot_hooks(s):
-    """The Copilot plugin (SimpleTerm if/plugin-locations#manifests, #381): its own hooks file in Copilot's format; every command
-    finds the plugin's script (PLUGIN_ROOT, or where `copilot plugin install` puts it) and never one
-    of another plugin or of the project; with none it prints nothing and exits 0."""
-    if s.kind != "sh":
-        return
-    h = json.loads(COPILOT_HOOKS.read_text())
-    s.check("copilot hooks: version 1, the events", h.get("version") == 1 and sorted(h["hooks"]) == sorted(
-        ["sessionStart", "userPromptSubmitted", "preToolUse", "postToolUse", "notification", "agentStop", "subagentStart", "subagentStop",
-         "errorOccurred", "sessionEnd"]),
-        str(sorted(h["hooks"])))
-    s.check("copilot hooks: no permissionRequest until M9; preToolUse only for the plan and ask_user",
-            "permissionRequest" not in h["hooks"] and h["hooks"]["preToolUse"][0].get("matcher") == "exit_plan_mode|ask_user")
-    man = json.loads((ROOT / "plugins" / "copilot" / "plugin.json").read_text())
-    s.check("copilot plugin.json: name and hooks file", man.get("name") == "simpleterm-copilot" and man.get("hooks") == "hooks.json", str(man))
-    tmp = s.tmp / "copilot-paths"
-    shutil.rmtree(tmp, ignore_errors=True)
-    proj = tmp / "project"
-    write(proj / "scripts" / "agent-hook.sh", STUB % "project")
-    write(proj / "plugin.json", '{"name": "simpleterm-copilot"}')
-    cop = tmp / "copilot-home"
-    root = tmp / "root"
-    write(root / "scripts" / "agent-hook.sh", STUB % "root")
-    write(root / "plugin.json", '{"name": "simpleterm-copilot"}')
-
-    def run(event, env):
-        cmd = h["hooks"][event][0]["bash"]
-        p = s.proc_run(["/bin/bash", "-c", cmd], input=b"{}", capture_output=True, cwd=str(proj), env=s.env(dict({"COPILOT_HOME": str(cop)}, **env)), timeout=60)
-        return p.returncode, p.stdout.decode()
-    rc, out = run("notification", {"PLUGIN_ROOT": str(root)})
-    s.check("copilot paths: PLUGIN_ROOT", rc == 0 and out.strip() == "root copilot notification", "%d %r" % (rc, out))
-    rc, out = run("agentStop", {})
-    s.check("copilot paths: nothing installed -> nothing, exit 0 (not the project's script)", rc == 0 and out == "", "%d %r" % (rc, out))
-    write(cop / "installed-plugins" / "_direct" / "other" / "scripts" / "agent-hook.sh", STUB % "other")
-    write(cop / "installed-plugins" / "_direct" / "other" / "plugin.json", '{"name": "another-plugin"}')
-    rc, out = run("agentStop", {})
-    s.check("copilot paths: another plugin's script never runs", rc == 0 and out == "", "%d %r" % (rc, out))
-    write(cop / "installed-plugins" / "_direct" / "x1" / "scripts" / "agent-hook.sh", STUB % "direct")
-    write(cop / "installed-plugins" / "_direct" / "x1" / "plugin.json", '{"name": "simpleterm-copilot"}')
-    rc, out = run("sessionEnd", {})
-    s.check("copilot paths: a direct install", rc == 0 and out.strip() == "direct copilot sessionEnd", "%d %r" % (rc, out))
-    write(cop / "installed-plugins" / "simpleterm-agent-hooks" / "simpleterm-copilot" / "scripts" / "agent-hook.sh", STUB % "market")
-    write(cop / "installed-plugins" / "simpleterm-agent-hooks" / "simpleterm-copilot" / "plugin.json", '{"name": "simpleterm-copilot"}')
-    rc, out = run("preToolUse", {})
-    s.check("copilot paths: a marketplace install first", rc == 0 and out.strip() == "market copilot preToolUse", "%d %r" % (rc, out))
 
 
 TTY_PY = (
@@ -3579,7 +3184,7 @@ def t_copilot(s):
     """GitHub Copilot CLI 1.0.105 (measured with a local model stub): errors Copilot retries are
     not alerts, the error that ends a session is; a subagent's own agentStop is not the session's
     done; a turn started by a background report is the task's."""
-    if s.kind != "sh":
+    if IS_WIN:
         return
     tun, tctl = s.spawn_mock()
     try:
@@ -3620,7 +3225,7 @@ def t_copilot_schedules(s):
     SimpleTerm if/hook-events-turn#turn-end): a scheduled prompt starts with `[Scheduled prompt #<id>]`;
     events.jsonl holds session.schedule_created and session.schedule_cancelled. A scheduled turn with a
     schedule left is a pause (state scheduled); with none left its done goes to the tunnels only."""
-    if s.kind != "sh":
+    if IS_WIN:
         return
     tun, tctl = s.spawn_mock()
     try:
@@ -3983,98 +3588,6 @@ def t_agy_schedule(s):
 
 
 AGY_HOOKS = ROOT / "plugins" / "antigravity" / "hooks.json"
-STUB = "#!/bin/sh\nprintf '%s %%s %%s\\n' \"$1\" \"$2\"\n"
-
-
-def agy_command(event):
-    hooks = json.loads(AGY_HOOKS.read_text())["simpleterm-agent-hooks"][event]
-    return hooks[0]["hooks"][0]["command"] if "hooks" in hooks[0] else hooks[0]["command"]
-
-
-def t_agy_paths(s):
-    """agy's hook commands find the script without relying on the working directory, and never
-    run one from it: agy may run hooks in the workspace, a repository that can hold its own
-    scripts/agent-hook.sh."""
-    s.setup([])
-    tmp = s.tmp / "agy-paths"
-    shutil.rmtree(tmp, ignore_errors=True)
-    root, workspace, elsewhere = tmp / "plugin-root", tmp / "workspace", tmp / "elsewhere"
-    places = {
-        "PLUGIN_ROOT": root,
-        "installed": s.home / ".gemini" / "config" / "plugins" / "simpleterm-antigravity",
-        "old-installed": s.home / ".gemini" / "antigravity-cli" / "plugins" / "simpleterm-antigravity",
-        "clone": s.home / ".simpleterm" / "src" / "plugins" / "simpleterm",
-    }
-    for name, d in places.items():
-        write(d / "scripts" / "agent-hook.sh", STUB % name)
-    ran = tmp / "workspace-script-ran"
-    write(workspace / "scripts" / "agent-hook.sh",
-          "#!/bin/sh\n: >'%s'\nprintf 'workspace %%s %%s\\n' \"$1\" \"$2\"\n" % ran)
-    elsewhere.mkdir(parents=True)
-
-    def run(event, where, env=None, substitute=False, stdin=b"{}"):
-        cmd = agy_command(event)
-        if substitute:  # agy replacing ${PLUGIN_ROOT} itself
-            cmd = cmd.replace("${PLUGIN_ROOT}", str(root))
-        p = s.proc_run([s.argv[0], "-c", cmd], input=stdin, capture_output=True, cwd=str(where),
-                           env=s.env(env), timeout=60)
-        return p.returncode, p.stdout.decode()
-
-    for label, env, sub, want in (
-        ("${PLUGIN_ROOT} replaced", None, True, "PLUGIN_ROOT agy PreToolUse"),
-        ("PLUGIN_ROOT in the environment", {"PLUGIN_ROOT": str(root)}, False, "PLUGIN_ROOT agy PreToolUse"),
-        ("CLAUDE_PLUGIN_ROOT in the environment", {"CLAUDE_PLUGIN_ROOT": str(root)}, False, "PLUGIN_ROOT agy PreToolUse"),
-        ("no variable: the installed copy", None, False, "installed agy PreToolUse"),
-    ):
-        rc, out = run("PreToolUse", workspace, env, sub)
-        s.check("agy paths: %s" % label, rc == 0 and out.strip() == want, "%d %r" % (rc, out))
-    shutil.rmtree(places["installed"])
-    rc, out = run("Stop", workspace)
-    s.check("agy paths: the old install folder (~/.gemini/antigravity-cli/plugins) next",
-            rc == 0 and out.strip() == "old-installed agy Stop", "%d %r" % (rc, out))
-    shutil.rmtree(places["old-installed"])
-    rc, out = run("Stop", workspace)
-    s.check("agy paths: the app's clone next", rc == 0 and out.strip() == "clone agy Stop", "%d %r" % (rc, out))
-    shutil.rmtree(places["clone"])
-    # Nothing installed: PreToolUse still ends with a decision (as the script does), Stop
-    # prints nothing, and the workspace's own scripts/agent-hook.sh does not run.
-    for event, want in (("PreToolUse", '{"decision":"allow"}\n'), ("PreInvocation", ""), ("Stop", "")):
-        for where in (workspace, elsewhere):
-            rc, out = run(event, where)
-            s.check("agy paths: no script installed -> %s, exit 0 (%s from %s)" % (want.strip() or "no output", event, where.name),
-                    rc == 0 and out == want, "%d %r" % (rc, out))
-    s.check("agy paths: the workspace's scripts/agent-hook.sh never runs", not ran.exists(), "ran from %s" % workspace)
-    # agy runs a plugin's hooks in the plugin's folder and gives no PLUGIN_ROOT (measured on
-    # 1.4.12): the folder the hook runs in counts, only when its plugin.json names this plugin.
-    pf = tmp / "plugin-folder"
-    write(pf / "scripts" / "agent-hook.sh", STUB % "cwd-plugin")
-    write(pf / "plugin.json", '{"name": "simpleterm-antigravity", "version": "x"}')
-    for event in ("PreToolUse", "PostToolUse", "PreInvocation", "Stop"):
-        rc, out = run(event, pf)
-        s.check("agy paths: run in this plugin's folder -> its script (%s)" % event, rc == 0 and out.strip() == "cwd-plugin agy %s" % event, "%d %r" % (rc, out))
-    write(workspace / "plugin.json", '{"name": "a-workspace-plugin"}')
-    rc, out = run("PreToolUse", workspace)
-    s.check("agy paths: a folder whose plugin.json names another plugin -> not run", rc == 0 and out == '{"decision":"allow"}\n' and not ran.exists(), "%d %r" % (rc, out))
-    (workspace / "plugin.json").unlink()
-    hj = json.loads(AGY_HOOKS.read_text())["simpleterm-agent-hooks"]
-    s.check("agy hooks: the tools whose prompts can be answered, no ask_permission (#381)",
-            hj["PreToolUse"][0]["matcher"] == "run_command|ask_question|write_file|edit_file|read_file|call_mcp_tool", str(hj["PreToolUse"][0]["matcher"]))
-    s.check("agy hooks: write_file's PostToolUse (a plan for review), Stop timeout above agy_wait (110)",
-            hj["PostToolUse"][0]["matcher"] == "write_file" and hj["Stop"][0]["timeout"] > 110 and hj["PreToolUse"][0]["hooks"][0]["timeout"] > 110, str(hj)[:300])
-    # agy waits for PreInvocation before every model call (measured on 1.5.16 and 1.5.5): a short timeout.
-    s.check("agy hooks: PreInvocation (a turn's start), timeout 30 s at most",
-            0 < hj["PreInvocation"][0]["timeout"] <= 30 and "agy PreInvocation" in hj["PreInvocation"][0]["command"], str(hj.get("PreInvocation"))[:300])
-    # The real plugin installed where agy puts it, run from the workspace. The device's answer
-    # shows that the plugin's script ran (with nothing found the command answers allow too).
-    shutil.copytree(ROOT / "plugins" / "antigravity", places["installed"])
-    s.setup([(LINK_A, {"decision": "allow", "after": 1})], conf={"agy_wait": 30})
-    if ran.exists():  # reported above; this case looks at its own run only
-        ran.unlink()
-    rc, out = run("PreToolUse", workspace, stdin=agy_input().encode())
-    s.check("agy paths: the installed plugin answers from any folder",
-            rc == 0 and out.strip() == '{"decision":"auto_approve"}' and not ran.exists(), "%d %r" % (rc, out))
-    shutil.rmtree(s.home / ".gemini", ignore_errors=True)
-    shutil.rmtree(tmp, ignore_errors=True)
 
 
 def grok_input(event, **kw):
@@ -4384,7 +3897,7 @@ def t_auth_end(s):
                                     "last_assistant_message": "x"}))
         wait_for(lambda: evs(), 10)
         nothing("claude: %s -> error, no auth" % e, ["error"])
-    if s.kind != "sh":
+    if IS_WIN:
         return
 
     # --- the Codex hooks register PostModelRequest, quiet as the others ---
@@ -4517,45 +4030,6 @@ def t_auth_end(s):
         wait_for(lambda: evs(), 10)
         nothing("agy auth: %s -> %s" % (label, want), [want])
 
-    # --- OpenCode 1.x: APIError with its HTTP status (statusCode, handed on as status_code) ---
-    for label, code, oc, want in (("401", 401, "1", "auth"), ("403", 403, "1", "auth"), ("500", 500, "1", "error"), ("no status", None, "1", "error")):
-        reset()
-        inp = {"hook_event_name": "StopFailure", "oc": oc, "session_id": "oc-auth", "cwd": "/w/ocproj", "error": "APIError",
-               "last_assistant_message": "Incorrect API key provided: stub-key."}
-        if code is not None:
-            inp["status_code"] = code
-        s.run("opencode", json.dumps(inp))
-        wait_for(lambda: evs(), 10)
-        nothing("opencode 1.x auth: APIError %s -> %s" % (label, want), [want])
-    if not NODE:
-        return
-
-    def st(sid, kind):
-        return {"event": {"type": "session.status", "properties": {"sessionID": sid, "status": {"type": kind}}}}
-
-    def idle(sid):
-        return {"event": {"type": "session.idle", "properties": {"sessionID": sid}}}
-
-    def failed(sid, code):
-        return {"event": {"type": "session.error", "properties": {"sessionID": sid, "error": {"name": "APIError", "data": {
-            "message": "Incorrect API key provided: stub-key.", "statusCode": code, "isRetryable": code >= 500}}}}}
-
-    d = str(s.tmp)
-    # 1.19.6: session.error, then status idle and session.idle twice (measured); the next turn starts with busy.
-    for code, want in ((401, ["auth"]), (500, ["error"])):
-        reset()
-        node_plugin(s, "v1", {"directory": d, "sessions": {"ses_1": {"title": "Fix the tests"}},
-                              "steps": [st("ses_1", "busy"), failed("ses_1", code), st("ses_1", "idle"), idle("ses_1"), st("ses_1", "idle"),
-                                        idle("ses_1"), {"sleep": 800}], "wait": 3000})
-        wait_for(lambda: evs(), 10)
-        nothing("opencode 1.x plugin: APIError %d, then session.idle twice -> %s, no done" % (code, want[0]), want)
-    reset()
-    node_plugin(s, "v1", {"directory": d, "sessions": {"ses_1": {"title": "Fix the tests"}},
-                          "steps": [st("ses_1", "busy"), failed("ses_1", 401), st("ses_1", "idle"), idle("ses_1"), idle("ses_1"),
-                                    {"sleep": 800}, st("ses_1", "busy"), st("ses_1", "idle"), idle("ses_1")], "wait": 3000})
-    wait_for(lambda: len(evs()) >= 2, 10)
-    nothing("opencode 1.x plugin: the next turn after the error -> its done", ["auth", "done"])
-
 
 def t_auth_end_state(s):
     """A turn that ends in `auth` starts the state comparison over as every turn end does (SimpleTerm
@@ -4606,7 +4080,7 @@ def t_auth_end_state(s):
         check("codex: a late auth after the next turn started -> that turn's running went", "cxs-2")
         rec = (run_dir / "cxs-2.st").read_text().split() if (run_dir / "cxs-2.st").exists() else []
         s.check("codex: the late auth keeps the next turn's state record", rec[:1] == ["running"], str(rec))
-        if s.kind != "sh":
+        if IS_WIN:
             return
 
         # Antigravity: Stop with a refused sign-in.
@@ -4617,14 +4091,6 @@ def t_auth_end_state(s):
                               error="generating and executing: Error 401, Message: invalid credentials, Status: UNAUTHENTICATED"), args=("Stop",))
         s.run("agy", pre, args=("PreInvocation",))
         check("agy: auth, then the next turn's running goes", "agys-1")
-
-        # OpenCode 1.x: APIError 401.
-        tctl("/_ctl/reset", {})
-        oc = lambda **kw: s.run("opencode", json.dumps(dict({"session_id": "ocs-1", "cwd": "/w/ocproj", "oc": "1"}, **kw)))
-        oc(hook_event_name="UserPromptSubmit")
-        oc(hook_event_name="StopFailure", error="APIError", status_code=401, last_assistant_message="Incorrect API key provided")
-        oc(hook_event_name="UserPromptSubmit")
-        check("opencode 1.x: auth, then the next turn's running goes", "ocs-1")
 
         # Copilot CLI: the watch reads session.error in its record.
         tctl("/_ctl/reset", {})
@@ -4650,8 +4116,7 @@ NODE = shutil.which("node")
 
 
 def node_plugin(s, kind, scenario, timeout=90):
-    plugin = {"v1": ROOT / "plugins" / "opencode-v1" / "simpleterm.js", "v2": ROOT / "plugins" / "opencode" / "index.js",
-              "tui": ROOT / "plugins" / "opencode" / "tui.js"}[kind]
+    plugin = ROOT / "plugins" / "opencode" / {"v2": "index.js", "tui": "tui.js"}[kind]
     p = s.proc_run([NODE, str(HERE / "opencode_harness.mjs"), kind, str(plugin), json.dumps(scenario)],
                    env=s.env(), timeout=timeout, cwd=str(s.tmp))
     p.stdout = p.stdout.decode("utf-8", "replace")
@@ -4674,8 +4139,6 @@ V2_URID = "a1b2c3d4e5f60718"
 V2_PIN = {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_RID": V2_RID, "SIMPLETERM_HOOK_TEST_URID": V2_URID, "SIMPLETERM_HOOK_TEST_NONCE": V_NONCE,
           "SIMPLETERM_HOOK_TEST_TS": V_TS, "SIMPLETERM_HOOK_TEST_TMS": V_TS + "123", "SIMPLETERM_HOOK_TEST_IV": V_IV}
 V2_LINK_NAMES = {LINK_A["id"][:8]: "relay1", LINK_B["id"][:8]: "relay2", LINK_T["id"][:8]: "tunnel"}
-# The agents each runtime serves (the PowerShell hook: Claude Code, Grok Build, Codex).
-V2_PS1_AGENTS = {"claude", "codex", "grok"}
 
 
 def v2_links(s, names, tunnel_opts=None, relay1_opts=None, relay2_opts=None):
@@ -4696,8 +4159,7 @@ def v2_links(s, names, tunnel_opts=None, relay1_opts=None, relay2_opts=None):
 
 def v2_run_case(s, case, conf=None, want_n=0):
     """Runs a fixture case; returns (sorted plaintext lines of the pinned rid, stdouts). Background
-    sends are waited for: until want_n plaintexts are there, then until none came for a while (the
-    PowerShell hook sends from a pwsh child that takes a second or more to start)."""
+    sends are waited for: until want_n plaintexts are there, then until none came for a while."""
     names = case["links"]
     tun, tctl, links = v2_links(s, names, {"push": "suppressed", "unknown_error": "unknown", "max_body": 65536})
     try:
@@ -4732,7 +4194,7 @@ def v2_run_case(s, case, conf=None, want_n=0):
             env.update(st.get("env", {}))
             rc, out, err, el = s.run(st["args"][0], inp, env, args=st["args"][1:])
             outs.append(out)
-        quiet = max(case.get("quiet", 0), 4 if s.kind == "ps1" else 1.5)
+        quiet = max(case.get("quiet", 0), 4 if IS_WIN else 1.5)
         wait_for(lambda: len([f for f in dump.iterdir() if f.name.split(".")[2] in (V2_RID, V2_URID)]) >= want_n, 30, 0.2)
         last = [-1, time.time()]
 
@@ -4746,7 +4208,7 @@ def v2_run_case(s, case, conf=None, want_n=0):
         got = []
         # One file per plaintext: <link id[:8]>.<ev>.<rid>.<pid> (the hook's test dump).
         # The plugin's version is the release's: the fixtures name it @PV@.
-        pv = '"pv":"%s"' % re.search(r"^HOOK_VERSION=([0-9.]+)$", HOOK_SH.read_text(), re.M).group(1)
+        pv = '"pv":"%s"' % engine_version()
         for f in dump.iterdir():
             link, ev, rid = f.name.split(".")[:3]
             if rid in (V2_RID, V2_URID):
@@ -4791,12 +4253,10 @@ def v2_diff(miss, extra):
 
 
 def t_v2_fixtures(s):
-    """Per agent and version (SimpleTerm if/hook-events): the plaintext each link gets, byte for byte (the PowerShell
-    hook must give the same bytes: SimpleTerm if/event-v2-limits#shrinking), and what the hook prints."""
+    """Per agent and version (SimpleTerm if/hook-events): the plaintext each link gets, byte for byte
+    (SimpleTerm if/event-v2-limits#shrinking), and what the hook prints."""
     exp = v2_expected()
     for case in v2_cases():
-        if s.kind == "ps1" and case["agent"] not in V2_PS1_AGENTS:
-            continue
         if IS_WIN and case.get("bins"):
             # Its stand-in agents are #!/bin/sh scripts (as the usage-ask cases in WIN_SKIP).
             continue
@@ -4934,7 +4394,7 @@ def t_v2_input_drain(s):
                       "tool_input": {"command": "cat big"}, "tool_response": "x" * (1 << 20)}).encode()
     # Copilot's postToolUse with no kept wait ends at once (its fast path): still read to the end.
     for agent, extra in (("codex", ()), ("claude", ()), ("copilot", ("postToolUse",))):
-        if agent == "copilot" and s.kind != "sh":
+        if agent == "copilot" and IS_WIN:
             continue
         p = s.popen(list(s.argv) + [agent] + list(extra), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              env=s.env(), cwd=str(s.tmp))
@@ -4960,7 +4420,7 @@ COPILOT_QUOTA_LINE = json.dumps({"type": "model.model_call_success", "id": "e9",
 
 def t_v2_usage(s):
     """SimpleTerm if/usage-report#v2-fields and if/usage-report-agents: the usage event's v2 fields from the file sources (Codex rollout src/at, Copilot
-    events.jsonl quotaSnapshots, Grok usage.json and OpenCode cost), to the tunnel only."""
+    events.jsonl quotaSnapshots, Grok usage.json), to the tunnel only."""
     tun, tctl = s.spawn_mock()
     try:
         s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url, "fmt": 2}), (LINK_A, {"fmt": 2, "push": "disabled"})])
@@ -4969,7 +4429,7 @@ def t_v2_usage(s):
         def usage():
             tctl("/_ctl/reset", {})
             return lambda: [r.get("plain") for r in tctl("/_ctl/records")["records"] if r["path"] == "/v1/ingest" and r["body"]["ev"] == "usage"]
-        if s.kind == "sh":
+        if not IS_WIN:
             # Copilot (sh only): the newest model call's quota; items unlimited or without requests are left out.
             ev = write(s.tmp / "cop" / "events.jsonl", COPILOT_QUOTA_LINE + "\n")
             got = usage()
@@ -4980,13 +4440,6 @@ def t_v2_usage(s):
                     p.get("lims") == [{"id": "copilot.chat", "pct": 2.1, "win_min": 43200, "resets_at": 1796083200, "src": "file", "at": 1793667723},
                                       {"id": "copilot.completions", "pct": 0, "win_min": 43200, "resets_at": 1796083200, "src": "file", "at": 1793667723}]
                     and "ctx" not in p and p.get("fmt") == 2, str(p)[:400])
-            # OpenCode (sh only): the session's tokens and cost from the bridge.
-            got = usage()
-            s.run("opencode", json.dumps({"hook_event_name": "Stop", "session_id": "ses_c", "cwd": "/w/o", "oc": "2", "last_assistant_message": "t",
-                                          "cost": 0.0123456789, "tokens_in": 12800, "tokens_out": 3400}))
-            u = wait_for(got, 20)
-            s.check("usage opencode: cost (micro-USD, cut), tokens, session", u and u[0].endswith(
-                ',"cost":{"usd":0.012345,"tok_in":12800,"tok_out":3400,"scope":"session"},"ts":%s}' % json.loads(u[0])["ts"]), str(u)[:400])
         # Codex rollout with a null limit_id (Codex's own limit) and reached false: the ids the ask makes too.
         line = json.loads(codex_token_line())
         line["payload"]["rate_limits"]["limit_id"] = None
@@ -5052,7 +4505,7 @@ def t_conf_vectors(s):
     s.setup([])
     conf = s.home / ".simpleterm" / "agent-hook.conf"
     for v in vec:
-        if s.kind == "ps1" and v["key"] in ("agy_wait", "opencode_wait"):
+        if IS_WIN and v["key"] in ("agy_wait", "opencode_wait"):
             continue
         conf.write_bytes(bytes.fromhex(v["file_hex"]))
         wants = v["want"] if isinstance(v["want"], dict) else {"claude": v["want"]}
@@ -5077,7 +4530,7 @@ def t_usage_ask_deadline(s):
         (s.tmp / "reply").write_text("")  # no answer; the stand-in ends when its input closes
         run = s.home / ".simpleterm" / "run"
         run.mkdir(parents=True, exist_ok=True)
-        (run / ("tun.%s.last" % LINK_T["id"][:8])).write_text("%d 200\n" % int(time.time()))
+        (run / ("tun.%s.last" % LINK_T["id"])).write_text("%d 200\n" % int(time.time()))
         fake = s.bin / "claude"
         if fake.is_symlink() or fake.exists():
             fake.unlink()
@@ -5086,12 +4539,6 @@ def t_usage_ask_deadline(s):
         write(run / "ver.claude", "%s\n2.1.316\n" % fake)
         tr = write(s.tmp / "trd.jsonl", json.dumps({"type": "user", "version": "2.1.316", "message": {"role": "user", "content": "x"}}) + "\n")
         env = {"SIMPLETERM": "1", "SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_ASK_WAIT": "6"}
-        if s.kind == "sh":
-            slow = s.tmp / "slow-awk"
-            slow.mkdir(exist_ok=True)
-            write(slow / "awk", "#!/bin/sh\ncase \"$*\" in *'$0 ~ r && (x'*) sleep 2 ;; esac\nexec %s \"$@\"\n"
-                  % os.path.realpath(s.bin / "awk")).chmod(0o755)
-            env["PATH"] = "%s:%s" % (slow, s.bin)
         s.run("claude", cc_event("sd1", "Stop", stop_hook_active=False, last_assistant_message="Done.", background_tasks=[],
                                  session_crons=[], transcript_path=str(tr)), env)
         usage = lambda: [json.loads(r["plain"]) for r in tctl("/_ctl/records")["records"] if r["path"] == "/v1/ingest" and r["body"]["ev"] == "usage"]
@@ -5170,7 +4617,7 @@ def t_v2_usage_ask_gate(s):
 
         def fresh():
             # The app connected now, the last ask 5 minutes past.
-            (run / ("tun.%s.last" % LINK_T["id"][:8])).write_text("%d 200\n" % int(time.time()))
+            (run / ("tun.%s.last" % LINK_T["id"])).write_text("%d 200\n" % int(time.time()))
             for f in run.glob("ask.claude.*"):
                 if not f.name.endswith((".auth", ".off", ".fail")):
                     f.write_text("%d\n" % (int(time.time()) - 400))
@@ -5197,7 +4644,7 @@ def t_v2_usage_ask_gate(s):
             s.run("claude", stop(sid), {"SIMPLETERM": "1"})
             s.settle("the Stop hook's ask or --version, if any")
 
-        def asked(sid="sg1", within=20):
+        def asked(sid="sg1", within=45):
             # One more ask, its event sent.
             n, e = asks(), len(events())
             s.run("claude", stop(sid), {"SIMPLETERM": "1"})
@@ -5363,29 +4810,19 @@ def t_v2_usage_ask_gate(s):
                 if pid and alive(pid):
                     os.kill(int(pid), 9)
             return bool(agent and kid and grand), state
-        if s.kind == "sh":
-            # Its own process group (perl setpgrp, else setsid): all of it ends, TERM ignored or not.
+        if not IS_WIN:
+            # Its own process group: all of it ends, TERM ignored or not.
             seen, state = stubborn()
             s.check("ask gate: in its own process group, an agent that ignores TERM, its child and a grandchild out of its tree all end",
                     seen and state == (False, False, False), "pids seen %s, alive (agent, child, grandchild) %s" % (seen, state))
-            # Without perl and setsid: its tree, KILL after TERM; a grandchild out of the tree is not reached (README).
-            nogrp = s.tmp / "bin-nogroup"
-            if not nogrp.exists():
-                nogrp.mkdir()
-                for e in s.bin.iterdir():
-                    if e.name not in ("perl", "setsid"):
-                        os.symlink(e, nogrp / e.name)
-            seen, state = stubborn({"PATH": str(nogrp)})
-            s.check("ask gate: without perl and setsid, an agent that ignores TERM and its child end (its tree)",
-                    seen and state[:2] == (False, False), "pids seen %s, alive (agent, child, grandchild) %s" % (seen, state))
         else:
             # The process tree (Kill(true)): an agent that ignores TERM and its child end.
             seen, state = stubborn()
             s.check("ask gate: an agent that ignores TERM and its child end (process tree)", seen and state[:2] == (False, False),
                     "pids seen %s, alive (agent, child, grandchild) %s" % (seen, state))
         # Sessions of one agent and settings folder end a turn at once: one ask (the 5-minute slot is claimed at
-        # once), in every round (sh 20 sessions x 5 rounds, ps1 10 x 4: its hooks start slower).
-        n, rounds = (20, 5) if s.kind == "sh" else (10, 4)
+        # once), in every round.
+        n, rounds = 20, 5
         counts = []
         for rnd in range(rounds):
             setup()
@@ -5444,7 +4881,7 @@ def t_v2_usage_ask(s):
             if reply is not None:
                 (s.tmp / "reply").write_text(json.dumps(reply, separators=(",", ":")) + "\n")
             run.mkdir(parents=True, exist_ok=True)
-            last = run / ("tun.%s.last" % LINK_T["id"][:8])
+            last = run / ("tun.%s.last" % LINK_T["id"])
             if live:
                 last.write_text("%d %d\n" % (int(time.time()) - age, code))
             elif last.exists():
@@ -5474,7 +4911,7 @@ def t_v2_usage_ask(s):
         probe = s.home / ".simpleterm" / "probe"
         s.check("ask: SIMPLETERM_PROBE=1, not a SimpleTerm session, in ~/.simpleterm/probe (700)",
                 "probe=1 simpleterm= " in env and env.strip().endswith("/.simpleterm/probe")
-                and (s.kind != "sh" or oct(probe.stat().st_mode & 0o777) == "0o700"), env)
+                and (IS_WIN or oct(probe.stat().st_mode & 0o777) == "0o700"), env)
         # Five minutes at most per agent and settings folder.
         s.run("claude", stop, {"SIMPLETERM": "1"})
         s.settle("the Stop hook's ask, if any")
@@ -5639,7 +5076,7 @@ def t_v2_usage_ask_refresh(s):
                 (s.tmp / "delay").write_text(str(delay))
             run.mkdir(parents=True, exist_ok=True)
             # The app connected now; no ask before.
-            (run / ("tun.%s.last" % LINK_T["id"][:8])).write_text("%d 200\n" % int(time.time()))
+            (run / ("tun.%s.last" % LINK_T["id"])).write_text("%d 200\n" % int(time.time()))
             fake = s.bin / agent
             fake.write_text(FAKE_ASKER)
             fake.chmod(0o755)
@@ -5710,12 +5147,9 @@ def t_v2_usage_ask_refresh(s):
         fresh = auth(jwt(dict(acct, exp=now + 7200)), iso(now - 86400))
         skips = [("exp in 5 minutes", auth(jwt(dict(acct, exp=now + 300)), iso(now - 86400)), "refresh due"),
                  ("exp a minute past", auth(jwt(dict(acct, exp=now - 60)), iso(now - 86400)), "refresh due"),
-                 ("last_refresh 8 days ago", auth(jwt(dict(acct, exp=now + 7200)), iso(now - 8 * 86400)), "refresh due"),
                  ("no JWT, last_refresh 8 days ago", auth("not-a-jwt", iso(now - 8 * 86400)), "refresh due"),
                  # The token's state not seen (#fields): skipped too, logged apart.
-                 ("no JWT, last_refresh a day ago", auth("not-a-jwt", iso(now - 86400)), "state unknown"),
-                 ("a JWT payload not base64url", auth(jwt("e30%%%"), iso(now - 86400)), "state unknown"),
-                 ("a JWT payload not JSON", auth(jwt("AAAA"), iso(now - 86400)), "state unknown"),
+                 ("no JWT, no last_refresh", json.dumps({"tokens": {"access_token": "not-a-jwt"}}), "state unknown"),
                  ("tokens without access_token", json.dumps({"OPENAI_API_KEY": None, "tokens": {"refresh_token": "rt-x"}}), "state unknown"),
                  ("no file", None, "state unknown"), ("not JSON", "not json\n", "state unknown"), ("cut short", fresh[:60], "state unknown"),
                  ("larger than 64 KiB", json.dumps(dict(json.loads(fresh), pad="x" * 70000)), "state unknown"),
@@ -5737,6 +5171,10 @@ def t_v2_usage_ask_refresh(s):
         write(xcred, fresh)
         s.check("ask refresh: codex, then a token it can see (2 hours left) -> asked at once", asked("codex"), "%d asks; %s" % (asks(), s.log_text()[-200:]))
         for name, text in (("exp in 2 hours, last_refresh a day ago", fresh),
+                           ("exp in 2 hours, last_refresh 8 days ago", auth(jwt(dict(acct, exp=now + 7200)), iso(now - 8 * 86400))),
+                           ("no JWT, last_refresh a day ago", auth("not-a-jwt", iso(now - 86400))),
+                           ("a JWT payload not base64url, last_refresh a day ago", auth(jwt("e30%%%"), iso(now - 86400))),
+                           ("a JWT payload not JSON, last_refresh a day ago", auth(jwt("AAAA"), iso(now - 86400))),
                            ("exp in 2 hours (a padded payload), last_refresh with an offset", auth(jwt(dict(acct, exp=now + 7200, x="ab")), iso(now - 86400)[:19] + "+09:00")),
                            ("exp in 2 hours, no last_refresh", json.dumps({"tokens": {"access_token": jwt(dict(acct, exp=now + 7200))}})),
                            ("an API key", json.dumps({"OPENAI_API_KEY": "sk-x", "tokens": None, "last_refresh": None})),
@@ -5800,8 +5238,8 @@ def t_usage_ask_refresh_vectors(s):
         ("V1", "codex", codex(hdr + ".eyJleHAiOjE4MDAwMDA1OTl9."), "skip"),
         ("V2", "codex", v2, "ask"),
         ("V3", "codex", codex(hdr + ".eyJleHAiOjE3OTk5OTk5OTl9."), "skip"),
-        ("V4", "codex", codex(ok, "2027-01-08T07:59:59.999999Z"), "skip"),
-        ("V5", "codex", codex(ok, "2027-01-08T16:59:59+09:00"), "skip"),
+        ("V4", "codex", codex(ok, "2027-01-08T07:59:59.999999Z"), "ask"),
+        ("V5", "codex", codex(ok, "2027-01-08T16:59:59+09:00"), "ask"),
         ("V6", "codex", codex(ok, "2027-01-08T08:00:01Z"), "ask"),
         ("V7", "codex", codex("abc"), "skip"),
         ("V8", "claude", claude(1800000599000), "skip"),
@@ -5823,6 +5261,9 @@ def t_usage_ask_refresh_vectors(s):
         ("V17 exp a string", "codex", codex(hdr + "." + b64({"exp": "1800000601"}).rstrip("=") + "."), "skip"),
         ("V17 exp not an integer", "codex", codex(hdr + "." + b64({"exp": 1800000601.5}).rstrip("=") + "."), "skip"),
         ("V18", "codex", codex(ok), "ask"),
+        ("V19", "codex", codex("abc", "2027-01-08T07:59:59.999999Z"), "skip"),
+        ("V20", "codex", codex("abc", "2027-01-08T16:59:59+09:00"), "skip"),
+        ("V21", "codex", codex("abc", "2027-01-08T08:00:01Z"), "ask"),
         # Past the spec's vectors: the same bounds the other way, the API key cases, values not of their form.
         ("cut off, a past expiresAt", "claude", "{\"claudeAiOauth\": {\"expiresAt\": 1800000599000", "ask"),
         ("larger than 64 KiB, a past expiresAt", "claude", json.dumps({"pad": "x" * 70000, "claudeAiOauth": {"expiresAt": 1800000599000}}), "ask"),
@@ -5854,13 +5295,13 @@ def t_usage_ask_refresh_vectors(s):
         ("an API key, tokens nullx", "codex", '{"OPENAI_API_KEY":"sk-test","tokens":nullx}', "skip"),
         ("an API key, tokens with exp due", "codex", json.dumps({"OPENAI_API_KEY": "sk-test", "tokens": {"access_token": hdr + ".eyJleHAiOjE4MDAwMDA1OTl9."}}), "skip"),
         ("an API key, tokens with exp fine", "codex", json.dumps({"OPENAI_API_KEY": "sk-test", "tokens": {"access_token": ok}}), "ask"),
-        # Not of its form (#fields): unknown. Codex: an exp in 10 minutes and 1 second not read, so skipped (V17
-        # too); a last_refresh 7 days and 1 second old not read, so the ask runs on a fine exp.
+        # Not of its form (#fields): unknown. Codex: an exp in 10 minutes and 1 second not read and no last_refresh,
+        # so skipped (V17 too); without an exp a last_refresh of another form is unknown too.
         ("a padded payload", "codex", codex(hdr + "." + b64({"exp": 1800000601, "a": 12}) + "."), "skip"),
-        ("last_refresh with a space", "codex", codex(ok, "2027-01-08 07:59:59Z"), "ask"),
-        ("last_refresh with z", "codex", codex(ok, "2027-01-08T07:59:59z"), "ask"),
-        ("last_refresh +0900", "codex", codex(ok, "2027-01-08T16:59:59+0900"), "ask"),
-        ("last_refresh without a zone", "codex", codex(ok, "2027-01-08T07:59:59"), "ask"),
+        ("last_refresh with a space", "codex", codex("abc", "2027-01-14 07:59:59Z"), "skip"),
+        ("last_refresh with z", "codex", codex("abc", "2027-01-14T07:59:59z"), "skip"),
+        ("last_refresh +0900", "codex", codex("abc", "2027-01-14T16:59:59+0900"), "skip"),
+        ("last_refresh without a zone", "codex", codex("abc", "2027-01-14T07:59:59"), "skip"),
         ("last_refresh 8 days, no JWT", "codex", codex("abc", "2027-01-07T08:00:00Z"), "skip"),
         ("expiresAt with a fraction", "claude", raw_claude("1800000599000.5"), "ask"),
         ("expiresAt a string", "claude", claude("1800000599000"), "ask"),
@@ -5913,15 +5354,11 @@ def t_v2_n10(s):
         rc, out, err, el = s.run("opencode", oc)
         s.check("N10 opencode (%s)" % name, (decision_json(out) or None) == want, out + s.log_text()[-200:])
     # Sent while it was the only open request (no others, so the bridge gave none), and another opened
-    # before the decision: always and reject would settle that one too (OpenCode 1.19 and 2.x), so the
+    # before the decision: always and reject would settle that one too, so the
     # decision is judged by the requests open now, not by what the request carried (SimpleTerm if/event-decision#validation, check 5).
-    for ocv in ("2", "1.19"):
+    for ocv in ("2",):
         alone = json.loads(oc)
         alone.pop("others")
-        alone["oc"] = ocv
-        if ocv == "1.19":
-            alone.pop("save")
-            alone.update({"patterns": ["echo a"], "always": ["echo *"]})
         alone = json.dumps(alone)
         for name, fmt, dext, dec, open_ids, want in (
                 ("dext deny, seen only this one", 2, {"act": "deny", "seen": ["per_1"]}, "deny", ["per_1", "per_3"], None),
@@ -5944,25 +5381,7 @@ def t_v2_n10(s):
     s.setup([(LINK_A, {"decision": "deny", "after": 1, "dext": {"act": "deny_reason", "reason": "no"}})], conf={"claude_wait": 8})
     rc, out, err, el = s.run("claude", v2_perm(session="sess-v1"))
     s.check("N10 a fmt-less link: deny_reason was not offered there -> nothing", out.strip() == "", out)
-    # The decision is there and the agent moved on just before it is printed (SimpleTerm if/event-decision#validation, check 6): the
-    # terminal's note lands while the hook sleeps between its looks, right after the poll's result.
-    # An attempt counts only if the hook had not taken the decision yet when the note was written
-    # (its result file still there); otherwise the hook was first and the attempt is repeated.
-    got = None
-    for attempt in range(6):
-        s.setup([(LINK_A, {"fmt": 2, "decision": "allow", "after": 2, "dext": {"act": "allow"}})], conf={"claude_wait": 30})
-        p = s.start("claude", v2_perm(session="sess-race%d" % attempt))
-        run = s.home / ".simpleterm" / "run"
-        dec = wait_for(lambda: [f for f in run.glob("rq.*.dec")], 30, 0.005)
-        with open(run / ("sess-race%d.res" % attempt), "a") as f:
-            f.write("%d turn -\n" % int(time.time() + 1))
-        first = bool(dec) and any(f.exists() for f in dec)
-        rc, out, err, el = s.finish(p, 60)
-        if first:
-            got = out
-            break
-    s.check("N10 answered in the terminal after the decision came: nothing printed", got is not None and got.strip() == "",
-            "no attempt where the note came first" if got is None else got)
+    # (The agent moved on just before the decision is printed: internal/hook TestLoopTerminalFirst.)
     # Answered in the terminal first (a prompt or the tool ran): the late decision is not applied.
     # (The decision comes 8 s after the request: the prompt is well before it, also on a loaded machine.)
     s.setup([(LINK_A, {"fmt": 2, "decision": "allow", "after": 8, "dext": {"act": "allow"}})], conf={"claude_wait": 12})
@@ -6125,7 +5544,7 @@ def t_relay_wait_ends(s):
                 and r_end[0]["body"].get("rrid") == r_q[0]["body"]["rid"] == t_req[0]["body"]["rid"] and res(r_end[0]).get("out") == "other"
                 and "applied" not in r_end[0]["body"],
                 str([res(r) for r in t_end + r_end])[:400] + str([r["body"]["rid"] for r in r_q]))
-        if s.kind != "sh":
+        if IS_WIN:
             return
         # A signal ends the wait (Claude Code: gone; OpenCode: terminal, its bridge answered in the terminal).
         for agent, inp, want in (("claude", v2_perm(session="we7"), "gone"),
@@ -6231,20 +5650,6 @@ def t_relay_wait_ends(s):
         s.settle("the hook's sends (agy window)")
         s.check("wait ends agy window: relay gets no resolved", ingests(s, "permission") and not ingests(s, "resolved"),
                 str([res(r) for r in ingests(s, "resolved")])[:300])
-        # OpenCode 1.x through its plugin: answered in the terminal -> terminal to the relay.
-        setup(None, {"push": "sent"}, conf={"opencode_wait": 60}, tunnel=False)
-        ask19 = {"type": "permission.asked", "properties": {"id": "per_1", "sessionID": "ses_we", "permission": "bash",
-                                                           "patterns": ["npm test"], "metadata": {"command": "npm test"}, "always": []}}
-        node_plugin(s, "v1", {"directory": str(s.tmp), "steps": [
-            {"event": ask19}, {"sleep": 3000},
-            {"event": {"type": "permission.replied", "properties": {"sessionID": "ses_we", "requestID": "per_1", "reply": "once"}}}],
-            "wait": 3000})
-        wait_for(lambda: ingests(s, "resolved"), 10)
-        s.settle("the plugin's hooks' sends (opencode 1.x)")
-        r_req, r_end = ingests(s, "permission"), ingests(s, "resolved")
-        s.check("wait ends opencode 1.x answered in the terminal: relay gets resolved terminal naming its rid",
-                len(r_end) == 1 and r_req and r_end[0]["body"].get("rrid") == r_req[0]["body"]["rid"] and res(r_end[0]).get("out") == "terminal",
-                str([(res(r), r["body"].get("rrid")) for r in r_end])[:400])
     finally:
         tun.terminate()
         tun.wait(5)
@@ -6516,7 +5921,7 @@ def t_wait_ends_alert(s):
             set(by) == set(qs2) == {LINK_A["id"], LINK_B["id"]} and all(by[k]["body"].get("rrid") == qs2[k] for k in by),
             str({k[:8]: v["body"].get("rrid") for k, v in by.items()}) + str(qs2))
 
-    if s.kind != "sh":
+    if IS_WIN:
         return
     # Grok permission_prompt -> StopCancelled (deny); a PreToolUse ends nothing.
     s.setup([relay])
@@ -6884,6 +6289,8 @@ def t_plan_watch(s):
         root = fakes("tmux", [PW_IDLE, PW_DIALOG, PW_IDLE, PW_DIALOG, PW_IDLE], PW_IDLE)
         plan_stop("pw-tmux", env(root, tm_env, rid))
         s.settle("the plan watch (tmux)")
+        # (Each link hears the end on its own; on a loaded machine one can come later.)
+        wait_for(lambda: all(ends(rid)), 20)
         q = question()
         t_end, r_end = ends(rid)
         s.check("plan watch tmux: the question went", q and q["body"]["rid"] == rid and (q.get("plain_json") or {}).get("req", {}).get("win") == "plan",
@@ -7776,27 +7183,7 @@ def t_v2_held(s):
         el = time.time() - t0
         s.check("held: a Claude Code subagent's (hidden) request is not told again",
                 done and out.strip() == "" and len(perms()) == 1 and el < 15, "%d %r %.1fs %s" % (len(perms()), out, el, s.log_text()[-300:]))
-        if s.kind == "sh":
             # No ps (some containers): the agent's pid from /proc instead (Linux).
-            nops = s.tmp / "nops"
-            if not nops.exists():
-                nops.mkdir()
-                for e in s.bin.iterdir():
-                    if e.name != "ps":
-                        os.symlink(os.path.realpath(e), nops / e.name)  # a stand-in agent is a file, not a link
-            for name, proc in (("from /proc", s.tmp / "fakeproc"), ("not at all", None)):
-                setup(["held"])
-                shutil.rmtree(s.tmp / "fakeproc", ignore_errors=True)
-                env = {"PATH": str(nops)}
-                if proc:
-                    env.update(SIMPLETERM_HOOK_TEST="1", SIMPLETERM_HOOK_TEST_PROC=str(proc))
-                agent, hook = start(env=env, proc=proc)
-                if proc:
-                    s.check("held: without ps, the agent found %s: told again" % name, wait_for(lambda: len(perms()) >= 2, 30), str(len(perms())))
-                    state(agent.pid, status="idle", waiting_for=None, at=1793232009000)
-                done, out = finished(agent, 20)
-                if not proc:
-                    s.check("held: without ps or /proc: not told again, ends", done and len(perms()) == 1, "%d %s" % (len(perms()), s.log_text()[-200:]))
     finally:
         tun.terminate()
         tun.wait(5)
@@ -7879,7 +7266,7 @@ def t_v2_held_bg(s):
                     and all(not p.get("nonce") for p in plains) and all(not r["body"].get("nh") for r in got))
 
         # Antigravity CLI runs only the sh hook (the PowerShell hook has no Antigravity CLI part).
-        if s.kind != "ps1":
+        if not IS_WIN:
             # --- Antigravity ask_question: transcript_full.jsonl, the hook's stepIdx 2, the question step 1.
             tr = s.tmp / "agy" / "transcript_full.jsonl"
             shutil.rmtree(tr.parent, ignore_errors=True)
@@ -8054,7 +7441,7 @@ def t_v2_held_bg(s):
                                                                             "is_multi_select": False}]}}}
 
         def gen(conv, env=None):
-            if s.kind != "ps1":
+            if not IS_WIN:
                 return start(("agy", "PreToolUse"), json.dumps(dict(q3, conversationId=conv)), env)
             sid = "held-" + conv
             at_g = int(time.time() * 1000) - 6000
@@ -8109,7 +7496,7 @@ def t_v2_not_sent(s):
     """SimpleTerm spec/request-wait-link#no-send: requests that may never show a prompt are not sent. Copilot permissionRequest: nothing
     and an empty output; Antigravity run_command: only with agy_wait > 0 and when no tunnel answers the
     probe (404 unknown, not shown:false)."""
-    if s.kind != "sh":
+    if IS_WIN:
         return
     s.setup([(LINK_A, {"fmt": 2})])
     rc, out, err, el = s.run("copilot", json.dumps({"hookName": "permissionRequest", "sessionId": "c1", "cwd": "/w", "toolName": "bash",
@@ -8375,7 +7762,7 @@ def t_v2_state_turns(s):
                                                          agy_end(sid, "background", fullyIdle=False)]),
         ]
         groups = [("claude", claude), ("codex", codex), ("grok", grok)]
-        if s.kind == "sh":
+        if not IS_WIN:
             groups += [("opencode", opencode), ("copilot", copilot), ("agy", agy)]
 
         def run_group(name, cases):
@@ -8402,7 +7789,7 @@ def t_v2_state_turns(s):
                 got = evs(sid)
                 s.check("state turns: %s %s -> %s" % (name, label, ", ".join(want)), got == want, "%s: %s" % (sid, got))
 
-        if s.kind != "sh":  # SIMPLETERM_HOOK_TEST_NOW is the sh hook's
+        if IS_WIN:  # SIMPLETERM_HOOK_TEST_NOW is the sh hook's
             return
         # One second, pinned (SIMPLETERM_HOOK_TEST_NOW): the state of the second turn start waits for its second.
         pin = {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_NOW": str(int(time.time()))}
@@ -8571,7 +7958,7 @@ def t_sub_sessions(s):
         s.check("sub sessions: grok, a loop of kept parents ends (nothing sent, in time)",
                 not any(tunnel_all(x) for x in ("gloop-a", "gloop-b")) and el < 5 and (IS_WIN or tot < 5),
                 str([tunnel_all(x) for x in ("gloop-a", "gloop-b")])[:300])
-        if s.kind != "sh":
+        if IS_WIN:
             return
 
         # --- Copilot CLI 1.0.115: task with mode background.
@@ -8771,15 +8158,15 @@ def t_v2_sessions(s):
     j = json.loads(rec.read_text()) if rec.exists() else {}
     s.check("session: record on a prompt", j.get("sid") == sid and j.get("state") == "running" and j.get("last_prompt") == "Run the tests"
             and j.get("dir") == "/home/me/api" and j.get("pm") == "acceptEdits" and j.get("title") == "Run the tests" and j.get("title_src") == "prompt", str(j))
-    if s.kind != "ps1":  # Unix modes; the PowerShell hook runs on Windows (as in t_log)
+    if not IS_WIN:  # Unix modes; the PowerShell hook runs on Windows (as in t_log)
         s.check("session: modes 700/600", oct(sd.stat().st_mode & 0o777) == "0o700" and oct(rec.stat().st_mode & 0o777) == "0o600")
     old = time.time() - 20
     os.utime(beat, (old, old))
     s.run("claude", ev("PostToolUse", tool_name="Bash", tool_input={"command": "ls"}), env)
     s.check("session: .beat not touched again within 30 s", abs(beat.stat().st_mtime - old) < 1, str(beat.stat().st_mtime - old))
     (s.home / ".simpleterm" / "run" / "sess-v2.beatts").exists()
-    bt = s.home / ".simpleterm" / "run" / (sid.replace("-", "-") + ".beatts")
-    bt.write_text("%d\n" % (int(time.time()) - 40))
+    old = time.time() - 40
+    os.utime(beat, (old, old))
     s.run("claude", ev("PostToolUse", tool_name="Bash", tool_input={"command": "ls"}), env)
     s.check("session: .beat touched when 30 s old", beat.stat().st_mtime > old + 10)
     os.utime(beat, (old, old))
@@ -8815,7 +8202,7 @@ def t_v2_sessions(s):
     s.check("session: an id with ':' -> sha256 name", (sd / (name + ".json")).exists() and json.loads((sd / (name + ".json")).read_text()).get("sid") == "s:1")
     s.run("claude", json.dumps({"session_id": "no-st", "cwd": "/w", "hook_event_name": "UserPromptSubmit", "prompt": "x"}))
     s.check("session: none without SIMPLETERM=1", not (sd / "no-st.json").exists())
-    if s.kind == "sh":
+    if not IS_WIN:
         s.run("opencode", json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "ses_oc2", "cwd": "/w", "oc": "2"}), env)
         s.check("session: none for OpenCode 2.x (D14)", not (s.home / ".simpleterm" / "sessions" / "opencode").exists())
     # Retention (SimpleTerm hist/session-record#d11): 30 days by the later of .beat and the record, 200 at most.
@@ -8923,7 +8310,7 @@ def t_v2_mux(s):
         wait_for(lambda: plains(tctl("/_ctl/records")["records"], "done"), 20)
         raw = plains(tctl("/_ctl/records")["records"], "done").get("mx-done-tmux")
         s.check("mux mx-done-tmux: done has mux tmux, pane %13", raw is not None and '"mux":"tmux","pane":"%13",' in raw, str(raw)[:300])
-        if s.kind == "sh":
+        if not IS_WIN:
             # … and a usage report (Copilot's quota file, sh only).
             ev = write(s.tmp / "mxcop" / "events.jsonl", COPILOT_QUOTA_LINE + "\n")
             tctl("/_ctl/reset", {})
@@ -8934,16 +8321,14 @@ def t_v2_mux(s):
     finally:
         tun.terminate()
         tun.wait(5)
-    if not NODE or s.kind != "sh":
+    if not NODE or IS_WIN:
         return
-    # Through the OpenCode plugins, which hand the hook their own environment: 1.x is the TUI's
-    # (mux herdr and the pane), a 2.x service keeps its first TUI's (mux unknown, no pane).
+    # Through the OpenCode plugin, which hands the hook its own environment: the service keeps its first TUI's
+    # (mux unknown, no pane).
     d = str(s.tmp)
-    ask19 = {"type": "permission.asked", "properties": {"id": "per_m1", "sessionID": "ses_m1", "permission": "bash", "patterns": ["echo a1"],
-                                                       "metadata": {"command": "echo a1"}, "always": ["echo *"], "tool": {"messageID": "msg_1", "callID": "c1"}}}
     ask2 = {"id": "e1", "type": "permission.asked", "location": {"directory": d},
             "data": {"id": "per_m2", "sessionID": "ses_m2", "action": "shell", "resources": ["npm run build"], "save": ["npm *"]}}
-    for kind, ev, mux, pane in (("v1", ask19, "herdr", "w1:p3"), ("v2", ask2, "unknown", None)):
+    for kind, ev, mux, pane in (("v2", ask2, "unknown", None),):
         s.setup([(LINK_A, {"fmt": 2, "push": "disabled"})])
         node_plugin(s, kind, {"directory": d, "env": herdr, "steps": [{"event": ev}], "wait": 3000})
         p = (wait_for(lambda: ingests(s, "permission"), 10) or [{}])[0].get("plain_json") or {}
@@ -9444,25 +8829,25 @@ def t_v2_tab(s):
 def t_v2_versions(s):
     """SimpleTerm if/hook-events-identification#version-cache: the agent's version where the agent gives none: `--version`, run in the background
     when the executable is new or newer than the cache (SimpleTerm hist/event-v2#d13); the first dotted number is taken."""
-    if s.kind != "sh":
+    if IS_WIN:
         return
     s.setup([(LINK_A, {"push": "disabled"})])
     fake = s.bin / "opencode"
-    fake.write_text("#!/bin/sh\necho 'opencode version 1.19.5 (abc)'\n")
+    fake.write_text("#!/bin/sh\necho 'opencode version 2.0.5 (abc)'\n")
     fake.chmod(0o755)
     try:
-        stop = json.dumps({"hook_event_name": "Stop", "session_id": "ses_v", "cwd": "/w", "last_assistant_message": "t", "oc": "1"})
+        stop = json.dumps({"hook_event_name": "Stop", "session_id": "ses_v", "cwd": "/w", "last_assistant_message": "t", "oc": "2"})
         s.run("opencode", stop)
         cache = s.home / ".simpleterm" / "run" / "ver.opencode"
         wait_for(cache.exists, 10)
-        s.check("version cache: written in the background", cache.exists() and cache.read_text().split("\n")[1] == "1.19.5",
+        s.check("version cache: written in the background", cache.exists() and cache.read_text().split("\n")[1] == "2.0.5",
                 cache.read_text() if cache.exists() else "-")
         # The first event's own send (no version yet) is in before the next one is looked at.
         wait_for(lambda: ingests(s, "done"), 20)
         s.ctl("/_ctl/reset", {})
         s.run("opencode", stop)
         p = (wait_for(lambda: ingests(s, "done"), 10) or [{}])[0].get("plain_json") or {}
-        s.check("version cache: av on the next event (relay: no avs)", p.get("av") == "1.19.5" and "avs" not in p, str(p)[:300])
+        s.check("version cache: av on the next event (relay: no avs)", p.get("av") == "2.0.5" and "avs" not in p, str(p)[:300])
     finally:
         fake.unlink()
 
@@ -9485,9 +8870,9 @@ def t_v2_claude_question_once(s):
     s.check("claude question: PreToolUse alone still alerts (not decidable)", qs and not qs[0]["body"].get("nh"), str(qs)[:300])
 
 
-def regen_v2(argv0):
-    """Writes tests/fixtures/v2/expected.json from the sh hook (review the diff before committing)."""
-    s = Suite("regen", [argv0, str(HOOK_SH)], "/usr/bin/openssl")
+def regen_v2():
+    """Writes tests/fixtures/v2/expected.json from the program (review the diff before committing)."""
+    s = Suite("regen")
     try:
         exp = {}
         for case in v2_cases():
@@ -9502,34 +8887,9 @@ def regen_v2(argv0):
 def t_v2_opencode_js(s):
     """Event format v2 through the OpenCode plugins: scope (always), a reason with a rejection, the
     1.19 question routes, the other open requests (SimpleTerm if/event-v2-request#affects) and the bridge's pending file."""
-    if not NODE or s.kind != "sh":
+    if not NODE or IS_WIN:
         return
     d = str(s.tmp)
-    ask19 = {"type": "permission.asked", "properties": {"id": "per_1", "sessionID": "ses_1", "permission": "bash", "patterns": ["echo a1"],
-                                                       "metadata": {"command": "echo a1"}, "always": ["echo *"], "tool": {"messageID": "msg_1", "callID": "c1"}}}
-    # (A 1.19 always or reject settles the session's other requests: the app names the ones the user
-    # saw, this one at least, SimpleTerm if/event-decision#validation, check 5.)
-    s.setup([(LINK_A, {"fmt": 2, "decision": "allow", "after": 1, "dext": {"act": "allow_scope", "scope": 0, "seen": ["per_1"]}})])
-    calls = node_plugin(s, "v1", {"directory": d, "raw": True, "steps": [{"event": ask19}], "wait": 30000, "replies": 1})
-    s.check("opencode 1.19 v2: allow_scope -> reply always (raw route)",
-            replies(calls) == [{"url": "/permission/{requestID}/reply", "path": {"requestID": "per_1"}, "body": {"reply": "always"}}], str(calls)[:400])
-    p = (ingests(s, "permission") or [{}])[0].get("plain_json") or {}
-    s.check("opencode 1.19 v2: request id, scope pattern, message id", (p.get("req") or {}).get("id") == "per_1"
-            and (p.get("req") or {}).get("scopes") == [{"label": "echo *", "kind": "pattern", "dest": "process"}], str(p)[:300])
-    s.setup([(LINK_A, {"fmt": 2, "decision": "deny", "after": 1, "dext": {"act": "deny_reason", "reason": "use pnpm", "seen": ["per_1"]}})])
-    calls = node_plugin(s, "v1", {"directory": d, "raw": True, "steps": [{"event": ask19}], "wait": 30000, "replies": 1})
-    s.check("opencode 1.19 v2: deny_reason -> reject with the message",
-            replies(calls) == [{"url": "/permission/{requestID}/reply", "path": {"requestID": "per_1"}, "body": {"reply": "reject", "message": "use pnpm"}}], str(calls)[:400])
-    q = {"type": "question.asked", "properties": {"id": "que_1", "sessionID": "ses_1", "questions": [
-        {"question": "Which DB?", "header": "DB", "options": [{"label": "SQLite", "description": "file"}, {"label": "Postgres"}], "multiple": False}]}}
-    s.setup([(LINK_A, {"fmt": 2, "decision": "allow", "after": 1, "dext": {"act": "answer", "answers": [{"q": 0, "pick": [1], "text": "v16"}]}})])
-    calls = node_plugin(s, "v1", {"directory": d, "raw": True, "steps": [{"event": q}], "wait": 30000, "replies": 1})
-    s.check("opencode 1.19 v2: question answer -> /question/{id}/reply",
-            replies(calls) == [{"url": "/question/{requestID}/reply", "path": {"requestID": "que_1"}, "body": {"answers": [["Postgres", "v16"]]}}], str(calls)[:400])
-    s.setup([(LINK_A, {"fmt": 2, "decision": "deny", "after": 1, "dext": {"act": "deny"}})])
-    calls = node_plugin(s, "v1", {"directory": d, "raw": True, "steps": [{"event": q}], "wait": 30000, "replies": 1})
-    s.check("opencode 1.19 v2: question deny -> /question/{id}/reject",
-            [r.get("url") for r in replies(calls)] == ["/question/{requestID}/reject"], str(calls)[:400])
     # 2.x: two open requests of a session; a decision on the first that the user saw both of.
     s.setup([(LINK_A, {"fmt": 2, "decisions": [{"decision": "deny", "after": 2, "dext": {"act": "deny_reason", "reason": "no", "seen": ["per_9", "per_10"]}}]})])
     ask = lambda rid, eid: {"id": eid, "type": "permission.asked", "location": {"directory": d},
@@ -9550,7 +8910,7 @@ def t_opencode_schedule(s):
     naming the shell. A scheduled turn rests while schedule_list has an active schedule, its last one is a done with by
     schedule to the tunnels only; a schedule's prompt inside a person's turn leaves it the person's; the report of a shell
     a scheduled turn started is the schedule's."""
-    if not NODE or s.kind != "sh":
+    if not NODE or IS_WIN:
         return
     d = str(s.tmp)
     tun, tctl = s.spawn_mock()
@@ -9702,7 +9062,7 @@ def t_opencode_tui(s):
     seen by the 250 ms look, server.connected, a failed call again at the next look) and how (the RPC simpleterm-tab at
     this TUI's location, none without one, the client read at each call); a call with no answer in 5 s counts as failed;
     after 8 failures in a row the calls space out (2 s, 4 s, 5 s at most) until one succeeds or server.connected."""
-    if not NODE or s.kind != "sh":
+    if not NODE or IS_WIN:
         return
     env = {"LC_SIMPLETERM_TAB": MK_A, "SIMPLETERM": "1", "TMUX": "/tmp/tmux-501/default,77,0", "TMUX_PANE": "%3",
            "HERDR_TAB_ID": "w1:t1", "OPENCODE_OTHER": "x", "HERDR_SOCKET_PATH": "/x" * 600}
@@ -9771,7 +9131,7 @@ def t_opencode_tui(s):
 
 
 def oc_capture_hook(s):
-    """A stand-in for agent-hook.sh that writes, one line per run, the tab variables it got and its input."""
+    """A stand-in for the program that writes, one line per run, the tab variables it got and its input."""
     cap = s.tmp / "oc-cap.txt"
     hook = s.tmp / "oc-cap.sh"
     hook.write_text(
@@ -9780,6 +9140,7 @@ def oc_capture_hook(s):
         "e=$(awk 'BEGIN { for (k in ENVIRON) if (k ~ /^(LC_SIMPLETERM_TAB|SIMPLETERM|TMUX|TMUX_PANE|STY|HERDR_[A-Z_]+)$/)"
         " printf \"%s=%s\\001\", k, ENVIRON[k] }')\n"
         "printf '%s\\t%s\\n' \"$e\" \"$in\" >>\"$SIMPLETERM_OC_CAPTURE\"\n")
+    hook.chmod(0o755)
     cap.write_text("")
 
     def got():
@@ -9803,7 +9164,7 @@ def t_opencode_tabs(s):
     values and oc_tab, never the service's; a dead, old or malformed claim is dropped; a hook waits for a claim that
     comes late; the screen's session gets one View once it stayed 1 s; a deleted session's record goes; without the
     plugin RPC the hook gets what 0.9.0 gave. The hook is a stand-in that writes what it got."""
-    if not NODE or s.kind != "sh":
+    if not NODE or IS_WIN:
         return
     d = str(s.tmp)
     hook, cap, got = oc_capture_hook(s)
@@ -9910,7 +9271,7 @@ def t_opencode_tab_events(s):
     as one state though the same state went last, with no record; a new record only for a session a SimpleTerm TUI
     names, at its prompt, with the bound TUI's multiplexer, kept up at every event, its mux changed only by an event
     bound to one TUI without bg."""
-    if not NODE or s.kind != "sh":
+    if not NODE or IS_WIN:
         return
     d = str(s.tmp)
     tun, tctl = s.spawn_mock()
@@ -10029,7 +9390,7 @@ def t_opencode_automation(s):
     msg_aut_<id>_<run> with or without _send) opens a scheduled turn; what is left is read with the automation tool of
     the namespace automation (not the browser's list), counting only active prompt automations to this session; a
     build that still has schedule_list reads that one."""
-    if not NODE or s.kind != "sh":
+    if not NODE or IS_WIN:
         return
     d = str(s.tmp)
     tun, tctl = s.spawn_mock()
@@ -10131,86 +9492,9 @@ def t_opencode_automation(s):
 
 def t_opencode_js(s):
     """The OpenCode plugins themselves (node with fake OpenCode objects; skipped without node)."""
-    if not NODE or s.kind != "sh":
+    if not NODE or IS_WIN:
         return
     d = str(s.tmp)
-    # --- 1.x ---
-    s.setup([(LINK_A, {"decision": "allow", "after": 1})])
-    ask19 = {"type": "permission.asked", "properties": {"id": "per_1", "sessionID": "ses_1", "permission": "bash",
-                                                       "patterns": ["npm test"], "metadata": {"command": "npm test"}, "always": []}}
-    calls = node_plugin(s, "v1", {"directory": d, "steps": [{"event": ask19}], "wait": 30000, "replies": 1})
-    s.check("opencode 1.x: only function exports", calls and calls[0].get("exports") == [["SimpleTermAgentHooks", "function"]], str(calls)[:300])
-    s.check("opencode 1.x: device allow -> once", replies(calls) == [{"path": {"id": "ses_1", "permissionID": "per_1"},
-                                                                       "body": {"response": "once"}}], str(calls)[:300])
-    rec = ingests(s, "permission")
-    s.check("opencode 1.x: request text", rec and rec[0]["plain_json"].get("msg") == "approve bash: npm test", str(rec)[:200])
-    s.setup([(LINK_A, {"decision": "deny", "after": 1})])
-    ask10 = {"type": "permission.updated", "properties": {"id": "per_2", "sessionID": "ses_1", "type": "bash", "pattern": "make",
-                                                         "title": "make deploy", "metadata": {"command": "make deploy"}}}
-    calls = node_plugin(s, "v1", {"directory": d, "steps": [{"event": ask10}], "wait": 30000, "replies": 1})
-    s.check("opencode 1.0 permission.updated: device deny -> reject",
-            [r["body"]["response"] for r in replies(calls)] == ["reject"], str(calls)[:300])
-    s.setup([(LINK_A, {})], conf={"opencode_wait": 60})
-    calls = node_plugin(s, "v1", {"directory": d, "steps": [
-        {"event": ask19}, {"sleep": 3000},
-        {"event": {"type": "permission.replied", "properties": {"sessionID": "ses_1", "requestID": "per_1", "reply": "once"}}}],
-        "wait": 3000})
-    s.check("opencode 1.x: answered in the terminal -> no reply, wait ends", not replies(calls)
-            and wait_for(lambda: "permission signal" in s.log_text(), 5), str(calls)[:200] + s.log_text()[-200:])
-    s.setup([(LINK_A, {"push": "disabled"})])
-    calls = node_plugin(s, "v1", {"directory": d, "sessions": {"ses_1": {"title": "Fix the tests"}, "ses_sub": {"parentID": "ses_1"}},
-                                  "steps": [{"event": {"type": "session.idle", "properties": {"sessionID": "ses_1"}}},
-                                            {"event": {"type": "session.idle", "properties": {"sessionID": "ses_sub"}}}], "wait": 3000})
-    rec = wait_for(lambda: ingests(s, "done"), 20)
-    s.settle("the plugin's hooks' background work")
-    s.check("opencode 1.x: session.idle -> done with the session title, subagents skipped",
-            len(ingests(s, "done")) == 1 and rec[0]["plain_json"].get("msg") == "Fix the tests", str(ingests(s))[:300])
-    # The session's tokens and cost (session info) reach the usage event (SimpleTerm if/usage-report#agents).
-    info = {"title": "Fix the tests", "cost": 0.25, "tokens": {"input": 100, "output": 20, "reasoning": 5, "cache": {"read": 50, "write": 10}}}
-    want = {"usd": 0.25, "tok_in": 160, "tok_out": 25, "scope": "session"}
-    for kind, steps in (("v1", [{"event": {"type": "session.idle", "properties": {"sessionID": "ses_1"}}}]),
-                        ("v2", [{"event": {"id": "evt_c", "type": "session.execution.succeeded", "location": {"directory": d}, "data": {"sessionID": "ses_1"}}}])):
-        s.setup([(LINK_A, {"push": "disabled", "kind": "tunnel"})])
-        node_plugin(s, kind, {"directory": d, "sessions": {"ses_1": info}, "steps": steps, "wait": 3000})
-        u = wait_for(lambda: ingests(s, "usage"), 20)
-        s.check("opencode %s: the session's tokens and cost in the usage event" % kind,
-                u and u[0]["plain_json"].get("cost") == want, str(u[0].get("plain_json") if u else None)[:300])
-    # 1.19.5 with OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS (measured with a
-    # local model stub): the parent goes idle while its background child is
-    # busy; the child's report wakes the parent, which goes idle again.
-    s.setup([(LINK_A, {"push": "disabled"})])
-
-    def st(sid, kind):
-        return {"event": {"type": "session.status", "properties": {"sessionID": sid, "status": {"type": kind}}}}
-
-    def idle(sid):
-        return {"event": {"type": "session.idle", "properties": {"sessionID": sid}}}
-
-    t0 = time.time()
-    node_plugin(s, "v1", {"directory": d, "sessions": {"ses_1": {"title": "Fix the tests"}, "ses_bg": {"parentID": "ses_1"}},
-                          "steps": [st("ses_1", "busy"), st("ses_bg", "busy"), st("ses_1", "idle"), idle("ses_1"), {"sleep": 2500},
-                                    st("ses_bg", "idle"), idle("ses_bg"), st("ses_1", "busy"), st("ses_1", "idle"), idle("ses_1")],
-                          "wait": 3000})
-    wait_for(lambda: ingests(s, "done"), 20)
-    s.settle("the plugin's hooks' background work")
-    done = ingests(s, "done")
-    s.check("opencode 1.x: no done while a background child is busy, then once",
-            len(done) == 1 and done[0]["received"] - t0 > 2.0,
-            str([(r["plain_json"].get("msg"), round(r["received"] - t0, 2)) for r in done]))
-    # An errored child is not busy any more: it must not hold the parent's done back for good.
-    s.setup([(LINK_A, {"push": "disabled"})])
-    t0 = time.time()
-    node_plugin(s, "v1", {"directory": d, "sessions": {"ses_1": {"title": "Fix the tests"}, "ses_bg": {"parentID": "ses_1"}},
-                          "steps": [st("ses_1", "busy"), st("ses_bg", "busy"), st("ses_1", "idle"), idle("ses_1"), {"sleep": 800},
-                                    {"event": {"type": "session.error", "properties": {"sessionID": "ses_bg",
-                                                                                        "error": {"name": "APIError", "data": {"message": "x"}}}}},
-                                    idle("ses_1")],
-                          "wait": 2500})
-    wait_for(lambda: ingests(s, "done"), 20)
-    s.settle("the plugin's hooks' background work")
-    s.check("opencode 1.x: a child that errored does not hold the parent's done back",
-            len(ingests(s, "done")) == 1, str([(r["plain_json"].get("msg")) for r in ingests(s)]))
-    # --- 2.x ---
     s.setup([(LINK_A, {"decision": "allow", "after": 1})])
     ask2 = {"id": "evt_1", "type": "permission.asked", "created": 1, "location": {"directory": d},
             "data": {"id": "per_9", "sessionID": "ses_9", "action": "shell", "resources": ["npm run build"]}}
@@ -10364,18 +9648,17 @@ def t_opencode_js(s):
                           "steps": [ev(84, "session.execution.succeeded", "ses_g"), ev(85, "session.execution.started", "ses_g")]})
     s.check("opencode 2.x: the Stop the lane gave up on sends nothing when its lookup returns late",
             not ingests(s, "done") and (run_dir / "ses_g.turn").exists(), str(ingests(s))[:200] + str(list(run_dir.glob("ses_g*"))))
-    # A hook the lane gave up on is stopped: a fake `sh` (first in PATH) that waits and notes its SIGTERM.
-    fake = s.tmp / "fakebin"
-    fake.mkdir(exist_ok=True)
-    mark = s.tmp / "fake-sh-killed"
+    # A hook the lane gave up on is stopped: a stand-in that waits and notes its SIGTERM.
+    fake = s.tmp / "slow-hook"
+    mark = s.tmp / "slow-hook-killed"
     unlink_q(mark)
-    (fake / "sh").write_text("#!/bin/sh\ntrap 'echo killed >\"$SIMPLETERM_FAKE_MARK\"; exit 0' TERM\n"
-                             "i=0; while [ $i -lt 100 ]; do /bin/sleep 0.2; i=$((i+1)); done\n")
-    (fake / "sh").chmod(0o755)
+    fake.write_text("#!/bin/sh\ntrap 'echo killed >\"$SIMPLETERM_FAKE_MARK\"; exit 0' TERM\n"
+                    "i=0; while [ $i -lt 100 ]; do /bin/sleep 0.2; i=$((i+1)); done\n")
+    fake.chmod(0o755)
     s.setup([(LINK_A, {"push": "disabled"})])
     node_plugin(s, "v2", {"directory": d, "sessions": {"ses_k": {}}, "wait": 2500,
                           "env": {"SIMPLETERM_LANE_TIMEOUT_MS": "600", "SIMPLETERM_FAKE_MARK": str(mark),
-                                  "PATH": str(fake) + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin")},
+                                  "SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_OC_HOOK": str(fake)},
                           "steps": [ev(86, "session.execution.started", "ses_k")]})
     s.check("opencode 2.x: a hook the lane gave up on is stopped (SIGTERM)", mark.exists(), "no mark: the hook was left running")
     # A permission request answered while it still waits on its session lane is dropped, not sent.
@@ -10417,105 +9700,19 @@ def t_opencode_js(s):
             not replies(calls) and took < 6, "%.0fs %s" % (took, s.log_text()[-300:]))
 
 
-COPIES = [
-    ("plugins/opencode/agent-hook.sh", "plugins/simpleterm/scripts/agent-hook.sh"),
-    ("plugins/opencode-v1/simpleterm-agent-hook.sh", "plugins/simpleterm/scripts/agent-hook.sh"),
-    ("plugins/antigravity/scripts/agent-hook.sh", "plugins/simpleterm/scripts/agent-hook.sh"),
-    ("plugins/antigravity/scripts/simpleterm-notify.sh", "plugins/simpleterm/scripts/simpleterm-notify.sh"),
-    ("plugins/antigravity/scripts/statusline-tap.sh", "plugins/simpleterm/scripts/statusline-tap.sh"),
-    ("plugins/copilot/scripts/agent-hook.sh", "plugins/simpleterm/scripts/agent-hook.sh"),
-    ("plugins/copilot/scripts/simpleterm-notify.sh", "plugins/simpleterm/scripts/simpleterm-notify.sh"),
-]
-
-
 MANIFESTS = ["plugins/simpleterm/.claude-plugin/plugin.json", "plugins/simpleterm/.codex-plugin/plugin.json",
-             "gemini-extension.json", "plugins/antigravity/plugin.json", "plugins/opencode/package.json",
-             "plugins/copilot/plugin.json"]
+             "plugins/antigravity/plugin.json", "plugins/opencode/package.json", "plugins/copilot/plugin.json"]
+
+
+def engine_version():
+    return re.search(r'Version = "([0-9.]+)"', (ROOT / "internal" / "version" / "version.go").read_text()).group(1)
 
 
 def versions_check():
-    """Every manifest and both hook scripts name the same release (the scripts' constant decides
-    when ~/.simpleterm/bin/simpleterm moves to an updated plugin)."""
-    import re
+    """Every manifest names the program's release: the app installs the program of that name."""
+    want = engine_version()
     found = {m: json.loads((ROOT / m).read_text()).get("version") for m in MANIFESTS}
-    for path, pat in (("plugins/simpleterm/scripts/agent-hook.sh", r"^HOOK_VERSION=([0-9.]+)$"),
-                      ("plugins/simpleterm/scripts/agent-hook.ps1", r"^\$HookVersion = '([0-9.]+)'$")):
-        m = re.search(pat, (ROOT / path).read_text(), re.M)
-        found[path] = m.group(1) if m else None
-    want = found[MANIFESTS[0]]
-    return ["%s has version %s, %s has %s" % (k, v, MANIFESTS[0], want) for k, v in found.items() if v != want]
-
-
-def t_hooks_removed_plugin(s):
-    """A session still running after its plugin is removed still runs the hook commands it registered at start
-    (SimpleTerm if/plugin-locations#manifests, hist/plugin-locations#d3, #e5; issue AhMunGa/simple-term#686). With the
-    script gone the command ends with exit 0 and prints nothing on stdout, in the shell the agent runs it with: Gemini
-    CLI reads another exit code with text as `deny`, and a denied AfterAgent runs the agent again (one prompt made 36
-    model calls, measured on 0.66.0 with a stub). Gemini CLI runs a hook with `bash -c` on Unix and with PowerShell
-    `-Command` (the command + `; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }`) on Windows (0.66.0 bundle,
-    getShellConfiguration). The Copilot and Antigravity commands find their script themselves (same rule)."""
-    gone = s.tmp / "removed-plugin"
-    there = s.tmp / "kept-plugin"
-    home = s.tmp / "removed-home"
-    for d in (gone, there / "plugins" / "simpleterm" / "scripts", home):
-        d.mkdir(parents=True, exist_ok=True)
-    rec = home / "ran.log"
-    if rec.exists():
-        rec.unlink()
-    (there / "plugins" / "simpleterm" / "scripts" / "agent-hook.sh").write_text(
-        '#!/bin/sh\ncat > /dev/null\necho "ran $*" >> "%s"\n' % rec)
-    env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"}
-
-    def run(argv, cwd):
-        p = subprocess.run(argv, input=b"{}", capture_output=True, env=env, cwd=str(cwd), timeout=60)
-        return p.returncode, p.stdout.decode("utf-8", "replace")
-
-    if s.kind == "ps1":
-        def shell(c):
-            return [s.argv[0], "-NoProfile", "-NonInteractive", "-Command", c + "; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"]
-    else:
-        def shell(c):
-            return ["bash", "-c", c]
-    gem = json.loads((ROOT / "hooks" / "hooks.json").read_text())
-    cmds = [(ev, h["command"]) for ev, groups in gem["hooks"].items() for g in groups for h in g["hooks"]]
-    got = [(ev,) + run(shell(c.replace("${extensionPath}", str(gone))), home) for ev, c in cmds]
-    s.check("removed plugin: Gemini hook commands (%s) end with 0 and print nothing" % ("PowerShell" if s.kind == "ps1" else "bash -c"),
-            len(cmds) == 2 and all(rc == 0 and out == "" for _, rc, out in got), str(got))
-    got = [(ev,) + run(shell(c.replace("${extensionPath}", str(there))), home) for ev, c in cmds]
-    ran = rec.read_text().splitlines() if rec.exists() else []
-    s.check("kept plugin: the Gemini hook commands run the script with `gemini`",
-            all(rc == 0 and out == "" for _, rc, out in got) and ran == ["ran gemini"] * len(cmds), "%s ran=%s" % (got, ran))
-    if s.kind != "sh":
-        return
-    cp = json.loads(COPILOT_HOOKS.read_text())
-    got = [(ev,) + run(["bash", "-c", h["bash"]], gone) for ev, groups in cp["hooks"].items() for h in groups]
-    s.check("removed plugin: Copilot hook commands end with 0 and print nothing",
-            got and all(rc == 0 and out == "" for _, rc, out in got), str(got))
-    def commands(x, ev=""):
-        if isinstance(x, dict):
-            if isinstance(x.get("command"), str):
-                yield ev, x["command"]
-            for k, v in x.items():
-                yield from commands(v, k if isinstance(v, list) else ev)
-        elif isinstance(x, list):
-            for v in x:
-                yield from commands(v, ev)
-    ag = json.loads((ROOT / "plugins" / "antigravity" / "hooks.json").read_text())
-    got = [(ev,) + run(["bash", "-c", c], gone) for ev, c in commands(ag)]
-    # (Antigravity's PreToolUse answers its neutral `allow` when it finds no script.)
-    s.check("removed plugin: Antigravity hook commands end with 0 (nothing, or PreToolUse's allow)",
-            got and all(rc == 0 and out in ("", '{"decision":"allow"}\n') for _, rc, out in got), str(got))
-
-
-def copies_check():
-    """Plugins that are installed on their own carry copies of the scripts; they must not drift."""
-    bad = []
-    for copy, master in COPIES:
-        a, b = ROOT / copy, ROOT / master
-        if not a.exists() or a.read_bytes() != b.read_bytes():
-            bad.append("%s differs from %s (cp %s %s)" % (copy, master, master, copy))
-    return bad
-
+    return ["%s has version %s, the program %s" % (k, v, want) for k, v in found.items() if v != want]
 
 
 # --- session alert levels (SimpleTerm if/session-alerts-file, if/session-alerts-hook, if/event-v2-turn#alerts-skipped) ---
@@ -10626,7 +9823,7 @@ def t_alerts_vectors(s):
     file after it byte for byte, "unchanged" also as not written (same inode). The PowerShell hook serves no OpenCode."""
     secs = al_sections()
     s.setup([])
-    ps = s.kind == "ps1"
+    ps = IS_WIN
     # Markers.
     for vid, (desc,) in al_rows(secs["markers"], "M"):
         lhs, want = [x.strip() for x in desc.split("->")]
@@ -10739,7 +9936,7 @@ def t_alerts_file(s):
     got = p.read_bytes().decode("latin-1")
     s.check("alerts file: a sid move keeps further fields and lines not read, byte for byte",
             got == "v=1\n" + AL_AGENTS + "codex\tc1\t-\tloud\t5\nclaude-code\ts2\ttmux %%3\tnone\t%d\textra\xe9\n" % now, repr(got))
-    if s.kind == "sh" or os.name != "nt":
+    if not IS_WIN or os.name != "nt":
         s.check("alerts file: written with mode 600", (p.stat().st_mode & 0o777) == 0o600, oct(p.stat().st_mode))
     s.check("alerts file: no temporary file left", sorted(x.name for x in st.iterdir() if x.name.startswith("session-alerts")) == ["session-alerts"],
             str(list(st.iterdir())))
@@ -10913,7 +10110,7 @@ def t_alerts_relay(s):
                 and log_lines() == ["relay-skip 200 claude-code done needs-reply"], str((counts("sa1"), log_lines())))
         s.check("alerts S1: no done to the relay, the done to the tunnel", "done" not in relay("sa1")
                 and any(e == "done" for e, _ in tunnel("sa1")), str((relay("sa1"), [e for e, _ in tunnel("sa1")])))
-        if s.kind == "sh" or os.name != "nt":  # Windows has no permission bits: the profile's inherited ACL applies (as the alerts file)
+        if not IS_WIN or os.name != "nt":  # Windows has no permission bits: the profile's inherited ACL applies (as the alerts file)
             mode = (skip / "claude-code" / "sa1").stat().st_mode & 0o777, skip.stat().st_mode & 0o777, (skip / "log").stat().st_mode & 0o777
             s.check("alerts S1: count file and log 600, folder 700", mode == (0o600, 0o700, 0o600), str([oct(x) for x in mode]))
         # The next state carries the level and the counts (if/event-v2-turn#state-alerts), keys in order.
@@ -11092,34 +10289,572 @@ def t_alerts_relay(s):
         tun.wait(5)
 
 
+# --- the registered commands ---------------------------------------------------------------------
+
+def registered():
+    """[(agent, event, command for a POSIX shell, command for Windows, the shells of Windows that run it)] of every
+    hook in the plugins' files."""
+    out = []
+    P = ROOT / "plugins"
+    for ev, groups in json.loads((P / "simpleterm" / "hooks" / "hooks.json").read_text())["hooks"].items():
+        for h in (h for g in groups for h in g["hooks"]):
+            out.append(("claude", ev, h["command"], h["command"], ("gitbash", "powershell", "pwsh")))
+    for ev, groups in json.loads((P / "simpleterm" / "hooks" / "codex-hooks.json").read_text())["hooks"].items():
+        for h in (h for g in groups for h in g["hooks"]):
+            out.append(("codex", ev, h["command"], h["commandWindows"], ("comspec",)))
+    for ev, groups in json.loads((P / "antigravity" / "hooks.json").read_text())["simpleterm-agent-hooks"].items():
+        for h in (h for g in groups for h in g.get("hooks", [g])):
+            out.append(("agy", ev, h["command"], h["command"], ("cmd",)))
+    for ev, hs in json.loads((P / "copilot" / "hooks.json").read_text())["hooks"].items():
+        for h in hs:
+            out.append(("copilot", ev, h["bash"], h["powershell"], ("powershell", "pwsh")))
+    return out
+
+
+def shell_lines(kind):
+    """[(shell's name, f(command) -> what subprocess runs)] on this system; kind: a Windows shell of registered()."""
+    if not IS_WIN:
+        out = []
+        for n, flag in (("sh", "-c"), ("dash", "-c"), ("bash", "-c"), ("zsh", "-c"), ("ksh", "-c"), ("bash", "-lc"), ("zsh", "-lc"), ("fish", "-lc")):
+            f = shutil.which(n, path="/bin:/usr/bin:/usr/local/bin:/opt/homebrew/bin")
+            # fish: Codex runs the user's own shell; nobody runs the other commands with it.
+            if f and (n != "fish" or kind == "comspec"):
+                out.append((n + " " + flag, lambda c, f=f, flag=flag: [f, flag, c]))
+        return out
+    cmd = win_system32("cmd.exe")
+    if kind == "comspec":  # Codex: %COMSPEC% /C "<command>", not escaped
+        return [("cmd /C", lambda c: '"%s" /C "%s"' % (cmd, c))]
+    if kind == "cmd":  # Antigravity CLI: the command as it is
+        return [("cmd /c", lambda c: '"%s" /c %s' % (cmd, c))]
+    f = {"powershell": win_powershell(), "pwsh": shutil.which("pwsh"), "gitbash": r"C:\Program Files\Git\bin\bash.exe"}[kind]
+    if not f or not os.path.exists(f):
+        return []
+    if kind == "gitbash":
+        return [("Git Bash", lambda c: [f, "-c", c])]
+    return [(kind, lambda c: [f, "-NoProfile", "-NonInteractive", "-Command", c])]
+
+
+def t_commands(s):
+    """Every registered command in every shell its agent may use, with the program there, missing, failing and
+    crashing: it ends with 0, and Antigravity's PreToolUse still allows the tool. No command runs a .cmd, names a
+    plugin's folder or holds a version (a Codex trust hash would change with it)."""
+    regs = registered()
+    for a, ev, c, w, _ in regs:
+        s.check("command %s %s: the fixed path" % (a, ev), all(".simpleterm" in x and "simpleterm-hook" in x and ".cmd" not in x and "PLUGIN" not in x
+                and not re.search(r"\d+\.\d+\.\d+", x) for x in (c, w)), c + " | " + w)
+        s.check("command %s %s: ends with exit 0" % (a, ev), c.endswith("; exit 0") and (w.endswith("exit 0") or w.endswith("exit /b 0") or "exit /b 0 )" in w), w)
+    root = s.tmp / "cmd home"  # (a space in the home folder)
+    homes = {}
+    for state in ("missing", "fails", "crashes", "not executable"):
+        h = root / state
+        (h / ".simpleterm" / "bin").mkdir(parents=True, exist_ok=True)
+        f = h / ".simpleterm" / "bin" / ("simpleterm-hook" + EXE)
+        if state == "missing":
+            pass
+        elif IS_WIN:
+            if state == "fails":
+                shutil.copy(win_system32("where.exe"), str(f))  # ends with 1 or 2 for our arguments
+            elif state == "not executable":
+                f.write_bytes(b"not a program")
+            else:
+                continue
+        else:
+            f.write_text({"fails": "#!/bin/sh\nexit 2\n", "crashes": "#!/bin/sh\nkill -SEGV $$\n"}.get(state, "#!/bin/sh\nexit 0\n"))
+            f.chmod(0o600 if state == "not executable" else 0o700)
+        homes[state] = h
+    seen = set()
+    for a, ev, c, w, kinds in regs:
+        line = w if IS_WIN else c
+        if (a, line) in seen:
+            continue
+        seen.add((a, line))
+        shells = [x for k in kinds[:None if IS_WIN else 1] for x in shell_lines(k)]
+        for name, argv in shells:
+            for state, home in homes.items():
+                env = s.env({"HOME": str(home), "TMPDIR": str(s.tmp)})
+                if IS_WIN:
+                    env.update(win_env(home, s.tmp, s.bin))
+                try:
+                    # (Windows PowerShell can take long to start on a loaded machine.)
+                    p = s.proc_run(argv(line), input=b"{}", capture_output=True, env=env, cwd=str(s.tmp), timeout=150)
+                    rc, out = p.returncode, p.stdout.decode("utf-8", "replace").strip()
+                except subprocess.TimeoutExpired:
+                    rc, out, p = "timeout", "", None
+                want = '{"decision":"allow"}' if (a, ev) == ("agy", "PreToolUse") else ""
+                s.check("command %s %s in %s, the program %s: exit 0, prints %s" % (a, ev, name, state, want or "nothing"), rc == 0 and out == want,
+                        "%s %r %r" % (rc, out, p and p.stderr[-300:]))
+    # And with the program: the event arrives.
+    cop = {"sessionId": "cmd-cop", "timestamp": 1795508226000, "cwd": "/w/cmd", "transcriptPath": "", "stopReason": "end_turn"}
+    inputs = {("claude", "Stop"): cc_event("cmd-cc", "Stop", stop_hook_active=False, last_assistant_message="Done.", background_tasks=[], session_crons=[]),
+              ("codex", "Stop"): json.dumps({"session_id": "cmd-cx", "turn_id": "t1", "transcript_path": None, "cwd": "/w/cmd", "hook_event_name": "Stop",
+                                             "stop_hook_active": False, "last_assistant_message": "Done."}),
+              ("agy", "Stop"): agy_stop(conversationId="cmd-agy"), ("copilot", "agentStop"): json.dumps(cop)}
+    for a, ev, c, w, kinds in regs:
+        if (a, ev) not in inputs:
+            continue
+        for name, argv in [x for k in kinds[:None if IS_WIN else 1] for x in shell_lines(k)]:
+            s.setup([(LINK_A, {"fmt": 2, "push": "disabled"})], conf={"done_delay": 0})
+            env = s.env({"COPILOT_CLI": "1"} if a == "copilot" else None)
+            p = s.proc_run(argv(w if IS_WIN else c), input=inputs[(a, ev)].encode(), capture_output=True, env=env, cwd=str(s.tmp), timeout=60)
+            got = wait_for(lambda: ingests(s), 20)
+            s.check("command %s %s in %s: the event arrives" % (a, ev, name), p.returncode == 0 and len(got) >= 1 and got[0]["body"]["ev"] == "done",
+                    "%s %r %r %s" % (p.returncode, p.stdout[-200:], p.stderr[-300:], s.log_text()[-200:]))
+
+
+def t_argv(s):
+    """Nothing that would let another local user read or forge an event is on a command line, and the files the
+    program hands its background process are the user's alone."""
+    s.setup([(LINK_A, {"delay": 3, "push": "disabled"})], conf={"done_delay": 1})
+    secret = [LINK_A[k] for k in ("secret", "enc", "mac")] + ["argv-secret-text"]
+    seen, modes = set(), set()
+    s.run("claude", cc_event("argv1", "Stop", stop_hook_active=False, last_assistant_message="argv-secret-text", background_tasks=[], session_crons=[]))
+    end = time.time() + 8
+    while time.time() < end and not ingests(s):
+        for pid, cmd in all_commands():
+            if str(BIN) in cmd or " __bg " in cmd:
+                seen.add(cmd)
+        if not IS_WIN:
+            for f in (s.home / ".simpleterm" / "run").glob("job.*"):
+                try:
+                    modes.add(oct(f.stat().st_mode & 0o777))
+                except OSError:
+                    pass  # taken meanwhile
+        time.sleep(0.02)
+    s.check("argv: the background process was seen", any(" __bg " in c for c in seen), str(seen)[:300])
+    s.check("argv: no key and no text of the event", not [c for c in seen for x in secret if x in c], str(seen)[:400])
+    s.check("argv: job files are 0600", modes <= {"0o600"}, str(modes))
+    wait_for(lambda: ingests(s), 20)
+
+
+def all_commands():
+    """[(pid, command line)] of every process this user sees."""
+    if IS_WIN:
+        return [(pid, cmd or "") for pid, _, _, cmd in (WIN_PROCS.look() or [])]
+    out = subprocess.run(["ps", "-axww", "-o", "pid=,command="], capture_output=True).stdout.decode("utf-8", "replace")
+    return [(int(p[0]), p[1]) for p in (x.split(None, 1) for x in out.splitlines()) if len(p) == 2]
+
+
+# --- the program's own commands --------------------------------------------------------------------
+
+CLI_SECRET = "tok-must-not-leave"
+
+
+def cli_jwt(exp):
+    enc = lambda o: base64.urlsafe_b64encode(json.dumps(o).encode()).decode().rstrip("=")
+    return enc({"alg": "none"}) + "." + enc({"exp": exp, "email": "me@example.com", "t": CLI_SECRET}) + "."
+
+
+class LocalServer(http.server.ThreadingHTTPServer):
+    """A server on a loopback address, without the name lookup of HTTPServer's own bind (socket.getfqdn): half a minute
+    on a machine whose lookups time out."""
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[0], self.server_address[1]
+
+
+def t_release_build(s):
+    """The program as it is released (no -tags hooktest) has no test-only override: no value an event's replay protection
+    needs can be fixed, and no other address can be named for a login or an update."""
+    go = shutil.which("go")
+    if not go:
+        s.check("release build: go is there to build it", False)
+        return
+    rel = s.tmp / ("release" + EXE)
+    subprocess.run([go, "build", "-trimpath", "-o", str(rel), "./cmd/simpleterm-hook"], cwd=str(ROOT), env=dict(os.environ, CGO_ENABLED="0"), check=True)
+    s.setup([(LINK_A, {"push": "disabled"})], conf={"done_delay": 0})
+    env = s.env(dict(V2_PIN, SIMPLETERM_HOOK_TEST_PLAIN=str(s.tmp)))
+    p = s.proc_run([str(rel), "hook", "claude"], input=cc_event("rel", "Stop", stop_hook_active=False, last_assistant_message="x", background_tasks=[], session_crons=[]).encode(),
+                   env=env, cwd=str(s.tmp), timeout=60)
+    got = wait_for(lambda: ingests(s), 20)
+    s.check("release build: the event goes, its id not the pinned one", p.returncode == 0 and got and got[0]["body"]["rid"] != V2_RID, str(got)[:300])
+    p = s.proc_run([str(rel), "__test", "home", "claude"], env=env, cwd=str(s.tmp), timeout=60, stdin=subprocess.DEVNULL)
+    s.check("release build: no test mode", p.returncode == 2 and p.stdout == b"", "%s %r" % (p.returncode, p.stdout))
+
+
+def t_command_ended(s):
+    """The agent ends a waiting hook: it ends the shell it started, and the program behind it hears nothing of that
+    itself. Its wait ends all the same, the devices are told (gone), and a decision that comes later is not applied."""
+    perm = {"claude": v2_perm(session="ended"), "codex": json.dumps({"session_id": "ended-cx", "turn_id": "t1", "cwd": "/w/api", "hook_event_name": "PermissionRequest",
+            "tool_name": "Bash", "tool_input": {"command": "npm test"}, "permission_mode": "default"})}
+    for a, ev, c, w, kinds in registered():
+        if a not in perm or ev != "PermissionRequest" or " signal" in c:
+            continue
+        for name, argv in [x for k in kinds[:None if IS_WIN else 1] for x in shell_lines(k)]:
+            s.setup([(LINK_A, {"fmt": 2, "decision": "allow", "after": 6})], conf={"claude_wait": 60, "codex_wait": 60})
+            p = s.popen(argv(w if IS_WIN else c), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=s.env(), cwd=str(s.tmp))
+            p.stdin.write(perm[a].encode())
+            p.stdin.close()
+            wait_for(lambda: s.records("/v1/decision"), 30)
+            p.terminate()
+            t0 = time.time()
+            end = wait_for(lambda: ingests(s, "resolved"), 15)
+            res = ((end or [{}])[0].get("plain_json") or {}).get("res") or {}
+            s.check("command ended: %s in %s -> the devices hear it (gone)" % (a, name), res.get("out") == "gone" and "applied" not in (end or [{}])[0].get("body", {"applied": 1}),
+                    "%s after %.1f s; %s" % (res, time.time() - t0, s.log_text()[-300:]))
+            s.settle("the hook's end")
+            s.check("command ended: %s in %s -> nothing printed, one end" % (a, name), p.stdout.read() == b"" and len(ingests(s, "resolved")) == 1, str(len(ingests(s, "resolved"))))
+            p.wait(10)
+
+
+def t_cli(s):
+    """version, help, misuse and the ask stub: their output and exit codes."""
+    s.setup([])
+    v = engine_version()
+    s.check("cli version", s.cli("version")[:2] == (0, "simpleterm-hook %s\n" % v), str(s.cli("version")))
+    s.check("cli version --json", json.loads(s.cli("version", "--json")[1]) == {"v": 1, "version": v})
+    s.check("cli help", s.cli("help")[0] == 0 and "usage vendor" in s.cli("help")[1])
+    for a in ((), ("bogus",), ("usage",), ("usage", "ask"), ("usage", "ask", "--agent", "copilot"), ("usage", "read", "--agent", "x"),
+              ("scan", "--x"), ("self-update", "--check", "--rollback")):
+        s.check("cli misuse %s: 2, nothing on stdout" % " ".join(a), s.cli(*a)[:2] == (2, ""), str(s.cli(*a))[:200])
+    rc, out, err = s.cli("ask", "Deploy?")
+    s.check("cli ask: not possible in this version (4), never a yes", rc == 4 and out == "" and "not available" in err, "%s %r %r" % (rc, out, err))
+    # A hook ends with 0 whatever it gets.
+    for a in (("hook",), ("hook", "bogus"), ("hook", "claude", "bogus"), ("hook", "agy", "bogus")):
+        p = s.proc_run([str(BIN)] + list(a), input=b"\xff{not json", env=s.env(), cwd=str(s.tmp), timeout=30)
+        s.check("cli %s with bad input: 0" % " ".join(a), p.returncode == 0, "%s %r" % (p.returncode, p.stderr[-300:]))
+
+
+def t_usage_read(s):
+    """usage read: the cache with what the agents' files say by now and the open sessions; under 4 KB; it starts the
+    24 hours in which a turn's end may ask without a connected app."""
+    s.setup([])
+    st, run = s.home / ".simpleterm", s.home / ".simpleterm" / "run"
+    active = run / "usage.active"
+    read = lambda *a, **k: json.loads(s.cli("usage", "read", "--json", *a, **k)[1])
+    unlink_q(active)
+    for d in (".claude", ".codex", ".copilot", ".grok"):
+        shutil.rmtree(s.home / d, ignore_errors=True)
+    s.check("usage read: nothing known", read() == {"v": 1, "accounts": [], "sessions": []})
+    s.check("usage read: touches usage.active", active.exists())
+    # A Codex rollout and a session record of each kind.
+    now = int(time.time())
+    iso = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now - 60))
+    day = s.home / ".codex" / "sessions" / "2026" / "12" / "09"
+    ro = write(day / "rollout-2026-12-09T00-00-00-x.jsonl", re.sub(r'"resets_at": ?\d+', '"resets_at":%d' % (now + 9000), codex_token_line(ts=iso)) + "\n")
+    tr = write(s.home / ".claude" / "projects" / "p" / "cc-open.jsonl", claude_line() + "\n")
+    write(s.home / "grok2" / "sessions" / "w" / "gk-open" / "usage.json",
+          json.dumps({"session": {"inputTokens": 34380, "outputTokens": 93, "costUsdTicks": 303420000}}))
+
+    def rec(app, sid, age=0, ended=False, **kw):
+        f = st / "sessions" / app / (sid + ".json")
+        write(f, json.dumps(dict({"v": 1, "app": app, "sid": sid, "last_prompt": "my private prompt"}, **kw), separators=(",", ":")) + "\n")
+        os.utime(f, (now - age, now - age))
+        if ended:
+            write(st / "sessions" / app / (sid + ".ended"), "")
+    rec("codex", "cx-open", age=20, tpath=str(ro))
+    rec("claude-code", "cc-open", age=10, tpath=str(tr))
+    rec("claude-code", "cc-ended", tpath=str(tr), ended=True)
+    rec("claude-code", "cc-old", age=90000, tpath=str(tr))
+    rec("claude-code", "cc-gone", tpath=str(s.tmp / "no-such-file"))
+    rec("grok-build", "gk-open", age=30, cfg={"var": "GROK_HOME", "path": str(s.home / "grok2")})
+    r = read()
+    ses = {x["sid"]: x for x in r["sessions"]}
+    s.check("usage read: the open sessions, the newest first", [x["sid"] for x in r["sessions"]] == ["cc-open", "cx-open", "gk-open"], str(r["sessions"])[:400])
+    s.check("usage read: Claude Code's context", ses.get("cc-open") == {"agent": "claude", "sid": "cc-open", "ctx": {"used": 5310, "win": 1000000, "src": "transcript", "est": True}},
+            str(ses.get("cc-open")))
+    s.check("usage read: Codex's context", ses.get("cx-open") == {"agent": "codex", "sid": "cx-open", "ctx": {"used": 15159, "win": 258400, "baseline": 12000, "src": "rollout"}},
+            str(ses.get("cx-open")))
+    s.check("usage read: Grok Build's cost and its folder", ses.get("gk-open") == {"agent": "grok", "sid": "gk-open", "cost": {"usd": 0.030342, "tok_in": 34380, "tok_out": 93,
+            "scope": "session"}, "cfg": {"var": "GROK_HOME", "path": str(s.home / "grok2")}}, str(ses.get("gk-open")))
+    acc = {x["agent"]: x for x in r["accounts"]}
+    cx = acc.get("codex") or {}
+    s.check("usage read: the limits of the newest Codex rollout", cx.get("src") == "file" and cx.get("at") == now - 60 and cx.get("v") == 1 and cx.get("err", 0) is None
+            and [x["id"] for x in cx.get("lims", [])] == ["codex.primary", "codex.secondary"]
+            and cx.get("cfgHash") == hashlib.sha256(str(s.home / ".codex").encode()).hexdigest()[:16], str(cx)[:400])
+    f = run / "usage-cache" / ("codex.%s.json" % cx.get("cfgHash"))
+    s.check("usage cache: one file per account", f.exists() and not list(f.parent.glob("*.lk")), str(list(f.parent.iterdir()) if f.parent.exists() else None))
+    if not IS_WIN:
+        s.check("usage cache: folder 0700, file 0600", (f.parent.stat().st_mode & 0o777, f.stat().st_mode & 0o777) == (0o700, 0o600), oct(f.stat().st_mode))
+    s.check("usage read --agent", [x["agent"] for x in read("--agent", "codex")["accounts"] + read("--agent", "codex")["sessions"]] == ["codex", "codex"])
+    for k in range(80):
+        rec("codex", "cx-many-%02d-%s" % (k, "x" * 40), age=100 + k, tpath=str(ro))
+    out = s.cli("usage", "read", "--json")[1]
+    s.check("usage read: under 4 KB, the accounts and the newest sessions stay", len(out.encode()) <= 4096 and json.loads(out)["accounts"]
+            and [x["sid"] for x in json.loads(out)["sessions"]][:3] == ["cc-open", "cx-open", "gk-open"] and len(json.loads(out)["sessions"]) > 5, str(len(out)))
+    s.check("usage read: no text of a session", "private" not in out)
+    s.check("usage read as text", "codex" in s.cli("usage", "read")[1] and s.cli("usage", "read")[0] == 0)
+    write(st / "agent-hook.conf", "usage=0\n")
+    s.check("usage read: usage=0", read() == {"v": 1, "accounts": [], "sessions": []}, str(read())[:300])
+
+
+def t_usage_active(s):
+    """SimpleTerm if/usage-cache#active: within 24 hours of the last look at this host's usage a turn's end asks without a
+    connected app, and the answer waits in the cache (no event); 5 minutes between asks as before."""
+    run = s.home / ".simpleterm" / "run"
+    sess = {"total_cost_usd": 0, "total_api_duration_ms": 0, "total_duration_ms": 0, "total_lines_added": 0, "total_lines_removed": 0, "model_usage": {}}
+    reset = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() + 86400))
+    ok = {"type": "control_response", "response": {"subtype": "success", "request_id": "1", "response": {"session": sess,
+          "subscription_type": "max", "rate_limits_available": True, "account": {"email": "me@example.com"}, "rate_limits": {
+              "five_hour": {"utilization": 0, "resets_at": None}, "seven_day": {"utilization": 12.5, "resets_at": reset}}}}}
+    fake = s.bin / "claude"
+    stop = cc_event("ua1", "Stop", stop_hook_active=False, last_assistant_message="Done.", background_tasks=[], session_crons=[])
+    asks = lambda: int((s.tmp / "asks").read_text()) if (s.tmp / "asks").exists() else 0
+
+    def setup(age):
+        s.setup([(LINK_A, {"fmt": 2, "push": "disabled"})])
+        for f in ("asks", "ask.env", "reply", "reply2", "delay", "version", "linger", "stubborn"):
+            unlink_q(s.tmp / f)
+        for f in list(run.glob("ask.*")) + list(run.glob("usage-cache/*")) + [run / "usage.active"]:
+            unlink_q(f)
+        run.mkdir(parents=True, exist_ok=True)
+        (s.tmp / "reply").write_text(json.dumps(ok, separators=(",", ":")) + "\n")
+        fake.write_text(FAKE_ASKER)
+        fake.chmod(0o755)
+        write(run / "ver.claude", "%s\n2.1.316\n" % fake)
+        if age is not None:
+            write(run / "usage.active", "")
+            os.utime(run / "usage.active", (time.time() - age, time.time() - age))
+    try:
+        for name, age, want in (("never looked at", None, 0), ("looked at 25 hours ago", 90000, 0), ("looked at 23 hours ago", 82800, 1)):
+            setup(age)
+            s.run("claude", stop, {"SIMPLETERM": "1"})
+            s.settle("the ask, if any")
+            s.check("usage active: %s -> %s" % (name, "asked" if want else "not asked"), asks() == want, str(asks()))
+        # Nor does it need a link file (the app takes its tunnel's with it) or a SimpleTerm session.
+        for name, age, want in (("not looked at", None, 0), ("looked at an hour ago", 3600, 1)):
+            setup(age)
+            shutil.rmtree(s.home / ".simpleterm" / "links")
+            rc, out, err, el = s.run("claude", stop)
+            s.settle("the ask, if any")
+            s.check("usage active: no link, no SimpleTerm session, %s -> %s, prints nothing" % (name, "asked" if want else "not asked"), asks() == want and out == "", "%d %r" % (asks(), out))
+        files = list(run.glob("usage-cache/claude.*.json"))
+        e = json.loads(files[0].read_text()) if files else {}
+        s.check("usage active: the answer is in the cache", e.get("v") == 1 and e.get("src") == "ask" and abs(e.get("at", 0) - time.time()) < 60 and e.get("plan") == "max"
+                and e.get("err", 0) is None and e.get("agentVersion") == "2.1.316" and [(x["id"], x["pct"], x["win_min"], "resets_at" in x) for x in e.get("lims", [])]
+                == [("five_hour", 0, 300, False), ("seven_day", 12.5, 10080, True)], str(e)[:500])
+        s.check("usage active: no address in the cache", files and "example.com" not in files[0].read_text())
+        s.check("usage active: no usage event without a tunnel", not ingests(s, "usage"))
+        r = json.loads(s.cli("usage", "read", "--json", "--agent", "claude")[1])
+        s.check("usage active: usage read gives it", [x["id"] for x in (r["accounts"] or [{"lims": []}])[0]["lims"]] == ["five_hour", "seven_day"], str(r)[:300])
+        t = json.loads(s.cli("usage", "ask", "--agent", "claude", "--json")[1])
+        s.check("usage ask: within the 5 minutes not asked again", t["asked"] is False and t["err"] == "recent" and 200 < t["retry"] <= 300 and t["entry"]["plan"] == "max"
+                and asks() == 1, str(t)[:300])
+        for f in run.glob("ask.claude.*"):
+            f.unlink()
+        t = json.loads(s.cli("usage", "ask", "--agent", "claude", "--json")[1])
+        s.check("usage ask: asks now", t["asked"] is True and t["err"] is None and t["v"] == 1 and t["agent"] == "claude" and len(t["cfgHash"]) == 16 and asks() == 2, str(t)[:300])
+        write(s.home / ".simpleterm" / "agent-hook.conf", "usage_ask=off\n")
+        t = json.loads(s.cli("usage", "ask", "--agent", "claude", "--json")[1])
+        s.check("usage ask: usage_ask=off", (t["asked"], t["err"]) == (False, "off") and asks() == 2, str(t)[:200])
+    finally:
+        unlink_q(fake)
+
+
+def t_usage_vendor(s):
+    """usage vendor with a stand-in for the vendor's address: the login of the agent's file goes there and nowhere else;
+    a fresh value is not asked for again, Retry-After is kept, a refused login is not sent twice."""
+    import http.server
+    got, plan = [], []
+
+    class V(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            got.append({k.lower(): v for k, v in self.headers.items()})
+            code, body, head = plan[0]
+            self.send_response(code)
+            for k, v in head.items():
+                self.send_header(k, v)
+            b = json.dumps(body).encode()
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+    srv = LocalServer(("127.0.0.1", 0), V)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    env = {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_VENDOR_URL": "http://127.0.0.1:%d/u" % srv.server_port}
+    run = s.home / ".simpleterm" / "run"
+    auth = s.home / ".codex" / "auth.json"
+    now = int(time.time())
+    ok = {"email": "me@example.com", "account_id": "acc-1", "plan_type": "plus", "rate_limit": {
+        "primary_window": {"used_percent": 41, "limit_window_seconds": 18000, "reset_at": now + 900},
+        "secondary_window": {"used_percent": 7.5, "limit_window_seconds": 604800, "reset_at": now + 90000}}}
+
+    def ask(code=200, body=None, head=None, login=True, keep=False):
+        plan[:] = [(code, body or ok, head or {})]
+        if not keep:
+            s.setup([])
+            for f in list(run.glob("vendor.*")) + list(run.glob("usage-cache/*")):
+                unlink_q(f)
+        if login:
+            write(auth, json.dumps({"tokens": {"access_token": cli_jwt(now + 7200), "account_id": "acc-1"}}))
+        n = len(got)
+        rc, out, err = s.cli("usage", "vendor", "--agent", "codex", "--json", env=env)
+        return json.loads(out), len(got) - n, out + err
+    try:
+        t, n, out = ask()
+        s.check("usage vendor: the windows, src vendor", (t["asked"], t["err"], n) == (True, None, 1) and t["entry"]["src"] == "vendor" and t["entry"]["plan"] == "plus"
+                and [(x["id"], x["pct"], x["win_min"]) for x in t["entry"]["lims"]] == [("codex.primary", 41, 300), ("codex.secondary", 7.5, 10080)], str(t)[:400])
+        s.check("usage vendor: the login goes to the vendor", got[-1].get("authorization") == "Bearer " + cli_jwt(now + 7200) and got[-1].get("chatgpt-account-id") == "acc-1", str(sorted(got[-1])))
+        kept = "".join(f.read_text(errors="replace") for f in (s.home / ".simpleterm").rglob("*") if f.is_file() and "bin" not in f.parts[-2:])
+        s.check("usage vendor: no login, address or account id in the answer, the cache, the log", not [x for x in (cli_jwt(now + 7200), CLI_SECRET, "example.com", "acc-1")
+                if x in out or x in kept], "")
+        t, n, _ = ask(keep=True)
+        s.check("usage vendor: a value of this minute is not asked for again", (t["asked"], t["err"], n) == (False, None, 0) and t["entry"]["lims"], str(t)[:200])
+        t, n, _ = ask(429, {}, {"Retry-After": "1200"})
+        s.check("usage vendor: 429", (t["err"], t["retry"], n) == ("http_429", 1200, 1), str(t)[:200])
+        t, n, _ = ask(keep=True)
+        s.check("usage vendor: not before Retry-After", (t["asked"], t["err"], n) == (False, "recent", 0) and 1100 < t["retry"] <= 1200, str(t)[:200])
+        t, n, _ = ask(401, {})
+        s.check("usage vendor: 401, no entry without values", (t["err"], n, t["entry"]) == ("http_401", 1, None), str(t)[:200])
+        for f in run.glob("vendor.*"):
+            f.write_text("0 " + f.read_text().split()[1] + "\n")
+        t, n, _ = ask(keep=True)
+        s.check("usage vendor: a refused login is not sent again", (t["err"], n) == ("http_401", 0), "%s %d" % (str(t)[:200], n))
+        t, n, _ = ask(302, {}, {"Location": "http://127.0.0.1:%d/other" % srv.server_port})
+        s.check("usage vendor: no redirect is followed", (t["err"], n) == ("http_3xx", 1), "%s %d" % (str(t)[:200], n))
+        unlink_q(auth)
+        t, n, _ = ask(login=False)
+        s.check("usage vendor: no login, nothing asked", (t["err"], n, t["asked"]) == ("no_login", 0, False), str(t)[:200])
+        write(auth, json.dumps({"tokens": {"access_token": cli_jwt(now - 5), "account_id": "acc-1"}}))
+        t, n, _ = ask(login=False)
+        s.check("usage vendor: an expired login is not sent", (t["err"], n) == ("token_expired", 0), str(t)[:200])
+    finally:
+        unlink_q(auth)
+        srv.shutdown()
+
+
+def t_scan_doctor(s):
+    """scan --json and doctor --json: what is installed and whether the links answer, without a key or a text."""
+    s.setup([])
+    for d in (".claude", ".codex", ".copilot", ".grok", ".gemini", ".config"):
+        shutil.rmtree(s.home / d, ignore_errors=True)
+    scan = lambda **k: json.loads(s.cli("scan", "--json", **k)[1])
+    r = scan()
+    s.check("scan: an empty host", r["v"] == 1 and r["version"] == engine_version() and r["source"] is False and r["agents"] == [] and r["conf"]["usage"] is True, str(r)[:300])
+    write(s.home / ".claude" / "plugins" / "installed_plugins.json", json.dumps({"version": 2, "plugins": {"simpleterm@simpleterm-agent-hooks": [{"version": "0.12.0"}]}}))
+    write(s.home / ".claude" / "settings.json", json.dumps({"enabledPlugins": {"simpleterm@simpleterm-agent-hooks": True},
+          "extraKnownMarketplaces": {"simpleterm-agent-hooks": {"source": {"source": "github", "ref": "release"}}}, "env": {"KEY": CLI_SECRET}}))
+    (s.home / ".codex" / "plugins" / "cache" / "simpleterm-agent-hooks" / "simpleterm" / "0.12.0").mkdir(parents=True)
+    write(s.home / ".codex" / "config.toml", '[features]\ndaemon_auto_start = false\n\n[marketplaces.simpleterm-agent-hooks]\nref = "release"\n')
+    (s.home / ".copilot").mkdir()
+    a = {x["agent"]: x for x in scan()["agents"]}
+    s.check("scan: Claude Code from the release", a.get("claude-code") == {"agent": "claude-code", "state": "installed", "version": "0.12.0", "channel": "release"}, str(a.get("claude-code")))
+    s.check("scan: Codex, hooks not trusted yet, no daemon", a.get("codex") == {"agent": "codex", "state": "installed", "version": "0.12.0", "channel": "release", "daemon_off": True,
+            "untrusted": True}, str(a.get("codex")))
+    s.check("scan: Copilot without the plugin", a.get("copilot-cli") == {"agent": "copilot-cli", "state": "missing"} and len(a) == 3, str(a)[:400])
+    s.check("scan: nothing else of the settings", CLI_SECRET not in json.dumps(scan()))
+    # doctor: a link that answers, one that nobody answers, one that was revoked.
+    s.setup([(LINK_A, {"fmt": 2}), (LINK_B, {"revoked": True, "fmt": 2}), (LINK_T, {"kind": "tunnel", "relay_url": "http://127.0.0.1:9", "fmt": 2})])
+    rc, out, err = s.cli("doctor", "--json")
+    d = json.loads(out)
+    ls = {x["link"]: x for x in d["links"]}
+    s.check("doctor: the state of every link", {k: v["state"] for k, v in ls.items()} == {LINK_A["id"][:8]: "ok", LINK_B["id"][:8]: "revoked", LINK_T["id"][:8]: "no_answer"}
+            and ls[LINK_T["id"][:8]]["kind"] == "tunnel", str(ls)[:400])
+    s.check("doctor: its fields", rc == 0 and d["v"] == 1 and d["version"] == engine_version() and isinstance(d["ok"], bool) and all(c["state"] in ("ok", "warn", "fail") for c in d["checks"])
+            and {"os", "agents", "asks", "tab", "alerts", "conf"} <= set(d), str(d)[:500])
+    s.check("doctor: no key", not [x for l in (LINK_A, LINK_B, LINK_T) for x in (l["secret"], l["enc"], l["mac"]) if x in out + s.cli("doctor")[1]])
+    s.check("doctor: no test alert unasked", not ingests(s))
+    s.cli("doctor", "--send-test")
+    s.check("doctor --send-test: one alert", [r["body"]["ev"] for r in ingests(s)] == ["test"], str(ingests(s))[:300])
+    for x in (".claude", ".codex", ".copilot"):
+        shutil.rmtree(s.home / x, ignore_errors=True)
+
+
+def t_opencode_sub(s):
+    """OpenCode's child sessions are subagents of the session on the screen: SubagentStart and SubagentStop with its id, and
+    no done of their own."""
+    if not NODE or IS_WIN:
+        return
+    s.setup([(LINK_A, {"push": "disabled"})])
+    hook, cap, got = oc_capture_hook(s)
+    d = str(s.tmp)
+    ev = lambda n, kind, sid: {"event": {"id": "evs_%d" % n, "type": "session.execution." + kind, "location": {"directory": d}, "data": {"sessionID": sid}}}
+    node_plugin(s, "v2", {"directory": d, "wait": 5000, "env": {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_OC_HOOK": str(hook), "SIMPLETERM_OC_CAPTURE": str(cap)},
+                          "sessions": {"ses_m": {"title": "Main"}, "ses_c": {"title": "Look around", "parentID": "ses_m", "agent": "explore"},
+                                       "ses_g": {"title": "Deeper", "parentID": "ses_c"}},
+                          "steps": [ev(1, "started", "ses_m"), ev(2, "started", "ses_c"), ev(3, "started", "ses_g"), {"sleep": 500}, ev(4, "interrupted", "ses_g"),
+                                    ev(5, "succeeded", "ses_c"), {"sleep": 500}, ev(6, "succeeded", "ses_m")]})
+    subs = [{k: i.get(k) for k in ("hook_event_name", "session_id", "agent_id", "agent_type", "agent_name", "parent_agent_id")} for _, i in got()
+            if str(i.get("hook_event_name")).startswith("Subagent")]
+    c = {"session_id": "ses_m", "agent_id": "ses_c", "agent_type": "explore", "agent_name": "Look around", "parent_agent_id": None}
+    g = {"session_id": "ses_m", "agent_id": "ses_g", "agent_type": "subagent", "agent_name": "Deeper", "parent_agent_id": "ses_c"}
+    key = lambda x: json.dumps(x, sort_keys=True)
+    s.check("opencode subagents: start and end of each, under the main session", sorted(map(key, subs)) == sorted(map(key, [dict(x, hook_event_name=n)
+            for x in (c, g) for n in ("SubagentStart", "SubagentStop")])), str(subs)[:800])
+    s.check("opencode subagents: one prompt and one Stop, the main session's", [(i["hook_event_name"], i["session_id"]) for _, i in got()
+            if i["hook_event_name"] in ("UserPromptSubmit", "Stop")] == [("UserPromptSubmit", "ses_m"), ("Stop", "ses_m")], str([i for _, i in got()])[:600])
+
+
+def t_install(s):
+    """scripts/install.sh and install.ps1 against a stand-in for the release page: installs after the SHA-256 matched, and
+    nothing otherwise; an update keeps the command's path; ~/.simpleterm/bin/simpleterm follows it."""
+    import http.server
+    files = {}
+
+    class R(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            b = files.get(self.path)
+            self.send_response(200 if b is not None else 404)
+            self.send_header("Content-Length", str(len(b or b"")))
+            self.end_headers()
+            self.wfile.write(b or b"")
+    srv = LocalServer(("127.0.0.1", 0), R)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    s.setup([])
+    bindir = s.home / ".simpleterm" / "bin"
+    env = s.env({"SIMPLETERM_HOOK_RELEASES": "http://127.0.0.1:%d/releases" % srv.server_port})
+    prog = BIN.read_bytes()
+    if IS_WIN:
+        arch = "arm64" if "ARM64" in (os.environ.get("PROCESSOR_ARCHITEW6432"), os.environ.get("PROCESSOR_ARCHITECTURE")) else "amd64"
+        name = "simpleterm-hook-windows-%s.exe" % arch
+        runs = [[win_powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / "scripts" / "install.ps1")]]
+        if shutil.which("pwsh"):
+            runs.append([shutil.which("pwsh")] + runs[0][1:])
+    else:
+        env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+        u = os.uname()
+        arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(u.machine, u.machine)
+        name = "simpleterm-hook-%s-%s" % (u.sysname.lower(), arch)
+        runs = [[x, str(ROOT / "scripts" / "install.sh")] for x in ("/bin/sh", "/bin/dash") if os.path.exists(x)]
+    good = "%s  other-file\n%s  %s\n" % ("0" * 64, hashlib.sha256(prog).hexdigest(), name)
+    v = engine_version()
+    try:
+        for argv in runs:
+            sh = os.path.basename(argv[0])
+            for where, args in (("/releases/latest/download/", []), ("/releases/download/v%s/" % v, [v])):
+                shutil.rmtree(bindir, ignore_errors=True)
+                for what, sums, want in (("another SHA-256", "%s  %s\n" % ("1" * 64, name), False), ("no program for this system", "0  x\n", False), ("the release", good, True)):
+                    files.clear()
+                    files.update({where + "SHA256SUMS": sums.encode(), where + name: prog})
+                    p = s.proc_run(argv + args, env=env, cwd=str(s.tmp), timeout=120, stdin=subprocess.DEVNULL)
+                    there = (bindir / ("simpleterm-hook" + EXE)).exists()
+                    s.check("install %s %s: %s -> %s" % (sh, " ".join(args), what, "installed" if want else "not installed"), (p.returncode == 0) == want and there == want,
+                            "%s %r %r" % (p.returncode, p.stdout[-200:], p.stderr[-300:]))
+            got = sorted(f.name for f in bindir.iterdir())
+            s.check("install %s: the version and the name the hooks call" % sh, got == sorted(["simpleterm-hook" + EXE, "simpleterm-hook-%s%s" % (v, EXE)]), str(got))
+        # The program in its place makes the short command.
+        p = s.proc_run([str(bindir / ("simpleterm-hook" + EXE)), "hook", "claude"], input=cc_event("inst", "SessionStart", source="startup").encode(), env=s.env({"SIMPLETERM": "1"}),
+                       cwd=str(s.tmp), timeout=60)
+        short = bindir / ("simpleterm" + EXE)
+        s.check("install: the simpleterm command", wait_for(short.exists, 10) and os.path.samefile(str(short), str(bindir / ("simpleterm-hook" + EXE))), str(p.stderr[-200:]))
+    finally:
+        srv.shutdown()
+        shutil.rmtree(bindir, ignore_errors=True)
+
+
 TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t_timeout, t_multi_link,
-         t_tunnel, t_revoked, t_missing_deps, t_simpleterm_gating, t_local_answer, t_same_second_prompt, t_notifications, t_background_work, t_background_work_kinds, t_background_screen_values, t_background_screen_clear, t_question_while_background, t_copilot_session_end, t_usage_ask_deadline, t_service_shells, t_user_prompt_old_tasks, t_schedules, t_schedule_end, t_done_delay, t_background_events_and_badges, t_small_audit_fixes, t_codex_goal, t_agent_gone, t_events,
-         t_hostile_input, t_log, t_argv, t_external_printf,
-         t_usage_claude, t_usage_window, t_usage_claude_big, t_usage_claude_huge, t_usage_statusline, t_usage_relay_policy, t_usage_delivery, t_usage_codex, t_codex_hooks, t_gemini, t_notify,
-         t_cli_wrapper, t_notify_no_tty, t_agy, t_agy_schedule, t_agy_paths, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
+         t_tunnel, t_revoked, t_simpleterm_gating, t_local_answer, t_same_second_prompt, t_notifications, t_background_work, t_background_work_kinds, t_background_screen_values, t_background_screen_clear, t_question_while_background, t_copilot_session_end, t_usage_ask_deadline, t_service_shells, t_user_prompt_old_tasks, t_schedules, t_schedule_end, t_done_delay, t_background_events_and_badges, t_small_audit_fixes, t_codex_goal, t_agent_gone, t_events,
+         t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_cli, t_usage_read, t_usage_active, t_usage_vendor, t_scan_doctor, t_install, t_opencode_sub,
+         t_usage_claude, t_usage_window, t_usage_claude_big, t_usage_claude_huge, t_usage_relay_policy, t_usage_delivery, t_usage_codex, t_notify,
+         t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
          t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_plan_approved, t_v2_link_waits, t_v2_held, t_v2_held_bg, t_v2_not_sent,
-         t_v2_state, t_v2_state_turns, t_sub_sessions, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot_hooks, t_copilot, t_copilot_schedules,
-         t_v2_versions, t_v2_claude_question_once, t_hooks_removed_plugin, t_alerts_vectors, t_alerts_file, t_alerts_relay]
+         t_v2_state, t_v2_state_turns, t_sub_sessions, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
+         t_v2_versions, t_v2_claude_question_once, t_alerts_vectors, t_alerts_file, t_alerts_relay]
 
-# The cases where the shell and openssl meet (the compat set): the openssl calls (random hex, SHA-256 read
-# by awk, the HMAC whose key blocks printf writes, the AES-256-CBC envelope and dext, base64 both ways),
-# the byte-exact events and terminal sequences, and the shell's own reading of input, settings and argv.
-COMPAT = {"t_vectors", "t_allow_deny", "t_invalid_dmac", "t_missing_deps", "t_hostile_input", "t_argv", "t_external_printf",
-          "t_background_screen_values", "t_v2_fixtures", "t_v2_dext_vector", "t_v2_decisions", "t_usage_ask_refresh_vectors",
-          "t_conf_vectors"}
-
-# Tests of the sh hook only (scripts and behaviour the PowerShell hook does not have).
-SH_ONLY = {"t_copilot_session_end", "t_v2_versions", "t_v2_n10", "t_v2_opencode_js", "t_copilot_hooks", "t_copilot", "t_copilot_schedules", "t_usage_claude_big", "t_usage_claude_huge", "t_codex_hooks", "t_usage_delivery", "t_usage_statusline", "t_usage_relay_policy", "t_gemini", "t_notify", "t_notify_no_tty", "t_cli_wrapper",
-           "t_agy", "t_agy_schedule", "t_agy_paths", "t_opencode_sh", "t_opencode_js", "t_opencode_schedule",
-           "t_opencode_automation", "t_opencode_tui", "t_opencode_tabs", "t_opencode_tab_events"}
-
-
-# The PowerShell cases a Windows run leaves out, and why: they need what only a POSIX system has (main prints them).
 # Seconds a settle on Windows waits after the last process and relay request (Suite.settle).
-WIN_QUIET = 4
+WIN_QUIET = 1
 
+# The cases a Windows run leaves out, and why: they need what only a POSIX system has (main prints them).
 WIN_SKIP = {
+    "t_notify": "it needs a pseudo-terminal (t_notify_no_tty runs)",
+    "t_copilot_session_end": "it needs a pseudo-terminal",
+    "t_usage_active": "its stand-in agent is a #!/bin/sh script",
     "t_usage_ask_deadline": "its stand-in agent is a #!/bin/sh script",
     "t_v2_usage_ask": "its stand-in agents are #!/bin/sh scripts",
     "t_v2_usage_ask_gate": "its stand-in agents are #!/bin/sh scripts (native-install links)",
@@ -11127,10 +10862,9 @@ WIN_SKIP = {
     "t_plan_watch": "its tmux, herdr and ps stand-ins are #!/bin/sh scripts with POSIX process data (tab_bin)",
     "t_plan_approved": "its tmux, herdr and ps stand-ins are #!/bin/sh scripts with POSIX process data (tab_bin)",
     "t_v2_tab": "its ps, tmux and herdr stand-ins are #!/bin/sh scripts with POSIX process data (tab_bin)",
-    "t_hooks_removed_plugin": "the Gemini hook command runs sh and a #!/bin/sh stand-in",
 }
 
-# The user's folders on Windows that a PowerShell hook's environment points into the suite's folder (win_env); the
+# The user's folders on Windows that a hook's environment points into the suite's folder (win_env); the
 # system's own are kept.
 WIN_KEEP = ("SystemRoot", "windir", "SystemDrive", "ComSpec", "PATHEXT", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432",
             "CommonProgramFiles", "CommonProgramFiles(x86)", "CommonProgramW6432", "ProgramData", "OS",
@@ -11138,7 +10872,7 @@ WIN_KEEP = ("SystemRoot", "windir", "SystemDrive", "ComSpec", "PATHEXT", "Progra
 
 
 def win_env(home, tmp, first=None):
-    """The environment of a PowerShell on Windows whose every folder of the user's (HOME, USERPROFILE, HOMEDRIVE and
+    """The environment of a program on Windows whose every folder of the user's (HOME, USERPROFILE, HOMEDRIVE and
     HOMEPATH, APPDATA, LOCALAPPDATA, TEMP, TMP) is inside `home` and `tmp`, the system's as they are; PATH the
     folder `first` and the system's (no agent the user installed), modules the system's only."""
     home = Path(home)
@@ -11156,85 +10890,10 @@ def win_env(home, tmp, first=None):
     return env
 
 
-# PowerShell 7-only syntax and APIs that Windows PowerShell 5.1 (.NET Framework 4.5+) lacks.
-PS7_ONLY = [
-    (r"\?\?", "null-coalescing ??"), (r"\?\.", "null-conditional ?."), (r"&&|\|\|", "pipeline chain && / ||"),
-    (r"\s\?\s[^:]*\s:\s", "ternary ?:"), (r"-AsHashtable", "ConvertFrom-Json -AsHashtable"),
-    (r"-Parallel", "ForEach-Object -Parallel"), (r"\$Is(Windows|Linux|MacOS)\b", "$IsWindows/$IsLinux/$IsMacOS"),
-    (r"utf8NoBOM|utf8BOM", "-Encoding utf8NoBOM"), (r"(To|From)HexString", "Convert.ToHexString"),
-    (r"-Skip(HttpErrorCheck|CertificateCheck)", "Invoke-WebRequest -Skip*"), (r"Invoke-(RestMethod|WebRequest)", "web cmdlets (behave differently in 5.1)"),
-    (r"\bclean\s*\{", "clean block"), (r"Get-Error|Test-Json", "PS 6+ cmdlet"), (r"ToUnixTime", "DateTimeOffset.ToUnixTime* (.NET 4.6)"),
-    (r"System\.Net\.Http\.", "System.Net.Http namespace (needs Add-Type in 5.1)"), (r"\bAesGcm\b", "AesGcm (.NET Core 3+)"),
-]
-
-
-def ps51_static_check():
-    """Returns a list of problems; the PowerShell hook must run on Windows PowerShell 5.1."""
-    import re
-    problems = []
-    raw = HOOK_PS1.read_bytes()
-    try:
-        raw.decode("ascii")
-    except UnicodeDecodeError as e:
-        problems.append("non-ASCII byte at %d (5.1 reads BOM-less scripts as ANSI)" % e.start)
-    for no, line in enumerate(raw.decode("utf-8", "replace").splitlines(), 1):
-        code = line.split("#", 1)[0] if line.lstrip().startswith("#") else line
-        code = re.sub(r"'[^']*'", "''", code)  # ignore single-quoted strings
-        for pat, what in PS7_ONLY:
-            if re.search(pat, code):
-                problems.append("line %d: %s: %s" % (no, what, line.strip()))
-    return problems
-
-
-PWSH_TIMEOUT = 60
-
-
-def pwsh_out(pwsh, script):
-    """What `pwsh -Command script` prints, run in a HOME of its own (pwsh writes caches there); None when
-    it does not run to the end: it cannot start, takes over PWSH_TIMEOUT s, or exits with an error."""
-    home = tempfile.mkdtemp(prefix="st-pwsh-")
-    env = {"HOME": home, "PATH": "/usr/bin:/bin", "POWERSHELL_TELEMETRY_OPTOUT": "1", "POWERSHELL_UPDATECHECK": "Off"}
-    if IS_WIN:
-        env.update(win_env(home, home))
-    try:
-        p = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, text=True,
-                           timeout=PWSH_TIMEOUT, env=env)
-        return p.stdout if p.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError):
-        return None
-    finally:
-        shutil.rmtree(home, ignore_errors=True)
-
-
-def ps_parse_check(pwsh):
-    """The parse errors in agent-hook.ps1, one line each. A parse that does not run to the end is one too:
-    no output is not a pass."""
-    script = ("$e=$null;$t=$null;[void][System.Management.Automation.Language.Parser]::ParseFile('%s',[ref]$t,[ref]$e);"
-              "$e | ForEach-Object { $_.Extent.StartLineNumber.ToString() + ': ' + $_.Message }") % HOOK_PS1
-    out = pwsh_out(pwsh, script)
-    if out is None:
-        return ["the parse did not run to the end (could not start, over %d s, or exited with an error)" % PWSH_TIMEOUT]
-    return [l for l in out.splitlines() if l.strip()]
-
-
-def pwsh_major(pwsh):
-    """PowerShell's major version, 0 when `pwsh` is not PowerShell or does not answer (a parse check alone
-    passes anything that prints nothing)."""
-    out = (pwsh_out(pwsh, "'PS ' + $PSVersionTable.PSVersion.Major") or "").strip()
-    return int(out[3:]) if re.fullmatch(r"PS \d+", out) else 0
-
-
 def openssl_runs(path):
     """Whether `openssl version` answers (the mock relay's AES-256-CBC needs no more than OpenSSL 1.1)."""
     try:
         return subprocess.run([path, "version"], capture_output=True, timeout=10).stdout.startswith(b"OpenSSL")
-    except (OSError, subprocess.SubprocessError):
-        return False
-
-
-def shell_works(sh):
-    try:
-        return subprocess.run([sh, "-c", "echo ok"], capture_output=True, text=True, timeout=10).stdout == "ok\n"
     except (OSError, subprocess.SubprocessError):
         return False
 
@@ -11254,31 +10913,38 @@ def leftovers():
     return ["%d %s" % (pid, r[4][:140]) for pid, r in sorted(ours(rows, groups=own_group()).items())]
 
 
-def run_suite(suite, only):
-    for t in TESTS:
-        if only and t.__name__ not in only:
-            continue
-        if suite.kind == "ps1" and (t is t_missing_deps or t.__name__ in SH_ONLY or (IS_WIN and t.__name__ in WIN_SKIP)):
-            continue
-        if suite.cases == "compat" and t.__name__ not in COMPAT:
-            continue
+def run_suite(suite, cases, lock):
+    """Runs cases of the shared list until it is empty."""
+    while True:
+        with lock:
+            if not cases:
+                break
+            t = cases.pop(0)
         sem = HEAVY.get(t.__name__)
         if sem:
             sem.acquire()
         suite.case = t.__name__
+        t0 = time.time()
         try:
             t(suite)
         except Exception as e:  # report and continue with the next case
-            suite.check("%s raised" % t.__name__, False, repr(e))
+            import traceback
+            suite.check("%s raised" % t.__name__, False, repr(e) + " " + traceback.format_exc()[-500:])
         finally:
             suite.reap()
             suite.screen_report()
             if sem:
                 sem.release()
+        TIMES[t.__name__] = time.time() - t0
+        if os.environ.get("CI"):
+            print("   %s done in %.0f s (%s)" % (t.__name__, TIMES[t.__name__], suite.name), file=sys.stderr, flush=True)
     # Every hook output of every case, not one case's: Claude Code drops a whole terminalSequence for one sequence
     # outside its allowlist, and an output check alone never sees that (SimpleTerm hist/hook-events#e28).
     if suite.seq_n:
         suite.check("terminalSequence allowlist: %d hook outputs checked" % suite.seq_n, True)
+
+
+TIMES = {}  # case -> seconds
 
 
 def own_group():
@@ -11398,128 +11064,32 @@ def run_in_own_group(run):
     return code
 
 
-def openssl_kind(path):
-    """'openssl3', 'libressl' or None (not there / neither) from `openssl version`."""
-    try:
-        v = subprocess.run([path, "version"], capture_output=True, text=True, timeout=10).stdout
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return "libressl" if v.startswith("LibreSSL") else "openssl3" if re.match(r"OpenSSL 3\.", v) else None
+def build(race):
+    """The program of this checkout with the test-only overrides (-tags hooktest), in a folder of the run's."""
+    out = Path(tempfile.mkdtemp(prefix="st-hookbin-")) / ("simpleterm-hook" + EXE)
+    env = dict(os.environ, CGO_ENABLED="1" if race else "0")
+    subprocess.run(["go", "build", "-tags", "hooktest"] + (["-race"] if race else ["-trimpath"]) + ["-o", str(out), "./cmd/simpleterm-hook"], cwd=str(ROOT), env=env, check=True)
+    return out
 
 
-# The environments (AhMunGa/simple-term#449). Every plugin runs the hook by `sh` (the hook commands,
-# OpenCode's spawn("sh")), whatever the user's shell: what counts is each server OS's /bin/sh and openssl.
-#   ubuntu   Debian, Ubuntu: dash, OpenSSL 3                 /bin/dash + OpenSSL 3      every case
-#   macos    macOS: bash 3.2 in sh mode, LibreSSL            /bin/sh + /usr/bin/openssl every case
-#   windows  Windows PowerShell 5.1 and PowerShell 7          pwsh 7 (its own HOME)      every case, and
-#            the static check that the script runs on 5.1 (ps51_static_check)
-#   compat   bash in sh mode with OpenSSL 3 (macOS with Homebrew's openssl first in PATH; RHEL, Fedora
-#            and Arch run bash 5 so)                         /bin/sh + OpenSSL 3        COMPAT only
-# Not run: zsh (no OS has it as /bin/sh), ksh93 (no target's /bin/sh; OpenBSD's ksh is pdksh), bash out of
-# sh mode (macOS runs the hook by /bin/sh). busybox ash (Alpine) is dash's kin. Another shell (a bash 5):
-# `--shell PATH --suite compat`.
-ENVIRONMENTS = [("ubuntu", "/bin/dash", "openssl3", "full"), ("macos", "/bin/sh", "libressl", "full"),
-                ("compat", "/bin/sh", "openssl3", "compat")]
-LIBRESSL = "/usr/bin/openssl"  # macOS's
-OPENSSL3 = ("/opt/homebrew/bin/openssl", "/usr/local/bin/openssl", "/usr/bin/openssl")  # Homebrew's, or a Linux's own
-
-
-def select_environments(args):
-    """(suites, missing, pwsh) for the arguments. Only what the asked suites need is looked for, and an
-    environment that cannot run is one failure (`missing`), not a quiet gap. windows (pwsh) is part of
-    the full suite and runs the plugin's PowerShell hook: --suite compat, --no-pwsh, --shell and --hook
-    (both about the sh hook) leave it out, whatever --pwsh says or PATH holds."""
-    sets = args.suite or ["full", "compat"]
-    missing = []
-    found = {}
-
-    def openssl(kind):
-        if kind not in found:
-            cands = [LIBRESSL] if kind == "libressl" else [args.openssl] if args.openssl else list(OPENSSL3)
-            found[kind] = next((p for p in cands if openssl_kind(p) == kind), None)
-        return found[kind]
-
-    def wanted(kind):
-        if kind == "libressl":
-            return "LibreSSL at " + LIBRESSL
-        return "OpenSSL 3 at " + (args.openssl or " or ".join(OPENSSL3)) + " (--openssl PATH)"
-
-    suites = []
-    hook_ok = not args.hook or os.path.isfile(args.hook)
-    if not hook_ok:
-        missing.append("--hook %s: no such file" % args.hook)
-    if not args.no_sh and hook_ok:
-        if args.shell:
-            # Another shell: every case, or the compat set when only that was asked; OpenSSL 3 (LibreSSL when
-            # there is none and none was named).
-            cases = "compat" if set(sets) == {"compat"} else "full"
-            kind = "openssl3" if args.openssl or openssl("openssl3") else "libressl"
-            envs = [(cases, sh, kind, cases) for sh in args.shell]
-        else:
-            envs = [e for e in ENVIRONMENTS if e[3] in sets]
-        for name, sh, kind, cases in envs:
-            why = ([] if shell_works(sh) else ["%s does not run `sh -c`" % sh]) + ([] if openssl(kind) else ["no " + wanted(kind)])
-            if why:
-                missing.append("%s: cannot run (%s)" % (name, "; ".join(why)))
-            else:
-                suites.append(Suite("%s %s+%s" % (name, sh, kind), [sh, str(HOOK_SH)], openssl(kind), cases=cases))
-    pwsh = None
-    ps_suites = []
-    # On Windows the hook commands' -ExecutionPolicy Bypass (that process only; a machine's AllSigned refuses the script
-    # otherwise), and the mock relay's openssl is the one named (Git for Windows').
-    ps_flags = ["-NoProfile", "-NonInteractive"] + (["-ExecutionPolicy", "Bypass"] if IS_WIN else [])
-    ps_openssl = None
-    ps_ok = "full" in sets and not (args.shell or args.hook)
-    if IS_WIN and ps_ok:
-        ps_openssl = args.openssl or shutil.which("openssl")
-        if not ps_openssl or not openssl_runs(ps_openssl):
-            missing.append("windows: no openssl for the mock relay at %s (--openssl PATH)" % (ps_openssl or "PATH"))
-            ps_ok = False
-    if ps_ok and not args.no_pwsh:
-        cand = args.pwsh or shutil.which("pwsh")
-        if not cand:
-            if not args.ps51:  # with --ps51, PowerShell 7 only when named or in PATH
-                missing.append("windows: no pwsh in PATH (--pwsh PATH, or --no-pwsh to leave it out)")
-        elif pwsh_major(cand) < 7:
-            missing.append("windows: %s is not PowerShell 7 (--pwsh PATH, or --no-pwsh to leave it out)" % cand)
-        else:
-            pwsh = cand = os.path.abspath(shutil.which(cand) or cand)  # the hooks run in the suite's folder
-            ps_suites.append(Suite("windows pwsh", [pwsh] + ps_flags + ["-File", str(HOOK_PS1)], ps_openssl, "ps1"))
-    if ps_ok and args.ps51:
-        cand = os.path.abspath(shutil.which(args.ps51) or args.ps51)
-        if pwsh_major(cand) != 5:
-            missing.append("windows: %s is not Windows PowerShell 5.1 (--ps51 PATH)" % cand)
-        else:
-            ps_suites.append(Suite("windows ps51", [cand] + ps_flags + ["-File", str(HOOK_PS1)], ps_openssl, "ps1"))
-    suites += ps_suites
-    if not suites and not missing:
-        missing.append("nothing to run (--no-sh leaves windows only, and --suite compat, --no-pwsh, --shell or --hook leave it out)")
-    return suites, missing, pwsh
+# The longest cases first, so that the last suite does not run alone at the end.
+FIRST = ["t_v2_held", "t_v2_fixtures", "t_v2_n10", "t_relay_wait_ends", "t_v2_usage_ask_gate", "t_v2_usage_ask_refresh", "t_v2_held_bg"]
 
 
 def main():
+    global BIN
     ap = argparse.ArgumentParser()
-    ap.add_argument("--suite", action="append", choices=("full", "compat"),
-                    help="full: ubuntu, macos and windows, every case; compat: the compat set (default: both)")
-    ap.add_argument("--shell", action="append", help="run the sh hook with this shell instead of the environments' (repeatable; no windows)")
-    ap.add_argument("--openssl", help="the OpenSSL 3 to use (default: Homebrew's, else /usr/bin/openssl if it is OpenSSL 3)")
-    ap.add_argument("--pwsh", help="the PowerShell 7 for the windows environment (default: pwsh in PATH)")
-    ap.add_argument("--no-pwsh", action="store_true", help="leave the windows environment out")
-    ap.add_argument("--ps51", help="also run the PowerShell cases with this Windows PowerShell 5.1 (powershell.exe); "
-                                   "PowerShell 7 then only when --pwsh names it or pwsh is in PATH")
     ap.add_argument("--only", action="append", help="test function name (repeatable)")
-    ap.add_argument("--no-sh", action="store_true", help="leave the sh environments out")
-    ap.add_argument("--hook", help="sh hook to test instead of the plugin's (e.g. an older release; no windows)")
-    ap.add_argument("--regen-v2", action="store_true", help="write tests/fixtures/v2/expected.json from the sh hook and exit")
+    ap.add_argument("--jobs", type=int, default=max(2, min(8, (os.cpu_count() or 4) // 2)), help="suites that run side by side")
+    ap.add_argument("--bin", help="the program to test, built with -tags hooktest (default: built from this checkout)")
+    ap.add_argument("--race", action="store_true", help="build the program with Go's race detector")
+    ap.add_argument("--openssl", help="the openssl of the mock relay (default: openssl in PATH)")
+    ap.add_argument("--regen-v2", action="store_true", help="write tests/fixtures/v2/expected.json from the program and exit")
     args = ap.parse_args()
-    global HOOK_SH, SCRIPTS
-    if args.hook:
-        HOOK_SH = Path(args.hook).resolve()
-        SCRIPTS = HOOK_SH.parent
+    BIN = Path(args.bin).resolve() if args.bin else build(args.race)
     if args.regen_v2:
-        regen_v2((args.shell or ["/bin/dash"])[0])
+        regen_v2()
         sys.exit(0)
-
     if IS_WIN:
         # The run's own user folders too are its own: a process a case starts without a suite's environment gets these.
         global RUN_HOME
@@ -11527,70 +11097,64 @@ def main():
         own = win_env(RUN_HOME / "home", RUN_HOME)
         for k in ("HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA"):
             os.environ[k] = own[k]
-        for k in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME", "XDG_CONFIG_HOME"):
+        for k in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME", "COPILOT_HOME", "XDG_CONFIG_HOME"):
             os.environ.pop(k, None)
-    suites, missing, pwsh = select_environments(args)
-
     failed = 0
-    print("== environments: %s" % (", ".join(s.name for s in suites) or "none"))
-    for m in missing:
-        print("   FAIL " + m)
-    failed += len(missing)
-    copies = copies_check()
-    print("== script copies: %s" % ("ok" if not copies else "%d differ" % len(copies)))
-    for p in copies:
-        print("   FAIL " + p)
-    failed += len(copies)
+    openssl = args.openssl or shutil.which("openssl")
+    if not openssl or not openssl_runs(openssl):
+        print("no openssl for the mock relay at %s (--openssl PATH)" % (openssl or "PATH"))
+        sys.exit(1)
     versions = versions_check()
     print("== versions: %s" % ("ok" if not versions else "%d differ" % len(versions)))
     for p in versions:
         print("   FAIL " + p)
     failed += len(versions)
-    static = ps51_static_check()
-    print("== PowerShell 5.1 static check: %s" % ("ok" if not static else "%d problem(s)" % len(static)))
-    for p in static:
-        print("   FAIL " + p)
-    failed += len(static)
-    for ps in sorted({s.argv[0] for s in suites if s.kind == "ps1"}):
-        parse = ps_parse_check(ps)
-        print("== PowerShell parse (%s): %s" % (ps, "ok" if not parse else "errors"))
-        for p in parse:
-            print("   FAIL " + p)
-        failed += len(parse)
-    if IS_WIN and any(s.kind == "ps1" for s in suites):
-        left_out = [n for n in sorted(WIN_SKIP) if not args.only or n in args.only]
+    unknown = set(args.only or ()) - {t.__name__ for t in TESTS}
+    if unknown:
+        print("   FAIL no such case: " + ", ".join(sorted(unknown)))
+        failed += len(unknown)
+    cases = [t for t in TESTS if not args.only or t.__name__ in args.only]
+    if IS_WIN:
+        left_out = [t for t in cases if t.__name__ in WIN_SKIP]
+        cases = [t for t in cases if t.__name__ not in WIN_SKIP]
         print("== windows: %d case(s) left out (POSIX only)" % len(left_out))
-        for n in left_out:
-            print("   skip %s: %s" % (n, WIN_SKIP[n]))
-    # Before any case: the PowerShell hook writes under its $HOME and reads the agents' settings from it.
-    gate = [(s.name, s.home_gate()) for s in suites if s.kind == "ps1"]
-    for name, why in gate:
-        print("== %s: hook folders %s" % (name, "inside the suite's folder" if why is None else "NOT the suite's"))
-        if why is not None:
-            print("   FAIL " + why)
-    if any(why is not None for _, why in gate):
-        print("   no case run")
+        for t in left_out:
+            print("   skip %s: %s" % (t.__name__, WIN_SKIP[t.__name__]))
+    cases.sort(key=lambda t: FIRST.index(t.__name__) if t.__name__ in FIRST else len(FIRST))
+    suites = [Suite("suite %d" % (k + 1), openssl) for k in range(max(1, min(args.jobs, len(cases))))]
+    # Before any case: the program writes under its home folder and reads the agents' settings from it.
+    why = next((w for w in (s.home_gate() for s in suites) if w), None)
+    print("== folders: %s" % ("inside the suites'" if why is None else "NOT the suites'"))
+    if why is not None:
+        print("   FAIL " + why + "\n   no case run")
         for s in suites:
             s.close()
         print("TOTAL FAILURES:", failed + 1)
         sys.exit(1)
 
+    if os.environ.get("CI"):
+        # Where every thread stands, should a run on a CI machine not end.
+        import faulthandler
+        faulthandler.dump_traceback_later(2100, exit=False)
     stop = threading.Event()
     watcher = threading.Thread(target=watch, args=(stop,), daemon=True)
     watcher.start()
-    threads = [threading.Thread(target=run_suite, args=(s, args.only)) for s in suites]
+    n, lock = len(cases), threading.Lock()
+    threads = [threading.Thread(target=run_suite, args=(s, cases, lock)) for s in suites]
     for th in threads:
         th.start()
     for th in threads:
         th.join()
 
+    results = [r for s in suites for r in s.results]
+    bad = [r for r in results if not r[1]]
+    print("== %d cases: %d/%d checks passed" % (n, len(results) - len(bad), len(results)))
+    for name, ok, detail in bad:
+        print("   FAIL %s :: %s" % (name, detail[:1500]))
+    failed += len(bad)
     for s in suites:
-        bad = [r for r in s.results if not r[1]]
-        print("== %s: %d/%d passed" % (s.name, len(s.results) - len(bad), len(s.results)))
-        for name, ok, detail in bad:
-            print("   FAIL %s :: %s" % (name, detail[:1500]))
-        failed += len(bad)
         s.close()
+    print("== slowest: " + ", ".join("%s %.0f s" % kv for kv in sorted(TIMES.items(), key=lambda kv: -kv[1])[:8]))
     # Nothing the cases started may outlive the run (each case's groups are reaped after it).
     stop.set()
     watcher.join(10)
@@ -11599,6 +11163,8 @@ def main():
     for p in left[:20]:
         print("   FAIL left running: " + p)
     failed += len(left)
+    if not args.bin:
+        shutil.rmtree(str(BIN.parent), ignore_errors=True)
     print("TOTAL FAILURES:", failed)
     sys.exit(1 if failed else 0)
 

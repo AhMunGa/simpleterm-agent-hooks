@@ -4,21 +4,24 @@
     "sessionStart": [
       {
         "type": "command",
-        "bash": "sh -c 'for d in \"${PLUGIN_ROOT:-}\" \"${COPILOT_PLUGIN_ROOT:-}\" \"${CLAUDE_PLUGIN_ROOT:-}\" \"${COPILOT_HOME:-$HOME/.copilot}\"/installed-plugins/*/simpleterm-copilot \"${COPILOT_HOME:-$HOME/.copilot}\"/installed-plugins/_direct/*; do [ -n \"$d\" ] && [ -f \"$d/scripts/agent-hook.sh\" ] && [ -f \"$d/plugin.json\" ] || continue; case $(head -c 4096 \"$d/plugin.json\") in *'\"'\"'\"simpleterm-copilot\"'\"'\"'*) exec sh \"$d/scripts/agent-hook.sh\" copilot \"$0\" ;; esac; done; exit 0' sessionStart",
+        "bash": "~/.simpleterm/bin/simpleterm-hook hook copilot sessionStart; exit 0",
+        "powershell": "& \"$HOME\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot sessionStart; exit 0",
         "timeoutSec": 10
       }
     ],
     "userPromptSubmitted": [
       {
         "type": "command",
-        "bash": "sh -c 'for d in \"${PLUGIN_ROOT:-}\" \"${COPILOT_PLUGIN_ROOT:-}\" \"${CLAUDE_PLUGIN_ROOT:-}\" \"${COPILOT_HOME:-$HOME/.copilot}\"/installed-plugins/*/simpleterm-copilot \"${COPILOT_HOME:-$HOME/.copilot}\"/installed-plugins/_direct/*; do [ -n \"$d\" ] && [ -f \"$d/scripts/agent-hook.sh\" ] && [ -f \"$d/plugin.json\" ] || continue; case $(head -c 4096 \"$d/plugin.json\") in *'\"'\"'\"simpleterm-copilot\"'\"'\"'*) exec sh \"$d/scripts/agent-hook.sh\" copilot \"$0\" ;; esac; done; exit 0' userPromptSubmitted",
+        "bash": "~/.simpleterm/bin/simpleterm-hook hook copilot userPromptSubmitted; exit 0",
+        "powershell": "& \"$HOME\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot userPromptSubmitted; exit 0",
         "timeoutSec": 10
       }
     ],
     "preToolUse": [
       {
         "type": "command",
-        "bash": "sh -c 'for d in \"${PLUGIN_ROOT:-}\" \"${COPILOT_PLUGIN_ROOT:-}\" \"${CLAUDE_PLUGIN_ROOT:-}\" \"${COPILOT_HOME:-$HOME/.copilot}\"/installed-plugins/*/simpleterm-copilot \"${COPILOT_HOME:-$HOME/.copilot}\"/installed-plugins/_direct/*; do [ -n \"$d\" ] && [ -f \"$d/scripts/agent-hook.sh\" ] && [ -f \"$d/plugin.json\" ] || continue; case $(head -c 4096 \"$d/plugin.json\") in *'\"'\"'\"simpleterm-copilot\"'\"'\"'*) exec sh \"$d/scripts/agent-hook.sh\" copilot \"$0\" ;; esac; done; exit 0' preToolUse",
+        "bash": "~/.simpleterm/bin/simpleterm-hook hook copilot preToolUse; exit 0",
+        "powershell": "& \"$HOME\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot preToolUse; exit 0",
         "timeoutSec": 10,
         "matcher": "exit_plan_mode|ask_user"
       }
@@ -26,49 +29,56 @@
     "notification": [
       {
         "type": "command",
-        "bash": "sh -c 'for d in \"${PLUGIN_ROOT:-}\" \"${COPILOT_PLUGIN_ROOT:-}\" \"${CLAUDE_PLUGIN_ROOT:-}\" \"${COPILOT_HOME:-$HOME/.copilot}\"/installed-plugins/*/simpleterm-copilot \"${COPILOT_HOME:-$HOME/.copilot}\"/installed-plugins/_direct/*; do [ -n \"$d\" ] && [ -f \"$d/scripts/agent-hook.sh\" ] && [ -f \"$d/plugin.json\" ] || continue; case $(head -c 4096 \"$d/plugin.json\") in *'\"'\"'\"simpleterm-copilot\"'\"'\"'*) exec sh \"$d/scripts/agent-hook.sh\" copilot \"$0\" ;; esac; done; exit 0' notification",
+        "bash": "~/.simpleterm/bin/simpleterm-hook hook copilot notification; exit 0",
+        "powershell": "& \"$HOME\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot notification; exit 0",
         "timeoutSec": 10
       }
     ],
     "postToolUse": [
       {
         "type": "command",
-        "bash": "sh -c 'for d in \"${PLUGIN_ROOT:-}\" \"${COPILOT_PLUGIN_ROOT:-}\" \"${CLAUDE_PLUGIN_ROOT:-}\" \"${COPILOT_HOME:-$HOME/.copilot}\"/installed-plugins/*/simpleterm-copilot \"${COPILOT_HOME:-$HOME/.copilot}\"/installed-plugins/_direct/*; do [ -n \"$d\" ] && [ -f \"$d/scripts/agent-hook.sh\" ] && [ -f \"$d/plugin.json\" ] || continue; case $(head -c 4096 \"$d/plugin.json\") in *'\"'\"'\"simpleterm-copilot\"'\"'\"'*) exec sh \"$d/scripts/agent-hook.sh\" copilot \"$0\" ;; esac; done; exit 0' postToolUse",
+        "bash": "~/.simpleterm/bin/simpleterm-hook hook copilot postToolUse; exit 0",
+        "powershell": "& \"$HOME\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot postToolUse; exit 0",
         "timeoutSec": 10
       }
     ],
     "agentStop": [
       {
         "type": "command",
-        "bash": "sh -c 'for d in \"${PLUGIN_ROOT:-}\" \"${COPILOT_PLUGIN_ROOT:-}\" \"${CLAUDE_PLUGIN_ROOT:-}\" \"${COPILOT_HOME:-$HOME/.copilot}\"/installed-plugins/*/simpleterm-copilot \"${COPILOT_HOME:-$HOME/.copilot}\"/installed-plugins/_direct/*; do [ -n \"$d\" ] && [ -f \"$d/scripts/agent-hook.sh\" ] && [ -f \"$d/plugin.json\" ] || continue; case $(head -c 4096 \"$d/plugin.json\") in *'\"'\"'\"simpleterm-copilot\"'\"'\"'*) exec sh \"$d/scripts/agent-hook.sh\" copilot \"$0\" ;; esac; done; exit 0' agentStop",
+        "bash": "~/.simpleterm/bin/simpleterm-hook hook copilot agentStop; exit 0",
+        "powershell": "& \"$HOME\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot agentStop; exit 0",
         "timeoutSec": 30
       }
     ],
     "subagentStart": [
       {
         "type": "command",
-        "bash": "sh -c 'for d in \"${PLUGIN_ROOT:-}\" \"${COPILOT_PLUGIN_ROOT:-}\" \"${CLAUDE_PLUGIN_ROOT:-}\" \"${COPILOT_HOME:-$HOME/.copilot}\"/installed-plugins/*/simpleterm-copilot \"${COPILOT_HOME:-$HOME/.copilot}\"/installed-plugins/_direct/*; do [ -n \"$d\" ] && [ -f \"$d/scripts/agent-hook.sh\" ] && [ -f \"$d/plugin.json\" ] || continue; case $(head -c 4096 \"$d/plugin.json\") in *'\"'\"'\"simpleterm-copilot\"'\"'\"'*) exec sh \"$d/scripts/agent-hook.sh\" copilot \"$0\" ;; esac; done; exit 0' subagentStart",
+        "bash": "~/.simpleterm/bin/simpleterm-hook hook copilot subagentStart; exit 0",
+        "powershell": "& \"$HOME\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot subagentStart; exit 0",
         "timeoutSec": 10
       }
     ],
     "subagentStop": [
       {
         "type": "command",
-        "bash": "sh -c 'for d in \"${PLUGIN_ROOT:-}\" \"${COPILOT_PLUGIN_ROOT:-}\" \"${CLAUDE_PLUGIN_ROOT:-}\" \"${COPILOT_HOME:-$HOME/.copilot}\"/installed-plugins/*/simpleterm-copilot \"${COPILOT_HOME:-$HOME/.copilot}\"/installed-plugins/_direct/*; do [ -n \"$d\" ] && [ -f \"$d/scripts/agent-hook.sh\" ] && [ -f \"$d/plugin.json\" ] || continue; case $(head -c 4096 \"$d/plugin.json\") in *'\"'\"'\"simpleterm-copilot\"'\"'\"'*) exec sh \"$d/scripts/agent-hook.sh\" copilot \"$0\" ;; esac; done; exit 0' subagentStop",
+        "bash": "~/.simpleterm/bin/simpleterm-hook hook copilot subagentStop; exit 0",
+        "powershell": "& \"$HOME\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot subagentStop; exit 0",
         "timeoutSec": 10
       }
     ],
     "errorOccurred": [
       {
         "type": "command",
-        "bash": "sh -c 'for d in \"${PLUGIN_ROOT:-}\" \"${COPILOT_PLUGIN_ROOT:-}\" \"${CLAUDE_PLUGIN_ROOT:-}\" \"${COPILOT_HOME:-$HOME/.copilot}\"/installed-plugins/*/simpleterm-copilot \"${COPILOT_HOME:-$HOME/.copilot}\"/installed-plugins/_direct/*; do [ -n \"$d\" ] && [ -f \"$d/scripts/agent-hook.sh\" ] && [ -f \"$d/plugin.json\" ] || continue; case $(head -c 4096 \"$d/plugin.json\") in *'\"'\"'\"simpleterm-copilot\"'\"'\"'*) exec sh \"$d/scripts/agent-hook.sh\" copilot \"$0\" ;; esac; done; exit 0' errorOccurred",
+        "bash": "~/.simpleterm/bin/simpleterm-hook hook copilot errorOccurred; exit 0",
+        "powershell": "& \"$HOME\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot errorOccurred; exit 0",
         "timeoutSec": 10
       }
     ],
     "sessionEnd": [
       {
         "type": "command",
-        "bash": "sh -c 'for d in \"${PLUGIN_ROOT:-}\" \"${COPILOT_PLUGIN_ROOT:-}\" \"${CLAUDE_PLUGIN_ROOT:-}\" \"${COPILOT_HOME:-$HOME/.copilot}\"/installed-plugins/*/simpleterm-copilot \"${COPILOT_HOME:-$HOME/.copilot}\"/installed-plugins/_direct/*; do [ -n \"$d\" ] && [ -f \"$d/scripts/agent-hook.sh\" ] && [ -f \"$d/plugin.json\" ] || continue; case $(head -c 4096 \"$d/plugin.json\") in *'\"'\"'\"simpleterm-copilot\"'\"'\"'*) exec sh \"$d/scripts/agent-hook.sh\" copilot \"$0\" ;; esac; done; exit 0' sessionEnd",
+        "bash": "~/.simpleterm/bin/simpleterm-hook hook copilot sessionEnd; exit 0",
+        "powershell": "& \"$HOME\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot sessionEnd; exit 0",
         "timeoutSec": 10
       }
     ]

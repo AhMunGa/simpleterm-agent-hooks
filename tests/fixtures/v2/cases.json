@@ -803,147 +803,6 @@
    "note": ""
   },
   {
-   "name": "opencode119_bash",
-   "agent": "opencode",
-   "src": "OpenCode, from the plugin bridge (1.19.5 permission.asked, measured a1/a6)",
-   "steps": [
-    {
-     "args": [
-      "opencode"
-     ],
-     "input": {
-      "hook_event_name": "PermissionRequest",
-      "session_id": "ses_9",
-      "cwd": "/home/me/work/api",
-      "tool_name": "bash",
-      "tool_input": {
-       "command": "echo a1"
-      },
-      "oc": "1.19",
-      "request_id": "per_a1",
-      "patterns": [
-       "echo a1"
-      ],
-      "always": [
-       "echo *"
-      ],
-      "metadata": {
-       "command": "echo a1"
-      },
-      "others": [
-       "per_a2"
-      ],
-      "message_id": "msg_01"
-     },
-     "env": {}
-    }
-   ],
-   "links": [
-    "tunnel",
-    "relay2",
-    "relay1"
-   ],
-   "env": {},
-   "conf": {},
-   "files": {},
-   "note": ""
-  },
-  {
-   "name": "opencode10_bash",
-   "agent": "opencode",
-   "src": "OpenCode, from the plugin bridge (1.0.223 permission.updated, measured o1)",
-   "steps": [
-    {
-     "args": [
-      "opencode"
-     ],
-     "input": {
-      "hook_event_name": "PermissionRequest",
-      "session_id": "ses_9",
-      "cwd": "/home/me/work/api",
-      "tool_name": "bash",
-      "tool_input": {
-       "command": "echo once-1"
-      },
-      "oc": "1.0",
-      "request_id": "per_o1",
-      "patterns": [
-       "echo once-1 *"
-      ],
-      "always": [
-       "echo once-1 *"
-      ],
-      "metadata": {
-       "command": "echo once-1"
-      }
-     },
-     "env": {}
-    }
-   ],
-   "links": [
-    "tunnel",
-    "relay2",
-    "relay1"
-   ],
-   "env": {},
-   "conf": {},
-   "files": {},
-   "note": ""
-  },
-  {
-   "name": "opencode119_question",
-   "agent": "opencode",
-   "src": "OpenCode, from the plugin bridge (1.19.5 question.asked, measured b1)",
-   "steps": [
-    {
-     "args": [
-      "opencode"
-     ],
-     "input": {
-      "hook_event_name": "Question",
-      "session_id": "ses_9",
-      "cwd": "/home/me/work/api",
-      "oc": "1.19",
-      "request_id": "que_1",
-      "tool_input": {
-       "questions": [
-        {
-         "question": "Which DB?"
-        }
-       ]
-      },
-      "questions": [
-       {
-        "question": "Which DB?",
-        "header": "DB",
-        "options": [
-         {
-          "label": "SQLite",
-          "description": "file"
-         },
-         {
-          "label": "Postgres",
-          "description": "server"
-         }
-        ],
-        "multiple": false
-       }
-      ]
-     },
-     "env": {}
-    }
-   ],
-   "links": [
-    "tunnel",
-    "relay2",
-    "relay1"
-   ],
-   "env": {},
-   "conf": {},
-   "files": {},
-   "note": ""
-  },
-  {
    "name": "opencode2_form",
    "agent": "opencode",
    "src": "OpenCode, from the plugin bridge (2.2.5 form.created kind question, measured)",
@@ -2836,49 +2695,6 @@
    "note": "2.2.5 with no other request open: affects and others [] all the same (SimpleTerm if/event-v2-request#affects)"
   },
   {
-   "name": "opencode119_alone",
-   "agent": "opencode",
-   "src": "OpenCode, from the plugin bridge (1.19.5 permission.asked, measured a1/a6)",
-   "steps": [
-    {
-     "args": [
-      "opencode"
-     ],
-     "input": {
-      "hook_event_name": "PermissionRequest",
-      "session_id": "ses_9",
-      "cwd": "/home/me/work/api",
-      "tool_name": "bash",
-      "tool_input": {
-       "command": "echo a1"
-      },
-      "oc": "1.19",
-      "request_id": "per_a1",
-      "patterns": [
-       "echo a1"
-      ],
-      "always": [
-       "echo *"
-      ],
-      "metadata": {
-       "command": "echo a1"
-      },
-      "message_id": "msg_01"
-     },
-     "env": {}
-    }
-   ],
-   "links": [
-    "tunnel",
-    "relay2",
-    "relay1"
-   ],
-   "env": {},
-   "conf": {},
-   "files": {},
-   "note": "1.19.5 with no other request open: affects and others [] all the same (SimpleTerm if/event-v2-request#affects)"
-  },
-  {
    "name": "claude_bad_utf8",
    "agent": "claude",
    "src": "Claude Code 2.1.316 [measured shapes]",
@@ -3057,7 +2873,7 @@
     "claude": "2.1.316"
    },
    "files": {
-    ".simpleterm/run/tun.e7e7e7e7.last": "NOWEPOCH 200\n",
+    ".simpleterm/run/tun.e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7.last": "NOWEPOCH 200\n",
     "tr.jsonl": "{\"type\": \"user\", \"version\": \"2.1.316\", \"message\": {\"role\": \"user\", \"content\": \"x\"}}\n",
     "fake.reply": "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"1\",\"response\":{\"session\":{\"total_cost_usd\":0,\"total_api_duration_ms\":0,\"total_duration_ms\":0,\"total_lines_added\":0,\"total_lines_removed\":0,\"model_usage\":{}},\"subscription_type\":\"max\",\"rate_limits_available\":true,\"rate_limits\":{\"five_hour\":{\"utilization\":37,\"resets_at\":\"2026-11-03T06:00:00.000Z\"},\"seven_day\":{\"utilization\":12.5,\"resets_at\":\"2026-11-10T00:00:00.000Z\"},\"model_scoped\":[{\"display_name\":\"Opus 5 (1M)\",\"utilization\":40.25,\"resets_at\":\"2026-11-10T00:00:00+00:00\"}]}}}}\n"
    },
@@ -3102,7 +2918,7 @@
     "codex": "0.165.0"
    },
    "files": {
-    ".simpleterm/run/tun.e7e7e7e7.last": "NOWEPOCH 200\n",
+    ".simpleterm/run/tun.e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7.last": "NOWEPOCH 200\n",
     ".codex/auth.json": "{\"OPENAI_API_KEY\":\"sk-test\",\"tokens\":null}\n",
     "ro.jsonl": "{\"timestamp\":\"2026-11-03T01:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"019a\",\"cli_version\":\"0.165.0\"}}\n",
     "fake.reply": "{\"id\":1,\"result\":{\"userAgent\":\"codex/0.165.0\"}}\n",
@@ -3147,7 +2963,7 @@
     "claude": "2.1.316"
    },
    "files": {
-    ".simpleterm/run/tun.e7e7e7e7.last": "NOWEPOCH 200\n",
+    ".simpleterm/run/tun.e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7.last": "NOWEPOCH 200\n",
     "tr.jsonl": "{\"type\": \"user\", \"version\": \"2.1.316\", \"message\": {\"role\": \"user\", \"content\": \"x\"}}\n",
     "fake.reply": "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"1\",\"response\":{\"session\":{\"total_cost_usd\":0,\"total_api_duration_ms\":0,\"total_duration_ms\":0,\"total_lines_added\":0,\"total_lines_removed\":0,\"model_usage\":{}},\"subscription_type\":null,\"rate_limits_available\":true,\"rate_limits\":null,\"behaviors\":null}}}\n"
    },
@@ -3180,36 +2996,6 @@
    "files": {
     "ev.jsonl": "{\"type\":\"model.model_call_success\",\"id\":\"e9\",\"timestamp\":\"2026-11-03T01:02:03.456Z\",\"parentId\":null,\"data\":{\"model\":\"gpt-x\",\"quotaSnapshots\":{\"chat\":{\"isUnlimitedEntitlement\":false,\"entitlementRequests\":200,\"usedRequests\":4,\"remainingPercentage\":97.9,\"resetDate\":\"2026-12-01T00:00:00Z\"},\"completions\":{\"isUnlimitedEntitlement\":false,\"entitlementRequests\":2000,\"usedRequests\":0,\"remainingPercentage\":100,\"resetDate\":\"2026-12-01T00:00:00Z\"},\"premium_interactions\":{\"isUnlimitedEntitlement\":false,\"entitlementRequests\":0,\"usedRequests\":0,\"remainingPercentage\":0,\"resetDate\":\"2026-12-01T00:00:00Z\"},\"unlimited_thing\":{\"isUnlimitedEntitlement\":true,\"entitlementRequests\":50,\"remainingPercentage\":10,\"resetDate\":\"2026-12-01T00:00:00Z\"}}}}\n"
    },
-   "note": ""
-  },
-  {
-   "name": "usage_opencode_cost",
-   "agent": "opencode",
-   "src": "OpenCode 2.2.5 session cost and tokens (measured keys), from the bridge",
-   "steps": [
-    {
-     "args": [
-      "opencode"
-     ],
-     "input": {
-      "hook_event_name": "Stop",
-      "session_id": "ses_9",
-      "cwd": "/home/me/work/api",
-      "oc": "2",
-      "last_assistant_message": "Stub title",
-      "cost": 0.0123456789,
-      "tokens_in": 12800,
-      "tokens_out": 3400
-     },
-     "env": {}
-    }
-   ],
-   "links": [
-    "tunnel"
-   ],
-   "env": {},
-   "conf": {},
-   "files": {},
    "note": ""
   },
   {
@@ -3614,53 +3400,6 @@
    "conf": {},
    "files": {},
    "note": "OpenCode 2.x inside herdr: mux unknown, no pane (its service keeps the first TUI's environment)"
-  },
-  {
-   "name": "opencode119_herdr",
-   "agent": "opencode",
-   "src": "OpenCode, from the plugin bridge (1.19.5 permission.asked, measured a1/a6); same input, multiplexer environment (if/event-v2#common-fields, if/hook-events-identification#identification)",
-   "steps": [
-    {
-     "args": [
-      "opencode"
-     ],
-     "input": {
-      "hook_event_name": "PermissionRequest",
-      "session_id": "ses_9",
-      "cwd": "/home/me/work/api",
-      "tool_name": "bash",
-      "tool_input": {
-       "command": "echo a1"
-      },
-      "oc": "1.19",
-      "request_id": "per_a1",
-      "patterns": [
-       "echo a1"
-      ],
-      "always": [
-       "echo *"
-      ],
-      "metadata": {
-       "command": "echo a1"
-      },
-      "others": [
-       "per_a2"
-      ],
-      "message_id": "msg_01"
-     },
-     "env": {}
-    }
-   ],
-   "links": [
-    "tunnel"
-   ],
-   "env": {
-    "HERDR_ENV": "1",
-    "HERDR_PANE_ID": "w1:p3"
-   },
-   "conf": {},
-   "files": {},
-   "note": "OpenCode 1.x inside herdr: the TUI's environment, mux herdr and pane"
   },
   {
    "name": "copilot_herdr",

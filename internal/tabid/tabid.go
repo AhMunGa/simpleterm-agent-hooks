@@ -1,0 +1,627 @@
+// Package tabid tells which terminal tab a hook runs for (SimpleTerm
+// if/hook-tab-identity). The app gives every shell channel a marker
+// (LC_SIMPLETERM_TAB); Detect says whether the hook can trust the one it sees.
+package tabid
+
+import (
+	"os"
+	"os/user"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
+)
+
+const marker = "LC_SIMPLETERM_TAB"
+
+// Input is what the rules need to know of the event.
+type Input struct {
+	Agent, RawSID string
+	// OpenCode 2.x: its service's environment is not a tab's. Claims is what its
+	// TUIs told: "one" (the hook has that TUI's environment), "many" (N of them
+	// with the markers Cl) or "" (none).
+	OC2    bool
+	Claims string
+	N      string
+	Cl     string
+}
+
+// Tab is the multiplexer fields, the tab field, and what the session record
+// needs (if/session-record#scope).
+type Tab struct {
+	Mux, Pane, MSess, MSock string
+	St, Tm, Why             string
+	N                       int // -1: not counted
+	Cl                      []string
+	// The hook runs in Codex's daemon; a TUI of the session was looked at; its
+	// environment has a well-formed marker; the multiplexer it runs in; it is
+	// tied to the session by its arguments.
+	Daemon, Judged, Bound bool
+	BMux                  string
+	Tied                  bool
+}
+
+// Tool is a multiplexer's command: its name, in tests the stand-in.
+func Tool(name string) string {
+	if b := os.Getenv("SIMPLETERM_HOOK_TEST_IDBIN"); b != "" && b != "none" && sys.Test() {
+		return filepath.Join(b, name)
+	}
+	return name
+}
+
+// MarkOK is the form of if/hook-tab-identity#marker.
+func MarkOK(v string) bool {
+	r, ok := strings.CutPrefix(v, "st1-")
+	return ok && wire.IsHex(r, 16)
+}
+
+type detector struct {
+	in         Input
+	p          sys.Procs
+	off        bool
+	tmux       string
+	proc, root string
+	start      int
+	env        func(string) string
+	home       string // the account's, whatever HOME says
+	t          Tab
+}
+
+// Detect applies if/hook-tab-identity#rules. The tests set
+// SIMPLETERM_HOOK_TEST_IDBIN=none (no look at another process, honored always) or,
+// with SIMPLETERM_HOOK_TEST=1, a folder of stand-ins: ps, tmux, proc/ and root/.
+func Detect(in Input) Tab {
+	d := &detector{in: in, tmux: "tmux", proc: "/proc", start: os.Getppid(), env: os.Getenv}
+	if u, err := user.Current(); err == nil {
+		d.home = u.HomeDir
+	}
+	switch b := os.Getenv("SIMPLETERM_HOOK_TEST_IDBIN"); {
+	case b == "":
+		d.p = sys.Table()
+	case b != "none" && sys.Test():
+		d.tmux, d.proc, d.root = filepath.Join(b, "tmux"), filepath.Join(b, "proc"), filepath.Join(b, "root")
+		d.p = standIn{sys.ProcFS{Dir: d.proc}, sys.PS{Cmd: filepath.Join(b, "ps")}, sys.IsDir(filepath.Join(d.proc, "1"))}
+		if n, ok := sys.Uint(sys.TestEnv("IDPPID")); ok {
+			d.start = int(n)
+		}
+	default:
+		d.off, d.p = true, sys.NoProcs{}
+	}
+	d.run()
+	return d.t
+}
+
+// standIn is the tests' process table: their proc/ first, then their ps.
+type standIn struct {
+	fs sys.ProcFS
+	ps sys.PS
+	fl bool // proc/ is a whole one
+}
+
+func (s standIn) Get(pid int) (sys.Proc, bool) {
+	if p, ok := s.fs.Get(pid); ok {
+		return p, true
+	}
+	return s.ps.Get(pid)
+}
+func (s standIn) Args(pid int) string {
+	if a := s.fs.Args(pid); a != "" {
+		return a
+	}
+	return s.ps.Args(pid)
+}
+func (s standIn) TTY(pid int) string {
+	if s.fl {
+		return s.fs.TTY(pid)
+	}
+	return s.ps.TTY(pid)
+}
+func (s standIn) Env(pid int, name string) (string, bool) {
+	if s.fl {
+		return s.fs.Env(pid, name)
+	}
+	return s.ps.Env(pid, name)
+}
+func (s standIn) Named(name string) []int {
+	if s.fl {
+		return s.fs.Named(name)
+	}
+	return s.ps.Named(name)
+}
+
+func only(v string, max int, extra string) string {
+	if len(v) > max {
+		return ""
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if (c < '0' || c > '9') && (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && strings.IndexByte(extra, c) < 0 {
+			return ""
+		}
+	}
+	return v
+}
+
+// mux: tmux and screen come first. herdr (0.9.5, measured) drops their variables
+// from its panes, so with both a tmux or screen was started inside a herdr pane
+// and is the nearer one.
+func (d *detector) mux() {
+	t := &d.t
+	switch {
+	case d.in.OC2 && d.in.Claims != "one":
+		t.Mux = "unknown"
+	case d.env("TMUX") != "":
+		t.Mux, t.Pane = "tmux", d.env("TMUX_PANE")
+		t.MSock, _, _ = strings.Cut(d.env("TMUX"), ",")
+	case d.env("STY") != "":
+		t.Mux = "screen"
+	case d.env("HERDR_ENV") == "1" && d.env("HERDR_PANE_ID") != "":
+		t.Mux, t.Pane = "herdr", d.env("HERDR_PANE_ID")
+		t.MSess = d.env("HERDR_SESSION")
+	}
+	t.Pane = only(t.Pane, 64, "%._:-")
+	t.MSess = only(t.MSess, 64, "._-")
+	// A path is sent as it is or not at all: printable ASCII but " and \.
+	for i := 0; i < len(t.MSock); i++ {
+		if c := t.MSock[i]; c < ' ' || c > '~' || c == '"' || c == '\\' {
+			t.MSock = ""
+			break
+		}
+	}
+	if len(t.MSock) > 256 {
+		t.MSock = ""
+	}
+}
+
+func (d *detector) noScope() { d.t.Pane, d.t.MSess, d.t.MSock = "", "", "" }
+func (d *detector) unclear(why string) {
+	d.t.St, d.t.Why = "c", why
+}
+
+func (d *detector) run() {
+	t := &d.t
+	t.N = -1
+	d.mux()
+	// Rule 1: a host shared by several tabs.
+	if d.in.OC2 && d.in.Claims != "one" {
+		d.unclear("daemon")
+		if n, ok := sys.Uint(d.in.N); ok && d.in.Claims == "many" {
+			t.N = int(n)
+			if d.in.Cl != "" {
+				t.Cl = strings.Split(d.in.Cl, ",")
+			}
+		}
+		return
+	}
+	if (d.in.Agent == "codex" || d.in.Agent == "codex-notify") && d.codex() {
+		return
+	}
+	// Rule 2: a multiplexer. Its pane has the environment of the tab that started
+	// the server.
+	if t.Mux != "" {
+		d.unclear("mux")
+		switch t.Mux {
+		case "tmux":
+			sock, _, _ := strings.Cut(d.env("TMUX"), ",")
+			d.tmuxClients(sock, d.env("TMUX_PANE"))
+		case "herdr":
+			d.herdrClients(d.env("HERDR_SESSION"))
+		}
+		return
+	}
+	if !d.in.OC2 && d.detached() {
+		d.unclear("mux")
+		return
+	}
+	// Rules 3 and 4: the marker, a container, an app that predates the marker, or
+	// no SimpleTerm tab.
+	switch m := d.env(marker); {
+	case MarkOK(m):
+		t.St, t.Tm = "a", m
+	case m != "":
+		d.unclear("form")
+	case d.container():
+		d.unclear("container")
+	case d.env("SIMPLETERM") == "1":
+		d.unclear("refused")
+	default:
+		t.St = "b"
+	}
+}
+
+// --- other processes ----------------------------------------------------------
+
+func (d *detector) addMark(m string) {
+	if !MarkOK(m) || len(d.t.Cl) >= 8 {
+		return
+	}
+	for _, c := range d.t.Cl {
+		if c == m {
+			return
+		}
+	}
+	d.t.Cl = append(d.t.Cl, m)
+}
+
+// herdrArgs is a herdr process's subcommand ("": a client) and --session.
+func (d *detector) herdrArgs(pid int) (sub, sess string) {
+	f := strings.Fields(d.p.Args(pid))
+	for i := 1; i < len(f); i++ {
+		switch a := f[i]; {
+		case a == "--session":
+			i++
+			sess = ""
+			if i < len(f) {
+				sess = f[i]
+			}
+		case strings.HasPrefix(a, "--session="):
+			sess = a[len("--session="):]
+		case strings.HasPrefix(a, "-"):
+		default:
+			return a, sess
+		}
+	}
+	return "", sess
+}
+
+// server is the kind of multiplexer server process p is, "" for none. The tmux
+// server is "tmux: server" on Linux; on macOS it keeps the command line of the
+// client that started it (measured, tmux 3.6a), so a tmux process with no terminal
+// is the server. abduco and dtach masters have no terminal either.
+func (d *detector) server(p sys.Proc) string {
+	switch b := sys.Base(p.Comm); b {
+	case "tmux: server":
+		return "tmux"
+	case "tmux", "abduco", "dtach":
+		if d.p.TTY(p.Pid) == "" {
+			return b
+		}
+	case "screen":
+		if strings.HasPrefix(d.p.Args(p.Pid), "SCREEN") {
+			return b
+		}
+	case "herdr":
+		if sub, _ := d.herdrArgs(p.Pid); sub == "server" {
+			return b
+		}
+	}
+	return ""
+}
+
+// up is the nearest multiplexer server at or above pid, by command names only;
+// false when a process on the way has gone or cannot be read.
+func (d *detector) up(pid int) (string, bool) {
+	for k := 0; pid > 1 && k < 30; k++ {
+		p, ok := d.p.Get(pid)
+		if !ok {
+			return "", false
+		}
+		if s := d.server(p); s != "" {
+			return s, true
+		}
+		pid = p.Ppid
+	}
+	return "", true
+}
+
+// cand counts a client or TUI. Its marker is taken unless it runs inside another
+// multiplexer (its marker is then that of the tab that started the outer server)
+// or its ancestors cannot be read.
+func (d *detector) cand(pid int) {
+	d.t.N++
+	p, ok := d.p.Get(pid)
+	if !ok {
+		return
+	}
+	if s, ok := d.up(p.Ppid); !ok || s != "" {
+		return
+	}
+	if m, read := d.p.Env(pid, marker); read {
+		d.addMark(m)
+	}
+}
+
+func (d *detector) tmuxClients(sock, pane string) {
+	if d.off || sock == "" || pane == "" {
+		return
+	}
+	id, _ := sys.Output(2*time.Second, d.tmux, "-S", sock, "display-message", "-p", "-t", pane, "#{session_id}")
+	if id = strings.TrimSpace(id); id == "" {
+		return
+	}
+	l, err := sys.Output(2*time.Second, d.tmux, "-S", sock, "list-clients", "-F", "#{client_pid}:#{session_id}")
+	if err != nil {
+		return
+	}
+	d.t.N = 0
+	sys.Lines(l, func(s string) {
+		a, b, _ := strings.Cut(s, ":")
+		if pid, ok := sys.Uint(a); ok && b == id {
+			d.cand(int(pid))
+		}
+	})
+}
+
+// herdrClients: herdr has no method that lists its clients. They are the user's
+// herdr processes without a subcommand and with the pane's --session.
+func (d *detector) herdrClients(sess string) {
+	if !d.usualHerdr(sess) {
+		return
+	}
+	pids := d.p.Named("herdr")
+	if len(pids) == 0 {
+		return
+	}
+	d.t.N = 0
+	for _, pid := range pids {
+		if sub, s := d.herdrArgs(pid); sub == "" && s == sess {
+			d.cand(pid)
+		}
+	}
+}
+
+// usualHerdr tells whether the pane's server is the one a plain "herdr [--session
+// sess]" of this user reaches (if/ext-herdr-sessions#paths), by the hook's own
+// variables. A session's name repeats in every server of the user, and which server a
+// client uses is in that client's environment, of which only the tab marker may be read
+// (if/hook-tab-identity#other-process). So in a pane of another server (another HOME or
+// socket) no client is named, rather than those of the usual one
+// (AhMunGa/simple-term#959).
+func (d *detector) usualHerdr(sess string) bool {
+	sock := d.env("HERDR_SOCKET_PATH")
+	if !filepath.IsAbs(sock) {
+		return true
+	}
+	name := filepath.Join("herdr", "herdr.sock")
+	if sess != "" {
+		name = filepath.Join("herdr", "sessions", sess, "herdr.sock")
+	}
+	if x := d.env("XDG_CONFIG_HOME"); filepath.IsAbs(x) && samePath(sock, filepath.Join(x, name)) {
+		return true
+	}
+	return d.home == "" || samePath(sock, filepath.Join(d.home, ".config", name))
+}
+
+func samePath(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	x, e1 := os.Stat(a)
+	y, e2 := os.Stat(b)
+	return e1 == nil && e2 == nil && os.SameFile(x, y)
+}
+
+// detached: an abduco or dtach master among the hook's ancestors (they set no
+// variable), up to the SSH or login process, 12 steps at most.
+func (d *detector) detached() bool {
+	pid := d.start
+	for k := 0; k < 12 && pid > 1; k++ {
+		p, ok := d.p.Get(pid)
+		if !ok {
+			return false
+		}
+		switch b := sys.Base(p.Comm); {
+		case b == "abduco" || b == "dtach":
+			return true
+		case strings.HasPrefix(b, "sshd") || b == "login" || b == "init" || b == "systemd" || b == "launchd":
+			return false
+		}
+		pid = p.Ppid
+	}
+	return false
+}
+
+// container: Docker, Podman, or a container variable in the environment of process
+// 1 (only whether the name is there is taken).
+func (d *detector) container() bool {
+	if d.off || (sys.Windows && d.root == "") {
+		return false
+	}
+	for _, f := range [...]string{"/.dockerenv", "/run/.containerenv"} {
+		if _, err := os.Stat(d.root + f); err == nil {
+			return true
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(d.proc, "1", "environ"))
+	return err == nil && (strings.HasPrefix(string(b), "container=") || strings.Contains(string(b), "\x00container="))
+}
+
+// --- Codex --------------------------------------------------------------------
+
+// codex handles a hook of Codex; true when the tab field is settled.
+func (d *detector) codex() bool {
+	var host sys.Proc
+	pid := d.start
+	for k := 0; k < 6 && pid > 1; k++ {
+		p, ok := d.p.Get(pid)
+		if !ok {
+			break
+		}
+		if sys.Base(p.Comm) == "codex" {
+			host = p
+			break
+		}
+		pid = p.Ppid
+	}
+	// Whether the hook runs in the daemon cannot be read: the environment may be
+	// another tab's, and its scope fields with it.
+	if host.Pid == 0 {
+		d.unclear("daemon")
+		d.noScope()
+		return true
+	}
+	args := " " + d.p.Args(host.Pid) + " "
+	if strings.Contains(args, " app-server ") {
+		d.unclear("daemon")
+		d.noScope()
+		// Another app-server is an IDE's: the daemon's TUIs are not its clients.
+		if strings.Contains(args, " --managed-daemon ") {
+			d.t.Daemon = true
+			if !sys.Windows {
+				d.daemon(host.Pid)
+			}
+		}
+		return true
+	}
+	// Any other host than a screen (a run without one, another command): its
+	// environment is what started it, often another agent's pane
+	// (hist/hook-events#d12). The tab rules go on as before.
+	if sys.Windows || !codexScreen(host.Comm, args) {
+		d.noScope()
+	}
+	return false
+}
+
+// daemon binds the session to its TUI by arguments only: the one TUI run as "resume
+// <this session>". The only TUI there is is not taken for the session's: an event
+// can come after the session's TUI has gone, when the only one is another tab's.
+func (d *detector) daemon(host int) {
+	var cands, tied []int
+	for _, pid := range d.p.Named("codex") {
+		if pid == host {
+			continue
+		}
+		if p, ok := d.p.Get(pid); ok && p.Ppid == host {
+			continue
+		}
+		a := " " + d.p.Args(pid) + " "
+		if strings.Contains(a, " app-server ") || strings.Contains(a, " --no-daemon ") {
+			continue
+		}
+		cands = append(cands, pid)
+		if wire.IsID(d.in.RawSID) && strings.Contains(a, " resume "+d.in.RawSID+" ") {
+			tied = append(tied, pid)
+		}
+	}
+	tui := 0
+	if len(tied) == 1 {
+		tui, d.t.Tied = tied[0], true
+	} else {
+		if len(cands) == 1 {
+			tui = cands[0]
+		}
+		d.t.N = 0
+		for _, pid := range cands {
+			d.cand(pid)
+		}
+	}
+	mux, mark, read := "", "", false
+	if p, ok := d.p.Get(tui); ok && tui > 0 {
+		if mux, ok = d.up(p.Ppid); ok {
+			d.t.Judged = true
+			mark, read = d.p.Env(tui, marker)
+			d.t.Bound = read && MarkOK(mark)
+			if mux == "tmux" || mux == "screen" || mux == "herdr" {
+				d.t.BMux = mux
+			}
+		}
+	}
+	// Not tied by its arguments: n and cl of the candidates stand. Ancestors or
+	// environment not readable: unknown, not "no marker".
+	if !d.t.Tied || !d.t.Judged {
+		return
+	}
+	switch {
+	case mux != "":
+		d.t.Why = "mux"
+	case !read:
+	case mark == "":
+		d.t.St, d.t.Why = "b", ""
+	case d.t.Bound:
+		d.t.St, d.t.Why, d.t.Tm = "a", "", mark
+	default:
+		d.t.Why = "form"
+	}
+}
+
+func set(words string) map[string]bool {
+	m := map[string]bool{}
+	for _, w := range strings.Fields(words) {
+		m[w] = true
+	}
+	return m
+}
+
+// The options and commands of codex --help 0.172.0.
+var (
+	codexTakes = set("-c --config --enable --disable --remote --remote-auth-token-env -m --model --local-provider " +
+		"-p --profile -s --sandbox -C --cd --add-dir -a --ask-for-approval")
+	codexFlags = set("--strict-config --oss --approve-for-me --dangerously-bypass-approvals-and-sandbox " +
+		"--dangerously-bypass-hook-trust --worktree --search --no-alt-screen --no-daemon")
+	codexCmds = set("agents exec e review login logout mcp mcp-server plugin app-server remote-control app completion " +
+		"update doctor sandbox debug apply a queue archive delete migrate-rollouts migrate-nfs-db unarchive cloud " +
+		"exec-server features help")
+)
+
+// codexScreen tells whether a Codex process is an interactive screen, which runs
+// the hook itself (if/hook-events-identification#identification): its first
+// argument that is not an option is absent, resume, fork, or a prompt with a blank
+// (two words or more as the arguments are joined, none of them a command).
+func codexScreen(comm, args string) bool {
+	s := strings.TrimPrefix(args, " ")
+	var w []string
+	if r, ok := strings.CutPrefix(s, comm); ok && comm != "" && (r == "" || r[0] == ' ') {
+		w = strings.Fields(r)
+	} else {
+		w = strings.Fields(s)
+		k := 0
+		for k < len(w) && sys.Base(w[k]) != "codex" && sys.Base(w[k]) != "codex.exe" {
+			k++
+		}
+		if k == len(w) {
+			return false
+		}
+		w = w[k+1:]
+	}
+	image, rest := false, false
+opts:
+	for len(w) > 0 {
+		a := w[0]
+		name, _, eq := strings.Cut(a, "=")
+		switch {
+		case a == "--":
+			w, rest = w[1:], true
+			break opts
+		case a == "-i" || a == "--image":
+			if len(w) < 2 {
+				return false
+			}
+			image, w = true, w[1:]
+		case strings.HasPrefix(a, "--image=") || strings.HasPrefix(a, "-i"):
+			image = true
+		case codexTakes[a]:
+			if len(w) < 2 {
+				return false
+			}
+			w = w[1:]
+		case eq && strings.HasPrefix(a, "--") && codexTakes[name]:
+		case len(a) > 2 && a[0] == '-' && strings.IndexByte("cmpsCa", a[1]) >= 0:
+		case codexFlags[a]:
+		case strings.HasPrefix(a, "-"):
+			return false
+		default:
+			break opts
+		}
+		w = w[1:]
+	}
+	if len(w) == 0 {
+		return true
+	}
+	// -i takes several files, so the rest may be images.
+	if image {
+		return false
+	}
+	// A command anywhere among the words left: a value with a blank comes split, and
+	// the command after it would read as a prompt.
+	for _, a := range w {
+		if codexCmds[a] {
+			return false
+		}
+	}
+	if !rest && (w[0] == "resume" || w[0] == "fork") {
+		return true
+	}
+	return len(w) >= 2
+}

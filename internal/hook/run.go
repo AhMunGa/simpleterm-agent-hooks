@@ -1,0 +1,984 @@
+package hook
+
+import (
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
+)
+
+var apps = map[string]string{"claude": "claude-code", "codex": "codex", "codex-notify": "codex", "agy": "antigravity",
+	"grok": "grok-build", "opencode": "opencode", "copilot": "copilot-cli", "notify": "script"}
+
+// New is a run for an agent; nil for one that is not known or without a home folder.
+func New(agent, mode string) *Hook {
+	home := sys.Home()
+	if home == "" || apps[agent] == "" {
+		return nil
+	}
+	h := &Hook{Agent: agent, Mode: mode, StDir: filepath.Join(home, ".simpleterm"), T0: time.Now(), Rid: wire.RandHex(8)}
+	if agent == "claude" {
+		// Grok Build runs Claude Code plugins' hooks: it sets GROK_HOOK_EVENT. GitHub Copilot
+		// CLI loads a Claude Code plugin given to it (--plugin-dir): it sets COPILOT_CLI=1,
+		// and then this is Copilot, never a Claude Code wait.
+		if os.Getenv("COPILOT_CLI") == "1" {
+			h.Agent, h.Mode = "copilot", ""
+		} else if os.Getenv("GROK_HOOK_EVENT") != "" {
+			h.Agent = "grok"
+		}
+	}
+	h.App = apps[h.Agent]
+	h.Now = h.T0.Unix()
+	h.TS = h.Now
+	if r := sys.TestEnv("RID"); r != "" {
+		h.Rid = r
+	}
+	h.TS, h.Now = testInt("TS", h.TS), testInt("NOW", h.Now)
+	h.Start = h.Now
+	return h
+}
+
+// Run is a hook: simpleterm-hook hook <agent> [event]. It prints only what the agent
+// defines and never fails.
+func Run(agent, mode string, args []string, stdin io.Reader) {
+	h := New(agent, mode)
+	if h == nil {
+		return
+	}
+	defer h.finish()
+	// Copilot runs postToolUse after every tool call, for nothing but ending a kept wait.
+	if h.Agent == "copilot" && h.Mode == "postToolUse" && !hasWaits(h.runDir(), "copilot") {
+		_, _ = io.Copy(io.Discard, stdin)
+		return
+	}
+	if h.Agent == "copilot" && h.Mode == "sessionEnd" {
+		copilotClear()
+	}
+	if h.Agent == "codex-notify" {
+		if len(args) > 0 && len(args[len(args)-1]) <= maxInput {
+			h.input = args[len(args)-1]
+		}
+	} else {
+		h.input = readInput(stdin)
+	}
+	// A usage ask runs the agent with SIMPLETERM_PROBE=1: hooks it runs do nothing, or the
+	// ask would make sessions and alerts of its own.
+	if os.Getenv("SIMPLETERM_PROBE") == "1" {
+		return
+	}
+	h.refreshLinks()
+	h.parse()
+	// Nothing to do without a link or a SimpleTerm session. An OpenCode session that a
+	// SimpleTerm TUI names is recorded with no link either (if/session-record#opencode2).
+	if len(h.Links) == 0 && os.Getenv("SIMPLETERM") != "1" && (h.Agent != "opencode" || !h.OC.St) {
+		// But the app takes its tunnel's file with it, and for a day after it looked at this
+		// host's usage the cache is kept up at turn ends (if/usage-cache#active).
+		if (h.Event == "Stop" || h.Event == "StopFailure") && h.AgentID == "" && !h.titleReply() && h.usageActive() {
+			h.usageReport()
+		}
+		return
+	}
+	// Where it cannot be made the states still go to the screen.
+	_ = sys.MkPrivate(h.StDir, h.runDir())
+	h.handle()
+}
+
+// finish ends the run: Antigravity's answer, the background work, the log.
+func (h *Hook) finish() {
+	h.agyDefault()
+	h.flush()
+	h.trimLog()
+}
+
+// inline does the sends of this run before it ends: the agent is exiting and may take its
+// hooks' children with it (measured with Copilot -p).
+func (h *Hook) inline() {
+	jobs := h.jobs
+	h.jobs = nil
+	var wg sync.WaitGroup
+	for k := range jobs {
+		switch jobs[k].Kind {
+		case "send", "state", "results":
+			wg.Go(jobs[k].do)
+		default:
+			h.jobs = append(h.jobs, jobs[k])
+		}
+	}
+	wg.Wait()
+}
+
+// once is true for the first delivery of an event within 30 seconds: a copy of the plugin
+// configured another way runs the same hook again, with the same timestamp.
+func (h *Hook) once(key string) bool {
+	f := h.run("dd." + key)
+	if sys.Claim(f, itoa(h.Now)+"\n") {
+		return true
+	}
+	if t, ok := sys.Uint(sys.Line(f, 1)); ok && h.Now-t > 30 {
+		_ = os.Remove(f)
+		if sys.Claim(f, itoa(h.Now)+"\n") {
+			return true
+		}
+	}
+	h.log("duplicate", h.Event)
+	return false
+}
+
+// askOnce: Claude Code reports one AskUserQuestion twice (PreToolUse, PermissionRequest).
+func (h *Hook) askOnce() bool {
+	q := h.In.Question
+	first(&q, h.In.Desc)
+	return h.once("q." + wire.Key(h.Sid+"|"+q))
+}
+
+func (h *Hook) askLater(j *Job) {
+	time.Sleep(time.Duration(j.N) * time.Second)
+	if !h.askOnce() {
+		return
+	}
+	h.keepAlert(h.Rid, "c "+h.ToolUseID)
+	hold := h.hasRelay() && h.holdRelays("question", h.Rid)
+	h.deliver(&Job{Ev: h.newEvent("question", h.Rid), Scope: "all", NoRelay: hold})
+}
+
+// copilotClear: Copilot CLI writes no OSC 7501 clear when it ends (1.0.109), and the app
+// would keep its agent session until a shell prompt. Only in a SimpleTerm session outside a
+// multiplexer, where a clear could end another pane's agent.
+func copilotClear() {
+	if os.Getenv("SIMPLETERM") != "1" || os.Getenv("TMUX")+os.Getenv("STY")+os.Getenv("HERDR_ENV") != "" {
+		return
+	}
+	if t, err := sys.Terminal(); err == nil {
+		_, _ = t.WriteString("\x1b]7501;state=clear\x07")
+		_ = t.Close()
+	}
+}
+
+// keepFacts saves this event's values that a later event of the session needs.
+func (h *Hook) keepFacts(prefix, name string, want ...string) {
+	var b strings.Builder
+	for _, l := range h.facts() {
+		if hasAny(l.P, want...) && b.Len()+len(l.P)+len(l.V)+len(prefix)+4 <= 65536 {
+			b.WriteString(prefix + l.P + "\t" + string(l.T) + "\t" + l.V + "\n")
+		}
+	}
+	_ = sys.Replace(h.run(h.Sid+"."+name), b.String(), 0o600)
+}
+
+func (h *Hook) keptFacts(name string, age time.Duration) (out []jsonx.Line) {
+	f := h.run(h.Sid + "." + name)
+	if a, ok := sys.Age(f); !ok || a > age {
+		return nil
+	}
+	s, _ := sys.Head(f, 65536)
+	sys.Lines(s, func(l string) {
+		if p := strings.SplitN(l, "\t", 3); len(p) == 3 && len(p[1]) == 1 {
+			out = append(out, jsonx.Line{P: p[0], T: p[1][0], V: p[2]})
+		}
+	})
+	return out
+}
+
+func (h *Hook) keptCall(name string) string {
+	f := h.run(h.Sid + "." + name)
+	if a, ok := sys.Age(f); ok && a < 10*time.Minute {
+		if s, _ := sys.Head(f, 200); s != "" {
+			return "c " + s
+		}
+	}
+	return "n"
+}
+
+// sessTurn is the session's record at a turn's start (running, its prompt) or end.
+func (h *Hook) sessTurn(state, prompt string) {
+	if h.sessFile() == "" {
+		return
+	}
+	h.common()
+	if state == "running" {
+		h.sessStart()
+	} else {
+		h.sessBeat(true)
+	}
+	h.sessWrite(state, prompt)
+}
+
+func (h *Hook) ask(kind string, extra ...wire.Param) {
+	h.prep(append([]wire.Param{{K: "rkind", V: kind}, {K: "rid", V: h.Rid}}, extra...))
+}
+
+func (h *Hook) alert(ev string) { h.send(ev, h.Rid, "all", "", "") }
+
+// failed: the turn ended on an error (ev error or auth).
+func (h *Hook) failed(ev, end, msg string) {
+	h.MsgF = msg
+	h.prep(h.turnParams(end, "", false))
+	h.alert(ev)
+	h.turnEnded()
+}
+
+// interrupted: Esc or Ctrl+C ended the turn; no Stop follows.
+func (h *Hook) interrupted() {
+	h.noteTurn()
+	h.printState("idle", "", "")
+	h.sendState("idle", h.turnParams("interrupt", "", false))
+	h.turnClose()
+	h.sessTurn("idle", "")
+}
+
+func stopError(name string) (ev, end string) {
+	switch name {
+	case "authentication_failed", "oauth_org_not_allowed", "cloud_credential_error":
+		return "auth", "error"
+	case "rate_limit":
+		return "error", "limit"
+	}
+	return "error", "error"
+}
+
+// inWorkspace tells whether a path is inside one of Antigravity's workspace folders. One
+// with a .. part, or none given, counts as outside.
+func (h *Hook) inWorkspace(esc string) bool {
+	p := jsonx.Path(esc)
+	if p == "" || has(strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == filepath.Separator }), "..") {
+		return false
+	}
+	// (Windows: \x and C:x are not absolute, and not below the folder agy runs in either.)
+	if !filepath.IsAbs(p) && !os.IsPathSeparator(p[0]) && filepath.VolumeName(p) == "" {
+		return true
+	}
+	for _, w := range h.In.Workspaces {
+		d := jsonx.Path(w)
+		if r, err := filepath.Rel(d, p); d != "" && err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Hook) handle() {
+	key := h.Agent + ":" + h.Event
+	late := false
+	switch key {
+	case "agy:PreInvocation":
+		// It runs before every model call; only the first of a turn is its start. A later one
+		// still ends the session's kept waits (the answer to ask_question).
+		late = h.In.Invocation != "" && h.In.Invocation != "0"
+		if late && !hasWaits(h.runDir(), "agy."+h.AwSid) {
+			return
+		}
+	case "codex:PostModelRequest":
+		if h.In.Status != "failed" {
+			return
+		}
+	case "copilot:sessionEnd":
+		if h.Mode == "" {
+			copilotClear()
+		}
+	}
+	// Before the sub-agent branches: a sub-agent's waits are kept under its own id.
+	h.waitEnds()
+	if late || key == "opencode:FormEnd" || key == "opencode:ReqEnd" || (key == "copilot:postToolUse" && h.Mode == "postToolUse") {
+		return
+	}
+	if h.Agent == "claude" || h.Agent == "grok" || h.Agent == "opencode" {
+		h.takeTasks(h.facts())
+	}
+	if !h.subAgent() {
+		return
+	}
+	h.FP = wire.Key(h.Tool + "\t" + jsonx.Trim(h.In.Detail, 200, 800))
+	// A done waits done_delay seconds in case another Stop hook keeps the agent going; any
+	// later event of the main thread ends that wait. Not the events that send a done
+	// themselves, a subagent's, or a screen change.
+	switch h.Event {
+	case "Stop", "agentStop":
+		if h.Agent == "agy" {
+			_ = os.Remove(h.run(h.Sid + ".pend"))
+		}
+	case "SessionEnd", "sessionEnd", "View":
+	default:
+		if h.AgentID == "" {
+			_ = os.Remove(h.run(h.Sid + ".pend"))
+		}
+	}
+	// A later hook of a Codex session ends its open plan question: the session went on. Not
+	// the Stop of Codex's title generation, and not a subagent's hook.
+	if h.Agent == "codex" && h.AgentID == "" && !h.titleReply() && h.Event != "SessionEnd" {
+		h.planMoved("terminal")
+		if h.Event == "UserPromptSubmit" {
+			h.planApproved()
+		}
+	}
+	h.alertEarly()
+	switch h.Event {
+	case "View", "UserPromptSubmit", "userPromptSubmitted", "SessionStart", "sessionStart", "SessionEnd", "sessionEnd":
+	default:
+		h.sessBeat(false)
+	}
+	switch key {
+	case "claude:PermissionRequest", "codex:PermissionRequest", "opencode:PermissionRequest":
+		h.permission()
+	case "claude:SubagentStart", "grok:SubagentStart", "copilot:subagentStart", "codex:SubagentStart", "opencode:SubagentStart":
+		h.sendState("sub_start", nil)
+	case "claude:SubagentStop", "grok:SubagentStop", "copilot:subagentStop", "codex:SubagentStop", "opencode:SubagentStop":
+		h.sendState("sub_stop", nil)
+	case "claude:SessionEnd", "grok:SessionEnd", "copilot:sessionEnd", "codex:SessionEnd":
+		h.sessionEnd()
+	case "codex-notify:notify":
+		if h.In.Kind == "agent-turn-complete" && !hasAny(h.In.FirstInput, "Generate a concise, single-line task title") {
+			h.MsgF = h.Last
+			h.prep(nil)
+			h.alert("done")
+		}
+	default:
+		switch h.Agent {
+		case "claude":
+			h.claude()
+		case "codex":
+			h.codex()
+		case "opencode":
+			h.opencode()
+		case "agy":
+			h.agy()
+		case "grok":
+			h.grok()
+		case "copilot":
+			h.copilot()
+		}
+	}
+}
+
+func (h *Hook) permission() {
+	in := &h.In
+	if h.Mode == "signal" {
+		h.printState("waiting", "approve "+h.Tool+": "+in.Detail, "")
+		return
+	}
+	kind := map[string]string{"claude": "claude_perm", "codex": "codex_perm", "opencode": "oc_perm"}[h.Agent]
+	if h.Tool == "AskUserQuestion" {
+		// The question's decidable report (if/hook-events#can): this one, not the PreToolUse
+		// before it, which waits ask_delay seconds for it.
+		h.MsgF = in.Question
+		first(&h.MsgF, in.Desc)
+		if !h.askOnce() {
+			return
+		}
+		h.ask(kind)
+		if len(h.Links) > 0 {
+			h.wait("question", "shared")
+		}
+		return
+	}
+	d := in.Detail
+	if h.Tool == "apply_patch" {
+		d = in.Desc
+		first(&d, "patch")
+	}
+	first(&d, in.Desc)
+	h.MsgF = "approve " + h.Tool + ": " + d
+	h.ask(kind)
+	// Codex hides its prompt while the hook waits, and so does Claude Code for a subagent's
+	// request: its window opens after the hook ends [measured 2.1.331].
+	mode := "shared"
+	if h.Agent == "codex" || (h.Agent == "claude" && h.AgentID != "") {
+		mode = "hidden"
+	}
+	if len(h.Links) > 0 {
+		h.wait("permission", mode)
+	}
+}
+
+func (h *Hook) sessionEnd() {
+	if h.Agent == "copilot" && h.Reason == "error" {
+		if ev, text := h.copilotEnd(); ev != "" {
+			if ev == "error" {
+				text = sys.Line(h.run(h.Sid+".cerr"), 1)
+			}
+			first(&text, "error: the session ended on an error")
+			h.Last, h.TLast = "", ""
+			h.failed(ev, "error", text)
+		}
+	}
+	for _, e := range [...]string{".cerr", ".schedtasks", ".cronids", ".aw.sent"} {
+		_ = os.Remove(h.run(h.Sid + e))
+	}
+	// A watch for a refused sign-in ends with a Copilot session. Codex keeps the children of
+	// a hook that ended in time (measured), so the watch of its last turn reads on.
+	if h.Agent != "codex" {
+		_ = os.Remove(h.run(h.Sid + ".aw"))
+	}
+	h.bgHandOut()
+	// The record first: Codex gives this hook 3 seconds at most.
+	h.sessEnd()
+	if h.Agent == "codex" {
+		h.planMoved("gone")
+	}
+	h.sendState("ended", nil)
+	if h.Agent != "codex" {
+		h.inline()
+	}
+}
+
+func (h *Hook) newTurn(prompt string) {
+	h.noteTurn()
+	h.promptOrigin()
+	h.turnMark()
+	if h.Agent == "claude" {
+		h.usageReport()
+		h.printState("running", "", "")
+	}
+	h.sendState("running", nil)
+	h.sessTurn("running", prompt)
+}
+
+func (h *Hook) claude() {
+	in := &h.In
+	switch h.Event {
+	case "PreToolUse":
+		if h.Tool != "AskUserQuestion" {
+			return
+		}
+		h.MsgF = in.Question
+		h.printState("waiting", "", "")
+		// PermissionRequest reports the same question, decidable: it goes first. This one is
+		// the safety net for a question without one.
+		h.ask("claude_askpre")
+		h.heldPrep("claude_ask")
+		if len(h.Links) > 0 {
+			h.later(Job{Kind: "askpre", N: h.confInt("ask_delay", 2)})
+		}
+	case "Notification":
+		// permission_prompt is ignored: PermissionRequest already reported that wait.
+		switch h.NType {
+		case "idle_prompt":
+			// Claude Code sends it 60 s after a turn while only background shells run, and
+			// after a done that was told: it stays the safety net for a turn without one.
+			if h.paused() || sys.IsFile(h.run(h.Sid+".done")) {
+				return
+			}
+			h.MsgF = h.Last
+			h.prep(nil)
+			h.alert("question")
+		case "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input":
+			// agent_needs_input: another session of the user's needs input, not this one.
+			other := h.NType == "agent_needs_input"
+			if !other {
+				h.printState("waiting", "", "")
+			}
+			h.MsgF = h.Last
+			h.ask("claude_notif", wire.Param{K: "ntype", V: h.NType})
+			if other {
+				h.heldPrep("")
+			} else {
+				h.heldPrep("claude_form")
+				h.keepAlert(h.Rid, "n")
+			}
+			h.alert("question")
+		}
+	case "UserPromptSubmit":
+		h.newTurn(h.Prompt)
+	case "PostToolUse", "PostToolUseFailure":
+		// Esc during a tool call: the turn is over. Not when a subagent's tool was
+		// interrupted: the main session's wait goes on.
+		if h.Event == "PostToolUseFailure" && in.Interrupt && h.AgentID == "" {
+			h.interrupted()
+			return
+		}
+		h.noteTool()
+		// Context grows with each tool call; look again every 20 seconds at most.
+		ut := h.run(h.Sid + ".ut")
+		if t, ok := sys.Uint(sys.Line(ut, 1)); !ok || h.Now-t >= 20 || t > h.Now {
+			_ = sys.Write(ut, itoa(h.Now)+"\n")
+			h.usageReport()
+		}
+		h.printRunning()
+	case "SessionStart", "PostCompact", "PostModelSwitch":
+		h.usageReport()
+		h.printUsage()
+		if h.Event == "SessionStart" {
+			h.bgHandIn()
+			h.ensureCLI()
+			h.sessStart()
+			if f := h.sessFile(); f != "" && !sys.IsFile(f+".json") {
+				h.sessTurn("idle", "")
+			}
+		}
+	case "Stop":
+		// A title's Stop writes nothing: a pause still on the screen keeps its mark.
+		h.noteTurn()
+		if h.titleReply() {
+			return
+		}
+		h.stopFlow()
+		h.sessTurn("idle", "")
+	case "StopFailure":
+		h.noteTurn()
+		ev, end := stopError(in.Err)
+		h.failed(ev, end, in.Err+": "+h.Last)
+		h.usageReport()
+		// idle first: an app older than error drops it and only clears the badge.
+		h.printState("error", "", "idle")
+		h.turnClose()
+		h.sessTurn("idle", "")
+	}
+}
+
+func (h *Hook) codex() {
+	rollout := inputFile(h.TPath)
+	switch h.Event {
+	case "SessionStart", "PostCompact":
+		h.usageReport()
+		if h.Event == "SessionStart" {
+			h.sessStart()
+		}
+	case "UserPromptSubmit":
+		// The turn before ended on a failure still watched, with no hook: the state
+		// comparison starts over, so this turn's running goes.
+		if f := strings.Fields(sys.Line(h.run(h.Sid+".aw"), 1)); len(f) > 1 && f[1] != h.Tid {
+			h.turnEnded()
+		}
+		h.newTurn(h.Prompt)
+	case "PostModelRequest":
+		if rollout != "" && wire.IsID(h.Tid) {
+			h.authWatch("cx", rollout, h.Tid)
+		}
+	case "Stop":
+		h.noteTurn()
+		if h.titleReply() {
+			return
+		}
+		if plan := h.codexPlan(rollout); plan != "" {
+			// The turn ended on "Implement this plan?": a question, not a done; answered in
+			// Codex's window.
+			h.MsgF = plan
+			h.ask("codex_plan", wire.Param{K: "plan", V: plan})
+			h.alert("question")
+			h.planOpen(plan)
+			h.turnEnded()
+			h.usageReport()
+			h.turnCleanup()
+		} else if rollout != "" && goalActive(rollout) {
+			h.usageReport()
+			h.TGoal = "active"
+			h.sendState("background", h.turnParams("background", "", false))
+			h.TGoal = ""
+			h.goalLater(rollout)
+			h.turnCleanup()
+		} else {
+			h.stopFlow()
+		}
+		h.sessTurn("idle", "")
+	}
+}
+
+func (h *Hook) opencode() {
+	switch h.Event {
+	case "Form":
+		// form.created (a question): an alert, answered in the terminal.
+		h.MsgF = h.In.Question
+		first(&h.MsgF, h.Last)
+		h.ask("oc_form")
+		h.keepAlert(h.Rid, "r "+h.ReqIn)
+		h.alert("question")
+	case "Notification":
+		h.MsgF = h.Last
+		h.prep(nil)
+		h.alert("question")
+	case "Stop":
+		// Who started the turn is known only at its end: turn_by, from what the session's
+		// inbox handed the execution. Without it, shells that were open at the last Stop do
+		// not hold this one back.
+		h.noteTurn()
+		if b := h.In.TurnBy; b == "schedule" || b == "user" {
+			h.PromptBy = b
+			h.turnMark()
+		}
+		h.stopFlow()
+		h.sessTurn("idle", "")
+	case "UserPromptSubmit":
+		h.noteTurn()
+		h.PromptBy = "user"
+		h.turnMark()
+		h.sendState("running", nil)
+		h.sessTurn("running", "")
+	case "View":
+		// A TUI's screen shows the session now: its state once, though the same one went
+		// last. An idle session at a pause gives none: idle would end the pause in the app.
+		if v := h.In.View; v == "running" || (v == "idle" && !h.paused()) {
+			h.StForce = true
+			h.sendState(v, nil)
+			h.StForce = false
+		}
+	case "StopFailure":
+		h.noteTurn()
+		ev := "error"
+		if strings.Contains(h.In.Err, "Auth") || strings.Contains(h.In.Err, "auth") {
+			ev = "auth"
+		}
+		h.failed(ev, "error", h.In.Err+": "+h.Last)
+		h.sessTurn("idle", "")
+	}
+}
+
+func (h *Hook) agy() {
+	in := &h.In
+	switch h.Event {
+	case "PreToolUse", "PostToolUse":
+		if h.Tool == "write_file" && in.Feedback == "true" {
+			// A plan for review (RequestFeedback): the Stop that ends this turn is its review.
+			h.keepFacts("plan.", "agyplan", "toolCall.", "stepIdx")
+			return
+		}
+		if h.Event != "PreToolUse" {
+			return
+		}
+		switch h.Tool {
+		case "ask_question":
+			h.MsgF = in.Question
+			h.ask("agy_ask")
+			h.heldPrep("agy_ask")
+			h.keepAlert(h.Rid, "n")
+			h.alert("question")
+		case "run_command", "write_file", "edit_file", "read_file", "call_mcp_tool":
+			// This hook runs before every call, before agy's permission policy: only with
+			// agy_wait > 0 (opt-in), and then only when no tunnel answers (an app that is
+			// connected sees agy's own prompt), does a request go out and wait. agy asks before
+			// a read only outside the workspace.
+			if len(h.Links) == 0 || h.waitCap("agy") <= 0 || (h.Tool == "read_file" && h.inWorkspace(in.Path)) {
+				return
+			}
+			d := in.Detail
+			first(&d, in.Path)
+			if h.Tool == "call_mcp_tool" {
+				d = in.Server + "/" + in.MTool
+			}
+			h.MsgF = "approve " + h.Tool + ": " + d
+			if h.tunnelProbe() {
+				h.log("permission tunnel-answered: no request")
+				return
+			}
+			h.ask("agy_tool")
+			h.wait("permission", "relay")
+		}
+	case "PreInvocation":
+		// Antigravity has no prompt hook, and this one comes for a person's prompt, a
+		// background task's report and a scheduled run alike.
+		h.noteTurn()
+		h.sendState("running", nil)
+		h.sessTurn("running", in.LastInput)
+	case "Stop":
+		h.agyStop()
+	}
+}
+
+func (h *Hook) agyStop() {
+	in := &h.In
+	h.noteTurn()
+	if in.Err == "null" {
+		in.Err = ""
+	}
+	if f := h.run(h.Sid + ".agyplan"); sys.IsFile(f) && in.FullyIdle != "false" && in.Err == "" {
+		// The turn ended on a plan for review: a question, decidable only on a v2 relay while
+		// no tunnel answers (spec/request-wait-link#agy-plan).
+		h.addFacts(h.keptFacts("agyplan", time.Hour))
+		_ = os.Remove(f)
+		h.MsgF = "approve plan"
+		h.ask("agy_plan")
+		if len(h.Links) > 0 {
+			h.wait("question", "agyplan")
+		}
+		h.turnEnded()
+		h.turnCleanup()
+		h.sessTurn("idle", "")
+		return
+	}
+	h.Last = ""
+	if in.Err != "" {
+		// The text is Google's API error, and no field tells the kind (hist/hook-events#d11).
+		ev := "error"
+		if strings.Contains(in.Err, "Error 401") || strings.Contains(in.Err, "UNAUTHENTICATED") || strings.Contains(in.Err, "API_KEY_INVALID") {
+			ev = "auth"
+		}
+		first(&in.Ended, "error")
+		h.failed(ev, "error", in.Ended+": "+in.Err)
+	} else if in.FullyIdle == "true" || in.FullyIdle == "false" {
+		// A turn a schedule woke rests while a schedule is left, and its last one is the quiet
+		// done of spec/turn-state#scheduled; any other turn with only schedules left is done.
+		t, _ := readAgyTurn(inputFile(h.TPath))
+		h.TurnBy = t.by
+		h.addFacts(append(t.crons, t.subs...))
+		h.takeTasks(append(t.crons, t.subs...))
+		h.Crons.Next = t.next
+		only := t.cmds == 0 && t.nsubs == 0 && t.sched > 0
+		switch {
+		case in.FullyIdle == "true" || (only && h.TurnBy != "schedule"):
+			h.MsgF = ""
+			h.prep(h.turnParams("done", "", false))
+			scope := "all"
+			if h.TurnBy == "schedule" {
+				scope = "tunnel"
+			}
+			h.send("done", h.Rid, scope, "", "")
+			h.turnEnded()
+		case only:
+			h.bgPause(false)
+		default:
+			// Commands that still run, or work the record does not name. A sub-agent reports
+			// back when it ends, so with one no done comes after bg_done_after; without, the
+			// wait is bounded as for a dev server.
+			for range max(t.cmds, 1-t.nsubs) {
+				h.BG = append(h.BG, bgTask{K: -1})
+			}
+			h.bgPause(false)
+		}
+	}
+	h.usageReport()
+	h.turnCleanup()
+	h.sessTurn("idle", in.LastInput)
+}
+
+func (h *Hook) grok() {
+	in := &h.In
+	switch h.Event {
+	case "UserPromptSubmit":
+		h.newTurn(h.Prompt)
+	case "PreToolUse":
+		// Which tool asks next: the Notification of a permission prompt names none.
+		h.keepFacts("pre.", "grokpre", "toolName", "toolUseId", "toolInput")
+		// The asking tool's call id, per tool: a parallel call's start must not replace it.
+		if h.Tool == "exit_plan_mode" || h.Tool == "ask_user_question" {
+			_ = sys.Write(h.run(h.Sid+".grokcall."+h.Tool), h.ToolUseID)
+		}
+	case "PostToolUse":
+		for _, l := range h.keptFacts("grokpre", 24*time.Hour) {
+			if l.P == "pre.toolUseId" && l.V == h.ToolUseID && l.V != "" {
+				_ = os.Remove(h.run(h.Sid + ".grokpre"))
+			}
+		}
+	case "Notification":
+		// Grok asks in its own prompt and takes no answer from a hook: alerts only.
+		nt, held, call := h.NType, "grok_perm", ""
+		switch nt {
+		case "permission_prompt":
+			if hasAny(h.Last, "Plan approval requested") {
+				nt, held, call = "plan", "grok_call", "exit_plan_mode"
+			}
+		case "elicitation_dialog":
+			held, call = "grok_call", "ask_user_question"
+		case "idle_prompt":
+			if h.paused() || sys.IsFile(h.run(h.Sid+".done")) {
+				return
+			}
+		default:
+			return
+		}
+		if !h.once(wire.Key(strings.Join([]string{h.Event, h.Sid, h.NType, in.Key, h.Last}, "|"))) {
+			return
+		}
+		h.MsgF = h.Last
+		if nt == "idle_prompt" {
+			h.prep(nil)
+			h.alert("question")
+			return
+		}
+		h.addFacts(h.keptFacts("grokpre", 10*time.Minute))
+		h.ask("grok_notif", wire.Param{K: "ntype", V: nt})
+		h.heldPrep(held)
+		// The plan's review and the question end with their tool's call; a permission prompt
+		// names no call.
+		match := "n"
+		if call != "" {
+			match = h.keptCall("grokcall." + call)
+		}
+		h.keepAlert(h.Rid, match)
+		h.alert("question")
+	case "Stop", "StopFailure":
+		// A Stop also comes when the session closes; only end_turn ends a turn.
+		if h.Event == "Stop" && h.Reason != "" && h.Reason != "end_turn" {
+			return
+		}
+		if !h.once(wire.Key(strings.Join([]string{h.Event, h.Sid, in.Key, in.Err, h.Last}, "|"))) {
+			return
+		}
+		h.noteTurn()
+		if h.Event == "Stop" {
+			h.stopFlow()
+		} else {
+			ev, end := stopError(in.Err)
+			h.failed(ev, end, in.Err+": "+h.Last)
+			h.turnCleanup()
+			h.turnClose()
+		}
+		h.sessTurn("idle", "")
+	case "StopCancelled":
+		// Grok 1.0.77 runs it instead of Stop when a turn ends without completing. It can come
+		// after the next turn's prompt: a late one leaves the running turn alone.
+		if h.once(wire.Key(strings.Join([]string{h.Event, h.Sid, in.Key, h.Reason}, "|"))) && !h.turnOther() {
+			h.interrupted()
+		}
+	}
+}
+
+func (h *Hook) copilot() {
+	in := &h.In
+	switch h.Event {
+	// permissionRequest comes for calls whose prompt never shows too: until that can be told
+	// from the hook (hist/event-v2-request#m9) it sends and prints nothing (Copilot's "no
+	// decision").
+	case "preToolUse":
+		switch h.Tool {
+		case "exit_plan_mode":
+			h.MsgF = jsonx.Map(h.facts())["toolArgs.summary"].V
+			first(&h.MsgF, "plan ready")
+			h.ask("cop_plan")
+			h.keepAlert(h.Rid, "c "+h.ToolUseID)
+			h.alert("question")
+		case "ask_user":
+			// Its notification (elicitation_dialog) carries no question.
+			h.keepFacts("pre.", "coppre", "toolArgs")
+			_ = sys.Write(h.run(h.Sid+".coppre.id"), h.ToolUseID)
+		}
+	case "notification":
+		match := "n"
+		switch h.NType {
+		case "permission_prompt":
+		case "elicitation_dialog":
+			h.addFacts(h.keptFacts("coppre", 10*time.Minute))
+			match = h.keptCall("coppre.id")
+		default:
+			return
+		}
+		h.MsgF = h.Last
+		h.ask("cop_notif")
+		h.keepAlert(h.Rid, match)
+		h.alert("question")
+	case "userPromptSubmitted":
+		// A watch still running means the turn before ended on a failure, with no hook.
+		if sys.IsFile(h.run(h.Sid + ".aw")) {
+			h.turnEnded()
+		}
+		_ = os.Remove(h.run(h.Sid + ".aw"))
+		_ = os.Remove(h.run(h.Sid + ".aw.sent"))
+		h.newTurn(h.Prompt)
+	case "sessionStart":
+		h.sessStart()
+		if f := h.sessFile(); f != "" && !sys.IsFile(f+".json") {
+			h.sessTurn("idle", "")
+		}
+	case "agentStop":
+		// A subagent's own stop is not the session's.
+		if h.AgentID != "" {
+			h.sendState("sub_stop", nil)
+			return
+		}
+		h.noteTurn()
+		h.copilotSettled()
+		h.readCopilot()
+		h.stopFlow()
+		h.sessTurn("idle", "")
+	case "errorOccurred":
+		// A failed tool is the model's to handle. Copilot retries a failed model call and
+		// reports each try as recoverable (measured on 1.0.105): kept for the session's end.
+		if in.ErrContext == "tool_execution" {
+			return
+		}
+		first(&in.Err, "error")
+		msg := in.Err + ": " + h.Last
+		if in.Recoverable == "true" {
+			_ = sys.Write(h.run(h.Sid+".cerr"), jsonx.Trim(msg, 200, 800)+"\n")
+			if rec := h.copilotRecord(); in.ErrContext == "model_call" && rec != "" {
+				h.authWatch("cop", rec, "")
+			}
+			return
+		}
+		h.noteTurn()
+		h.failed("error", "error", msg)
+		h.sessTurn("idle", "")
+	}
+}
+
+// --- simpleterm notify ------------------------------------------------------------------------------
+
+// Notify is simpleterm notify "title" ["body"]: an OSC 777 notification on this terminal
+// (in a SimpleTerm session) and a notify event to every link.
+func Notify(title, body string) {
+	h := New("notify", "")
+	if h == nil {
+		return
+	}
+	defer h.finish()
+	h.refreshLinks()
+	st := os.Getenv("SIMPLETERM") == "1"
+	if len(h.Links) == 0 && !st {
+		if i, err := os.Stderr.Stat(); err == nil && i.Mode()&os.ModeCharDevice != 0 {
+			_, _ = os.Stderr.WriteString("simpleterm: not a SimpleTerm session and no linked device (~/.simpleterm/links); nothing sent\n")
+		}
+		return
+	}
+	t, b := jsonx.Notify(title, 64, 256), jsonx.Notify(body, 200, 800)
+	if t+b == "" || sys.MkPrivate(h.StDir, h.runDir()) != nil {
+		return
+	}
+	if st {
+		if f, err := sys.Terminal(); err == nil {
+			s := "\x1b]777;notify;" + t + ";" + b + "\x07"
+			if os.Getenv("TMUX") != "" {
+				// tmux forwards it only with set -g allow-passthrough on.
+				s = "\x1bPtmux;\x1b" + s + "\x1b\\"
+			}
+			_, _ = f.WriteString(s)
+			_ = f.Close()
+		}
+	}
+	// Already within the limits; escaping can double the bytes, not the count.
+	h.TitleF, h.MsgF = jsonx.Text(t, 64, 512), jsonx.Text(b, 200, 1600)
+	wd, _ := os.Getwd()
+	h.CwdF = jsonx.Text(filepath.Base(wd), 64, 256)
+	h.alert("notify")
+}
+
+// ensureCLI keeps ~/.simpleterm/bin/simpleterm (simpleterm notify) pointing at the binary.
+// A file there that is not ours is left alone.
+func (h *Hook) ensureCLI() {
+	ext := ""
+	if sys.Windows {
+		ext = ".exe"
+	}
+	bin := filepath.Join(h.StDir, "bin")
+	target, cli := "simpleterm-hook"+ext, filepath.Join(bin, "simpleterm"+ext)
+	if !sys.IsFile(filepath.Join(bin, target)) {
+		return
+	}
+	if st, err := os.Lstat(cli); err == nil {
+		if l, _ := os.Readlink(cli); l == target {
+			return
+		}
+		if sys.Windows {
+			// A hard link: an update puts another file in the program's place.
+			if p, err := os.Stat(filepath.Join(bin, target)); err != nil || os.SameFile(p, st) {
+				return
+			}
+		} else if s, _ := sys.Head(cli, 4096); st.Mode().IsRegular() && !strings.Contains(s, "written by the SimpleTerm agent hooks plugin") {
+			return
+		}
+	}
+	tmp := cli + "." + strconv.Itoa(os.Getpid())
+	var err error
+	if sys.Windows {
+		err = os.Link(filepath.Join(bin, target), tmp)
+	} else {
+		err = os.Symlink(target, tmp)
+	}
+	if err == nil && sys.Rename(tmp, cli) == nil {
+		h.log("cli installed")
+	}
+	_ = os.Remove(tmp)
+}
