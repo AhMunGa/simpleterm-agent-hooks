@@ -2692,7 +2692,10 @@ def t_usage_claude(s):
     s.setup([(LINK_A, {"push": "disabled", "kind": "tunnel"})], conf={"usage": 0})
     rc, out, err, el = s.run("claude", json.dumps(dict(stop, session_id="u-off")), {"SIMPLETERM": "1"})
     s.settle("the Stop hook's sends")
-    s.check("usage claude: usage=0 sends nothing", seqs(out) == "\x1b]9;simpleterm:state=done\x07" and not ingests(s, "usage"), out)
+    # (An earlier session's background send can still land here: this session's are counted.)
+    s.check("usage claude: usage=0 sends nothing", seqs(out) == "\x1b]9;simpleterm:state=done\x07"
+            and not [r for r in ingests(s, "usage") if (r.get("plain_json") or {}).get("sid") in ("u-off", None)],
+            out + str([(r.get("plain_json") or {}).get("sid") for r in ingests(s, "usage")]))
 
 
 def t_usage_window(s):
@@ -6408,6 +6411,8 @@ def t_plan_watch(s):
         root = fakes("herdr", [PW_DIALOG, PW_IDLE], PW_IDLE)
         plan_stop("pw-herdr", env(root, hd_env, rid))
         s.settle("the plan watch (herdr)")
+        # (Each link hears the end on its own; on a loaded machine one can come later.)
+        wait_for(lambda: all(ends(rid)), 20)
         t_end, r_end = ends(rid)
         args = (root / "args").read_text() if (root / "args").exists() else ""
         s.check("plan watch herdr: reads herdr pane read <pane> --source visible --format text, then terminal",
