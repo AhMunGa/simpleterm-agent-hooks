@@ -14,6 +14,8 @@ Hooks that connect a coding agent on your server to the SimpleTerm iPad/phone SS
 - **Context and rate limits**: how full the agent's context window is and, where the agent
   reports it, how much of its rate limits is used.
 - **`simpleterm notify`**: the same alerts from your own scripts.
+- **`simpleterm ask`**: a script asks you yes or no, or one of 2 or 3 choices, on your devices (the
+  agents' approval card) and on its terminal, and gets the first answer as its exit code.
 
 One repository serves six agents: Claude Code, Codex, GitHub Copilot CLI, Antigravity CLI, Grok Build
 and OpenCode 2.x, on macOS, Linux, Windows and the BSDs. The plugins only name the hooks. The work is
@@ -299,6 +301,7 @@ tunnel is gone the hook stops waiting there at once. The server must allow TCP f
 | Copilot `errorOccurred` of a model call (every try) | none at once; from the turn's first one the hook reads Copilot's own record (`<COPILOT_HOME or ~/.copilot>/session-state/<sessionId>/events.jsonl`) from the turn's `user.message` for 120 s at most, and the turn's `session.error` (its `originatingMessageId` is that message's id) with `remediation` `sign_in` (or an authentication error with 401) is one `auth`. Nothing when a retry fixed it or for another error | none |
 | Copilot `userPromptSubmitted`, `sessionEnd`, `subagentStart`/`Stop` | `state` (SSH tunnel only); `error` when a session ends on one (`auth` when the turn's record says its sign-in was refused) | none; on `sessionEnd` an OSC 7501 `clear` on the terminal (see below) |
 | `simpleterm notify` | `notify` | OSC 777 notification instead |
+| `simpleterm ask` | `permission` (yes or no) or `question` (`--choices`), which waits; then `resolved` to every link that got it | none |
 
 **States go to the SSH tunnel when they change.** A session's `state` (`running`, `background`,
 `scheduled`, `idle`, `ended`) goes only when it is not the one sent before, one a second at most: a
@@ -614,12 +617,61 @@ spaces go; the title is cut at 64 characters (256 bytes) and the body at 200 cha
 (800 bytes), between characters and not after a space. Text that is only whitespace sends
 nothing.
 
-`~/.simpleterm/bin/simpleterm` is `simpleterm-hook` under a shorter name (a link, made at the first
-session start or turn end). Add the folder to your `PATH`, for example in `~/.profile` or `~/.zshrc`:
+`~/.simpleterm/bin/simpleterm` is `simpleterm-hook` under a shorter name for `notify` and `ask` (a
+link, made at the first session start or turn end). Add the folder to your `PATH`, for example in `~/.profile` or `~/.zshrc`:
 
 ```sh
 export PATH="$HOME/.simpleterm/bin:$PATH"
 ```
+
+## `simpleterm ask`
+
+```sh
+simpleterm ask "Deploy to staging?" --title deploy.sh || exit 1
+env=$(simpleterm ask "Which environment?" --choices staging,prod,skip) || exit 1
+```
+
+A script asks you and waits for the first answer: on your SimpleTerm devices, as an agent asks for an
+approval (the same request, card and notification buttons, with `app` `script`), and on the
+terminal it runs in, when it has one. The answer is the exit code; a choice is also printed.
+`simpleterm-hook ask` is the same command.
+
+| Option | |
+|---|---|
+| `--title <title>` | names the asker on the card (`req.tool`) and before the question in the notification, 64 characters at most. Default: the file name of the script that runs `simpleterm ask`, when a shell runs one |
+| `--choices <a,b[,c]>` | 2 or 3 choices instead of yes or no, separated by commas: 64 characters each, no two alike (in any case), no comma inside one. The device shows one question with these options; short ones become notification buttons (Android and the app's own notifications; iOS shows two). The chosen one is printed |
+| `--timeout <seconds>` | how long to wait, 1 to 3600 (a relay keeps a request an hour); default 120 |
+| `--require-remote` | only a device may answer: nothing is asked on the terminal |
+| `--json` | for an answer, print `{"decision":"allow"\|"deny","choice":<the choice or null>,"source":"remote"\|"tty"}` |
+
+| Exit | |
+|---|---|
+| 0 | approved, or a choice was made (and printed) |
+| 1 | denied |
+| 2 | wrong use: the usage is printed and nothing is sent |
+| 3 | no answer within `--timeout` |
+| 4 | nobody can answer: no device took the question, or the last one stopped waiting (its SSH connection ended), and there is no terminal to ask on (standard input is not a terminal, or `--require-remote`). It never waits on a pipe or `/dev/null` |
+| 130 | interrupted: Ctrl+C, `SIGTERM`, `SIGHUP`, or its shell ended (Windows: Ctrl+C, Ctrl+Break, the console closing) |
+
+- **Where it is asked.** The question goes to every link at once (the SSH tunnel and the relay), and
+  every device that takes it shows it until it is answered. A yes or no is a `permission` whose
+  window is `other` (approve and deny); choices are a `question` with one question and its options,
+  decidable on links with `fmt=2` (an older app gets an alert). On a terminal it is asked there too:
+  `[y/N]` (Enter is no) or the numbered choices (type the number or the name); a script in the
+  background is never stopped for it. The first answer from anywhere counts. When no device takes
+  the question, the terminal alone asks.
+- **Every card closes.** When it ends, every link that got the question hears how
+  (`resolved`, SimpleTerm `if/ssh-tunnel-wait#resolved` and `if/relay-wait-ends`): `applied` on
+  the device whose answer counted, `other` on the others, `terminal` for an answer typed on the
+  terminal, `gone` when it was interrupted, ran out of time or lost its shell. A program killed
+  outright (`SIGKILL`, `taskkill /F`) leaves a background child, started with the question, that
+  sends `gone` for it: it reads a pipe that the system closes with the program. A relay closes the
+  phones' notifications from R8 on, for an app that takes closing pushes.
+- **Text.** The question (500 characters at most), the title and the choices become one line each:
+  runs of white space become one space, control and bidirectional formatting characters and invalid
+  UTF-8 go. A question that starts with `-` goes after `--`: `simpleterm ask -- "-2 tests failed. Go on?"`.
+- The log names what happened (`ask permission links=2 waiting=2`, `ask applied allow`,
+  `ask timeout`), never the question.
 
 ## Other commands
 
@@ -633,7 +685,6 @@ export PATH="$HOME/.simpleterm/bin:$PATH"
 | `simpleterm-hook self-update [--check\|--rollback]` | installs the newest release, only tells, or goes back to the version before |
 | `simpleterm-hook version [--json]` | the version |
 
-`simpleterm-hook ask` is reserved for a later version and ends with 4 (not possible).
 
 ## Context and rate limits
 
@@ -950,6 +1001,10 @@ Codex plan picker.
 - **OpenCode 2.x questions are alerts** (its input forms are answered over its HTTP server, which a
   plugin cannot reach yet), and OpenCode's last message is not in a turn's end.
 - **Claude Code MCP forms** are alerts without the server's name (the `Notification` has none).
+- **`simpleterm ask` in the SimpleTerm app**: the app titles a card with the host, so the title is
+  only at the start of the notification's text, and in its request panel a yes or no says to answer
+  in the terminal (the notification and the toast have approve and deny). A question with choices
+  is answered from its notification or the panel.
 - **Codex's daemon mode** (its default): hooks run in Codex's shared daemon with the environment of
   the terminal that started it, so `TMUX`/`STY`/`HERDR_*` (`mux`) may be another session's (the hook
   sends no `pane`, `msess` or `msock` from the daemon for that reason). From 0.8.0 the hook ties
@@ -1040,7 +1095,7 @@ plugins/antigravity/                   Antigravity CLI (plugin.json, hooks.json)
 plugins/copilot/                       GitHub Copilot CLI (plugin.json, hooks.json)
 plugins/opencode/                      OpenCode 2.x (package.json, index.js, tui.js)
 cmd/simpleterm-hook/                   the program's commands
-internal/hook/                         what a hook does, per agent; usage asks
+internal/hook/                         what a hook does, per agent; usage asks; simpleterm ask
 internal/wire/, jsonx/, text/          the event format and its encryption; JSON; reading a message's text
 internal/links/, tabid/, usage/        link files and HTTP; the terminal tab; limits and their cache
 internal/admin/, sys/, version/        scan, doctor, self-update; the system; the version

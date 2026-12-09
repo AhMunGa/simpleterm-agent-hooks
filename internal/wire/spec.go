@@ -458,6 +458,14 @@ func (x *specer) req(rk string) []int {
 		}
 	case "cop_plan":
 		win, tool, wait = "plan", x.fs("toolName"), "none"
+	case "script_ask":
+		// simpleterm ask (AhMunGa/simple-term#934): a script's yes or no, or one question with
+		// its choices. The title, when there is one, is what the card names as the tool.
+		tool = x.fs("title")
+		win, can = "other", []string{"allow", "deny"}
+		if x.has("questions.0.options.0.label") {
+			win, can = "question", []string{"answer", "deny"}
+		}
 	case "grok_notif":
 		wait, tool = "none", x.fs("pre.toolName")
 		asID(x.fs("pre.toolUseId"))
@@ -662,6 +670,12 @@ func (x *specer) ask(rk, win, tool string) {
 		}
 	case "cop_plan":
 		x.askText(x.fs("toolArgs.summary"))
+	case "script_ask":
+		if win == "question" {
+			x.askQs("questions", claudeQ, false)
+		} else {
+			x.askText(x.fs("question"))
+		}
 	case "grok_notif":
 		switch {
 		case win == "shell":

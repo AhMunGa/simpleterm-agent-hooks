@@ -67,7 +67,10 @@ func writeJobs(path string, jobs []Job) error {
 
 // spawn starts this program again, detached, with nothing of the agent's: no
 // standard streams and not its folder.
-func spawn(dir string, args ...string) error {
+func spawn(dir string, args ...string) error { return spawnFed(dir, nil, args...) }
+
+// spawnFed is spawn with in as the child's standard input (nil: none).
+func spawnFed(dir string, in *os.File, args ...string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -75,6 +78,9 @@ func spawn(dir string, args ...string) error {
 	mk := func() *exec.Cmd {
 		c := exec.Command(exe, args...)
 		c.Dir = dir
+		if in != nil {
+			c.Stdin = in
+		}
 		sys.Detach(c)
 		return c
 	}
@@ -143,6 +149,8 @@ func (j *Job) do() {
 		h.lateDone(j)
 	case "ask":
 		h.askJob(j)
+	case "askguard":
+		h.askGuard(j)
 	case "version":
 		h.runVersion(j.A[0], j.A[1])
 	}

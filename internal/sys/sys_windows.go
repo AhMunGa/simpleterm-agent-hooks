@@ -103,6 +103,32 @@ func OnEnd(fn func()) (stop func()) {
 // IgnoreHup does nothing here.
 func IgnoreHup() {}
 
+// OnStop calls fn once when this process is asked to stop: Ctrl+C or Ctrl+Break, and the
+// console closing, the user logging off or the system shutting down (which Go reports as
+// SIGTERM; Windows ends the process a few seconds later).
+func OnStop(fn func()) (stop func()) {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ch:
+			fn()
+		case <-done:
+		}
+	}()
+	return func() { signal.Stop(ch); close(done) }
+}
+
+// NoTTYStops does nothing here: Windows stops no process for using its console.
+func NoTTYStops() {}
+
+// IsTerminal tells whether f is a console.
+func IsTerminal(f *os.File) bool {
+	var m uint32
+	return syscall.GetConsoleMode(syscall.Handle(f.Fd()), &m) == nil
+}
+
 // Terminal opens the console for writing.
 func Terminal() (*os.File, error) { return os.OpenFile("CONOUT$", os.O_RDWR, 0) }
 

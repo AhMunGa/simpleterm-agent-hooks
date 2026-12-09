@@ -15,7 +15,7 @@ import (
 )
 
 var apps = map[string]string{"claude": "claude-code", "codex": "codex", "codex-notify": "codex", "agy": "antigravity",
-	"grok": "grok-build", "opencode": "opencode", "copilot": "copilot-cli", "notify": "script"}
+	"grok": "grok-build", "opencode": "opencode", "copilot": "copilot-cli", "notify": "script", "ask": "script"}
 
 // New is a run for an agent; nil for one that is not known or without a home folder.
 func New(agent, mode string) *Hook {

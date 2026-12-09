@@ -1,6 +1,21 @@
 # Changelog
 
-## 0.12.0 - unreleased
+## 0.13.0 - unreleased
+
+- **`simpleterm ask`: a script asks you, on your devices and its terminal** (issue AhMunGa/simple-term#934).
+  `simpleterm ask "Deploy?"` (also `simpleterm-hook ask`) sends the agents' own request (event format v2, `app`
+  `script`: a `permission` whose window is `other`, or with `--choices a,b[,c]` a `question` with one question and
+  its options) to every link at once, asks on the terminal too when standard input is one, and takes the first
+  answer: exit 0 approved (a choice is printed), 1 denied, 2 wrong use, 3 no answer within `--timeout` (default
+  120 s, at most 3600), 4 nobody can answer (no device takes it and no terminal, or `--require-remote`; it never
+  waits on a standard input that is not a terminal), 130 interrupted. `--title` names the asker (default: the
+  script's file name), `--json` prints the answer. Every link that got the question hears how it ended
+  (`resolved`: `applied` and `other`, `terminal`, `gone`), also when the program is interrupted (Ctrl+C, TERM,
+  HUP), runs out of time, loses its shell or is killed outright: a background child started with the question then
+  sends `gone`. No card stays on a phone, tablet or watch.
+- `~/.simpleterm/bin/simpleterm` takes `ask` as well as `notify`.
+
+## 0.12.0 - 2026-12-09
 
 **One program replaces the shell and PowerShell hooks.** `simpleterm-hook` (Go, standard library only, no service) does
 the work for Claude Code, Codex, OpenCode 2.x, Antigravity CLI, Grok Build and GitHub Copilot CLI on macOS, Linux, Windows,

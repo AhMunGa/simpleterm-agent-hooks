@@ -75,6 +75,14 @@ func OnEnd(fn func()) (stop func()) {
 // IgnoreHup keeps this process when its terminal closes.
 func IgnoreHup() { signal.Ignore(syscall.SIGHUP) }
 
+// OnStop calls fn once when this process is asked to stop: TERM, INT (Ctrl+C) or HUP (its
+// terminal or SSH connection closed).
+func OnStop(fn func()) (stop func()) { return OnEnd(fn) }
+
+// NoTTYStops lets a process in the background read and write its terminal without being
+// stopped for it: a read fails at once instead.
+func NoTTYStops() { signal.Ignore(syscall.SIGTTIN, syscall.SIGTTOU) }
+
 // Terminal opens the controlling terminal for writing.
 func Terminal() (*os.File, error) {
 	return os.OpenFile("/dev/tty", os.O_WRONLY|syscall.O_NOCTTY|syscall.O_NONBLOCK, 0)

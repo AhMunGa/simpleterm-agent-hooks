@@ -10508,7 +10508,8 @@ def t_cli(s):
               ("scan", "--x"), ("self-update", "--check", "--rollback")):
         s.check("cli misuse %s: 2, nothing on stdout" % " ".join(a), s.cli(*a)[:2] == (2, ""), str(s.cli(*a))[:200])
     rc, out, err = s.cli("ask", "Deploy?")
-    s.check("cli ask: not possible in this version (4), never a yes", rc == 4 and out == "" and "not available" in err, "%s %r %r" % (rc, out, err))
+    s.check("cli ask: nobody can answer here (no link, no terminal): 4 at once, never a yes",
+            rc == 4 and out == "" and "nobody can answer" in err, "%s %r %r" % (rc, out, err))
     # A hook ends with 0 whatever it gets.
     for a in (("hook",), ("hook", "bogus"), ("hook", "claude", "bogus"), ("hook", "agy", "bogus")):
         p = s.proc_run([str(BIN)] + list(a), input=b"\xff{not json", env=s.env(), cwd=str(s.tmp), timeout=30)
@@ -10837,6 +10838,395 @@ def t_install(s):
         shutil.rmtree(bindir, ignore_errors=True)
 
 
+# --- simpleterm ask (AhMunGa/simple-term#934) -------------------------------------------------------------------------
+
+def ask_links(s, tctl=None, tunnel_opts=None, relay_opts=None, more=(), relay=True, conf=None):
+    """The app connected through a tunnel (fmt=2, when tctl is given) and a relay link (fmt=2), with what each answers."""
+    links = ([(LINK_A, dict({"fmt": 2}, **(relay_opts or {})))] if relay else []) + list(more)
+    if tctl:
+        links.insert(0, (LINK_T, {"kind": "tunnel", "relay_url": tctl.url, "fmt": 2}))
+    s.setup(links, conf=conf)
+    if tctl:
+        tctl("/_ctl/reset", {})
+        tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown", **(tunnel_opts or {}))}})
+
+
+def ask_start(s, *args, **kw):
+    """simpleterm-hook ask <args> with no terminal: standard input is empty."""
+    p = s.popen([str(kw.get("bin") or BIN), "ask"] + [str(a) for a in args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, env=s.env(kw.get("env")), cwd=str(s.tmp))
+    p.t0 = time.time()
+    return p
+
+
+def ask_finish(p, timeout=90):
+    out, err = p.communicate(timeout=timeout)
+    return p.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"), time.time() - p.t0
+
+
+def ask_res(r):
+    return ((r.get("plain_json") or {}).get("res")) or {}
+
+
+def ask_ends(s, tctl, what):
+    """(tunnel resolved records, relay resolved records) once the program and its background children ended."""
+    s.settle("simpleterm ask and its background sends (%s)" % what)
+    return (ingests(s, "resolved", tctl) if tctl else []), ingests(s, "resolved")
+
+
+def ask_polled(s, tctl=None):
+    """The request went out and a link is waiting on it (its decision poll arrived)."""
+    return wait_for(lambda: [r for r in ((tctl("/_ctl/records")["records"] if tctl else []) + s.records()) if r["path"] == "/v1/decision"], 20)
+
+
+def ask_gone(s, tctl, what, rid_ev="permission"):
+    """Every link that got the request hears gone, naming the rid it got (the relay in plain rrid too)."""
+    t_end, r_end = ask_ends(s, tctl, what)
+    t_req, r_req = ingests(s, rid_ev, tctl), ingests(s, rid_ev)
+    ok = (len(t_end) == 1 and ask_res(t_end[0]).get("out") == "gone" and t_req and ask_res(t_end[0]).get("rrid") == t_req[0]["body"]["rid"]
+          and len(r_end) == 1 and ask_res(r_end[0]).get("out") == "gone" and r_req and r_end[0]["body"].get("rrid") == r_req[0]["body"]["rid"]
+          and "applied" not in r_end[0]["body"] and ask_res(r_end[0]).get("scope") == "req")
+    s.check("ask %s: every device hears gone, so no card stays" % what, ok,
+            str([(ask_res(r), r["body"].get("rrid")) for r in t_end + r_end])[:500])
+
+
+def t_ask_remote(s):
+    """simpleterm ask, a yes or no: the agents' request (a permission of app script whose window is other) goes to every
+    link at once; the first device's answer is the exit code, and every link hears how it ended: applied where it was
+    decided, other on the rest, the relay naming the request's rid in plain rrid (SimpleTerm if/relay-wait-ends)."""
+    tun, tctl = s.spawn_mock()
+    try:
+        # The connected app approves.
+        ask_links(s, tctl, {"decisions": [{"decision": "allow", "after": 1, "dext": {"act": "allow"}}]})
+        rc, out, err, el = ask_finish(ask_start(s, "Deploy to staging?", "--title", "deploy.sh", "--timeout", "40"))
+        s.check("ask: the app's approval exits 0 and prints nothing", rc == 0 and out == "", "%s %r %r" % (rc, out, err[-300:]))
+        t_req, r_req = ingests(s, "permission", tctl), ingests(s, "permission")
+        p = (t_req[0].get("plain_json") or {}) if t_req else {}
+        req = p.get("req") or {}
+        s.check("ask: the agents' permission (app script, window other, approve and deny, the title as its tool and in msg)",
+                p.get("app") == "script" and p.get("msg") == "deploy.sh: Deploy to staging?" and len(p.get("nonce") or "") == 32
+                and p.get("fmt") == 2 and req.get("win") == "other" and req.get("tool") == "deploy.sh" and req.get("wait") == "shared"
+                and req.get("can") == ["allow", "deny"] and (req.get("ask") or {}).get("text") == "Deploy to staging?"
+                and req.get("id") == "st-" + p.get("rid", "") and not [k for k in ("sid", "tab", "mux", "pane", "dir") if k in p],
+                str(p)[:700])
+        s.check("ask: one request to each link under one rid, the relay's with its nonce hash",
+                len(t_req) == 1 and len(r_req) == 1 and t_req[0]["body"]["rid"] == r_req[0]["body"]["rid"] and r_req[0].get("nh_ok") is True
+                and r_req[0].get("mac_ok") is True, str([(r["link"][:8], r["body"]["rid"], r.get("nh_ok")) for r in t_req + r_req]))
+        t_end, r_end = ask_ends(s, tctl, "the app approves")
+        s.check("ask: the app hears applied, the phone other (its notification closes), each naming the rid",
+                len(t_end) == 1 and ask_res(t_end[0]).get("out") == "applied" and ask_res(t_end[0]).get("act") == "allow"
+                and ask_res(t_end[0]).get("rrid") == t_req[0]["body"]["rid"] and ask_res(t_end[0]).get("req") == req.get("id")
+                and (t_end[0].get("plain_json") or {}).get("app") == "script"
+                and len(r_end) == 1 and ask_res(r_end[0]).get("out") == "other" and r_end[0]["body"].get("rrid") == r_req[0]["body"]["rid"]
+                and "applied" not in r_end[0]["body"],
+                str([(ask_res(r), r["body"].get("rrid")) for r in t_end + r_end])[:500])
+        s.check("ask: logged without the question", "permission links=2 waiting=2" in s.log_text() and "applied allow" in s.log_text()
+                and "staging" not in s.log_text(), s.log_text()[-600:])
+        # A phone denies through the relay (a notification's button: no extension).
+        ask_links(s, tctl, None, {"decision": "deny", "after": 1})
+        rc, out, err, el = ask_finish(ask_start(s, "Deploy?", "--json"))
+        s.check("ask: the phone's deny exits 1, --json says so",
+                rc == 1 and json.loads(out or "{}") == {"decision": "deny", "choice": None, "source": "remote"}, "%s %r %r" % (rc, out, err[-300:]))
+        t_end, r_end = ask_ends(s, tctl, "the phone denies")
+        s.check("ask: the phone hears applied (no closing push there), the app other",
+                len(r_end) == 1 and ask_res(r_end[0]).get("out") == "applied" and ask_res(r_end[0]).get("act") == "deny"
+                and r_end[0]["body"].get("applied") is True and len(t_end) == 1 and ask_res(t_end[0]).get("out") == "other",
+                str([ask_res(r) for r in t_end + r_end]))
+        # Approved through the relay, --json.
+        ask_links(s, tctl, None, {"decision": "allow", "after": 1})
+        rc, out, err, el = ask_finish(ask_start(s, "--json", "Deploy?"))
+        s.check("ask: the phone's approval exits 0, --json says so",
+                rc == 0 and json.loads(out or "{}") == {"decision": "allow", "choice": None, "source": "remote"}, "%s %r %r" % (rc, out, err[-300:]))
+        s.settle("the ends")
+    finally:
+        tun.terminate()
+        tun.wait(5)
+
+
+def t_ask_devices(s):
+    """Several devices (the connected app, two phones): the first answer counts, the device that gave it hears applied
+    and every other one other, so no card or notification stays anywhere."""
+    tun, tctl = s.spawn_mock()
+    try:
+        ask_links(s, tctl, None, None, more=[(LINK_B, {"fmt": 2, "decision": "allow", "after": 1})])
+        rc, out, err, el = ask_finish(ask_start(s, "Release v2?", "--timeout", "40"))
+        s.check("ask devices: the second phone's approval counts", rc == 0, "%s %r" % (rc, err[-300:]))
+        t_end, r_end = ask_ends(s, tctl, "the second phone approves")
+        by = {r["link"]: r for r in r_end}
+        a, b = by.get(LINK_A["id"]), by.get(LINK_B["id"])
+        rids = {r["link"]: r["body"]["rid"] for r in ingests(s, "permission")}
+        s.check("ask devices: the second phone applied, the first phone and the app other, each naming its rid",
+                len(r_end) == 2 and a and b and ask_res(b).get("out") == "applied" and b["body"].get("applied") is True
+                and ask_res(a).get("out") == "other" and "applied" not in a["body"] and a["body"].get("rrid") == rids.get(LINK_A["id"])
+                and b["body"].get("rrid") == rids.get(LINK_B["id"]) and len(t_end) == 1 and ask_res(t_end[0]).get("out") == "other",
+                str([(r["link"][:8], ask_res(r)) for r in t_end + r_end])[:500])
+    finally:
+        tun.terminate()
+        tun.wait(5)
+
+
+def t_ask_choices(s):
+    """--choices: one question with 2 or 3 options (the agents' quick question); the chosen one is printed."""
+    tun, tctl = s.spawn_mock()
+    pick = lambda n: {"act": "answer", "answers": [{"q": 0, "pick": [n]}]}
+    try:
+        # The connected app picks the second.
+        ask_links(s, tctl, {"decisions": [{"decision": "allow", "after": 1, "dext": pick(1)}]})
+        rc, out, err, el = ask_finish(ask_start(s, "Which environment?", "--choices", "staging, prod ,skip", "--title", "deploy"))
+        s.check("ask choices: the app's pick is printed, exit 0", rc == 0 and out == "prod\n", "%s %r %r" % (rc, out, err[-300:]))
+        t_req = ingests(s, "question", tctl)
+        p = (t_req[0].get("plain_json") or {}) if t_req else {}
+        req = p.get("req") or {}
+        s.check("ask choices: a decidable question with one question and its options",
+                p.get("app") == "script" and p.get("nonce") and req.get("win") == "question" and req.get("can") == ["answer", "deny"]
+                and req.get("wait") == "shared" and (req.get("ask") or {}).get("qs") == [{"q": "Which environment?", "h": "deploy", "multi": False,
+                "free": False, "opts": [{"l": "staging"}, {"l": "prod"}, {"l": "skip"}]}], str(p)[:700])
+        t_end, r_end = ask_ends(s, tctl, "the app picks")
+        s.check("ask choices: the app hears applied (answer), the phone other",
+                len(t_end) == 1 and ask_res(t_end[0]).get("out") == "applied" and ask_res(t_end[0]).get("act") == "answer"
+                and len(r_end) == 1 and ask_res(r_end[0]).get("out") == "other", str([ask_res(r) for r in t_end + r_end]))
+        # A phone picks the third (a quick question's button), --json.
+        ask_links(s, tctl, None, {"decision": "allow", "after": 1, "dext": pick(2)})
+        rc, out, err, el = ask_finish(ask_start(s, "Which?", "--choices", "staging,prod,skip", "--json"))
+        s.check("ask choices: the phone's pick, --json", rc == 0 and json.loads(out or "{}") == {"decision": "allow", "choice": "skip", "source": "remote"},
+                "%s %r %r" % (rc, out, err[-300:]))
+        s.settle("the ends")
+        # A pick that is not there is dropped: the app hears bad and gets the question again under a new rid; the
+        # phone's pick then counts, and the app's end names the rid it got last.
+        ask_links(s, tctl, {"decisions": [{"decision": "allow", "after": 0.5, "dext": pick(7)}]},
+                  {"decision": "allow", "after": 4, "dext": pick(0)})
+        rc, out, err, el = ask_finish(ask_start(s, "Which?", "--choices", "staging,prod"))
+        t_end, r_end = ask_ends(s, tctl, "a bad pick")
+        t_q = ingests(s, "question", tctl)
+        link_end = [r for r in t_end if ask_res(r).get("scope") == "link"]
+        req_end = [r for r in t_end if ask_res(r).get("scope") == "req"]
+        s.check("ask choices: a bad pick is dropped, the next one counts", rc == 0 and out == "staging\n", "%s %r %r" % (rc, out, err[-300:]))
+        s.check("ask choices: the app hears bad and gets the question again; its end names the last rid",
+                len(link_end) == 1 and ask_res(link_end[0]).get("out") == "bad" and len(t_q) == 2 and t_q[0]["body"]["rid"] != t_q[1]["body"]["rid"]
+                and len(req_end) == 1 and ask_res(req_end[0]).get("out") == "other" and ask_res(req_end[0]).get("rrid") == t_q[1]["body"]["rid"]
+                and len(r_end) == 1 and ask_res(r_end[0]).get("out") == "applied",
+                str([ask_res(r) for r in t_end + r_end]) + str([r["body"]["rid"] for r in t_q]))
+        # No choice: deny.
+        ask_links(s, tctl, None, {"decision": "deny", "after": 1})
+        rc, out, err, el = ask_finish(ask_start(s, "Which?", "--choices", "a,b"))
+        s.check("ask choices: deny exits 1, nothing printed", rc == 1 and out == "", "%s %r" % (rc, out))
+        s.settle("the ends")
+    finally:
+        tun.terminate()
+        tun.wait(5)
+
+
+def t_ask_timeout(s):
+    """--timeout: no answer in time exits 3, and every device hears gone (window would leave the cards: SimpleTerm
+    if/relay-wait-ends#window)."""
+    tun, tctl = s.spawn_mock()
+    try:
+        ask_links(s, tctl)
+        rc, out, err, el = ask_finish(ask_start(s, "Deploy?", "--timeout", "3"))
+        s.check("ask timeout: exit 3 after --timeout", rc == 3 and 2.5 < el < 20 and "no answer within 3 s" in err and out == "",
+                "%s %.1fs %r" % (rc, el, err[-300:]))
+        ask_gone(s, tctl, "timeout")
+        s.check("ask timeout: logged", "ask timeout" in s.log_text(), s.log_text()[-400:])
+    finally:
+        tun.terminate()
+        tun.wait(5)
+
+
+def t_ask_signal(s):
+    """Ctrl+C (SIGINT), SIGTERM and SIGHUP end the wait with 130, and every device hears gone. A program killed outright
+    (SIGKILL; Windows: TerminateProcess) leaves its guard, a background child that tells them gone; and so does a
+    program whose shell is killed."""
+    tun, tctl = s.spawn_mock()
+    try:
+        for sig in ([] if IS_WIN else [signal.SIGINT, signal.SIGTERM, signal.SIGHUP]) + ["kill"]:
+            name = "kill" if sig == "kill" else sig.name
+            ask_links(s, tctl)
+            p = ask_start(s, "Deploy?", "--timeout", "60")
+            ask_polled(s, tctl)
+            if sig == "kill":
+                p.kill()
+            else:
+                p.send_signal(sig)
+            rc, out, err, el = ask_finish(p, 30)
+            if sig == "kill":
+                s.check("ask killed: the guard says it", wait_for(lambda: "gone: the program ended without a word" in s.log_text(), 20),
+                        s.log_text()[-400:])
+            else:
+                s.check("ask %s: exit 130 at once" % name, rc == 130 and el < 20 and "cancelled" in err, "%s %.1fs %r" % (rc, el, err[-300:]))
+            ask_gone(s, tctl, name)
+        if IS_WIN:
+            return
+        # The shell that runs it is killed: the program sees it is no longer its child and ends the request.
+        ask_links(s, tctl)
+        sh = s.popen(["sh", "-c", '"$0" ask "Deploy?" --timeout 60 </dev/null >/dev/null 2>&1; :', str(BIN)], env=s.env(), cwd=str(s.tmp))
+        ask_polled(s, tctl)
+        sh.kill()
+        sh.wait(10)
+        ask_gone(s, tctl, "shell killed")
+        s.check("ask shell killed: logged", "ask parent-gone" in s.log_text(), s.log_text()[-400:])
+    finally:
+        tun.terminate()
+        tun.wait(5)
+
+
+def t_ask_unreachable(s):
+    """Nobody can answer: exit 4 at once, never a wait on a standard input that is not a terminal."""
+    s.setup([])
+    rc, out, err, el = ask_finish(ask_start(s, "Deploy?"))
+    s.check("ask unreachable: no link and no terminal", rc == 4 and el < 15 and "nobody can answer" in err and not ingests(s),
+            "%s %.1fs %r" % (rc, el, err[-300:]))
+    rc, out, err, el = ask_finish(ask_start(s, "Deploy?", "--require-remote"))
+    s.check("ask unreachable: --require-remote and no link", rc == 4 and el < 15, "%s %r" % (rc, err[-300:]))
+    probe = __import__("socket").socket()
+    probe.bind(("127.0.0.1", 0))
+    closed = probe.getsockname()[1]
+    probe.close()
+    s.setup([(LINK_T, {"kind": "tunnel", "relay_url": "http://127.0.0.1:%d" % closed, "fmt": 2})])
+    rc, out, err, el = ask_finish(ask_start(s, "Deploy?"))
+    s.check("ask unreachable: the only tunnel is gone", rc == 4 and el < 20 and "nobody can answer" in err, "%s %.1fs %r" % (rc, el, err[-300:]))
+    s.settle("the ends")
+    tun, tctl = s.spawn_mock()
+    try:
+        # Links that take nothing to wait on: the app shows nothing (suppressed), the relay has no device.
+        ask_links(s, tctl, {"push": "suppressed"}, {"push": "no-device"})
+        rc, out, err, el = ask_finish(ask_start(s, "Deploy?", "--timeout", "60"))
+        s.check("ask unreachable: no link waits", rc == 4 and el < 20, "%s %.1fs %r" % (rc, el, err[-300:]))
+        ask_gone(s, tctl, "no link waits")
+        # The only device stops waiting midway (the app's connection ends): 4 then, not at the timeout.
+        ask_links(s, tctl, relay=False)
+        p = ask_start(s, "Deploy?", "--timeout", "60")
+        ask_polled(s, tctl)
+        tun.terminate()
+        tun.wait(5)
+        rc, out, err, el = ask_finish(p, 40)
+        s.check("ask unreachable: the app's connection ends midway", rc == 4 and el < 30 and "no device waits" in err,
+                "%s %.1fs %r" % (rc, el, err[-300:]))
+        s.settle("the ends")
+    finally:
+        tun.terminate()
+        tun.wait(5)
+
+
+def t_ask_args(s):
+    """Wrong use exits 2 with the usage and sends nothing; --help; the short name simpleterm ask."""
+    s.setup([(LINK_A, {"fmt": 2})])
+    for args in ([], ["a", "b"], ["x", "--choices", "only"], ["x", "--choices", "a,b,c,d"], ["x", "--choices", "a,,b"],
+                 ["x", "--choices", "Yes,yes"], ["x", "--timeout", "0"], ["x", "--timeout", "3601"], ["x", "--timeout", "soon"],
+                 ["x", "--bogus"], ["-x"], ["x", "--title"], ["   "], ["x" * 501]):
+        rc, out, err = s.cli("ask", *args)
+        s.check("ask args %r: exit 2 with the usage" % (args,)[:60], rc == 2 and "usage: simpleterm ask" in err and out == "", "%s %r" % (rc, err[-300:]))
+    s.check("ask args: nothing sent for wrong use", not ingests(s), str(ingests(s))[:200])
+    rc, out, err = s.cli("ask", "--help")
+    s.check("ask --help", rc == 0 and "--require-remote" in out and "130 interrupted" in out, out[-300:])
+    # ~/.simpleterm/bin/simpleterm: notify and ask; nothing else.
+    alias = s.tmp / ("simpleterm" + EXE)
+    if not alias.exists():
+        if IS_WIN:
+            os.link(str(BIN), str(alias))
+        else:
+            os.symlink(str(BIN), str(alias))
+    s.setup([])
+    p = s.proc_run([str(alias), "ask", "Deploy?", "--require-remote"], env=s.env(), cwd=str(s.tmp), timeout=30, stdin=subprocess.DEVNULL)
+    s.check("ask: simpleterm ask is the same command", p.returncode == 4 and b"nobody can answer" in p.stderr, "%s %r" % (p.returncode, p.stderr[-300:]))
+    p = s.proc_run([str(alias), "scan"], env=s.env(), cwd=str(s.tmp), timeout=30, stdin=subprocess.DEVNULL)
+    s.check("ask: simpleterm takes notify and ask only", p.returncode == 2 and b"simpleterm ask" in p.stderr, "%s %r" % (p.returncode, p.stderr[-300:]))
+
+
+def ask_pty(s, args, feed=(), extra=None, until=b"]: ", timeout=40):
+    """simpleterm ask (the program under its short name) on a terminal. Each item of feed is typed once that many
+    prompts (until) have shown; returns (exit code, terminal output)."""
+    env = s.env(extra)
+    pid, fd = pty.fork()
+    if pid > 0:
+        track(pid, s)
+    if pid == 0:
+        try:
+            os.chdir(str(s.tmp))
+            os.execve(str(BIN), ["simpleterm", "ask"] + list(args), env)
+        finally:
+            os._exit(127)
+    out, typed = b"", 0
+    end = time.time() + timeout
+    while time.time() < end:
+        if typed < len(feed) and out.count(until) > typed:
+            os.write(fd, feed[typed])
+            typed += 1
+        r, _, _ = select.select([fd], [], [], 0.2)
+        if r:
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            out += chunk
+        else:
+            done, status = os.waitpid(pid, os.WNOHANG)
+            if done:
+                os.close(fd)
+                return os.waitstatus_to_exitcode(status), out
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+    try:
+        _, status = os.waitpid(pid, 0)
+    except ChildProcessError:
+        status = 0
+    os.close(fd)
+    return os.waitstatus_to_exitcode(status), out
+
+
+def t_ask_tty(s):
+    """On a terminal the question is asked there too: [y/N] or the numbered choices, the first answer from anywhere
+    counts; one typed here ends the request on the devices (terminal). Ctrl+C ends it with gone and 130, Ctrl+D with
+    no device left exits 4, and --require-remote asks nothing here."""
+    s.setup([])
+    for keys, want, what in (([b"y\n"], 0, "y"), ([b"n\n"], 1, "n"), ([b"\n"], 1, "Enter (no)"), ([b"maybe\n", b"YES\n"], 0, "again, then YES")):
+        rc, tty = ask_pty(s, ["Deploy?"], keys)
+        s.check("ask tty, no device: %s" % what, rc == want and b"Deploy?" in tty and b"Answer [y/N]: " in tty
+                and (len(keys) == 1 or b"Please answer [y/N]: " in tty), "%s %r" % (rc, tty[-400:]))
+    rc, tty = ask_pty(s, ["Which?", "--choices", "staging,prod,skip"], [b"2\n"])
+    s.check("ask tty: a choice by number is printed", rc == 0 and b"  2) prod" in tty and b"Answer [1-3]: " in tty and tty.endswith(b"prod\r\n"),
+            "%s %r" % (rc, tty[-400:]))
+    rc, tty = ask_pty(s, ["Which?", "--choices", "staging,prod", "--json"], [b"Staging\n"])
+    s.check("ask tty: a choice by name, --json", rc == 0 and b'{"decision":"allow","choice":"staging","source":"tty"}' in tty, "%s %r" % (rc, tty[-400:]))
+    rc, tty = ask_pty(s, ["Deploy?"], [b"\x04"])
+    s.check("ask tty: Ctrl+D with no device is nobody to answer", rc == 4 and b"nobody can answer" in tty, "%s %r" % (rc, tty[-400:]))
+    rc, tty = ask_pty(s, ["Deploy?", "--require-remote"])
+    s.check("ask tty: --require-remote asks nothing on the terminal", rc == 4 and b"[y/N]" not in tty, "%s %r" % (rc, tty[-400:]))
+    tun, tctl = s.spawn_mock()
+    try:
+        # Answered here while the devices wait: they hear terminal.
+        ask_links(s, tctl)
+        rc, tty = ask_pty(s, ["Deploy?", "--title", "release"], [b"y\n"])
+        s.check("ask tty: answered here while the devices wait", rc == 0 and b"[release] Deploy?" in tty and b"the first answer counts" in tty
+                and b"Answer here [y/N]: " in tty, "%s %r" % (rc, tty[-400:]))
+        t_end, r_end = ask_ends(s, tctl, "answered at the terminal")
+        s.check("ask tty: every device hears terminal",
+                len(t_end) == 1 and ask_res(t_end[0]).get("out") == "terminal" and len(r_end) == 1 and ask_res(r_end[0]).get("out") == "terminal"
+                and r_end[0]["body"].get("rrid") == (ingests(s, "permission") or [{"body": {}}])[0]["body"].get("rid"),
+                str([ask_res(r) for r in t_end + r_end]))
+        # A device answers while the terminal's prompt is open.
+        ask_links(s, tctl, None, {"decision": "allow", "after": 2})
+        rc, tty = ask_pty(s, ["Deploy?"])
+        s.check("ask tty: a device answers first, the terminal says so", rc == 0 and b"Approved on a device." in tty, "%s %r" % (rc, tty[-400:]))
+        s.settle("the ends")
+        # Ctrl+C on the prompt.
+        ask_links(s, tctl)
+        rc, tty = ask_pty(s, ["Deploy?"], [b"\x03"])
+        s.check("ask tty: Ctrl+C exits 130", rc == 130 and b"cancelled" in tty, "%s %r" % (rc, tty[-400:]))
+        ask_gone(s, tctl, "Ctrl+C on the terminal")
+        # No device can take it: the terminal alone.
+        ask_links(s, tctl, {"push": "suppressed"}, {"push": "no-device"})
+        rc, tty = ask_pty(s, ["Deploy?"], [b"n\n"])
+        s.check("ask tty: no device takes it, the terminal answers", rc == 1 and b"No SimpleTerm device can answer now." in tty, "%s %r" % (rc, tty[-400:]))
+        s.settle("the ends")
+    finally:
+        tun.terminate()
+        tun.wait(5)
+
+
 TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t_timeout, t_multi_link,
          t_tunnel, t_revoked, t_simpleterm_gating, t_local_answer, t_same_second_prompt, t_notifications, t_background_work, t_background_work_kinds, t_background_screen_values, t_background_screen_clear, t_question_while_background, t_copilot_session_end, t_usage_ask_deadline, t_service_shells, t_user_prompt_old_tasks, t_schedules, t_schedule_end, t_done_delay, t_background_events_and_badges, t_small_audit_fixes, t_codex_goal, t_agent_gone, t_events,
          t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_cli, t_usage_read, t_usage_active, t_usage_vendor, t_scan_doctor, t_install, t_opencode_sub,
@@ -10845,7 +11235,8 @@ TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
          t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_plan_approved, t_v2_link_waits, t_v2_held, t_v2_held_bg, t_v2_not_sent,
          t_v2_state, t_v2_state_turns, t_sub_sessions, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
-         t_v2_versions, t_v2_claude_question_once, t_alerts_vectors, t_alerts_file, t_alerts_relay]
+         t_v2_versions, t_v2_claude_question_once, t_alerts_vectors, t_alerts_file, t_alerts_relay,
+         t_ask_remote, t_ask_devices, t_ask_choices, t_ask_timeout, t_ask_signal, t_ask_unreachable, t_ask_args, t_ask_tty]
 
 # Seconds a settle on Windows waits after the last process and relay request (Suite.settle).
 WIN_QUIET = 1
@@ -10862,6 +11253,7 @@ WIN_SKIP = {
     "t_plan_watch": "its tmux, herdr and ps stand-ins are #!/bin/sh scripts with POSIX process data (tab_bin)",
     "t_plan_approved": "its tmux, herdr and ps stand-ins are #!/bin/sh scripts with POSIX process data (tab_bin)",
     "t_v2_tab": "its ps, tmux and herdr stand-ins are #!/bin/sh scripts with POSIX process data (tab_bin)",
+    "t_ask_tty": "it needs a pseudo-terminal",
 }
 
 # The user's folders on Windows that a hook's environment points into the suite's folder (win_env); the
