@@ -22,12 +22,23 @@ type Job struct {
 	Kind       string
 	H          *Hook
 	Ev         *Event
-	Scope      string // send: all, tunnel or relay
-	NoRelay    bool   // send: the session's level keeps it from the relays
-	File, Text string // send: written once a link took the event
+	Scope      string   // send: all, tunnel or relay
+	NoRelay    bool     // send: the session's level keeps it from the relays
+	Skip       []string // send to the relays (a request's alert): the link ids its tunnels left out
+	File, Text string   // send: written once a link took the event
 	To         []Addressed
 	A          []string
 	N          int64
+}
+
+// route is the route of a send to the relays alone: the request that sends it asked the
+// tunnels, and its event carries fast as their answers said.
+func (j *Job) route() route {
+	rt := route{skip: map[string]bool{}, fast: j.Ev.Fast}
+	for _, id := range j.Skip {
+		rt.skip[id] = true
+	}
+	return rt
 }
 
 // later adds a job with this run's state as it is now.
@@ -69,8 +80,11 @@ func writeJobs(path string, jobs []Job) error {
 // standard streams and not its folder.
 func spawn(dir string, args ...string) error { return spawnFed(dir, nil, args...) }
 
-// spawnFed is spawn with in as the child's standard input (nil: none).
-func spawnFed(dir string, in *os.File, args ...string) error {
+// spawnFed is spawn with in as the child's standard input (nil: none). A variable: a Go test
+// runs the child's jobs in its own process, not the test program again.
+var spawnFed = startChild
+
+func startChild(dir string, in *os.File, args ...string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err

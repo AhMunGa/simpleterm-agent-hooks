@@ -5,9 +5,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
@@ -29,6 +31,7 @@ type Event struct {
 	RRid               string // resolved: the request it ends, named to a relay in plain text
 	Applied            bool   // resolved: to the relay link whose decision was printed
 	Replay             bool   // a request sent again to a connection that opened while it waits
+	Fast               bool   // to a relay: the tunnels were asked first and this link needs the push now (if/relay-http#fast)
 }
 
 func (h *Hook) newEvent(ev, rid string) *Event {
@@ -95,6 +98,10 @@ func (h *Hook) seal(l *links.Link, e *Event) (string, wire.Meta) {
 	if e.Nonce != "" {
 		b += ",\"nh\":\"" + wire.Sha256(e.Nonce) + "\""
 	}
+	// No seen wait at the relay (if/relay-http#fast): an end and a usage report push nothing to wait for.
+	if e.Fast && !l.Tunnel && e.Ev != "resolved" && e.Ev != "usage" {
+		b += ",\"fast\":true"
+	}
 	return b + ",\"env\":" + env + "}", m
 }
 
@@ -104,9 +111,105 @@ type answer struct {
 	code int
 	err  string // the error code of a 400
 	held bool   // the app holds the request back for a wait the user is looking at
+
+	// A tunnel's routing fields (if/ssh-tunnel-http#routing), each only in its own form.
+	skipAll bool     // skip_all_relays: no relay link gets the event
+	skipIDs []string // skip_relay_links: this device's own relay links
+	holdSec int      // hold_sec, 1 to 330: the relays get it after the hold, unless the tunnel saw it
+	routed  bool     // the answer carried one of them: an app that routes (an older one never does)
 }
 
 func (a answer) ok() bool { return a.code == 200 }
+
+// maxHold is the longest hold_sec a tunnel asks for (if/ssh-tunnel-http#routing).
+const maxHold = 330
+
+// readRoute takes the routing fields of a tunnel's 200 answer. A value not in its form is
+// left out, as absent; the first of a key given twice counts.
+func (a *answer) readRoute(resp string) {
+	seen := map[string]bool{}
+	for _, f := range jsonx.Facts(resp) {
+		if seen[f.P] {
+			continue
+		}
+		seen[f.P] = true
+		switch n, ok := strings.CutPrefix(f.P, "skip_relay_links."); {
+		case f.P == "skip_all_relays":
+			a.skipAll = f.T == 'r' && f.V == "true"
+		case f.P == "hold_sec":
+			if f.T == 'r' && jsonx.IsDigits(f.V) {
+				v, ok := sys.Uint(f.V)
+				if !ok || v > maxHold {
+					v = maxHold
+				}
+				a.holdSec = int(v)
+			}
+		case ok && jsonx.IsDigits(n) && f.T == 's' && wire.IsHex(f.V, 32) && len(a.skipIDs) < links.Max &&
+			!slices.Contains(a.skipIDs, f.V):
+			a.skipIDs = append(a.skipIDs, f.V)
+		}
+	}
+	a.routed = a.skipAll || len(a.skipIDs) > 0 || a.holdSec > 0
+}
+
+// route is what the tunnels' answers to one event say of its relay links
+// (if/ssh-tunnel-http#routing).
+type route struct {
+	skipAll bool
+	skip    map[string]bool // relay link ids left out
+	hold    int             // seconds; 0: no hold
+	holders []*links.Link   // the tunnels that hold it, asked after the hold
+	fast    bool            // a relay link left needs the push now (if/relay-http#fast)
+}
+
+// told is one tunnel's answer to an event.
+type told struct {
+	l *links.Link
+	a answer
+}
+
+// routeOf reads the answers of the tunnels the event went to. A relay link left gets it with
+// fast (if/relay-http#fast: the hook asked the device over its tunnel first) when tunnels were
+// asked and none took the event (the app is away: nobody will tell the relay it was seen) or
+// when every tunnel that took it routes it (the devices connected have left themselves out).
+// Without a tunnel to ask, or after an app that took it without a word of routing, the app may
+// still tell the relay it showed it (seen, also from the terminal's own alerts), so the relay
+// waits for that as before. Of several holds the shortest counts.
+func routeOf(ts []told) route {
+	rt := route{skip: map[string]bool{}}
+	took, routed := 0, 0
+	for _, t := range ts {
+		if !t.a.ok() {
+			continue
+		}
+		took++
+		if t.a.routed {
+			routed++
+		}
+		rt.skipAll = rt.skipAll || t.a.skipAll
+		for _, id := range t.a.skipIDs {
+			rt.skip[id] = true
+		}
+		if t.a.holdSec > 0 {
+			rt.holders = append(rt.holders, t.l)
+			if rt.hold == 0 || t.a.holdSec < rt.hold {
+				rt.hold = t.a.holdSec
+			}
+		}
+	}
+	rt.fast = (len(ts) > 0 && took == 0) || (took > 0 && routed == took)
+	return rt
+}
+
+// ids are the relay link ids a route leaves out, in a stable order.
+func (rt route) ids() []string {
+	var s []string
+	for id := range rt.skip {
+		s = append(s, id)
+	}
+	slices.Sort(s)
+	return s
+}
 
 func keep(s, set string) string {
 	return strings.Map(func(r rune) rune {
@@ -138,6 +241,9 @@ func (h *Hook) post(ctx context.Context, l *links.Link, ev, body string, limit t
 			a.push = push
 		}
 		a.held = g["held"] == "true"
+		if l.Tunnel {
+			a.readRoute(resp)
+		}
 	case 410:
 		_ = sys.Write(links.Revoked(h.runDir(), l.ID), "")
 	case 400:
@@ -151,8 +257,27 @@ func (h *Hook) post(ctx context.Context, l *links.Link, ev, body string, limit t
 	if push == "" {
 		push = "-"
 	}
-	h.log("ingest ev="+ev, "link="+l.Short(), "http="+code3(code), "push="+push)
+	words := []string{"ingest ev=" + ev, "link=" + l.Short(), "http=" + code3(code), "push=" + push}
+	if a.routed {
+		words = append(words, "route="+a.routeWords())
+	}
+	h.log(words...)
 	return a
+}
+
+// routeWords are a tunnel's routing fields for the log: skip-all, skip<n>, hold<s>.
+func (a answer) routeWords() string {
+	var w []string
+	if a.skipAll {
+		w = append(w, "skip-all")
+	}
+	if len(a.skipIDs) > 0 {
+		w = append(w, "skip"+strconv.Itoa(len(a.skipIDs)))
+	}
+	if a.holdSec > 0 {
+		w = append(w, "hold"+strconv.Itoa(a.holdSec))
+	}
+	return strings.Join(w, ",")
 }
 
 func code3(c int) string {
@@ -205,41 +330,152 @@ func (h *Hook) send(ev, rid, scope, file, text string) {
 	h.later(Job{Kind: "send", Ev: h.newEvent(ev, rid), Scope: scope, NoRelay: hold, File: file, Text: text})
 }
 
-// deliver sends a job's event. Tunnels go first: the app reports a shown event to
-// the relay ("seen"), which holds a push for a few seconds to hear that, so a device
-// that is connected gets no second alert.
+// deliver sends a job's event. Tunnels go first, and their answers say which relay links
+// still get it (if/ssh-tunnel-http#routing): none when the user has it on a device that
+// needs no other, not that device's own, and after a hold only when the tunnel that held it
+// did not see it. A relay link left gets it with fast where nothing would tell the relay it
+// was seen; otherwise the relay holds the push a few seconds to hear the app's seen, so a
+// device that is connected gets no second alert.
 func (h *Hook) deliver(j *Job) {
 	tunnels, relays := h.loadLinks()
 	var mu sync.Mutex
 	var held []*links.Link
-	each := func(ls []*links.Link) {
+	var ts []told
+	each := func(h *Hook, ls []*links.Link, e *Event) {
 		var wg sync.WaitGroup
 		for _, l := range ls {
 			wg.Go(func() {
-				a := h.ingest(context.Background(), l, j.Ev, 0)
+				a := h.ingest(context.Background(), l, e, 0)
 				mu.Lock()
 				defer mu.Unlock()
 				if a.ok() && j.File != "" {
 					_ = sys.Write(j.File, j.Text+"\n")
 				}
-				if a.held && l.Tunnel && l.Fmt2 {
-					held = append(held, l)
+				if l.Tunnel {
+					ts = append(ts, told{l, a})
+					if a.held && l.Fmt2 {
+						held = append(held, l)
+					}
 				}
 			})
 		}
 		wg.Wait()
 	}
 	if j.Scope != "relay" {
-		each(tunnels)
+		each(h, tunnels, j.Ev)
 	}
-	if j.Scope != "tunnel" && !j.NoRelay {
-		each(relays)
+	// Beside a held request's wait below (a hold may last minutes), with a copy of the run:
+	// that wait sets the run's time.
+	var wg sync.WaitGroup
+	c := *h
+	c.jobs = nil
+	if j.Scope != "tunnel" && !j.NoRelay && len(relays) > 0 {
+		rt := j.route()
+		if j.Scope != "relay" {
+			rt = routeOf(ts)
+		}
+		wg.Go(func() { c.toRelays(j.Ev, relays, rt, each) })
 	}
 	// An undecidable request that a tunnel holds back for a wait the user is looking
 	// at is told again while it is open (if/ssh-tunnel-wait#held-undecidable).
 	if len(held) > 0 && j.Ev.Spec != nil && (j.Ev.Spec.Has("req.wait", "none") || h.Hb.Kind == "claude_ask") {
 		h.heldWait(j.Ev, held)
 	}
+	wg.Wait()
+	// The log is trimmed for a run that wrote to it.
+	if atomic.LoadInt32(&c.logged) != 0 {
+		atomic.StoreInt32(&h.logged, 1)
+	}
+}
+
+// toRelays sends event e to the relay links route rt leaves.
+func (h *Hook) toRelays(e *Event, relays []*links.Link, rt route, each func(*Hook, []*links.Link, *Event)) {
+	if rt.skipAll {
+		h.log("route ev="+e.Ev, "skip-all")
+		return
+	}
+	var left []*links.Link
+	for _, l := range relays {
+		if rt.skip[l.ID] {
+			h.log("route ev="+e.Ev, "skip link="+l.Short())
+			continue
+		}
+		left = append(left, l)
+	}
+	if len(left) == 0 {
+		return
+	}
+	c := *e
+	c.Fast = rt.fast
+	if rt.hold > 0 {
+		if h.holdSeen(e, rt) {
+			return
+		}
+		// Sent minutes later, with the time it goes: a receiver takes no event more than
+		// 5 minutes off. The same rid.
+		now := time.Now()
+		h.Now, h.TS = now.Unix(), now.Unix()
+		c = *retimed(&c, now)
+		c.Fast = true
+	}
+	each(h, left, &c)
+}
+
+// retimed is a copy of event e with the time t: ts, and tms where its fields have one.
+func retimed(e *Event, t time.Time) *Event {
+	c := *e
+	c.TS = itoa(t.Unix())
+	if e.Spec != nil {
+		s := *e.Spec
+		s.Lines = slices.Clone(s.Lines)
+		for k := range s.Lines {
+			if s.Lines[k].P == "tms" {
+				s.Lines[k].V = itoa(t.UnixMilli())
+			}
+		}
+		c.Spec = &s
+	}
+	return &c
+}
+
+// holdSeen waits out a tunnel's hold, then asks each tunnel that held event e whether the
+// user saw it there (if/ssh-tunnel-http#hold-check). Only 200 with seen true counts: an
+// unknown rid, an app without the check, no answer or a tunnel that is gone means the relays
+// get it (a duplicate, never a missed alert).
+func (h *Hook) holdSeen(e *Event, rt route) bool {
+	d := time.Duration(rt.hold) * time.Second
+	if ms, ok := sys.Uint(sys.TestEnv("HOLD_MS")); ok {
+		d = time.Duration(ms) * time.Millisecond
+	}
+	h.log("hold ev="+e.Ev, "sec="+strconv.Itoa(rt.hold), "tunnels="+strconv.Itoa(len(rt.holders)))
+	time.Sleep(d)
+	var seen atomic.Bool
+	var wg sync.WaitGroup
+	for _, l := range rt.holders {
+		wg.Go(func() {
+			// The connection may have ended meanwhile, and its port be another's now.
+			if now, _ := links.Load(l.File, h.runDir()); now == nil || now.URL != l.URL {
+				h.log("hold-check link="+l.Short(), "gone")
+				return
+			}
+			code, resp := l.Do(context.Background(), "GET", "/v1/hold-check?rid="+e.Rid, "", 5*time.Second, 4096)
+			s := false
+			if code == 200 {
+				for _, f := range jsonx.Facts(resp) {
+					if f.P == "seen" {
+						s = f.T == 'r' && f.V == "true"
+						break
+					}
+				}
+			}
+			h.log("hold-check link="+l.Short(), "http="+code3(code), "seen="+strconv.FormatBool(s))
+			if s {
+				seen.Store(true)
+			}
+		})
+	}
+	wg.Wait()
+	return seen.Load()
 }
 
 // --- states ---------------------------------------------------------------------

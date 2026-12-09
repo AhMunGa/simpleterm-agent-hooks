@@ -7,6 +7,8 @@ and serves the relay's host endpoints (protocol v1):
   POST /v1/ingest                 records the request, answers {"ok":true,"push":...}
                                   (push "held": {"ok":true,"push":"suppressed","held":true})
   GET  /v1/decision?rid=&wait=    long-polls; answers pending or decided
+  GET  /v1/hold-check?rid=        the app's tunnel (SimpleTerm if/ssh-tunnel-http#hold-check): a link's
+                                  hold_check (an object answered with 200, or an HTTP code); 404 without one
 
 It also plays the device: for a link configured with a decision it decrypts the
 envelope with `openssl` (the enc key is part of the test config), checks the MAC
@@ -22,7 +24,9 @@ response. `req` defaults to the request's own req.id.
 Test control endpoints (no auth, loopback only):
   POST /_ctl/config   {"links":{id:{secret,enc,mac,push,decision,after,decisions,
                         revoked,decision_http,ingest_delay,dext,unknown_error,
-                        shown,qdec,push_seq}}}
+                        shown,qdec,push_seq,route,hold_check}}}
+                      route: fields added to every 200 ingest answer (the tunnel's routing:
+                      skip_all_relays, skip_relay_links, hold_sec)
   GET  /_ctl/records  every request seen, with decrypted plaintext and checks
   GET  /_ctl/busy     {"busy": requests to the host endpoints under way}
   POST /_ctl/reset
@@ -234,11 +238,12 @@ class Handler(BaseHTTPRequestHandler):
         rec["push"] = push
         with LOCK:
             STATE["records"].append(rec)
+        route = dict(link.get("route") or {})
         if push == "held":
             # A v2 app's tunnel holding the request back for a wait the user is looking at
             # (SimpleTerm if/ssh-tunnel-wait#open-window): suppressed, and asked to tell it again.
-            return self._send(200, {"ok": True, "push": "suppressed", "held": True})
-        return self._send(200, {"ok": True, "push": push})
+            return self._send(200, dict({"ok": True, "push": "suppressed", "held": True}, **route))
+        return self._send(200, dict({"ok": True, "push": push}, **route))
 
     def _get(self):
         url = urlparse(self.path)
@@ -249,6 +254,8 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 recs = list(STATE["records"])
             return self._send(200, {"records": recs})
+        if url.path == "/v1/hold-check":
+            return self._hold_check(url)
         if url.path != "/v1/decision":
             return self._send(404, {"ok": False, "error": "not-found"})
         q = parse_qs(url.query)
@@ -299,6 +306,28 @@ class Handler(BaseHTTPRequestHandler):
             if time.time() >= end:
                 return self._send(200, {"ok": True, "status": "pending"})
             time.sleep(0.1)
+
+
+def _hold_check(self, url):
+    """GET /v1/hold-check?rid= (SimpleTerm if/ssh-tunnel-http#hold-check): whether the user saw an event the tunnel
+    answered with hold_sec. A link's hold_check: {"seen": bool} answers 200, {"http": n} that code; none: 404
+    not-found, as an app without the check."""
+    q = parse_qs(url.query)
+    lid, link = self._auth()
+    rec = {"path": url.path, "link": lid, "received": time.time(), "rid": q.get("rid", [""])[0]}
+    with LOCK:
+        STATE["records"].append(rec)
+    if not lid:
+        return self._send(401, {"ok": False, "error": "unauthorized"})
+    hc = link.get("hold_check")
+    if not hc:
+        return self._send(404, {"ok": False, "error": "not-found"})
+    if "http" in hc:
+        return self._send(int(hc["http"]), {"ok": False, "error": "unknown"})
+    return self._send(200, {"ok": True, "seen": bool(hc.get("seen"))})
+
+
+Handler._hold_check = _hold_check
 
 
 class LocalServer(ThreadingHTTPServer):

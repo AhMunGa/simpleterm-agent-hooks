@@ -260,6 +260,22 @@ a file left by a dropped connection is removed the next time that device connect
 tunnel is gone the hook stops waiting there at once. The server must allow TCP forwarding
 (OpenSSH's default `AllowTcpForwarding yes`); otherwise only the relay works.
 
+**Tunnel first** (0.13.0, SimpleTerm `if/ssh-tunnel-http#routing`). Every event goes to the SSH
+tunnels first, and the app's answer may say which relay links still need it: none when you have it
+on that device and no other needs it (`skip_all_relays`), not that device's own relay links
+(`skip_relay_links`), and for an event the tab on screen holds (`hold_sec`, 1 to 330 s) only after
+the hold, when the tunnel's `GET /v1/hold-check` does not say you saw it. An unknown event, an
+older app or no answer sends it (a duplicate, never a missed alert), with the time it goes and the
+same `rid`; the hook's background child waits, never the agent. A relay link still sent to gets
+`"fast":true` (`if/relay-http#fast`) when the tunnels were asked and none took the event (the app
+is away), when every tunnel that took it routes it, and after a hold: the relay then pushes at
+once instead of waiting 4 seconds to hear that the app showed it. Without a tunnel link to ask,
+or after an app that does not route (an older one), every relay link gets the event as before,
+without `fast`: the app may still tell the relay it showed it. A request that waits (an approval, `simpleterm ask`) is waited
+on at the tunnels at once and goes to the relays right after, beside that wait, so a relay that
+takes seconds to answer delays no decision made in the app; a `hold_sec` on it is not waited out
+(the relays get it then, without `fast`).
+
 ## What it sends
 
 | Agent event | Alert (`ev`) | Badge (Claude Code, SimpleTerm sessions only) |
@@ -552,7 +568,8 @@ fields and skip the rest). The contract is in the SimpleTerm app's specs (`index
   and gets the request again (3 times at most). A v1 allow/deny (an older app, an alert's quick
   action) still works, with its plain meaning.
 - **Who waits where**: Claude Code and OpenCode show their prompt while the hook waits, so every
-  link gets the request at once. Codex and Antigravity hide it: the SSH tunnel gets it first, and
+  link gets the request: the SSH tunnels first, waited on at once, the relays right after, beside
+  that wait (tunnel first, above). Codex and Antigravity hide it: the SSH tunnel gets it first, and
   when the app answers there the relay only gets an alert (other devices show it without buttons),
   so nothing you press on another device goes unheard; only when no tunnel answers is the relay
   asked, and the hook waits there. A link answering `sent` (also an older app's tunnel) is waited
@@ -682,7 +699,8 @@ terminal it runs in, when it has one. The answer is the exit code; a choice is a
 | 4 | nobody can answer: no device took the question, or the last one stopped waiting (its SSH connection ended and did not come back within 20 seconds), and there is no terminal to ask on (standard input or error is not a terminal, or `--require-remote`). It never waits on a pipe or `/dev/null` |
 | 130 | interrupted: Ctrl+C, `SIGTERM`, `SIGHUP`, or its shell ended (Windows: Ctrl+C, Ctrl+Break, the console closing). A signal it was started with ignored stays ignored: under `nohup` it keeps waiting when you log out |
 
-- **Where it is asked.** The question goes to every link at once (the SSH tunnel and the relay), and
+- **Where it is asked.** The question goes to every link: the SSH tunnels first, the relays right
+  after without waiting for their answers (a relay link the tunnel leaves out gets nothing), and
   every device that takes it shows it until it is answered. A yes or no is a `permission` whose
   window is `other` (approve and deny); choices are a `question` with one question and its options,
   decidable on links with `fmt=2` (an older app gets an alert). On a terminal (standard input and

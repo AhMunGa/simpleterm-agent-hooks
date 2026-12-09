@@ -119,7 +119,8 @@ func (h *Hook) paused() bool { return sys.IsFile(h.run(h.Sid + ".bg")) }
 
 // turnCleanup removes run files nobody needs a day later. Kept: the holds of an ask
 // (until the credentials change), the stopped versions, the failure counts and the sign-ins a
-// vendor refused; and for
+// vendor refused; the mark of a revoked link while its link file is there (without it the
+// link would be used again, and its relay answer 410 to every event); and for
 // 30 days the mark of a pause still on the screen. Folders (usage-cache) stay.
 func (h *Hook) turnCleanup() {
 	h.ensureCLI()
@@ -128,6 +129,9 @@ func (h *Hook) turnCleanup() {
 		n := e.Name()
 		if !e.Type().IsRegular() || strings.HasPrefix(n, "vendor.") || (strings.HasPrefix(n, "ask.") &&
 			(strings.HasSuffix(n, ".auth") || strings.HasSuffix(n, ".off") || strings.HasSuffix(n, ".fail"))) {
+			continue
+		}
+		if id, ok := strings.CutSuffix(n, ".revoked"); ok && sys.IsFile(filepath.Join(h.linkDir(), id+".conf")) {
 			continue
 		}
 		keep := 24 * time.Hour

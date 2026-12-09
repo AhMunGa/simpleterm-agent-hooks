@@ -10880,9 +10880,19 @@ def ask_ends(s, tctl, what):
     return (ingests(s, "resolved", tctl) if tctl else []), ingests(s, "resolved")
 
 
+def relay_linked(s):
+    """Whether the suite's links include a relay link."""
+    d = s.home / ".simpleterm" / "links"
+    return d.is_dir() and any("kind=tunnel" not in p.read_text() for p in d.glob("*.conf"))
+
+
 def ask_polled(s, tctl=None):
-    """The request went out and a link is waiting on it (its decision poll arrived)."""
-    return wait_for(lambda: [r for r in ((tctl("/_ctl/records")["records"] if tctl else []) + s.records()) if r["path"] == "/v1/decision"], 20)
+    """The request went out and a link is waiting on it (its decision poll arrived), and the relay has it too: the relays
+    get it beside the wait on the tunnels, a moment later."""
+    polled = wait_for(lambda: [r for r in ((tctl("/_ctl/records")["records"] if tctl else []) + s.records()) if r["path"] == "/v1/decision"], 20)
+    if relay_linked(s):
+        wait_for(lambda: s.records("/v1/ingest"), 20)
+    return polled
 
 
 def ask_gone(s, tctl, what, rid_ev="permission"):
@@ -11155,9 +11165,10 @@ def t_ask_args(s):
     s.check("ask: simpleterm takes notify and ask only", p.returncode == 2 and b"simpleterm ask" in p.stderr, "%s %r" % (p.returncode, p.stderr[-300:]))
 
 
-def ask_pty(s, args, feed=(), extra=None, until=b"]: ", timeout=40, err_null=False):
+def ask_pty(s, args, feed=(), extra=None, until=b"]: ", timeout=40, err_null=False, ready=None):
     """simpleterm ask (the program under its short name) on a terminal (err_null: its standard error goes elsewhere).
-    Each item of feed is typed once that many prompts (until) have shown; returns (exit code, terminal output)."""
+    Each item of feed is typed once that many prompts (until) have shown, and ready() (when given) is true; returns
+    (exit code, terminal output)."""
     env = s.env(extra)
     pid, fd = pty.fork()
     if pid > 0:
@@ -11173,7 +11184,7 @@ def ask_pty(s, args, feed=(), extra=None, until=b"]: ", timeout=40, err_null=Fal
     out, typed = b"", 0
     end = time.time() + timeout
     while time.time() < end:
-        if typed < len(feed) and out.count(until) > typed:
+        if typed < len(feed) and out.count(until) > typed and (ready is None or ready()):
             os.write(fd, feed[typed])
             typed += 1
         r, _, _ = select.select([fd], [], [], 0.2)
@@ -11225,9 +11236,10 @@ def t_ask_tty(s):
             rc == 4 and b"[y/N]" not in tty, "%s %r" % (rc, tty[-400:]))
     tun, tctl = s.spawn_mock()
     try:
-        # Answered here while the devices wait: they hear terminal.
+        # Answered here while the devices wait: they hear terminal. (The relay gets the question beside the prompt: typed
+        # once it has it. An end that overtakes it is kept there, SimpleTerm if/relay-resolved#relay step 4.)
         ask_links(s, tctl)
-        rc, tty = ask_pty(s, ["Deploy?", "--title", "release"], [b"y\n"])
+        rc, tty = ask_pty(s, ["Deploy?", "--title", "release"], [b"y\n"], ready=lambda: ingests(s, "permission"))
         s.check("ask tty: answered here while the devices wait", rc == 0 and b"[release] Deploy?" in tty and b"the first answer counts" in tty
                 and b"Answer here [y/N]: " in tty, "%s %r" % (rc, tty[-400:]))
         t_end, r_end = ask_ends(s, tctl, "answered at the terminal")
@@ -11242,12 +11254,12 @@ def t_ask_tty(s):
         s.settle("the ends")
         # Ctrl+C on the prompt.
         ask_links(s, tctl)
-        rc, tty = ask_pty(s, ["Deploy?"], [b"\x03"])
+        rc, tty = ask_pty(s, ["Deploy?"], [b"\x03"], ready=lambda: ingests(s, "permission"))
         s.check("ask tty: Ctrl+C exits 130", rc == 130 and b"cancelled" in tty, "%s %r" % (rc, tty[-400:]))
         ask_gone(s, tctl, "Ctrl+C on the terminal")
-        # No device can take it: the terminal alone.
+        # No device can take it: the terminal alone. (The relay answers after the prompt shows: the terminal says so then.)
         ask_links(s, tctl, {"push": "suppressed"}, {"push": "no-device"})
-        rc, tty = ask_pty(s, ["Deploy?"], [b"n\n"])
+        rc, tty = ask_pty(s, ["Deploy?"], [b"n\n"], until=b"can answer now.\r\n  Answer [y/N]: ")
         s.check("ask tty: no device takes it, the terminal answers", rc == 1 and b"No SimpleTerm device can answer now." in tty, "%s %r" % (rc, tty[-400:]))
         s.settle("the ends")
     finally:
@@ -11520,6 +11532,166 @@ def t_daemon_tabid(s):
         tun.wait(5)
 
 
+# --- Tunnel-first routing (SimpleTerm if/ssh-tunnel-http#routing, #hold-check; if/relay-http#fast) ---------------
+
+
+def closed_url():
+    probe = __import__("socket").socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    return "http://127.0.0.1:%d" % port
+
+
+def route_links(s, tctl=None, route=None, hold_check=None, tunnel_opts=None, relays=((LINK_A, None), (LINK_B, None)), dead=False):
+    """The app's tunnel (answering with the routing fields in route, its hold check hold_check) and relay links."""
+    links = [(r, dict({"fmt": 2}, **(o or {}))) for r, o in relays]
+    if tctl or dead:
+        links.insert(0, (LINK_T, {"kind": "tunnel", "relay_url": closed_url() if dead else tctl.url, "fmt": 2}))
+    s.setup(links)
+    if tctl and not dead:
+        tctl("/_ctl/reset", {})
+        tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown", route=route or {}, hold_check=hold_check,
+                                                          **(tunnel_opts or {}))}})
+
+
+def by_link(recs):
+    out = {}
+    for r in recs:
+        out.setdefault(r["link"], []).append(r)
+    return out
+
+
+def t_tunnel_routing(s):
+    """A done goes to the app's tunnel first; the tunnel's answer says which relay links still get it: none
+    (skip_all_relays), not the device's own (skip_relay_links), after a hold only when the tunnel says it was not seen.
+    A relay link left gets it with fast where nothing will tell the relay it was seen; after an app that does not route
+    it gets it as before, without fast."""
+    tun, tctl = s.spawn_mock()
+    n = [0]
+    try:
+        def done(what, notunnel=False, **kw):
+            route_links(s, None if notunnel else tctl, **kw)
+            n[0] += 1
+            stop = json.dumps({"session_id": "s-route-%d" % n[0], "cwd": "/w/proj", "hook_event_name": "Stop", "stop_hook_active": False,
+                               "last_assistant_message": "done"})
+            s.run("claude", stop)
+            s.settle("the done's sends (%s)" % what)
+            t = ingests(s, "done", tctl) if not (kw.get("dead") or notunnel) else []
+            return t, by_link(ingests(s, "done"))
+
+        def fast_of(recs):
+            return [(r.get("body") or {}).get("fast") for r in recs]
+
+        A, B = LINK_A["id"], LINK_B["id"]
+        t, r = done("skip all", route={"skip_all_relays": True})
+        s.check("routing: skip_all_relays sends no relay link anything", len(t) == 1 and not r and "route ev=done skip-all" in s.log_text(),
+                "%d %s %s" % (len(t), list(r), s.log_text()[-300:]))
+        t, r = done("skip one", route={"skip_relay_links": [A]})
+        s.check("routing: skip_relay_links leaves that link out; the other gets it with fast",
+                len(t) == 1 and A not in r and fast_of(r.get(B, [])) == [True], "%s %s" % (list(r), fast_of(r.get(B, []))))
+        t, r = done("legacy app")
+        s.check("routing: an app that does not route: every relay link, without fast (the relay waits for seen)",
+                len(t) == 1 and fast_of(r.get(A, [])) == [None] and fast_of(r.get(B, [])) == [None], str({k[:8]: fast_of(v) for k, v in r.items()}))
+        t, r = done("dead tunnel", dead=True)
+        s.check("routing: no tunnel took it: every relay link with fast", fast_of(r.get(A, [])) == [True] and fast_of(r.get(B, [])) == [True],
+                str({k[:8]: fast_of(v) for k, v in r.items()}))
+        t, r = done("no tunnel link", notunnel=True)
+        s.check("routing: no tunnel to ask: every relay link, without fast (the app may still say it showed it)",
+                fast_of(r.get(A, [])) == [None] and fast_of(r.get(B, [])) == [None], str({k[:8]: fast_of(v) for k, v in r.items()}))
+        t, r = done("hold seen", route={"hold_sec": 1}, hold_check={"seen": True})
+        hc = [x for x in tctl("/_ctl/records")["records"] if x["path"] == "/v1/hold-check"]
+        s.check("routing: held and seen on the device: no relay link gets it",
+                len(t) == 1 and not r and len(hc) == 1 and hc[0]["rid"] == t[0]["body"]["rid"] and hc[0]["link"] == LINK_T["id"]
+                and hc[0]["received"] - t[0]["received"] >= 0.9, "%s %s" % (list(r), hc))
+        t, r = done("hold not seen", route={"hold_sec": 1, "skip_relay_links": [A]}, hold_check={"seen": False})
+        rb = r.get(B, [])
+        t_ts, r_ts = ((t[0].get("plain_json") or {}).get("ts") if t else None), ((rb[0].get("plain_json") or {}).get("ts") if rb else None)
+        s.check("routing: held and not seen: after the hold, with fast, the time it went and the same rid",
+                len(t) == 1 and A not in r and fast_of(rb) == [True] and rb[0]["received"] - t[0]["received"] >= 0.9
+                and isinstance(r_ts, int) and isinstance(t_ts, int) and r_ts >= t_ts + 1 and rb[0]["body"]["rid"] == t[0]["body"]["rid"],
+                "%s %s ts %s %s" % (list(r), fast_of(rb), t_ts, r_ts))
+        for name, hcheck in (("an app without the check (404)", None), ("an unknown rid (404)", {"http": 404}), ("503", {"http": 503})):
+            t, r = done("hold, " + name, route={"hold_sec": 1}, hold_check=hcheck)
+            s.check("routing: held, then %s: every relay link with fast (a duplicate, never a missed alert)" % name,
+                    fast_of(r.get(A, [])) == [True] and fast_of(r.get(B, [])) == [True], str({k[:8]: fast_of(v) for k, v in r.items()}))
+    finally:
+        tun.terminate()
+        tun.wait(5)
+
+
+def t_tunnel_first_waits(s):
+    """A request that waits (Claude Code's permission, simpleterm ask) goes to the tunnel first and is waited on there at
+    once: a relay that holds its answer seconds holds up nothing, and still hears how it ended. A relay link the tunnel
+    leaves out gets nothing at all: no request, no poll, no end."""
+    tun, tctl = s.spawn_mock()
+    try:
+        A, B = LINK_A["id"], LINK_B["id"]
+
+        def perm(session):
+            p = s.start("claude", perm_input(session=session))
+            rc, out, err, el = s.finish(p)
+            beh = (decision_json(out) or {}).get("hookSpecificOutput", {}).get("decision", {}).get("behavior")
+            return beh, time.time(), out + err
+
+        def res_of(recs):
+            return [(ask_res(r).get("out"), r["body"].get("rrid")) for r in recs]
+
+        # The app decides at once; the phone's relay holds its answer 6 s.
+        route_links(s, tctl, tunnel_opts={"decision": "allow", "after": 0.3}, relays=((LINK_A, {"ingest_delay": 6}),))
+        beh, ended, txt = perm("route-1")
+        s.settle("the ends")
+        ra = ingests(s, "permission")
+        s.check("first waits: the tunnel's decision counts before the relay has answered", beh == "allow" and ra and "responded" in ra[0]
+                and ended < ra[0]["responded"], "%s %s %s" % (beh, [(round(ended - r["received"], 2), r.get("responded")) for r in ra], txt[-300:]))
+        s.check("first waits: the relay that was in flight hears the end (other), naming its rid",
+                res_of(ingests(s, "resolved")) == [("other", ra[0]["body"]["rid"] if ra else None)] and (ra[0].get("body") or {}).get("fast") is None,
+                str(res_of(ingests(s, "resolved"))))
+        # skip_all_relays: the relay gets nothing.
+        route_links(s, tctl, route={"skip_all_relays": True}, tunnel_opts={"decision": "allow", "after": 0.3}, relays=((LINK_A, None),))
+        beh, ended, txt = perm("route-2")
+        s.settle("the ends")
+        s.check("first waits: skip_all_relays: no ingest, poll or end at the relay", beh == "allow" and not s.records()
+                and [(ask_res(r).get("out"), ask_res(r).get("rrid")) for r in ingests(s, "resolved", tctl)] == [("applied", ingests(s, "permission", tctl)[0]["body"]["rid"])],
+                "%s %s" % (beh, [(r["path"], (r.get("body") or {}).get("ev")) for r in s.records()]))
+        # skip_relay_links: the device's own relay link gets nothing, the other phone's gets it with fast and decides.
+        route_links(s, tctl, route={"skip_relay_links": [A]}, tunnel_opts={"push": "suppressed"},
+                    relays=((LINK_A, {"decision": "deny", "after": 0.3}), (LINK_B, {"decision": "allow", "after": 1})))
+        beh, ended, txt = perm("route-3")
+        s.settle("the ends")
+        recs = by_link(s.records())
+        rb = [r for r in recs.get(B, []) if r["path"] == "/v1/ingest" and r["body"]["ev"] == "permission"]
+        s.check("first waits: skip_relay_links: that relay gets nothing; the other with fast decides and hears applied",
+                beh == "allow" and A not in recs and rb and rb[0]["body"].get("fast") is True
+                and res_of([r for r in recs.get(B, []) if r["path"] == "/v1/ingest" and r["body"]["ev"] == "resolved"]) == [("applied", rb[0]["body"]["rid"])],
+                "%s %s %s" % (beh, list(recs), txt[-300:]))
+        # No tunnel takes it: the relay gets it with fast, and its decision counts.
+        route_links(s, dead=True, relays=((LINK_A, {"decision": "allow", "after": 0.3}),))
+        beh, ended, txt = perm("route-4")
+        s.settle("the ends")
+        ra = ingests(s, "permission")
+        s.check("first waits: a dead tunnel: the relay gets it with fast and decides", beh == "allow" and ra and ra[0]["body"].get("fast") is True
+                and ra[0]["body"].get("nh"), "%s %s" % (beh, [r.get("body") for r in ra]))
+        # simpleterm ask: the same, and the terminal's question is not held up either.
+        route_links(s, tctl, tunnel_opts={"decision": "allow", "after": 0.3}, relays=((LINK_A, {"ingest_delay": 6}),))
+        rc, out, err, el = ask_finish(ask_start(s, "Deploy?", "--timeout", "40"))
+        ended = time.time()
+        s.settle("the ends")
+        ra = ingests(s, "permission")
+        s.check("first waits: ask: the app's answer counts before the relay has answered, and the relay hears other",
+                rc == 0 and ra and "responded" in ra[0] and ended < ra[0]["responded"] and res_of(ingests(s, "resolved")) == [("other", ra[0]["body"]["rid"])],
+                "%s %s %s %r" % (rc, [(round(ended - r["received"], 2), r.get("responded")) for r in ra], res_of(ingests(s, "resolved")), err[-300:]))
+        # --require-remote, the tunnel is gone and the relay refuses: nobody can answer, at once.
+        route_links(s, dead=True, relays=((LINK_A, {"refuse": {"permission": 503}}),))
+        rc, out, err, el = ask_finish(ask_start(s, "Deploy?", "--require-remote", "--timeout", "40"))
+        s.check("first waits: ask --require-remote, a dead tunnel and a relay that refuses: exit 4 at once",
+                rc == 4 and el < 20 and "nobody can answer" in err, "%s %.1fs %r" % (rc, el, err[-300:]))
+        s.settle("the ends")
+    finally:
+        tun.terminate()
+        tun.wait(5)
+
+
 TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t_timeout, t_multi_link,
          t_tunnel, t_revoked, t_simpleterm_gating, t_local_answer, t_same_second_prompt, t_notifications, t_background_work, t_background_work_kinds, t_background_screen_values, t_background_screen_clear, t_question_while_background, t_copilot_session_end, t_usage_ask_deadline, t_service_shells, t_user_prompt_old_tasks, t_schedules, t_schedule_end, t_done_delay, t_background_events_and_badges, t_small_audit_fixes, t_codex_goal, t_agent_gone, t_events,
          t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_cli, t_usage_read, t_usage_active, t_usage_vendor, t_scan_doctor, t_install, t_opencode_sub,
@@ -11530,7 +11702,7 @@ TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t
          t_v2_state, t_v2_state_turns, t_sub_sessions, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
          t_v2_versions, t_v2_claude_question_once, t_alerts_vectors, t_alerts_file, t_alerts_relay,
          t_ask_remote, t_ask_devices, t_ask_choices, t_ask_timeout, t_ask_signal, t_ask_unreachable, t_ask_args, t_ask_tty,
-         t_replay_reconnect, t_daemon_tabid]
+         t_replay_reconnect, t_daemon_tabid, t_tunnel_routing, t_tunnel_first_waits]
 
 # Seconds a settle on Windows waits after the last process and relay request (Suite.settle).
 WIN_QUIET = 1
