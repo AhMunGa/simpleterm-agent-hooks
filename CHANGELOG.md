@@ -14,6 +14,25 @@
   HUP), runs out of time, loses its shell or is killed outright: a background child started with the question then
   sends `gone`. No card stays on a phone, tablet or watch.
 - `~/.simpleterm/bin/simpleterm` takes `ask` as well as `notify`.
+- **A request waiting for an answer reaches the app again when it reconnects** (issue AhMunGa/simple-term#1410). When
+  the app connects again while a hook waits (it was quit and opened again, its tab closed, the network changed), its
+  new SSH tunnel gets the request at once, about 0.25 s after its link file appears: the same `rid` and `req.id`,
+  `"replay":true` (new, optional, after the other v2 fields), the time it is now and a nonce of its own. The hook
+  waits there as on the other links, checks a decision from it the same way, and every link that got the request,
+  the reconnected one too, hears how it ended (`applied`, `other`, `terminal`, `gone`; for `simpleterm ask` also
+  from its guard when the program is killed), so no card stays and no answer is lost. Where the agent's own window
+  shows while the hook waits (Claude Code, OpenCode, `simpleterm ask`), a request whose only waiting tunnel lost its
+  connection waits 20 s for the next one instead of ending at once. No daemon: only a hook that waits looks, with one
+  `stat` of `~/.simpleterm/links` every 250 ms (a look into it every 2 s anyway); each link id gets the request
+  once, 16 tunnels a request at most, and a relay link that appears gets nothing.
+- **Background and shared sessions no longer take the tab that started their host** (issue AhMunGa/simple-term#1415,
+  SimpleTerm `if/hook-tab-identity#shared-host`). Claude Code's background sessions (`claude --bg`, `claude agents`,
+  `/background`), Grok Build's leader (`use_leader = true`), a Copilot CLI AHP host (`copilot --host-ahp`,
+  `copilotd`) and Antigravity CLI's remote control run every session with the environment of the tab that started
+  them, so their alerts went to that tab. The hook now tells such a host from the command names and arguments of up
+  to 6 of its ancestors and sends `tab` `{"st":"c","why":"daemon"}` with `mux` `unknown` and no `pane`, `msess` or
+  `msock`; the app places the session by its id. Sessions in a tab are as before; the look costs well under a
+  millisecond (on macOS one buffer for every process's arguments a run, not one each).
 
 ## 0.12.0 - 2026-12-09
 

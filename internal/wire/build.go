@@ -26,6 +26,9 @@ type Event struct {
 	Spec                 *Spec
 	Tunnel, Fmt2, Decide bool   // the link, and whether the event carries a nonce
 	WaitOv               string // another req.wait for this link
+	// Replay: a request sent again, under its rid, to a connection that opened while it
+	// waits ("replay":true after the other v2 fields, before cut; AhMunGa/simple-term#1410).
+	Replay bool
 }
 
 // Meta is what the request looked like on one link after the cuts; a decision
@@ -218,6 +221,9 @@ func (b *builder) plain() string {
 			s.WriteString(",\"" + k.key + "\":")
 			k.write(&s)
 		}
+	}
+	if e.Replay {
+		s.WriteString(",\"replay\":true")
 	}
 	if b.live > 0 || b.plus > 0 {
 		s.WriteString(",\"cut\":{")

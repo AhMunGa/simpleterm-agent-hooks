@@ -40,8 +40,12 @@ func (h *Hook) agyDefault() {
 // --- a link's decision --------------------------------------------------------------
 
 // verdict is what a link's wait brought: allow, deny, invalid (the signature does not
-// match) or none, and its extension: none, bad or ok with its plaintext.
-type verdict struct{ r, x, p string }
+// match) or none, and its extension: none, bad or ok with its plaintext. gone: a tunnel's
+// connection ended (the app quit or its tab closed).
+type verdict struct {
+	r, x, p string
+	gone    bool
+}
 
 var decisionKeys = []string{"status", "decision", "dmac", "dext.v", "dext.iv", "dext.ct", "dext.mac", "error"}
 
@@ -99,7 +103,7 @@ func (h *Hook) poll(ctx context.Context, l *links.Link, rid, nonce string, deadl
 			// The app's connection ended: nothing will answer there.
 			if l.Tunnel {
 				h.log("decision link="+l.Short(), "tunnel-gone")
-				return none
+				return verdict{r: "none", x: "none", gone: true}
 			}
 		}
 		if !pause(2 * time.Second) {
