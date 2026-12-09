@@ -187,6 +187,11 @@ func run(a []string) int {
 
 func main() {
 	sys.Umask()
+	// A test build's stand-in agent (tests/run_tests.py): this program under an agent's
+	// arguments runs a hook as its child.
+	if s := sys.TestEnv("AGENTRUN"); s != "" {
+		os.Exit(hook.StandIn(s))
+	}
 	a := os.Args[1:]
 	if len(a) > 0 && a[0] == "hook" {
 		// A hook never fails the agent: whatever goes wrong here ends with 0, and the registered

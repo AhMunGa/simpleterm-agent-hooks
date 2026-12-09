@@ -972,9 +972,10 @@ def t_tunnel(s):
         s.check("tunnel: the app's decision is printed",
                 d.get("hookSpecificOutput", {}).get("decision", {}).get("behavior") == "allow", out + err)
 
-        # The app's connection ends while the hook waits: stop, don't wait out claude_wait.
+        # The app's connection ends while the hook waits: stop, don't wait out claude_wait. (Without the wait for
+        # the app's next connection, 20 s: SIMPLETERM_HOOK_TEST_RECONNECT 0 here, the wait is in t_replay_reconnect.)
         tunnel({}, conf={"claude_wait": 40})
-        p = s.start("claude", perm_input())
+        p = s.start("claude", perm_input(), {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_RECONNECT": "0"})
         s.check("tunnel gone: request reached the tunnel", wait_for(tunnel_ingests, 10))
         # Ended while the hook waits: its decision poll has arrived (recorded on arrival). Ended as soon as the ingest
         # is recorded, a slow hook (Windows PowerShell 5.1) can still be reading the ingest's answer and never wait.
@@ -2691,7 +2692,10 @@ def t_usage_claude(s):
     s.setup([(LINK_A, {"push": "disabled", "kind": "tunnel"})], conf={"usage": 0})
     rc, out, err, el = s.run("claude", json.dumps(dict(stop, session_id="u-off")), {"SIMPLETERM": "1"})
     s.settle("the Stop hook's sends")
-    s.check("usage claude: usage=0 sends nothing", seqs(out) == "\x1b]9;simpleterm:state=done\x07" and not ingests(s, "usage"), out)
+    # (An earlier session's background send can still land here: this session's are counted.)
+    s.check("usage claude: usage=0 sends nothing", seqs(out) == "\x1b]9;simpleterm:state=done\x07"
+            and not [r for r in ingests(s, "usage") if (r.get("plain_json") or {}).get("sid") in ("u-off", None)],
+            out + str([(r.get("plain_json") or {}).get("sid") for r in ingests(s, "usage")]))
 
 
 def t_usage_window(s):
@@ -6407,6 +6411,8 @@ def t_plan_watch(s):
         root = fakes("herdr", [PW_DIALOG, PW_IDLE], PW_IDLE)
         plan_stop("pw-herdr", env(root, hd_env, rid))
         s.settle("the plan watch (herdr)")
+        # (Each link hears the end on its own; on a loaded machine one can come later.)
+        wait_for(lambda: all(ends(rid)), 20)
         t_end, r_end = ends(rid)
         args = (root / "args").read_text() if (root / "args").exists() else ""
         s.check("plan watch herdr: reads herdr pane read <pane> --source visible --format text, then terminal",
@@ -11106,15 +11112,18 @@ def t_ask_unreachable(s):
         rc, out, err, el = ask_finish(ask_start(s, "Deploy?", "--timeout", "60"))
         s.check("ask unreachable: no link waits", rc == 4 and el < 20, "%s %.1fs %r" % (rc, el, err[-300:]))
         ask_gone(s, tctl, "no link waits")
-        # The only device stops waiting midway (the app's connection ends): 4 then, not at the timeout.
+        # The only device stops waiting midway (the app's connection ends): 4 then, not at the timeout, once its next
+        # connection has not come within the wait for it (20 s; 3 here: SIMPLETERM_HOOK_TEST_RECONNECT).
         ask_links(s, tctl, relay=False)
-        p = ask_start(s, "Deploy?", "--timeout", "60")
+        p = ask_start(s, "Deploy?", "--timeout", "60", env={"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_RECONNECT": "3"})
         ask_polled(s, tctl)
         tun.terminate()
         tun.wait(5)
+        gone_at = time.time()
         rc, out, err, el = ask_finish(p, 40)
         s.check("ask unreachable: the app's connection ends midway", rc == 4 and el < 30 and "no device waits" in err,
                 "%s %.1fs %r" % (rc, el, err[-300:]))
+        s.check("ask unreachable: after the wait for the app's next connection", time.time() - gone_at >= 2.5, "%.1fs" % (time.time() - gone_at))
         s.settle("the ends")
     finally:
         tun.terminate()
@@ -11246,6 +11255,271 @@ def t_ask_tty(s):
         tun.wait(5)
 
 
+# --- a request goes to a connection that opens while it waits (SimpleTerm AhMunGa/simple-term#1410) ---------------------------
+
+# A second connection of the device of LINK_T (the same device tag, the first 8 characters; new keys every connection).
+LINK_T2 = {"id": "e7e7e7e7" + "0d" * 12, "secret": "1f" * 32, "enc": "2e" * 32, "mac": "3d" * 32, "label": "dev-box"}
+
+
+def link_file(s, link, url, kind="tunnel"):
+    """Writes a link file into the suite's home while a hook runs, as the app does when it connects (written in place: a
+    look at it in between finds it short). Returns the time it was written."""
+    lines = ["v=1", "relay=" + url, "link=" + link["id"], "secret=" + link["secret"], "enc=" + link["enc"], "mac=" + link["mac"],
+             "label=" + link["label"], "device=Test iPad"] + (["kind=" + kind] if kind else []) + ["fmt=2"]
+    p = s.home / ".simpleterm" / "links" / (link["id"] + ".conf")
+    p.write_text("\n".join(lines) + "\n")
+    p.chmod(0o600)
+    return time.time()
+
+
+def t_replay_reconnect(s):
+    """SimpleTerm AhMunGa/simple-term#1410: a request that waits goes at once to an SSH tunnel that opens meanwhile (the app
+    quit and opened again, its tab closed): its rid and req.id, "replay": true, the time it is now and a nonce of that
+    link's own. The hook waits on it as on the others, takes its decision with the same checks, and every link that got
+    the request hears how it ended. After a tunnel's connection ended the request waits 20 s for the next one where the
+    agent's window shows meanwhile (Claude Code, OpenCode, simpleterm ask). Watched by a stat of ~/.simpleterm/links every
+    250 ms while a request waits, nothing when none does."""
+    tun, tctl = s.spawn_mock()
+    tun2 = None
+    try:
+        def links_(relay=True, conf=None, relay_opts=None):
+            s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url, "fmt": 2})] + ([(LINK_A, dict({"fmt": 2}, **(relay_opts or {})))] if relay else []),
+                    conf=dict({"claude_wait": 40, "codex_wait": 40}, **(conf or {})))
+            tctl("/_ctl/reset", {})
+            tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown")}})
+
+        def second(decisions=None, push=None):
+            """The app's next connection: its mock, configured, its link file not written yet."""
+            nonlocal tun2
+            if tun2:
+                tun2.terminate()
+                tun2.wait(5)
+            tun2, ctl2 = s.spawn_mock()
+            cfg = dict(LINK_T2, unknown_error="unknown")
+            if decisions:
+                cfg["decisions"] = decisions
+            if push:
+                cfg["push"] = push
+            ctl2("/_ctl/config", {"links": {LINK_T2["id"]: cfg}})
+            return ctl2
+
+        def polled(ctl):
+            return wait_for(lambda: [r for r in ctl("/_ctl/records")["records"] if r["path"] == "/v1/decision"], 20)
+
+        def quit_app():
+            """The app quits: its tunnel's port closes, and the hook's poll there ends."""
+            nonlocal tun
+            tun.terminate()
+            tun.wait(5)
+            return wait_for(lambda: "tunnel-gone" in s.log_text(), 20)
+
+        allow = [{"decision": "allow", "after": 1, "dext": {"act": "allow"}}]
+        # 1. Claude Code (every link at once): the phone's relay link waits, the app quits and comes back.
+        links_()
+        p = s.start("claude", v2_perm(session="rp-relay"))
+        s.check("replay: the request reached the app and waits there and on the relay", polled(tctl) and wait_for(lambda: s.records("/v1/decision"), 20))
+        first = (ingests(s, "permission", tctl) or [{}])[0]
+        s.check("replay: the app's connection ends", quit_app(), s.log_text()[-400:])
+        ctl2 = second(allow)
+        wrote = link_file(s, LINK_T2, ctl2.url)
+        rc, out, err, el = s.finish(p, 60)
+        s.check("replay: the reconnected app's approval is printed", behavior(out).get("behavior") == "allow", out + s.log_text()[-400:])
+        rep = ingests(s, "permission", ctl2)
+        pj, fj = ((rep or [{}])[0].get("plain_json") or {}), (first.get("plain_json") or {})
+        s.check("replay: once, under the request's rid and req.id, replay true, a nonce of its own (nh), the time it is now",
+                len(rep) == 1 and pj.get("replay") is True and rep[0]["body"]["rid"] == first.get("body", {}).get("rid")
+                and (pj.get("req") or {}).get("id") == (fj.get("req") or {}).get("id") and pj.get("nonce") and pj.get("nonce") != fj.get("nonce")
+                and rep[0].get("nh_ok") is True and rep[0].get("mac_ok") is True and pj.get("ts", 0) >= int(wrote) - 1
+                and "replay" not in fj and list(pj)[-2:] == ["replay", "ts"],
+                "%s | %s" % (str(rep)[:600], str(fj)[:200]))
+        s.check("replay: within a moment of the link file (a stat every 250 ms), no 3 seconds",
+                rep and rep[0]["received"] - wrote < 2.0, "%.2fs" % ((rep[0]["received"] - wrote) if rep else -1))
+        s.settle("the ends")
+        t2_end, r_end = ingests(s, "resolved", ctl2), ingests(s, "resolved")
+        s.check("replay: the reconnected app hears applied, the phone other, each naming the rid",
+                len(t2_end) == 1 and ask_res(t2_end[0]).get("out") == "applied" and ask_res(t2_end[0]).get("rrid") == first.get("body", {}).get("rid")
+                and len(r_end) == 1 and ask_res(r_end[0]).get("out") == "other" and r_end[0]["body"].get("rrid") == first.get("body", {}).get("rid"),
+                str([ask_res(r) for r in t2_end + r_end])[:400])
+        s.check("replay: logged", "replay link=" + LINK_T2["id"][:8] in s.log_text(), s.log_text()[-400:])
+
+        # 2. A tunnel only: its connection ends, the hook waits for the next one (20 s) and takes its decision.
+        tun, tctl = s.spawn_mock()
+        links_(relay=False)
+        p = s.start("claude", v2_perm(session="rp-grace"))
+        polled(tctl)
+        s.check("replay grace: the app's connection ends", quit_app(), s.log_text()[-400:])
+        time.sleep(1.5)
+        s.check("replay grace: the hook still waits for the app's next connection", p.poll() is None, str(p.poll()))
+        ctl2 = second([{"decision": "deny", "after": 1, "dext": {"act": "deny"}}])
+        link_file(s, LINK_T2, ctl2.url)
+        rc, out, err, el = s.finish(p, 60)
+        s.check("replay grace: the reconnected app's deny is printed", behavior(out).get("behavior") == "deny", out + s.log_text()[-400:])
+        s.settle("the ends")
+
+        # 3. No next connection within the wait for it (3 s here): no decision, as before.
+        tun, tctl = s.spawn_mock()
+        links_(relay=False)
+        p = s.start("claude", v2_perm(session="rp-none"), {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_RECONNECT": "3"})
+        polled(tctl)
+        quit_app()
+        gone_at = time.time()
+        rc, out, err, el = s.finish(p, 60)
+        s.check("replay grace: none comes: no decision after the wait for it", out.strip() == "" and 2.5 <= time.time() - gone_at < 20,
+                "%r %.1fs" % (out, time.time() - gone_at))
+        s.settle("the ends")
+
+        # 4. Once per link id: a link file written again (the same id) and a relay link that appears get nothing; the
+        # new tunnel gets the request once, though its file is written twice.
+        tun, tctl = s.spawn_mock()
+        links_()
+        p = s.start("claude", v2_perm(session="rp-once"))
+        polled(tctl)
+        link_file(s, LINK_T, tctl.url)
+        link_file(s, LINK_B, s.url, kind=None)
+        time.sleep(1.5)
+        ctl2 = second([{"decision": "allow", "after": 2, "dext": {"act": "allow"}}])
+        link_file(s, LINK_T2, ctl2.url)
+        time.sleep(0.6)
+        link_file(s, LINK_T2, ctl2.url)
+        rc, out, err, el = s.finish(p, 60)
+        s.settle("the ends")
+        s.check("replay once: the decision of the new tunnel", behavior(out).get("behavior") == "allow", out + s.log_text()[-300:])
+        s.check("replay once: the first tunnel once, the new relay link never, the new tunnel once",
+                len(ingests(s, "permission", tctl)) == 1 and not [r for r in s.records("/v1/ingest") if r["link"] != LINK_A["id"]]
+                and len(ingests(s, "permission", ctl2)) == 1,
+                "%d %s %d" % (len(ingests(s, "permission", tctl)), [r["link"][:8] for r in s.records("/v1/ingest")], len(ingests(s, "permission", ctl2))))
+        s.check("replay once: both tunnels and the phone hear the end (applied, other, other)",
+                [ask_res(r).get("out") for r in ingests(s, "resolved", ctl2)] == ["applied"]
+                and [ask_res(r).get("out") for r in ingests(s, "resolved", tctl)] == ["other"]
+                and [ask_res(r).get("out") for r in ingests(s, "resolved") if r["link"] == LINK_A["id"]] == ["other"],
+                str([ask_res(r) for r in ingests(s, "resolved", ctl2) + ingests(s, "resolved", tctl) + ingests(s, "resolved")])[:400])
+
+        # 5. Codex (its window hidden while the hook waits): no tunnel at the start, so the relay waits; a tunnel that opens
+        # gets the request too, and its decision counts.
+        tun.terminate()
+        tun.wait(5)
+        s.setup([(LINK_A, {"fmt": 2})], conf={"codex_wait": 40})
+        codex = json.dumps({"session_id": "rp-cx", "turn_id": "t1", "transcript_path": None, "cwd": "/w/repo", "hook_event_name": "PermissionRequest",
+                            "tool_name": "Bash", "tool_input": {"command": "make"}})
+        p = s.start("codex", codex)
+        wait_for(lambda: s.records("/v1/decision"), 20)
+        ctl2 = second([{"decision": "allow", "after": 1, "dext": {"act": "allow"}}])
+        link_file(s, LINK_T2, ctl2.url)
+        rc, out, err, el = s.finish(p, 60)
+        rep = ingests(s, "permission", ctl2)
+        s.check("replay codex: a tunnel that opens while the relay waits gets it (wait hidden) and decides",
+                behavior(out).get("behavior") == "allow" and len(rep) == 1 and (rep[0].get("plain_json") or {}).get("replay") is True
+                and ((rep[0].get("plain_json") or {}).get("req") or {}).get("wait") == "hidden", out + str(rep)[:300])
+        s.settle("the ends")
+
+        # 6. simpleterm ask with choices: the app quits and comes back; its answer there counts.
+        tun, tctl = s.spawn_mock()
+        ask_links(s, tctl)
+        p = ask_start(s, "Which?", "--choices", "a,b", "--timeout", "60")
+        ask_polled(s, tctl)
+        first_rid = (ingests(s, "question", tctl) or [{"body": {}}])[0]["body"].get("rid")
+        quit_app()
+        ctl2 = second([{"decision": "allow", "after": 1, "dext": {"act": "answer", "answers": [{"q": 0, "pick": [1]}]}}])
+        link_file(s, LINK_T2, ctl2.url)
+        rc, out, err, el = ask_finish(p, 60)
+        rep = ingests(s, "question", ctl2)
+        s.check("replay ask: the reconnected app's choice is printed", rc == 0 and out == "b\n", "%s %r %r" % (rc, out, err[-300:]))
+        s.check("replay ask: the question again, replay true", len(rep) == 1 and (rep[0].get("plain_json") or {}).get("replay") is True
+                and rep[0]["body"]["rid"] == first_rid, str(rep)[:300])
+        t2_end, r_end = ask_ends(s, ctl2, "the reconnected app answers")
+        s.check("replay ask: applied on the reconnected app, other on the phone",
+                [ask_res(r).get("out") for r in t2_end] == ["applied"] and [ask_res(r).get("out") for r in r_end] == ["other"],
+                str([ask_res(r) for r in t2_end + r_end]))
+
+        # 7. simpleterm ask killed outright after a replay: its guard ends the request on the new tunnel too.
+        tun, tctl = s.spawn_mock()
+        ask_links(s, tctl)
+        p = ask_start(s, "Deploy?", "--timeout", "60")
+        ask_polled(s, tctl)
+        ctl2 = second()
+        link_file(s, LINK_T2, ctl2.url)
+        s.check("replay ask guard: the new tunnel waits too", polled(ctl2))
+        p.kill()
+        ask_finish(p, 30)
+        s.check("replay ask guard: the guard says it", wait_for(lambda: "gone: the program ended without a word" in s.log_text(), 20),
+                s.log_text()[-400:])
+        s.settle("the guard's ends")
+        rid = (ingests(s, "permission", tctl) or [{"body": {}}])[0]["body"].get("rid")
+        ends = [(ask_res(r).get("out"), ask_res(r).get("rrid")) for r in ingests(s, "resolved", ctl2) + ingests(s, "resolved", tctl)]
+        s.check("replay ask guard: gone on the first tunnel and the reconnected one, naming the rid, and on the phone",
+                ends == [("gone", rid), ("gone", rid)] and [ask_res(r).get("out") for r in ingests(s, "resolved")] == ["gone"],
+                str(ends) + str([ask_res(r) for r in ingests(s, "resolved")]))
+    finally:
+        for t in (tun, tun2):
+            if t:
+                t.terminate()
+                t.wait(5)
+
+
+# --- other agents' shared hosts (SimpleTerm if/hook-tab-identity#shared-host, AhMunGa/simple-term#1415) ----------------
+
+def t_daemon_tabid(s):
+    """A hook under a host shared by several tabs has the environment of the tab that started the host: Claude Code's
+    background sessions (claude daemon run, claude bg-pty-host, claude bg-spare [measured 2.1.340]), Grok Build's
+    leader, a Copilot CLI AHP host and Antigravity CLI's remote control. Then its tab is {"st":"c","why":"daemon"} (no
+    marker, n or cl), mux unknown and no pane, msess or msock, whatever the inherited LC_SIMPLETERM_TAB, TMUX and HERDR_*
+    say. The ancestors are real processes here (this system's process table, Windows too): the program as a stand-in
+    agent with the arguments of each host (SIMPLETERM_HOOK_TEST_AGENTRUN)."""
+    tun, tctl = s.spawn_mock()
+    try:
+        s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url, "fmt": 2})], conf={"claude_wait": 5})
+        tctl("/_ctl/reset", {})
+        tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, push="suppressed", unknown_error="unknown", max_body=65536)}})
+        versions = "/Users/u/.local/share/claude/versions/2.1.340"
+        stale = {"LC_SIMPLETERM_TAB": MK_A, "SIMPLETERM": "1", "TMUX": "/tmp/tmux-501/default,99,0", "TMUX_PANE": "%3"}
+        herdr = {"LC_SIMPLETERM_TAB": MK_A, "SIMPLETERM": "1", "HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1", "HERDR_SESSION": "s2"}
+        daemon = {"st": "c", "why": "daemon"}
+        cases = [  # (sid, the stand-ins from the top, environment, daemon or not)
+            ("dt-claude-bg", [[versions, "daemon", "run", "--origin", "transient"],
+                              ["claude bg-pty-host", "--bg-pty-host", "/tmp/p.sock", "200", "50", "--", versions, "--bg-spare", "/tmp/c.sock"],
+                              ["claude bg-spare", "--bg-spare", "/tmp/c.sock"]], stale, True),
+            ("dt-claude-daemon", [[versions, "daemon", "run", "--origin", "transient"]], herdr, True),
+            ("dt-claude-npm", [["node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js", "--bg-spare", "/tmp/c.sock"]], stale, True),
+            ("dt-grok-leader", [["/home/u/.grok/downloads/grok-1.0.104-linux-x86_64", "agent", "leader"], ["sh", "-c", "hook"]], stale, True),
+            ("dt-copilotd", [["copilotd", "--port", "4321"]], stale, True),
+            ("dt-copilot-ahp", [["copilot", "--host-ahp"]], herdr, True),
+            ("dt-agy-rc", [["agy", "remote-control", "run"]], {}, True),
+            # An agent started inside a host's session has the host's environment too.
+            ("dt-nested", [["grok", "agent", "leader"], ["claude", "-p", "review"]], stale, True),
+            # The tab's own sessions: their marker counts (a here; c mux inside abduco or dtach on the machine that runs
+            # the suite), never daemon.
+            ("dt-claude-tab", [["claude", "--resume", "abc"]], {"LC_SIMPLETERM_TAB": MK_B, "SIMPLETERM": "1"}, False),
+            ("dt-copilot-client", [["copilot", "--ahp"]], {"LC_SIMPLETERM_TAB": MK_B, "SIMPLETERM": "1"}, False),
+            ("dt-grok-tab", [["grok"]], {"LC_SIMPLETERM_TAB": MK_B, "SIMPLETERM": "1"}, False),
+        ]
+        for sid, chain, env, _ in cases:
+            run = [{"exe": str(BIN), "argv": argv} for argv in chain[1:]] + [{"exe": str(BIN), "argv": [str(BIN), "hook", "claude"]}]
+            e = s.env(dict(env, SIMPLETERM_HOOK_TEST="1", SIMPLETERM_HOOK_TEST_IDBIN="", SIMPLETERM_HOOK_TEST_AGENTRUN=json.dumps(run)))
+            p = s.popen(chain[0], executable=str(BIN), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        env=e, cwd=str(s.tmp))
+            out, err = p.communicate(v2_perm(session=sid).encode(), timeout=90)
+            s.check("daemon tab %s: the stand-ins ran the hook" % sid, p.returncode == 0, "%s %r" % (p.returncode, err[-300:]))
+
+        def plains():
+            return {(r.get("plain_json") or {}).get("sid"): (r.get("plain_json") or {}) for r in ingests(s, "permission", tctl)}
+        wait_for(lambda: len(plains()) >= len(cases), 30)
+        got = plains()
+        for sid, chain, env, host in cases:
+            j = got.get(sid)
+            if host:
+                ok = j is not None and j.get("tab") == daemon and list(j["tab"]) == ["st", "why"] and j.get("mux") == "unknown" \
+                    and not [k for k in ("pane", "msess", "msock") if k in j]
+            else:
+                ok = j is not None and (j.get("tab") or {}).get("why") != "daemon" and j.get("mux") != "unknown" \
+                    and ((j.get("tab") or {}).get("st") == "a" or (j.get("tab") or {}).get("why") == "mux")
+            s.check("daemon tab %s: %s" % (sid, "c daemon, mux unknown, no pane fields" if host else "its tab's own"), ok,
+                    str({k: (j or {}).get(k) for k in ("tab", "mux", "pane", "msess", "msock")}))
+        s.settle("the sends")
+    finally:
+        tun.terminate()
+        tun.wait(5)
+
+
 TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t_timeout, t_multi_link,
          t_tunnel, t_revoked, t_simpleterm_gating, t_local_answer, t_same_second_prompt, t_notifications, t_background_work, t_background_work_kinds, t_background_screen_values, t_background_screen_clear, t_question_while_background, t_copilot_session_end, t_usage_ask_deadline, t_service_shells, t_user_prompt_old_tasks, t_schedules, t_schedule_end, t_done_delay, t_background_events_and_badges, t_small_audit_fixes, t_codex_goal, t_agent_gone, t_events,
          t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_cli, t_usage_read, t_usage_active, t_usage_vendor, t_scan_doctor, t_install, t_opencode_sub,
@@ -11255,7 +11529,8 @@ TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t
          t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_plan_approved, t_v2_link_waits, t_v2_held, t_v2_held_bg, t_v2_not_sent,
          t_v2_state, t_v2_state_turns, t_sub_sessions, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
          t_v2_versions, t_v2_claude_question_once, t_alerts_vectors, t_alerts_file, t_alerts_relay,
-         t_ask_remote, t_ask_devices, t_ask_choices, t_ask_timeout, t_ask_signal, t_ask_unreachable, t_ask_args, t_ask_tty]
+         t_ask_remote, t_ask_devices, t_ask_choices, t_ask_timeout, t_ask_signal, t_ask_unreachable, t_ask_args, t_ask_tty,
+         t_replay_reconnect, t_daemon_tabid]
 
 # Seconds a settle on Windows waits after the last process and relay request (Suite.settle).
 WIN_QUIET = 1

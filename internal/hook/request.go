@@ -15,17 +15,18 @@ import (
 
 // reqLink is one link of a request.
 type reqLink struct {
-	l       *links.Link
-	ans     answer
-	took    bool // an answer (or none in time) is known
-	marked  bool // a relay the request goes to, whether or not it has answered yet
-	nonce   string
-	rid     string
-	dec     bool
-	meta    wire.Meta
-	held    bool // a tunnel that holds it back for a wait the user is looking at
-	waiting bool
-	rejects int
+	l        *links.Link
+	ans      answer
+	took     bool // an answer (or none in time) is known
+	marked   bool // a relay the request goes to, whether or not it has answered yet
+	nonce    string
+	rid      string
+	dec      bool
+	meta     wire.Meta
+	held     bool // a tunnel that holds it back for a wait the user is looking at
+	waiting  bool
+	rejects  int
+	inflight bool // a replay on its way to a tunnel that opened while the request waits
 }
 
 type gotVerdict struct {
@@ -49,6 +50,14 @@ type request struct {
 	pending  bool // OpenCode's bridge listed the request when the wait began
 	parent   int
 	shells   []int
+
+	// Tunnels that open while it waits (relink.go).
+	rl      *relinker
+	replays chan replayed
+	replayN int
+	grace   bool           // wait relinkGrace for the app's next connection
+	lost    time.Time      // when a tunnel's connection ended under the wait
+	added   func(*reqLink) // simpleterm ask: a link the request goes to now
 }
 
 // stopped tells whether the agent ended this wait: it signalled the program, or ended the
@@ -152,6 +161,13 @@ func (h *Hook) wait(ev, mode string) {
 		if l := h.loadLink(f); l != nil {
 			r.links = append(r.links, &reqLink{l: l})
 		}
+	}
+	// A tunnel that opens while the request waits gets it too, where the hook waits on the
+	// tunnels (agy's relay and plan modes do not). Waited for after a lost connection only where
+	// the agent's own window shows meanwhile (not a subagent's: its windows may open only after
+	// the hook ends).
+	if r.mode == "shared" || r.mode == "hidden" {
+		r.relink(r.mode == "shared" && h.AgentID == "")
 	}
 	r.sendAll()
 	for _, k := range r.links {
@@ -325,6 +341,7 @@ func (r *request) loop() (c choice, from *reqLink, out string) {
 			select {
 			case g := <-r.got:
 				g.k.waiting = false
+				r.heard(g)
 				c, res := r.judge(g.k, g.v)
 				switch res {
 				case "apply", "window":
@@ -347,8 +364,9 @@ func (r *request) loop() (c choice, from *reqLink, out string) {
 		}
 		waiting := r.heldAgain()
 		for _, k := range r.links {
-			waiting = waiting || k.waiting
+			waiting = waiting || k.waiting || k.inflight
 		}
+		waiting = waiting || r.reconnecting()
 		switch {
 		case !waiting:
 			// (A poll ends at the deadline itself.)
@@ -376,6 +394,10 @@ func (r *request) loop() (c choice, from *reqLink, out string) {
 		select {
 		case g := <-r.got:
 			r.got <- g // judged at the top
+		case l := <-r.foundLinks():
+			r.replay(l)
+		case d := <-r.replays:
+			r.replayDone(d)
 		case <-tick.C:
 		case <-r.ctx.Done():
 		}
@@ -544,6 +566,8 @@ func (r *request) ends(out string, from *reqLink, act string) (to []Addressed) {
 	for _, k := range r.links {
 		switch {
 		case k.took && k.ans.ok():
+		// A replay still on its way: the app may show it.
+		case k.inflight:
 		case k.l.Tunnel || !k.marked:
 			continue
 		// A relay that gave no HTTP answer may hold the request: it gets the end too. A

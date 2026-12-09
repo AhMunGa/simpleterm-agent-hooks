@@ -1,11 +1,44 @@
 package hook
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
+	"os/exec"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
 )
+
+// StandIn is a stand-in agent of the tests (SIMPLETERM_HOOK_TEST=1 in a test build only): this
+// program with the arguments of an agent's process (argv[0] too, as "claude bg-spare"), so that
+// the hook's ancestors are real processes. SIMPLETERM_HOOK_TEST_AGENTRUN is a JSON list of
+// {"exe","argv"}: it runs the first as its child with the rest (the last is the hook), with its
+// own standard streams, and gives its exit code.
+func StandIn(spec string) int {
+	var cmds []struct {
+		Exe  string
+		Argv []string
+	}
+	if json.Unmarshal([]byte(spec), &cmds) != nil || len(cmds) == 0 || cmds[0].Exe == "" || len(cmds[0].Argv) == 0 {
+		_, _ = os.Stderr.WriteString("stand-in: bad SIMPLETERM_HOOK_TEST_AGENTRUN\n")
+		return 2
+	}
+	env := sys.EnvWithout(os.Environ(), []string{"SIMPLETERM_HOOK_TEST_AGENTRUN"})
+	if len(cmds) > 1 {
+		b, _ := json.Marshal(cmds[1:])
+		env = append(env, "SIMPLETERM_HOOK_TEST_AGENTRUN="+string(b))
+	}
+	c := &exec.Cmd{Path: cmds[0].Exe, Args: cmds[0].Argv, Env: env, Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}
+	if err := c.Run(); err != nil {
+		var x *exec.ExitError
+		if errors.As(err, &x) {
+			return x.ExitCode()
+		}
+		return 127
+	}
+	return 0
+}
 
 // TestMode prints what the engine makes of one value, for tests/run_tests.py
 // (SIMPLETERM_HOOK_TEST=1 only): simpleterm-hook __test <mode> <agent> [args].

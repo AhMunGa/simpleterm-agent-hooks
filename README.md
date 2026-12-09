@@ -500,7 +500,8 @@ fields and skip the rest). The contract is in the SimpleTerm app's specs (`index
   transcript or rollout, `COPILOT_CLI_BINARY_VERSION`, or for OpenCode, Antigravity and Grok Build a
   cached `--version`, run in the background when the executable changes), the session and turn
   ids, the subagent, the working folder, the permission mode, a multiplexer (`tmux`, `screen`,
-  `herdr`; `unknown` for OpenCode 2.x, whose service keeps the first TUI's environment) and the id of
+  `herdr`; `unknown` for OpenCode 2.x, whose service keeps the first TUI's environment, and in
+  another agent's shared host, see `tab`) and the id of
   the agent's pane there (`pane`: `TMUX_PANE`, `HERDR_PANE_ID`; for Codex only from a screen that
   runs the hook itself, see [Known limitations](#known-limitations); never for OpenCode 2.x),
   with which the app ties an event to a herdr or tmux session row. Two fields say which server of
@@ -513,13 +514,24 @@ fields and skip the rest). The contract is in the SimpleTerm app's specs (`index
   `{"st":"a","tm":"st1-…"}` (the marker of the tab the agent runs in), `{"st":"b"}` (no marker, no
   `SIMPLETERM` and no container: not a SimpleTerm tab) or `{"st":"c","why":…}` (it cannot tell:
   `mux` inside tmux, screen, herdr, abduco or dtach, whose panes keep the environment of the tab
-  that started the server; `daemon` in Codex's daemon or an OpenCode 2.x service; `container`;
+  that started the server; `daemon` in Codex's daemon, an OpenCode 2.x service or another agent's
+  host shared by several tabs; `container`;
   `refused` for an app that predates the marker; `form` for a marker of another form). Inside tmux
   and herdr, and for a Codex daemon hook whose session no Codex screen names, it adds `n`, the
   number of tabs that look at the pane (or of Codex screens), and `cl`, the markers it could read
   from them (at most 8). How it reads them is under [Privacy](#privacy). With it the app puts a
   request on the row of the tab that asked, and shows a tmux you started yourself as one row with
-  its tab.
+  its tab. From 0.13.0 (SimpleTerm issue #1415, `if/hook-tab-identity#shared-host`) the hosts other
+  agents share between tabs are `{"st":"c","why":"daemon"}` too, with `mux` `unknown` and no
+  `pane`, `msess` or `msock`: Claude Code's background sessions (`claude --bg`, `claude
+  agents`, `/background`: a `claude` with `--bg-spare` or `--bg-pty-host`, or `claude daemon
+  run`), Grok Build's leader (`grok agent leader`, with `use_leader = true`), a Copilot CLI AHP
+  host (`copilot --host-ahp`, `copilotd`) and Antigravity CLI's remote control (`agy
+  remote-control`). Such a host has the environment of the tab that started it, for every session
+  it runs, so its marker and its `TMUX` or `HERDR_*` would put another tab's alerts on that tab.
+  The hook tells it from the command names and arguments of up to 6 of its ancestors (over shells,
+  and past an agent that is no host: an agent started in a host's session has the host's
+  environment too); the app places such a session by its id.
 - **What is asked** (`req`): the window's kind (shell, edit, read, web, mcp, question, plan, form,
   login, other), the tool, the request itself (the command and its description, the file and the
   change as a replacement, a whole new file or a patch, the URL, the MCP server, tool and
@@ -545,6 +557,23 @@ fields and skip the rest). The contract is in the SimpleTerm app's specs (`index
   so nothing you press on another device goes unheard; only when no tunnel answers is the relay
   asked, and the hook waits there. A link answering `sent` (also an older app's tunnel) is waited
   for, other answers end that link only.
+- **A connection that opens while a request waits** (0.13.0, SimpleTerm issue #1410): when the app
+  connects again (it was quit and opened again, its tab closed, the network changed) it writes a
+  tunnel link file with a new id. A hook that waits on the tunnels (Claude Code, Codex, OpenCode and
+  Antigravity CLI, not its plan reviews or a wait on the relay alone; and `simpleterm ask`) sends
+  the request there at once: the same `rid` and
+  `req.id`, `"replay":true` (after the other v2 fields, before `cut` and `ts`), the time it is
+  now and a nonce of that link's own. It waits on that tunnel as on the others, checks its decision
+  the same way, and that tunnel hears how the request ended (`resolved`) like every other link that
+  got it, so no card stays. Each link id gets it once (a link file written again gets nothing more;
+  a relay link that appears gets nothing; a tunnel that takes no connection yet is tried twice
+  more, a second apart), 16 tunnels a request at most. Where the agent's own window shows while
+  the hook waits (Claude Code but a subagent, OpenCode, `simpleterm ask`), a request whose
+  tunnel's connection ended and that no other link waits on waits 20 seconds more for the app's
+  next connection. There is no daemon: only a hook that waits looks, with one `stat` of
+  `~/.simpleterm/links` every 250 ms, a look into it when its time changes, and one every 2 seconds
+  anyway (a file written within the same time stamp). A reconnected app gets the request about
+  0.25 s after its link file appears [measured macOS].
 - **A request held back for a wait** (0.5.1, SimpleTerm issue #414): while you look at an agent's
   own prompt in SimpleTerm, the app shows no second card for a request that asks the same; its
   tunnel answers `suppressed` with `"held":true`. If that request was in fact another session's
@@ -650,7 +679,7 @@ terminal it runs in, when it has one. The answer is the exit code; a choice is a
 | 1 | denied |
 | 2 | wrong use: the usage is printed and nothing is sent |
 | 3 | no answer within `--timeout` |
-| 4 | nobody can answer: no device took the question, or the last one stopped waiting (its SSH connection ended), and there is no terminal to ask on (standard input or error is not a terminal, or `--require-remote`). It never waits on a pipe or `/dev/null` |
+| 4 | nobody can answer: no device took the question, or the last one stopped waiting (its SSH connection ended and did not come back within 20 seconds), and there is no terminal to ask on (standard input or error is not a terminal, or `--require-remote`). It never waits on a pipe or `/dev/null` |
 | 130 | interrupted: Ctrl+C, `SIGTERM`, `SIGHUP`, or its shell ended (Windows: Ctrl+C, Ctrl+Break, the console closing). A signal it was started with ignored stays ignored: under `nohup` it keeps waiting when you log out |
 
 - **Where it is asked.** The question goes to every link at once (the SSH tunnel and the relay), and
@@ -660,7 +689,8 @@ terminal it runs in, when it has one. The answer is the exit code; a choice is a
   standard error are one) it is asked there too:
   `[y/N]` (Enter is no) or the numbered choices (type the number or the name); a script in the
   background is never stopped for it. The first answer from anywhere counts. When no device takes
-  the question, the terminal alone asks.
+  the question, the terminal alone asks. A device that connects while it waits (the app opened
+  again) gets it at once, and hears its end too, also from the background child below.
 - **Every card closes.** When it ends, every link that got the question hears how
   (`resolved`, SimpleTerm `if/ssh-tunnel-wait#resolved` and `if/relay-wait-ends`): `applied` on
   the device whose answer counted, `other` on the others, `terminal` for an answer typed on the
@@ -876,7 +906,9 @@ it to go back to the default).
   made) in `tab`. A process it cannot read (gone, another user's, a macOS system binary) is only
   counted, and a Codex screen it cannot read gives "unknown", never "not a SimpleTerm tab". The
   check for a container looks for `/.dockerenv`, `/run/.containerenv` and whether process 1 has a
-  variable named `container`. Windows reads no other process's environment.
+  variable named `container`. Windows reads no other process's environment. To tell another
+  agent's shared host (0.13.0) it reads the command names and arguments of up to 6 of the hook's
+  ancestors and keeps nothing of them.
 - A permission answer is signed by the device; the hook ignores an answer whose signature does not match.
 - The hook keeps a 200-line log in `~/.simpleterm/agent-hook.log` with event types, the first
   8 characters of link IDs and HTTP results, never message text or host names.
@@ -1034,6 +1066,13 @@ Codex plan picker.
   command that takes words of its own could read as a prompt until the hook learns it.
   SimpleTerm `if/hook-tab-identity#shared-host`,
   `if/session-record#scope`, issue #447.
+- **Sessions in another agent's shared host** (Claude Code's background sessions, Grok Build's
+  leader, a Copilot CLI AHP host, Antigravity CLI's remote control) are `c` `daemon`: the hook
+  does not bind them to the tab that shows them (a `claude attach`, a Grok TUI); the app places
+  them by their session id. The hosts are told by the arguments they start with, as `ps` shows
+  them, joined by blanks: a `claude` whose whole prompt is `daemon run`, or a `grok` whose
+  whole prompt is `agent leader`, reads as a host too; a host started with an option and its value
+  before its own arguments is not seen. SimpleTerm `if/hook-tab-identity#shared-host`, issue #1415.
 - **The tab of an agent is not always known.** Inside screen, abduco and dtach the hook says only
   that it is inside a multiplexer; a tmux or herdr client that runs inside another multiplexer is
   only counted; OpenCode 2.x is always `c` `daemon`; Zellij is not detected, so an agent there
@@ -1125,7 +1164,10 @@ replace the random values and the clock so the envelope can be compared with the
 `SIMPLETERM_HOOK_TEST_PLAIN=<folder>` keeps each plaintext before it is sealed (one file per event and link).
 `SIMPLETERM_HOOK_TEST_IDBIN=<folder>` hands the tab identity stand-ins for every
 read of another process (`ps`, `tmux`, `proc/`, `root/`); `none` turns those reads off and is honored always (the
-suite sets it, so that no case reads the processes of the machine it runs on).
+suite sets it, so that no case reads the processes of the machine it runs on; only `t_daemon_tabid` reads them, for
+the shared hosts it starts itself). `SIMPLETERM_HOOK_TEST_AGENTRUN` (a JSON list of `{"exe","argv"}`) makes the
+program a stand-in agent with those arguments that runs the next command line as its child, the last one the hook;
+`SIMPLETERM_HOOK_TEST_RECONNECT` is the seconds a request waits for the app's next connection (20).
 
 `tests/fixtures/v2/cases.json` holds hook inputs per agent and version, `expected.json` the plaintext every link
 gets, byte for byte. After a deliberate change, `python3 -I tests/run_tests.py --regen-v2` rewrites

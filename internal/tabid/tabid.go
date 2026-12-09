@@ -89,8 +89,47 @@ func Detect(in Input) Tab {
 	default:
 		d.off, d.p = true, sys.NoProcs{}
 	}
+	if !d.off {
+		d.p = newMemo(d.p)
+	}
 	d.run()
 	return d.t
+}
+
+// memo keeps what was read of a process for the rest of the run: the walks up from the
+// hook (a shared host, abduco or dtach) read the same ancestors, and on the BSDs every read
+// is a ps.
+type memo struct {
+	sys.Procs
+	got  map[int]memoProc
+	args map[int]string
+}
+
+type memoProc struct {
+	p  sys.Proc
+	ok bool
+}
+
+func newMemo(p sys.Procs) *memo {
+	return &memo{Procs: p, got: map[int]memoProc{}, args: map[int]string{}}
+}
+
+func (m *memo) Get(pid int) (sys.Proc, bool) {
+	if g, ok := m.got[pid]; ok {
+		return g.p, g.ok
+	}
+	p, ok := m.Procs.Get(pid)
+	m.got[pid] = memoProc{p, ok}
+	return p, ok
+}
+
+func (m *memo) Args(pid int) string {
+	if a, ok := m.args[pid]; ok {
+		return a
+	}
+	a := m.Procs.Args(pid)
+	m.args[pid] = a
+	return a
 }
 
 // standIn is the tests' process table: their proc/ first, then their ps.
@@ -196,6 +235,14 @@ func (d *detector) run() {
 		return
 	}
 	if (d.in.Agent == "codex" || d.in.Agent == "codex-notify") && d.codex() {
+		return
+	}
+	// Rule 1 too: another agent's host shared by several tabs. Its marker and its
+	// multiplexer variables are those of the tab that started it.
+	if !d.in.OC2 && d.sharedHost() {
+		d.unclear("daemon")
+		d.noScope()
+		t.Mux = "unknown"
 		return
 	}
 	// Rule 2: a multiplexer. Its pane has the environment of the tab that started
@@ -426,6 +473,150 @@ func (d *detector) container() bool {
 	}
 	b, err := os.ReadFile(filepath.Join(d.proc, "1", "environ"))
 	return err == nil && (strings.HasPrefix(string(b), "container=") || strings.Contains(string(b), "\x00container="))
+}
+
+// --- other agents' shared hosts ---------------------------------------------------
+
+// shells are passed over on the way up from a hook: the agents run hooks through them.
+var shells = set("sh bash dash zsh ksh mksh ash fish busybox tcsh csh cmd powershell pwsh conhost")
+
+// agents are the command names of the agents a hook runs under.
+var agents = set("claude grok copilot copilotd agy codex opencode")
+
+// winRoot are where a Windows session's processes start: the walk ends there, before a
+// parent id that Windows may have given to another process since.
+var winRoot = set("explorer services wininit winlogon svchost")
+
+// sharedHost tells whether the hook runs in another agent's host shared by several tabs
+// (if/hook-tab-identity#shared-host): Claude Code's background sessions (claude --bg, claude
+// agents, /background: a claude with --bg-spare or --bg-pty-host under claude daemon run),
+// Grok Build's leader (grok agent leader), a Copilot CLI AHP host (copilot --host-ahp,
+// copilotd) and Antigravity CLI's remote control (agy remote-control). Such a host has the
+// environment of the tab that started it, for every session it runs. It looks at 6 ancestors
+// at most, from the hook's parent, over shells and past an agent that is no host: an agent
+// started inside a host's session has the host's environment too. The way into the machine
+// (SSH, login) and the system's own processes end the walk. Only command names and arguments
+// are read (if/hook-tab-identity#other-process).
+func (d *detector) sharedHost() bool {
+	pid := d.start
+	for k := 0; k < 6 && pid > 1; k++ {
+		p, ok := d.p.Get(pid)
+		if !ok {
+			return false
+		}
+		b := strings.ToLower(strings.TrimPrefix(sys.Base(p.Comm), "-"))
+		switch {
+		case strings.HasPrefix(b, "sshd") || b == "login" || b == "init" || b == "systemd" || b == "launchd" || winRoot[b]:
+			return false
+		case !shells[b] && hostCmd(p.Comm, d.p.Args(pid)):
+			return true
+		}
+		pid = p.Ppid
+	}
+	return false
+}
+
+// hostCmd tells whether a process, by its command name and arguments, is a shared host. The
+// arguments come joined by blanks, so a prompt's words would read as the program's own: the
+// host's words lead them (Claude Code's own name for the process may come first).
+func hostCmd(comm, args string) bool {
+	name, rest := agentOf(comm, strings.Fields(args))
+	switch name {
+	case "claude":
+		return leadOpt(rest, "--bg-spare", "--bg-pty-host") || subcmd(rest, 0, "daemon", "run")
+	case "grok":
+		return subcmd(rest, 0, "agent", "leader")
+	case "copilotd":
+		return true
+	case "copilot":
+		return leadOpt(rest, "--host-ahp")
+	case "agy":
+		return subcmd(rest, 1, "remote-control")
+	}
+	return false
+}
+
+// agentOf is the agent a process runs ("" for none) and the words after its program. The
+// program is a word within the first four: the first, the script after a JS runtime and its
+// options, or the rest of a path with a blank. Without arguments (another user's process) the
+// command name says it. Claude Code names itself in its arguments: on macOS its command name is
+// its version (~/.local/share/claude/versions/2.1.340), and a background session's arguments
+// start "claude bg-spare" [measured 2.1.340].
+func agentOf(comm string, f []string) (string, []string) {
+	for k := 0; k < len(f) && k < 4; k++ {
+		if n := agentWord(f[k]); n != "" {
+			return n, f[k+1:]
+		}
+	}
+	if c := strings.Fields(comm); len(f) == 0 && len(c) > 0 {
+		return agentWord(c[0]), nil
+	}
+	return "", nil
+}
+
+// agentWord is the agent a program's path names: its last part (without .exe, or .js and the
+// like for a script), also followed by a version (grok-1.0.104-macos-aarch64), or a file in
+// Claude Code's folder of versions or in the npm package of Claude Code or Copilot CLI.
+func agentWord(w string) string {
+	p := strings.ToLower(strings.ReplaceAll(w, "\\", "/"))
+	switch {
+	case strings.Contains(p, "/claude/versions/") || strings.Contains(p, "/@anthropic-ai/claude-code/"):
+		return "claude"
+	case strings.Contains(p, "/@github/copilot/"):
+		return "copilot"
+	}
+	b := p[strings.LastIndexByte(p, '/')+1:]
+	for _, x := range [...]string{".exe", ".js", ".mjs", ".cjs"} {
+		if n, ok := strings.CutSuffix(b, x); ok {
+			b = n
+			break
+		}
+	}
+	if agents[b] {
+		return b
+	}
+	if n, v, ok := strings.Cut(b, "-"); ok && agents[n] && v != "" && v[0] >= '0' && v[0] <= '9' {
+		return n
+	}
+	return ""
+}
+
+// leadOpt tells whether one of the options (alone or --o=v) comes before the first word that
+// is not an option; "bg-spare" or "bg-pty-host" may come first (Claude Code names its
+// processes "claude bg-spare" [measured 2.1.340]).
+func leadOpt(words []string, opts ...string) bool {
+	for k, w := range words {
+		if k == 0 && (w == "bg-spare" || w == "bg-pty-host") {
+			continue
+		}
+		if !strings.HasPrefix(w, "-") {
+			return false
+		}
+		for _, o := range opts {
+			if w == o || strings.HasPrefix(w, o+"=") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// subcmd tells whether the words start with the command cmd, then at most more words of its
+// own, and then end or go on with an option: a prompt of the same first words goes on.
+func subcmd(words []string, more int, cmd ...string) bool {
+	if len(words) < len(cmd) {
+		return false
+	}
+	for i, c := range cmd {
+		if words[i] != c {
+			return false
+		}
+	}
+	k := len(cmd)
+	for n := 0; n < more && k < len(words) && !strings.HasPrefix(words[k], "-"); n++ {
+		k++
+	}
+	return k == len(words) || strings.HasPrefix(words[k], "-")
 }
 
 // --- Codex --------------------------------------------------------------------

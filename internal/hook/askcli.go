@@ -326,6 +326,8 @@ type asker struct {
 	say      bool // standard error is a terminal: what happens is told there
 	open     bool // a prompt waits on its line
 	guard    *os.File
+	guarded  bool // the guard was started, or tried
+	deadline time.Time
 	signaled atomic.Bool
 }
 
@@ -439,15 +441,22 @@ func (a *asker) run(ctx context.Context, cancel func()) int {
 	if r.parent > 1 {
 		r.shells = []int{r.parent}
 	}
-	if len(ls) > 0 {
+	// A device that connects while the question waits gets it too (relink.go): with no link
+	// yet, where the terminal is asked and SimpleTerm was set up here.
+	if len(ls) > 0 || (a.tty && sys.IsDir(h.linkDir())) {
 		if err := sys.MkPrivate(h.StDir, h.runDir()); err != nil {
 			a.fail("cannot write " + h.runDir())
 		}
 		h.RidUsed = true
 		// agent-hook.conf is read once, before the polls read it side by side.
 		h.pollWait()
-		a.startGuard(deadline)
+		a.deadline = deadline
+		if len(ls) > 0 {
+			a.startGuard()
+		}
 		go r.watch(cancel)
+		r.added = a.guardAdd
+		r.relink(true)
 		r.pass("all", true, "", 20*time.Second)
 		for _, k := range r.links {
 			r.poll(k)
@@ -456,7 +465,7 @@ func (a *asker) run(ctx context.Context, cancel func()) int {
 	waiting := func() int {
 		n := 0
 		for _, k := range r.links {
-			if k.waiting {
+			if k.waiting || k.inflight {
 				n++
 			}
 		}
@@ -495,6 +504,7 @@ func (a *asker) run(ctx context.Context, cancel func()) int {
 		select {
 		case g := <-r.got:
 			g.k.waiting = false
+			r.heard(g)
 			c, res := r.judge(g.k, g.v)
 			if res == "apply" {
 				if ans, ok := askDecided(c, h.Facts, len(o.Choices)); ok {
@@ -531,11 +541,20 @@ func (a *asker) run(ctx context.Context, cancel func()) int {
 			h.log("answered-at-terminal")
 			r.finish("terminal", nil, "")
 			return askOut(ans, o, "tty", os.Stdout)
+		case l := <-r.foundLinks():
+			r.replay(l)
+		case d := <-r.replays:
+			r.replayDone(d)
 		case <-ctx.Done():
 			return a.stopped()
 		case <-limit.C:
 			return timeout()
 		case <-tick.C:
+		}
+		// The device's connection ended: it may be back within moments, and gets the
+		// question at once then.
+		if waiting() == 0 && lines == nil && r.reconnecting() && time.Now().Before(deadline) {
+			continue
 		}
 		if waiting() == 0 && lines == nil {
 			// A poll ends at the deadline itself: then the time ran out.
@@ -644,13 +663,16 @@ func (a *asker) read() chan string {
 // program is ended without a chance to (SIGKILL, taskkill /F, a crash): it reads a pipe the
 // system closes with this program. Started before the request goes out, its ends go to every
 // link and name the request's first rid, which they all got (a tunnel that heard the request
-// again under another rid finds it by the first one too, if/ssh-tunnel-wait#resolved).
-func (a *asker) startGuard(deadline time.Time) {
+// again under another rid finds it by the first one too, if/ssh-tunnel-wait#resolved). A
+// tunnel the request goes to later (relink.go) is named to it on the pipe first (guardAdd).
+func (a *asker) startGuard() {
 	h, r := a.h, a.r
+	a.guarded = true
 	var to []Addressed
 	for _, k := range r.links {
 		to = append(to, Addressed{k.l.File, h.resultEvent("req", r.id, h.Rid, "gone", "")})
 	}
+	deadline := a.deadline
 	rd, wr, err := os.Pipe()
 	if err != nil {
 		return
@@ -659,7 +681,7 @@ func (a *asker) startGuard(deadline time.Time) {
 	c := *h
 	c.jobs = nil
 	path := h.run("job." + strconv.Itoa(os.Getpid()) + "." + wire.RandHex(4))
-	if writeJobs(path, []Job{{Kind: "askguard", H: &c, To: to, N: deadline.Unix() + 60}}) != nil {
+	if writeJobs(path, []Job{{Kind: "askguard", H: &c, To: to, A: []string{r.id}, N: deadline.Unix() + 60}}) != nil {
 		_ = os.Remove(path)
 		_ = wr.Close()
 		return
@@ -673,16 +695,44 @@ func (a *asker) startGuard(deadline time.Time) {
 	a.guard = wr
 }
 
-// askGuard is that child: "end" from the program, or the pipe's end without it.
+// guardAdd names a link the request goes to now to the guard, or starts the guard with it
+// when there was none to start with (no poll runs yet: the copy of the run is whole).
+func (a *asker) guardAdd(k *reqLink) {
+	if a.guard == nil {
+		if !a.guarded {
+			a.startGuard()
+		}
+		return
+	}
+	_, _ = a.guard.WriteString("add " + k.l.File + "\n")
+}
+
+// askGuard is that child: "end" from the program, or the pipe's end without it. Before that
+// the program may name links the request went to later ("add <link file>").
 func (h *Hook) askGuard(j *Job) {
-	got := make(chan string, 1)
+	got := make(chan bool, 1)
+	to := j.To
 	go func() {
-		b, _ := io.ReadAll(io.LimitReader(os.Stdin, 64))
-		got <- string(b)
+		rd := bufio.NewReader(io.LimitReader(os.Stdin, 1<<20))
+		for {
+			s, err := rd.ReadString('\n')
+			s = strings.TrimSuffix(s, "\n")
+			if strings.HasPrefix(s, "end") {
+				got <- true
+				return
+			}
+			if f, ok := strings.CutPrefix(s, "add "); ok && h.guardFile(f) && len(j.A) > 0 {
+				to = append(to, Addressed{f, h.resultEvent("req", j.A[0], h.Rid, "gone", "")})
+			}
+			if err != nil {
+				got <- false
+				return
+			}
+		}
 	}()
 	select {
-	case s := <-got:
-		if strings.HasPrefix(s, "end") {
+	case end := <-got:
+		if end {
 			return
 		}
 	case <-time.After(max(time.Until(time.Unix(j.N, 0)), time.Second)):
@@ -690,8 +740,14 @@ func (h *Hook) askGuard(j *Job) {
 	}
 	h.log("gone: the program ended without a word")
 	now := itoa(time.Now().Unix())
-	for _, a := range j.To {
+	for _, a := range to {
 		a.Ev.TS = now
 	}
-	h.sendResults(j.To)
+	h.sendResults(to)
+}
+
+// guardFile tells whether a file the program named is a link file of this home.
+func (h *Hook) guardFile(f string) bool {
+	id, ok := strings.CutSuffix(filepath.Base(f), ".conf")
+	return ok && wire.IsHex(id, 32) && filepath.Dir(f) == h.linkDir()
 }

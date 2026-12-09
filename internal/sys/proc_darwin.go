@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 )
@@ -86,16 +87,28 @@ func (kernProcs) TTY(pid int) string {
 	return "tty" + strconv.Itoa(le32(b, offTdev))
 }
 
+// argBuf is the buffer of procArgs, KERN_ARGMAX bytes (1 MiB): made once a run, not for every
+// process a walk up from the hook reads.
+var argBuf struct {
+	sync.Mutex
+	b []byte
+}
+
 // procArgs is argc, the executable's path, the arguments and the environment
 // (none for another user's process and for macOS's own programs).
 func procArgs(pid int) (args, env []string, ok bool) {
-	size := sysctl(ctlKern, 8) // KERN_ARGMAX
-	if len(size) < 4 {
-		return nil, nil, false
+	argBuf.Lock()
+	defer argBuf.Unlock()
+	if argBuf.b == nil {
+		size := sysctl(ctlKern, 8) // KERN_ARGMAX
+		if len(size) < 4 || le32(size, 0) <= 0 {
+			return nil, nil, false
+		}
+		argBuf.b = make([]byte, le32(size, 0))
 	}
 	mib := [...]int32{ctlKern, kernProcArgs2, int32(pid)}
-	n := uintptr(le32(size, 0))
-	b := make([]byte, n)
+	b := argBuf.b
+	n := uintptr(len(b))
 	_, _, e := syscall.Syscall6(syscall.SYS___SYSCTL, uintptr(unsafe.Pointer(&mib[0])), 3,
 		uintptr(unsafe.Pointer(&b[0])), uintptr(unsafe.Pointer(&n)), 0, 0)
 	if e != 0 || n < 4 {

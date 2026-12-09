@@ -28,6 +28,7 @@ type Event struct {
 	WaitOv             string
 	RRid               string // resolved: the request it ends, named to a relay in plain text
 	Applied            bool   // resolved: to the relay link whose decision was printed
+	Replay             bool   // a request sent again to a connection that opened while it waits
 }
 
 func (h *Hook) newEvent(ev, rid string) *Event {
@@ -41,7 +42,7 @@ func (h *Hook) plain(l *links.Link, e *Event) (string, wire.Meta) {
 	if e.Spec != nil && e.Ev != "notify" && e.Ev != "test" {
 		w := wire.Event{Rid: e.Rid, Ev: e.Ev, App: h.App, Nonce: e.Nonce, Host: jsonx.TextAll(l.Label), Cwd: h.CwdF,
 			Msg: e.MsgF, HasMsg: !e.NoMsg, TS: e.TS, Spec: e.Spec, Tunnel: l.Tunnel, Fmt2: l.Fmt2,
-			Decide: e.Nonce != "", WaitOv: e.WaitOv}
+			Decide: e.Nonce != "", WaitOv: e.WaitOv, Replay: e.Replay}
 		if e.Ev == "usage" {
 			w.UsageV1, w.UsageV2 = e.UsageV1, e.UsageV2
 		}
