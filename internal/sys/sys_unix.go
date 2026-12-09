@@ -76,8 +76,29 @@ func OnEnd(fn func()) (stop func()) {
 func IgnoreHup() { signal.Ignore(syscall.SIGHUP) }
 
 // OnStop calls fn once when this process is asked to stop: TERM, INT (Ctrl+C) or HUP (its
-// terminal or SSH connection closed).
-func OnStop(fn func()) (stop func()) { return OnEnd(fn) }
+// terminal or SSH connection closed). A signal it was started with ignored stays ignored, which
+// Notify would take back: HUP under nohup, INT for a background job of a script.
+func OnStop(fn func()) (stop func()) {
+	var sigs []os.Signal
+	for _, s := range []os.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP} {
+		if !signal.Ignored(s) {
+			sigs = append(sigs, s)
+		}
+	}
+	ch := make(chan os.Signal, 1)
+	if len(sigs) > 0 {
+		signal.Notify(ch, sigs...)
+	}
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ch:
+			fn()
+		case <-done:
+		}
+	}()
+	return func() { signal.Stop(ch); close(done) }
+}
 
 // NoTTYStops lets a process in the background read and write its terminal without being
 // stopped for it: a read fails at once instead.

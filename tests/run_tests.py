@@ -11056,6 +11056,20 @@ def t_ask_signal(s):
             ask_gone(s, tctl, name)
         if IS_WIN:
             return
+        # A signal it was started with ignored stays ignored (nohup; INT for a background job of a script): it keeps
+        # waiting, and the device's answer still counts.
+        ask_links(s, tctl, None, {"decision": "allow", "after": 4})
+        p = s.popen(["sh", "-c", 'trap "" HUP INT; exec "$0" ask "Deploy?" --timeout 60 </dev/null', str(BIN)],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=s.env(), cwd=str(s.tmp))
+        p.t0 = time.time()
+        ask_polled(s, tctl)
+        p.send_signal(signal.SIGHUP)
+        p.send_signal(signal.SIGINT)
+        time.sleep(1)
+        s.check("ask nohup: HUP and INT it was started with ignored do not end it", p.poll() is None, str(p.poll()))
+        rc, out, err, el = ask_finish(p, 30)
+        s.check("ask nohup: the device's answer then counts", rc == 0, "%s %r" % (rc, err[-300:]))
+        s.settle("the ends")
         # The shell that runs it is killed: the program sees it is no longer its child and ends the request.
         ask_links(s, tctl)
         sh = s.popen(["sh", "-c", '"$0" ask "Deploy?" --timeout 60 </dev/null >/dev/null 2>&1; :', str(BIN)], env=s.env(), cwd=str(s.tmp))
@@ -11132,15 +11146,17 @@ def t_ask_args(s):
     s.check("ask: simpleterm takes notify and ask only", p.returncode == 2 and b"simpleterm ask" in p.stderr, "%s %r" % (p.returncode, p.stderr[-300:]))
 
 
-def ask_pty(s, args, feed=(), extra=None, until=b"]: ", timeout=40):
-    """simpleterm ask (the program under its short name) on a terminal. Each item of feed is typed once that many
-    prompts (until) have shown; returns (exit code, terminal output)."""
+def ask_pty(s, args, feed=(), extra=None, until=b"]: ", timeout=40, err_null=False):
+    """simpleterm ask (the program under its short name) on a terminal (err_null: its standard error goes elsewhere).
+    Each item of feed is typed once that many prompts (until) have shown; returns (exit code, terminal output)."""
     env = s.env(extra)
     pid, fd = pty.fork()
     if pid > 0:
         track(pid, s)
     if pid == 0:
         try:
+            if err_null:
+                os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
             os.chdir(str(s.tmp))
             os.execve(str(BIN), ["simpleterm", "ask"] + list(args), env)
         finally:
@@ -11195,6 +11211,9 @@ def t_ask_tty(s):
     s.check("ask tty: Ctrl+D with no device is nobody to answer", rc == 4 and b"nobody can answer" in tty, "%s %r" % (rc, tty[-400:]))
     rc, tty = ask_pty(s, ["Deploy?", "--require-remote"])
     s.check("ask tty: --require-remote asks nothing on the terminal", rc == 4 and b"[y/N]" not in tty, "%s %r" % (rc, tty[-400:]))
+    rc, tty = ask_pty(s, ["Deploy?"], err_null=True)
+    s.check("ask tty: standard error elsewhere, so the question would not show: nothing is asked on the terminal",
+            rc == 4 and b"[y/N]" not in tty, "%s %r" % (rc, tty[-400:]))
     tun, tctl = s.spawn_mock()
     try:
         # Answered here while the devices wait: they hear terminal.

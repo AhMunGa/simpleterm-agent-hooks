@@ -322,7 +322,7 @@ type asker struct {
 	o        AskOpts
 	r        *request
 	title    string
-	tty      bool // the terminal may answer
+	tty      bool // the terminal may answer: standard input and error are one
 	say      bool // standard error is a terminal: what happens is told there
 	open     bool // a prompt waits on its line
 	guard    *os.File
@@ -336,10 +336,13 @@ func Ask(o AskOpts) int {
 		_, _ = os.Stderr.WriteString("simpleterm ask: no home folder; nobody can answer\n")
 		return AskUnreachable
 	}
+	// The terminal is asked only when the question shows there: standard input and error are
+	// the terminal.
 	a := &asker{h: h, o: o, say: sys.IsTerminal(os.Stderr)}
-	a.tty = !o.RequireRemote && sys.IsTerminal(os.Stdin)
-	if a.tty {
-		// In the background a read fails at once instead of stopping the script.
+	a.tty = !o.RequireRemote && a.say && sys.IsTerminal(os.Stdin)
+	if a.say {
+		// In the background a read fails at once and a write goes through, instead of stopping
+		// the script.
 		sys.NoTTYStops()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -363,7 +366,7 @@ func Ask(o AskOpts) int {
 }
 
 func (a *asker) tell(s string) {
-	if a.say || a.tty {
+	if a.say {
 		_, _ = os.Stderr.WriteString(s)
 	}
 }

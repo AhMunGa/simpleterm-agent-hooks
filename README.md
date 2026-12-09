@@ -650,13 +650,14 @@ terminal it runs in, when it has one. The answer is the exit code; a choice is a
 | 1 | denied |
 | 2 | wrong use: the usage is printed and nothing is sent |
 | 3 | no answer within `--timeout` |
-| 4 | nobody can answer: no device took the question, or the last one stopped waiting (its SSH connection ended), and there is no terminal to ask on (standard input is not a terminal, or `--require-remote`). It never waits on a pipe or `/dev/null` |
-| 130 | interrupted: Ctrl+C, `SIGTERM`, `SIGHUP`, or its shell ended (Windows: Ctrl+C, Ctrl+Break, the console closing) |
+| 4 | nobody can answer: no device took the question, or the last one stopped waiting (its SSH connection ended), and there is no terminal to ask on (standard input or error is not a terminal, or `--require-remote`). It never waits on a pipe or `/dev/null` |
+| 130 | interrupted: Ctrl+C, `SIGTERM`, `SIGHUP`, or its shell ended (Windows: Ctrl+C, Ctrl+Break, the console closing). A signal it was started with ignored stays ignored: under `nohup` it keeps waiting when you log out |
 
 - **Where it is asked.** The question goes to every link at once (the SSH tunnel and the relay), and
   every device that takes it shows it until it is answered. A yes or no is a `permission` whose
   window is `other` (approve and deny); choices are a `question` with one question and its options,
-  decidable on links with `fmt=2` (an older app gets an alert). On a terminal it is asked there too:
+  decidable on links with `fmt=2` (an older app gets an alert). On a terminal (standard input and
+  standard error are one) it is asked there too:
   `[y/N]` (Enter is no) or the numbered choices (type the number or the name); a script in the
   background is never stopped for it. The first answer from anywhere counts. When no device takes
   the question, the terminal alone asks.
