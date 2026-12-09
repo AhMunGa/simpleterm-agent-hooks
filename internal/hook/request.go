@@ -351,6 +351,10 @@ func (r *request) loop() (c choice, from *reqLink, out string) {
 		}
 		switch {
 		case !waiting:
+			// (A poll ends at the deadline itself.)
+			if !time.Now().Add(time.Second).Before(r.deadline) {
+				h.log("permission timeout")
+			}
 			return choice{}, nil, "window"
 		case local():
 			h.log("permission answered-at-terminal")

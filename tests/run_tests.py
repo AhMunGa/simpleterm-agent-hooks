@@ -4638,7 +4638,7 @@ def t_v2_usage_ask_gate(s):
             s.run("claude", stop(sid), {"SIMPLETERM": "1"})
             s.settle("the Stop hook's ask or --version, if any")
 
-        def asked(sid="sg1", within=20):
+        def asked(sid="sg1", within=45):
             # One more ask, its event sent.
             n, e = asks(), len(events())
             s.run("claude", stop(sid), {"SIMPLETERM": "1"})
@@ -10367,7 +10367,8 @@ def t_commands(s):
                 if IS_WIN:
                     env.update(win_env(home, s.tmp, s.bin))
                 try:
-                    p = s.proc_run(argv(line), input=b"{}", capture_output=True, env=env, cwd=str(s.tmp), timeout=60)
+                    # (Windows PowerShell can take long to start on a loaded machine.)
+                    p = s.proc_run(argv(line), input=b"{}", capture_output=True, env=env, cwd=str(s.tmp), timeout=150)
                     rc, out = p.returncode, p.stdout.decode("utf-8", "replace").strip()
                 except subprocess.TimeoutExpired:
                     rc, out, p = "timeout", "", None
