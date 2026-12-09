@@ -1,0 +1,697 @@
+package hook
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/links"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
+)
+
+// simpleterm ask (AhMunGa/simple-term#934): a script asks the user's devices, as an agent asks
+// for an approval. The request is the agents' own (if/event-v2-request, app "script"): a yes
+// or no is a permission whose window is "other" (approve and deny), choices are one question
+// with 2 or 3 options. It goes to every link at once and waits on each that took it
+// (if/ssh-tunnel-wait#link-wait); on a terminal the user can answer there too. The first
+// answer counts, and every link that took the request hears how it ended (resolved): applied
+// to the device whose answer counted, other to the rest, terminal for an answer typed here,
+// gone when the program stopped (a signal, the time ran out, its shell ended). Never window:
+// that ends no card on a device (if/relay-wait-ends#window).
+
+// Exit codes of simpleterm ask. They were fixed with the command's name (0.12.0).
+const (
+	AskYes         = 0
+	AskNo          = 1
+	AskMisuse      = 2
+	AskTimeout     = 3
+	AskUnreachable = 4
+	AskStopped     = 130
+)
+
+const (
+	askQuestionMax = 500 // characters
+	askTitleMax    = 64
+	askChoiceMax   = 64
+	askTimeoutDef  = 120
+	askTimeoutMax  = 3600 // a relay keeps a request an hour (if/relay-http#limits)
+)
+
+// AskUsage is the short help of simpleterm ask.
+const AskUsage = "usage: simpleterm ask \"<question>\" [--title <title>] [--choices <a,b[,c]>] [--timeout <seconds>]\n" +
+	"                      [--require-remote] [--json]\n"
+
+// AskHelp is its long help.
+const AskHelp = AskUsage + `
+Asks your SimpleTerm devices (and this terminal) and waits for the first answer.
+
+  --title <title>      the card's title (default: the name of the script that asks)
+  --choices <a,b[,c]>  2 or 3 choices instead of yes or no; the chosen one is printed
+  --timeout <seconds>  how long to wait, 1 to 3600 (default 120)
+  --require-remote     only a device may answer: no question on this terminal
+  --json               print {"decision","choice","source"} for an answer
+
+exit 0 approved or chosen, 1 denied, 2 wrong use, 3 no answer in time,
+     4 nobody can answer (no device and no terminal), 130 interrupted
+`
+
+// AskOpts is what simpleterm ask was given.
+type AskOpts struct {
+	Question, Title string
+	Timeout         int
+	Choices         []string
+	RequireRemote   bool
+	JSON            bool
+	Help            bool
+}
+
+// ParseAsk reads simpleterm ask's arguments: one question and the options, in any order; --
+// ends the options.
+func ParseAsk(a []string) (o AskOpts, err error) {
+	o.Timeout = askTimeoutDef
+	var pos []string
+	seen := map[string]bool{}
+	title, choices, titled := "", "", false
+	for k := 0; k < len(a); k++ {
+		s := a[k]
+		if s == "--" {
+			pos = append(pos, a[k+1:]...)
+			break
+		}
+		if !strings.HasPrefix(s, "-") || s == "-" {
+			pos = append(pos, s)
+			continue
+		}
+		if s == "-h" || s == "--help" {
+			o.Help = true
+			return o, nil
+		}
+		n, v, has := strings.Cut(strings.TrimPrefix(s, "--"), "=")
+		if !strings.HasPrefix(s, "--") || n == "" {
+			return o, errors.New("unknown option " + s + " (a question that starts with - goes after --)")
+		}
+		switch n {
+		case "require-remote", "json":
+			if has {
+				return o, errors.New("--" + n + " takes no value")
+			}
+		case "title", "timeout", "choices":
+			if !has {
+				if k+1 >= len(a) {
+					return o, errors.New("--" + n + " needs a value")
+				}
+				k++
+				v = a[k]
+			}
+		default:
+			return o, errors.New("unknown option --" + n)
+		}
+		if seen[n] {
+			return o, errors.New("--" + n + " is given twice")
+		}
+		seen[n] = true
+		switch n {
+		case "require-remote":
+			o.RequireRemote = true
+		case "json":
+			o.JSON = true
+		case "title":
+			title, titled = v, true
+		case "choices":
+			choices = v
+		case "timeout":
+			t, ok := sys.Uint(v)
+			if !ok || t < 1 || t > askTimeoutMax {
+				return o, errors.New("--timeout is 1 to " + strconv.Itoa(askTimeoutMax) + " seconds")
+			}
+			o.Timeout = int(t)
+		}
+	}
+	switch {
+	case len(pos) == 0:
+		return o, errors.New("no question")
+	case len(pos) > 1:
+		return o, errors.New("one question only (quote it)")
+	}
+	if o.Question = askLine(pos[0]); o.Question == "" {
+		return o, errors.New("the question is empty")
+	} else if utf8.RuneCountInString(o.Question) > askQuestionMax {
+		return o, errors.New("the question is longer than " + strconv.Itoa(askQuestionMax) + " characters")
+	}
+	if titled {
+		// An empty title (an unset variable) is no title.
+		if o.Title = askLine(title); utf8.RuneCountInString(o.Title) > askTitleMax {
+			return o, errors.New("the title is longer than " + strconv.Itoa(askTitleMax) + " characters")
+		}
+	}
+	if seen["choices"] {
+		for _, c := range strings.Split(choices, ",") {
+			c = askLine(c)
+			switch {
+			case c == "":
+				return o, errors.New("a choice is empty")
+			case utf8.RuneCountInString(c) > askChoiceMax:
+				return o, errors.New("a choice is longer than " + strconv.Itoa(askChoiceMax) + " characters")
+			}
+			for _, d := range o.Choices {
+				if strings.EqualFold(c, d) {
+					return o, errors.New("the choice " + strconv.Quote(c) + " is given twice")
+				}
+			}
+			o.Choices = append(o.Choices, c)
+		}
+		if len(o.Choices) < 2 || len(o.Choices) > 3 {
+			return o, errors.New("--choices takes 2 or 3 choices, separated by commas")
+		}
+	}
+	return o, nil
+}
+
+// askLine is text as one line: runs of white space become one space, control and
+// bidirectional formatting characters and bytes that are not UTF-8 go, and so do the spaces
+// around it.
+func askLine(s string) string {
+	var b strings.Builder
+	sp := false
+	for _, r := range strings.ToValidUTF8(s, "") {
+		switch {
+		case unicode.IsSpace(r):
+			sp = b.Len() > 0
+			continue
+		case unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || r == 0xFEFF:
+			continue
+		}
+		if sp {
+			b.WriteByte(' ')
+			sp = false
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// askScript is the file name of the script that runs simpleterm ask, for a card without a
+// title: the first argument of the shell that started the program, when it names a file (a
+// path or a name with an extension). "" for an interactive shell and a command line.
+func askScript() string {
+	pp := os.Getppid()
+	t := procs()
+	p, ok := t.Get(pp)
+	if !ok {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimPrefix(sys.Base(p.Comm), "-")) {
+	case "sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "fish", "busybox", "pwsh", "powershell":
+	default:
+		return ""
+	}
+	args := strings.Fields(t.Args(pp))
+	for k := 1; k < len(args); k++ {
+		w := args[k]
+		switch strings.ToLower(w) {
+		case "-c", "-command", "-encodedcommand", "-ec", "/c":
+			return ""
+		}
+		if strings.HasPrefix(w, "-") || !strings.ContainsAny(w, "/\\.") {
+			continue
+		}
+		n := askLine(filepath.Base(strings.ReplaceAll(w, "\\", "/")))
+		if n == "" || n == "." || utf8.RuneCountInString(n) > askTitleMax {
+			return ""
+		}
+		return n
+	}
+	return ""
+}
+
+// askAnswer is an answer: yes, or the index of the choice (-1: none).
+type askAnswer struct {
+	yes  bool
+	pick int
+}
+
+// askTyped reads a line typed at the terminal: y, yes, n, no or nothing (no) for a yes or no;
+// a choice's number or its name (in any case) for choices. ok is false for anything else.
+func askTyped(line string, choices []string) (a askAnswer, ok bool) {
+	s := strings.TrimSpace(line)
+	if len(choices) == 0 {
+		switch strings.ToLower(s) {
+		case "y", "yes":
+			return askAnswer{yes: true, pick: -1}, true
+		case "", "n", "no":
+			return askAnswer{pick: -1}, true
+		}
+		return askAnswer{}, false
+	}
+	if n, err := strconv.Atoi(s); err == nil && n >= 1 && n <= len(choices) {
+		return askAnswer{yes: true, pick: n - 1}, true
+	}
+	for k, c := range choices {
+		if s != "" && strings.EqualFold(s, c) {
+			return askAnswer{yes: true, pick: k}, true
+		}
+	}
+	return askAnswer{}, false
+}
+
+// askDecided is the answer of a decision that applies (request.judge): allow and deny, or the
+// one choice of an answer (facts: the request's; c.answers: the agent form judge made of it,
+// [["<label>"]]). ok is false for an answer that is not exactly one of the n choices.
+func askDecided(c choice, facts []jsonx.Line, n int) (a askAnswer, ok bool) {
+	switch {
+	case c.act == "allow" && n == 0:
+		return askAnswer{yes: true, pick: -1}, true
+	case c.act == "deny" || c.act == "deny_reason":
+		return askAnswer{pick: -1}, true
+	case c.act == "answer" && n > 0:
+		m := jsonx.Map(facts)
+		for k := 0; k < n; k++ {
+			if l, has := m["questions.0.options."+strconv.Itoa(k)+".label"]; has && c.answers == "[[\""+l.V+"\"]]" {
+				return askAnswer{yes: true, pick: k}, true
+			}
+		}
+	}
+	return askAnswer{}, false
+}
+
+// askResult is the --json answer.
+type askResult struct {
+	Decision string  `json:"decision"`
+	Choice   *string `json:"choice"`
+	Source   string  `json:"source"`
+}
+
+// askOut prints an answer (the choice, or with --json the result) and gives its exit code.
+func askOut(a askAnswer, o AskOpts, source string, out io.Writer) int {
+	code, choice := AskNo, (*string)(nil)
+	if a.yes {
+		code = AskYes
+	}
+	if a.yes && a.pick >= 0 && a.pick < len(o.Choices) {
+		choice = &o.Choices[a.pick]
+	}
+	if o.JSON {
+		d := "deny"
+		if a.yes {
+			d = "allow"
+		}
+		b, _ := json.Marshal(askResult{Decision: d, Choice: choice, Source: source})
+		_, _ = out.Write(append(b, '\n'))
+	} else if choice != nil {
+		_, _ = io.WriteString(out, *choice+"\n")
+	}
+	return code
+}
+
+// asker is one simpleterm ask.
+type asker struct {
+	h        *Hook
+	o        AskOpts
+	r        *request
+	title    string
+	tty      bool // the terminal may answer: standard input and error are one
+	say      bool // standard error is a terminal: what happens is told there
+	open     bool // a prompt waits on its line
+	guard    *os.File
+	signaled atomic.Bool
+}
+
+// Ask is simpleterm ask: it asks, waits for the first answer and gives the exit code.
+func Ask(o AskOpts) int {
+	h := New("ask", "")
+	if h == nil {
+		_, _ = os.Stderr.WriteString("simpleterm ask: no home folder; nobody can answer\n")
+		return AskUnreachable
+	}
+	// The terminal is asked only when the question shows there: standard input and error are
+	// the terminal.
+	a := &asker{h: h, o: o, say: sys.IsTerminal(os.Stderr)}
+	a.tty = !o.RequireRemote && a.say && sys.IsTerminal(os.Stdin)
+	if a.say {
+		// In the background a read fails at once and a write goes through, instead of stopping
+		// the script.
+		sys.NoTTYStops()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	// A signal ends the wait. Kept until the ends are sent: a second Ctrl+C does not cut that.
+	stop := sys.OnStop(func() {
+		a.signaled.Store(true)
+		cancel()
+	})
+	code := a.run(ctx, cancel)
+	cancel()
+	// The ends go first, then the guard is told: a program killed between the two leaves
+	// both, and a second end changes nothing (if/relay-resolved#relay step 5).
+	h.flush()
+	if a.guard != nil {
+		_, _ = a.guard.WriteString("end\n")
+		_ = a.guard.Close()
+	}
+	stop()
+	h.trimLog()
+	return code
+}
+
+func (a *asker) tell(s string) {
+	if a.say {
+		_, _ = os.Stderr.WriteString(s)
+	}
+}
+
+func (a *asker) fail(s string) { _, _ = os.Stderr.WriteString("simpleterm ask: " + s + "\n") }
+
+// prep makes the request: its facts (what the spec reads, and judge with it), msg and the v2
+// fields. No tab and no multiplexer pane: the app would take them for the agent's of that tab
+// (a herdr pane, a mosh tab's badge).
+func (a *asker) prep() string {
+	h, o := a.h, a.o
+	a.title = o.Title
+	if a.title == "" {
+		a.title = askScript()
+	}
+	wd, _ := os.Getwd()
+	h.CwdF = jsonx.Text(filepath.Base(wd), 64, 256)
+	h.Tab = &tabid.Tab{}
+	q, t := jsonx.TextAll(o.Question), jsonx.TextAll(a.title)
+	f := []jsonx.Line{{P: "question", T: 's', V: q}}
+	if t != "" {
+		f = append(f, jsonx.Line{P: "title", T: 's', V: t})
+	}
+	ev := "permission"
+	if len(o.Choices) > 0 {
+		ev = "question"
+		f = append(f, jsonx.Line{P: "questions.0.question", T: 's', V: q})
+		if t != "" {
+			f = append(f, jsonx.Line{P: "questions.0.header", T: 's', V: t})
+		}
+		for k, c := range o.Choices {
+			f = append(f, jsonx.Line{P: "questions.0.options." + strconv.Itoa(k) + ".label", T: 's', V: jsonx.TextAll(c)})
+		}
+	}
+	h.Facts = f
+	// The notification's text: the app titles it with the host only.
+	msg := o.Question
+	if a.title != "" {
+		msg = a.title + ": " + msg
+	}
+	h.MsgF = jsonx.Text(msg, 200, 800)
+	h.ask("script_ask")
+	return ev
+}
+
+func (a *asker) run(ctx context.Context, cancel func()) int {
+	h, o := a.h, a.o
+	ev := a.prep()
+	h.refreshLinks()
+	var ls []*reqLink
+	for _, f := range h.Links {
+		if l := h.loadLink(f); l != nil {
+			ls = append(ls, &reqLink{l: l})
+		}
+	}
+	if len(ls) == 0 && !a.tty {
+		a.fail("no linked device (~/.simpleterm/links) and no terminal to ask on; nobody can answer")
+		return AskUnreachable
+	}
+	head := o.Question
+	if a.title != "" {
+		head = "[" + a.title + "] " + head
+	}
+	a.tell(head + "\n")
+	deadline := h.T0.Add(time.Duration(o.Timeout) * time.Second)
+	r := &request{h: h, ev: ev, mode: "shared", id: h.Spec.S("req.id"), win: h.Spec.S("req.win"), deadline: deadline,
+		ctx: ctx, got: make(chan gotVerdict, 4*links.Max), w: &claudeWindow{h: h}, parent: os.Getppid(), links: ls}
+	a.r = r
+	// Its shell ends: on Windows nothing else tells (a process keeps its parent's id there).
+	if r.parent > 1 {
+		r.shells = []int{r.parent}
+	}
+	if len(ls) > 0 {
+		if err := sys.MkPrivate(h.StDir, h.runDir()); err != nil {
+			a.fail("cannot write " + h.runDir())
+		}
+		h.RidUsed = true
+		// agent-hook.conf is read once, before the polls read it side by side.
+		h.pollWait()
+		a.startGuard(deadline)
+		go r.watch(cancel)
+		r.pass("all", true, "", 20*time.Second)
+		for _, k := range r.links {
+			r.poll(k)
+		}
+	}
+	waiting := func() int {
+		n := 0
+		for _, k := range r.links {
+			if k.waiting {
+				n++
+			}
+		}
+		return n
+	}
+	h.log(ev, "links="+itoa(int64(len(ls))), "waiting="+itoa(int64(waiting())), "tty="+strconv.FormatBool(a.tty))
+	if ctx.Err() != nil {
+		return a.stopped()
+	}
+	if waiting() == 0 && !a.tty {
+		h.log("unreachable")
+		r.finish("gone", nil, "")
+		a.fail("no device took the question and there is no terminal to ask on; nobody can answer")
+		return AskUnreachable
+	}
+	var lines chan string
+	if a.tty {
+		lines = a.read()
+		a.prompt(waiting() > 0, len(ls) > 0, false)
+	} else {
+		a.tell("  Sent to your SimpleTerm devices; waiting up to " + strconv.Itoa(o.Timeout) + " s. Ctrl+C cancels.\n")
+	}
+	limit := time.NewTimer(time.Until(deadline))
+	defer limit.Stop()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	timeout := func() int {
+		cancel()
+		h.log("timeout")
+		r.finish("gone", nil, "")
+		a.end()
+		a.fail("no answer within " + strconv.Itoa(o.Timeout) + " s")
+		return AskTimeout
+	}
+	for {
+		select {
+		case g := <-r.got:
+			g.k.waiting = false
+			c, res := r.judge(g.k, g.v)
+			if res == "apply" {
+				if ans, ok := askDecided(c, h.Facts, len(o.Choices)); ok {
+					cancel()
+					h.log("applied", c.act, "link="+g.k.l.Short())
+					r.finish("applied", g.k, c.act)
+					a.told(ans)
+					return askOut(ans, o, "remote", os.Stdout)
+				}
+				res = "bad"
+			}
+			switch res {
+			// window: an old app's allow of a question, without the choice.
+			case "bad", "window":
+				a.reject(g.k, "bad")
+			case "changed":
+				a.reject(g.k, "changed")
+			}
+		case l, ok := <-lines:
+			if !ok {
+				// The terminal ended (Ctrl+D, a read that failed): only the devices are left.
+				lines = nil
+				h.log("terminal-ended")
+				a.end()
+				break
+			}
+			a.open = false
+			ans, valid := askTyped(l, o.Choices)
+			if !valid {
+				a.prompt(waiting() > 0, len(ls) > 0, true)
+				break
+			}
+			cancel()
+			h.log("answered-at-terminal")
+			r.finish("terminal", nil, "")
+			return askOut(ans, o, "tty", os.Stdout)
+		case <-ctx.Done():
+			return a.stopped()
+		case <-limit.C:
+			return timeout()
+		case <-tick.C:
+		}
+		if waiting() == 0 && lines == nil {
+			// A poll ends at the deadline itself: then the time ran out.
+			if !time.Now().Before(deadline) {
+				return timeout()
+			}
+			cancel()
+			h.log("unreachable")
+			r.finish("gone", nil, "")
+			a.end()
+			a.fail("no device waits for an answer any more and there is no terminal to ask on; nobody can answer")
+			return AskUnreachable
+		}
+	}
+}
+
+// stopped ends the request after a signal, or when the shell that ran the program ended.
+func (a *asker) stopped() int {
+	if a.signaled.Load() {
+		a.h.log("signal")
+	} else {
+		a.h.log("parent-gone")
+	}
+	a.r.finish("gone", nil, "")
+	a.end()
+	a.fail("cancelled")
+	return AskStopped
+}
+
+// reject drops a decision (if/event-decision#link-result). A tunnel that hears the request
+// again gets it with the time it is now: it takes none more than 5 minutes off.
+func (a *asker) reject(k *reqLink, why string) {
+	h := a.h
+	h.Now = time.Now().Unix()
+	h.TS = h.Now
+	h.respec()
+	a.r.reject(k, why)
+}
+
+// told says on the terminal what a device answered.
+func (a *asker) told(ans askAnswer) {
+	a.end()
+	switch {
+	case ans.pick >= 0:
+		a.tell("  Chose " + strconv.Quote(a.o.Choices[ans.pick]) + " on a device.\n")
+	case ans.yes:
+		a.tell("  Approved on a device.\n")
+	default:
+		a.tell("  Denied on a device.\n")
+	}
+}
+
+// end ends the line of a prompt that is still open.
+func (a *asker) end() {
+	if a.open {
+		a.open = false
+		a.tell("\n")
+	}
+}
+
+// prompt asks on the terminal: the choices first, then where else it was asked.
+func (a *asker) prompt(devices, linked, again bool) {
+	o := a.o
+	keys := "[y/N]"
+	if len(o.Choices) > 0 {
+		keys = "[1-" + strconv.Itoa(len(o.Choices)) + "]"
+	}
+	a.open = true
+	if again {
+		a.tell("  Please answer " + keys + ": ")
+		return
+	}
+	for k, c := range o.Choices {
+		a.tell("  " + strconv.Itoa(k+1) + ") " + c + "\n")
+	}
+	switch {
+	case devices:
+		a.tell("  Sent to your SimpleTerm devices; the first answer counts. Ctrl+C cancels.\n  Answer here " + keys + ": ")
+	case linked:
+		a.tell("  No SimpleTerm device can answer now.\n  Answer " + keys + ": ")
+	default:
+		a.tell("  Answer " + keys + ": ")
+	}
+}
+
+// read hands on the lines typed at the terminal; the channel closes at its end.
+func (a *asker) read() chan string {
+	ch := make(chan string, 4)
+	go func() {
+		defer close(ch)
+		in := bufio.NewReaderSize(os.Stdin, 4096)
+		for {
+			l, err := in.ReadString('\n')
+			if l != "" || err == nil {
+				ch <- l
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return ch
+}
+
+// startGuard starts the background child that ends the request on the devices when this
+// program is ended without a chance to (SIGKILL, taskkill /F, a crash): it reads a pipe the
+// system closes with this program. Started before the request goes out, its ends go to every
+// link and name the request's first rid, which they all got (a tunnel that heard the request
+// again under another rid finds it by the first one too, if/ssh-tunnel-wait#resolved).
+func (a *asker) startGuard(deadline time.Time) {
+	h, r := a.h, a.r
+	var to []Addressed
+	for _, k := range r.links {
+		to = append(to, Addressed{k.l.File, h.resultEvent("req", r.id, h.Rid, "gone", "")})
+	}
+	rd, wr, err := os.Pipe()
+	if err != nil {
+		return
+	}
+	defer rd.Close()
+	c := *h
+	c.jobs = nil
+	path := h.run("job." + strconv.Itoa(os.Getpid()) + "." + wire.RandHex(4))
+	if writeJobs(path, []Job{{Kind: "askguard", H: &c, To: to, N: deadline.Unix() + 60}}) != nil {
+		_ = os.Remove(path)
+		_ = wr.Close()
+		return
+	}
+	if spawnFed(h.runDir(), rd, "__bg", path) != nil {
+		h.log("job start-failed")
+		_ = os.Remove(path)
+		_ = wr.Close()
+		return
+	}
+	a.guard = wr
+}
+
+// askGuard is that child: "end" from the program, or the pipe's end without it.
+func (h *Hook) askGuard(j *Job) {
+	got := make(chan string, 1)
+	go func() {
+		b, _ := io.ReadAll(io.LimitReader(os.Stdin, 64))
+		got <- string(b)
+	}()
+	select {
+	case s := <-got:
+		if strings.HasPrefix(s, "end") {
+			return
+		}
+	case <-time.After(max(time.Until(time.Unix(j.N, 0)), time.Second)):
+		return
+	}
+	h.log("gone: the program ended without a word")
+	now := itoa(time.Now().Unix())
+	for _, a := range j.To {
+		a.Ev.TS = now
+	}
+	h.sendResults(j.To)
+}

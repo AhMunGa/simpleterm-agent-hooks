@@ -18,6 +18,9 @@ import (
 const help = `usage: simpleterm-hook <command>
 
   notify <title> [body]                      tell your SimpleTerm devices
+  ask "<question>" [--title t] [--choices a,b[,c]] [--timeout s] [--require-remote] [--json]
+                                             ask them and wait for the answer (exit 0 yes,
+                                             1 no, 3 no answer in time, 4 nobody can answer)
   usage read [--json] [--agent <name|all>]   the limits known on this host
   usage ask --agent <claude|codex|agy>       ask the agent for its limits now
   usage vendor --agent <claude|codex|grok|agy>
@@ -29,7 +32,7 @@ const help = `usage: simpleterm-hook <command>
   hook <agent> [event]                       run by the agents (event JSON on standard input)
 `
 
-const notifyHelp = "usage: simpleterm notify <title> [body]"
+const notifyHelp = "usage: simpleterm notify <title> [body]\n       simpleterm ask \"<question>\" [options] (simpleterm ask --help)"
 
 func fail(v ...any) int {
 	_, _ = fmt.Fprintln(os.Stderr, append([]any{"simpleterm-hook:"}, v...)...)
@@ -136,11 +139,17 @@ func run(a []string) int {
 			return 1
 		}
 	case "ask":
-		// Reserved (AhMunGa/simple-term#934): a question to the user's devices from a script. Its
-		// exit codes are fixed now, so that no script takes this version's answer for a yes:
-		// 0 approved, 1 denied, 3 no answer in time, 4 not possible.
-		_ = fail("ask is not available in this version")
-		return 4
+		// A question to the user's devices from a script (AhMunGa/simple-term#934).
+		o, err := hook.ParseAsk(a[1:])
+		if err != nil {
+			_, _ = fmt.Fprint(os.Stderr, "simpleterm ask: "+err.Error()+"\n"+hook.AskUsage)
+			return hook.AskMisuse
+		}
+		if o.Help {
+			fmt.Print(hook.AskHelp)
+			return 0
+		}
+		return hook.Ask(o)
 	case "self-update":
 		f, ok := options(a[1:], "check rollback install", "")
 		if !ok || len(f) > 1 {
@@ -195,8 +204,8 @@ func main() {
 		}
 		return
 	}
-	// ~/.simpleterm/bin/simpleterm is the same program under its older name.
-	if n := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe"); n == "simpleterm" && (len(a) == 0 || a[0] != "notify") {
+	// ~/.simpleterm/bin/simpleterm is the same program under its older name: notify and ask.
+	if n := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe"); n == "simpleterm" && (len(a) == 0 || (a[0] != "notify" && a[0] != "ask")) {
 		_, _ = fmt.Fprintln(os.Stderr, notifyHelp)
 		os.Exit(2)
 	}

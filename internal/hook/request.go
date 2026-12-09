@@ -534,7 +534,13 @@ func (r *request) finish(out string, from *reqLink, act string) {
 	if out == "window" {
 		r.keep()
 	}
-	var to []Addressed
+	if to := r.ends(out, from, act); len(to) > 0 {
+		r.h.later(Job{Kind: "results", To: to})
+	}
+}
+
+// ends are the request-level results of an end, one for every link that is told.
+func (r *request) ends(out string, from *reqLink, act string) (to []Addressed) {
 	for _, k := range r.links {
 		switch {
 		case k.took && k.ans.ok():
@@ -556,9 +562,7 @@ func (r *request) finish(out string, from *reqLink, act string) {
 			to = append(to, Addressed{k.l.File, e})
 		}
 	}
-	if len(to) > 0 {
-		r.h.later(Job{Kind: "results", To: to})
-	}
+	return to
 }
 
 // sendResults sends result events, tunnels first, those of a kind side by side: one
