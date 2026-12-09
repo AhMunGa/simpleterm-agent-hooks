@@ -10680,7 +10680,7 @@ def t_usage_vendor(s):
         t, n, _ = ask(keep=True)
         s.check("usage vendor: not before Retry-After", (t["asked"], t["err"], n) == (False, "recent", 0) and 1100 < t["retry"] <= 1200, str(t)[:200])
         t, n, _ = ask(401, {})
-        s.check("usage vendor: 401", (t["err"], n, t["entry"]["err"]) == ("http_401", 1, "auth"), str(t)[:200])
+        s.check("usage vendor: 401, no entry without values", (t["err"], n, t["entry"]) == ("http_401", 1, None), str(t)[:200])
         for f in run.glob("vendor.*"):
             f.write_text("0 " + f.read_text().split()[1] + "\n")
         t, n, _ = ask(keep=True)
@@ -10689,7 +10689,7 @@ def t_usage_vendor(s):
         s.check("usage vendor: no redirect is followed", (t["err"], n) == ("http_3xx", 1), "%s %d" % (str(t)[:200], n))
         unlink_q(auth)
         t, n, _ = ask(login=False)
-        s.check("usage vendor: no login", (t["err"], n) == ("no_login", 0), str(t)[:200])
+        s.check("usage vendor: no login, nothing asked", (t["err"], n, t["asked"]) == ("no_login", 0, False), str(t)[:200])
         write(auth, json.dumps({"tokens": {"access_token": cli_jwt(now - 5), "account_id": "acc-1"}}))
         t, n, _ = ask(login=False)
         s.check("usage vendor: an expired login is not sent", (t["err"], n) == ("token_expired", 0), str(t)[:200])

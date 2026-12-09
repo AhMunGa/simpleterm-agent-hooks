@@ -200,10 +200,14 @@ func (c Cache) Answered(a Account, r Report, src string, at int64, version strin
 	})
 }
 
-// Failed keeps how a try failed; the values and their time stay.
+// Failed keeps how a try failed; the values and their time stay. Without values there is no
+// entry to keep it in (an entry's time is that of its values).
 func (c Cache) Failed(a Account, fail string) (Entry, error) {
 	if fail == "" {
 		fail = "failed"
+	}
+	if _, ok := c.Load(a); !ok {
+		return Entry{}, nil
 	}
 	return c.change(a, func(e *Entry) { e.Err = &fail })
 }

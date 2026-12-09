@@ -271,6 +271,8 @@ func UsageVendor(agent string, asJSON bool) int {
 		_ = sys.Write(gate, itoa(h.Now+300)+" "+w[1]+"\n")
 		ans := usage.AskVendor(a, w[1])
 		why, t.Retry = ans.Fail, ans.Retry
+		// Nothing was sent without a login.
+		t.Asked = why != usage.NoLogin && why != usage.Expired && why != usage.Locked
 		refused := "-"
 		if ans.Login != "" {
 			refused = ans.Login
