@@ -496,13 +496,16 @@ class Suite:
         """Writes link files and configures the relay. links: [(link, opts)]."""
         st = self.home / ".simpleterm"
         shutil.rmtree(st, ignore_errors=True)
-        (st / "links").mkdir(parents=True)
-        # Where the hook commands and the OpenCode bridge call it.
-        (st / "bin").mkdir()
-        if IS_WIN:
-            os.link(str(BIN), str(st / "bin" / "simpleterm-hook.exe"))
-        else:
-            os.symlink(str(BIN), st / "bin" / "simpleterm-hook")
+        (st / "links").mkdir(parents=True, exist_ok=True)
+        # Where the hook commands and the OpenCode bridge call it. (On Windows a program that still runs from
+        # there, a background child of the case before, cannot be removed: it is the same file.)
+        (st / "bin").mkdir(exist_ok=True)
+        prog = st / "bin" / ("simpleterm-hook" + EXE)
+        if not (prog.exists() and os.path.samefile(str(prog), str(BIN))):
+            if IS_WIN:
+                os.link(str(BIN), str(prog))
+            else:
+                os.symlink(str(BIN), prog)
         self.start_relay()
         cfg = {}
         for link, opts in links:
@@ -940,9 +943,10 @@ def t_multi_link(s):
     rc, out, err, el = s.run("claude", perm_input())
     d = decision_json(out) or {}
     s.check("multi-link: decision from second device", d.get("hookSpecificOutput", {}).get("decision", {}).get("behavior") == "allow", out + err)
-    recs = s.records("/v1/ingest")
+    # (After the decision both links hear how the request ended, in the background: resolved.)
+    recs = [r for r in s.records("/v1/ingest") if r["body"]["ev"] == "permission"]
     links = sorted(r["link"] for r in recs)
-    s.check("multi-link: one ingest per link", links == sorted([LINK_A["id"], LINK_B["id"]]), str(links))
+    s.check("multi-link: one request per link", links == sorted([LINK_A["id"], LINK_B["id"]]), str(links))
     hosts = sorted((r.get("plain_json") or {}).get("host", "") for r in recs)
     s.check("multi-link: per-link labels", hosts == ["box-b", "dev-box"], str(hosts))
     s.check("multi-link: distinct nonces", len({(r.get("plain_json") or {}).get("nonce") for r in recs}) == 2)
