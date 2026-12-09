@@ -167,12 +167,18 @@ func TestHostCmd(t *testing.T) {
 		{"2.1.340", "/Users/u/.local/share/claude/versions/2.1.340 attach 23e74baf", false},
 		{"claude", "claude --resume abc", false},
 		{"claude", "claude -p fix the daemon run loop", false},
+		{"claude", "claude daemon run the tests", false},
+		{"claude", "claude use --bg-spare here", false},
+		{"claude", "claude --verbose --bg-spare /tmp/x.sock", true},
+		{"claude", "claude --model opus --bg-spare /tmp/x.sock", false}, // (a value ends the look: the hosts' own start with the flag)
 		{"claude", "claude --bg", false},
 		{"claude", "claude agents", false},
 		// Grok Build 1.0.104: its leader, by name or from its downloaded file.
 		{"grok", "grok agent leader", true},
 		{"grok-1.0.104-ma", "/Users/u/.grok/downloads/grok-1.0.104-macos-aarch64 agent leader --socket /Users/u/.grok/leader.sock", true},
-		{"grok", "grok --verbose agent leader", true},
+		{"grok", "grok agent leader --verbose", true},
+		{"grok", "grok --verbose agent leader", false}, // (an option of the TUI, then a prompt)
+		{"grok", "grok agent leader election", false},
 		{"grok", "grok", false},
 		{"grok", "grok agent", false},
 		{"grok", "grok agent follower", false},
@@ -189,6 +195,8 @@ func TestHostCmd(t *testing.T) {
 		{"agy", "/Users/u/.local/bin/agy remote-control serve --foreground", true},
 		{"agy", "agy --dangerously-skip-permissions", false},
 		{"agy", "agy -p use remote-control", false},
+		{"agy", "agy remote-control the lights", false},
+		{"agy", "agy remote-control", true},
 		// Other programs, whatever their words say.
 		{"codex", "codex app-server --listen unix:// --managed-daemon", false},
 		{"opencode", "opencode serve --bg-spare", false},
@@ -443,7 +451,7 @@ func TestSharedHostProcesses(t *testing.T) {
 	// Not hosts: each process of the chain on its own, by what the table says of it.
 	pids := chain([]string{"claude", "--resume", "abc"}, []string{"grok"}, []string{"copilot", "--ahp"}, []string{"agy"})
 	pt := sys.Table()
-	for _, pid := range pids[:len(pids)-1] {
+	for _, pid := range pids[1:] {
 		p, ok := pt.Get(pid)
 		if a := pt.Args(pid); !ok || a == "" || hostCmd(p.Comm, a) {
 			t.Errorf("process %d (%q, %q): a host", pid, p.Comm, a)

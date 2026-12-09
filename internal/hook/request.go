@@ -164,9 +164,10 @@ func (h *Hook) wait(ev, mode string) {
 	}
 	// A tunnel that opens while the request waits gets it too, where the hook waits on the
 	// tunnels (agy's relay and plan modes do not). Waited for after a lost connection only where
-	// the agent's own window shows meanwhile.
+	// the agent's own window shows meanwhile (not a subagent's: its windows may open only after
+	// the hook ends).
 	if r.mode == "shared" || r.mode == "hidden" {
-		r.relink(r.mode == "shared")
+		r.relink(r.mode == "shared" && h.AgentID == "")
 	}
 	r.sendAll()
 	for _, k := range r.links {

@@ -37,7 +37,7 @@ type stamp struct {
 // relinker looks for tunnel link files that appear while a request waits.
 type relinker struct {
 	dir, runDir string
-	since       time.Time        // a file older than this was there before the hook started
+	since       time.Time        // a file older than this at the first look was there before the hook
 	known       map[string]bool  // link ids that were the request's, or were looked at
 	failed      map[string]stamp // files that could not be read yet: looked at again when they change
 	found       chan *links.Link
@@ -61,7 +61,7 @@ func (w *relinker) run(ctx context.Context) {
 	if st, err := os.Stat(w.dir); err == nil {
 		last = st.ModTime()
 	}
-	w.look(ctx)
+	w.look(ctx, true)
 	for n := 1; ; n++ {
 		select {
 		case <-ctx.Done():
@@ -74,7 +74,7 @@ func (w *relinker) run(ctx context.Context) {
 		}
 		if !st.ModTime().Equal(last) || n%relinkSweep == 0 || w.changed() {
 			last = st.ModTime()
-			w.look(ctx)
+			w.look(ctx, false)
 		}
 	}
 }
@@ -95,10 +95,12 @@ func (w *relinker) changed() bool {
 }
 
 // look hands on every tunnel link file that is new to the request: a name of the link file
-// form (as links.List), not one of the request's links, written since the hook started (an
-// older one was left out on purpose, links.Max), readable and not revoked. A relay link that
-// appears is left alone: a device paired meanwhile has no request to replay. Each id once.
-func (w *relinker) look(ctx context.Context) {
+// form (as links.List), not one of the request's links, readable and not revoked. At the first
+// look a file from before the hook started is not new (left out on purpose, links.Max); after
+// it any file that appears is, whatever its time says (a home on a server whose clock is
+// behind). A relay link that appears is left alone: a device paired meanwhile has no request
+// to replay. Each id once.
+func (w *relinker) look(ctx context.Context, first bool) {
 	es, err := os.ReadDir(w.dir)
 	if err != nil {
 		return
@@ -110,7 +112,11 @@ func (w *relinker) look(ctx context.Context) {
 		}
 		f := filepath.Join(w.dir, e.Name())
 		st, err := os.Stat(f)
-		if err != nil || !st.Mode().IsRegular() || st.ModTime().Before(w.since) {
+		if err != nil || !st.Mode().IsRegular() {
+			continue
+		}
+		if first && st.ModTime().Before(w.since) {
+			w.known[id] = true
 			continue
 		}
 		s := stamp{st.ModTime(), st.Size()}
@@ -206,7 +212,19 @@ func (r *request) replay(l *links.Link) {
 		return
 	}
 	h.log("replay link="+l.Short(), "ev="+r.ev)
-	go func() { r.replays <- replayed{k, h.post(r.ctx, l, r.ev, body, 5*time.Second), e.Nonce, meta, dec} }()
+	go func() {
+		a := h.post(r.ctx, l, r.ev, body, 5*time.Second)
+		// The app may write the link file a moment before its tunnel takes connections:
+		// twice more, a second apart.
+		for try := 1; a.code == 0 && try < 3 && r.ctx.Err() == nil; try++ {
+			select {
+			case <-r.ctx.Done():
+			case <-time.After(time.Second):
+				a = h.post(r.ctx, l, r.ev, body, 5*time.Second)
+			}
+		}
+		r.replays <- replayed{k, a, e.Nonce, meta, dec}
+	}()
 }
 
 // replayDone takes the tunnel's answer and waits on it when it said sent.

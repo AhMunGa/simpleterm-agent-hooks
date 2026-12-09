@@ -21,10 +21,11 @@
   waits there as on the other links, checks a decision from it the same way, and every link that got the request,
   the reconnected one too, hears how it ended (`applied`, `other`, `terminal`, `gone`; for `simpleterm ask` also
   from its guard when the program is killed), so no card stays and no answer is lost. Where the agent's own window
-  shows while the hook waits (Claude Code, OpenCode, `simpleterm ask`), a request whose only waiting tunnel lost its
-  connection waits 20 s for the next one instead of ending at once. No daemon: only a hook that waits looks, with one
+  shows while the hook waits (Claude Code but a subagent, OpenCode, `simpleterm ask`), a request whose only waiting
+  tunnel lost its connection waits 20 s for the next one instead of ending at once. No daemon: only a hook that waits looks, with one
   `stat` of `~/.simpleterm/links` every 250 ms (a look into it every 2 s anyway); each link id gets the request
-  once, 16 tunnels a request at most, and a relay link that appears gets nothing.
+  once (a tunnel that takes no connection yet is tried twice more, a second apart), 16 tunnels a request at most,
+  and a relay link that appears gets nothing.
 - **Background and shared sessions no longer take the tab that started their host** (issue AhMunGa/simple-term#1415,
   SimpleTerm `if/hook-tab-identity#shared-host`). Claude Code's background sessions (`claude --bg`, `claude agents`,
   `/background`), Grok Build's leader (`use_leader = true`), a Copilot CLI AHP host (`copilot --host-ahp`,

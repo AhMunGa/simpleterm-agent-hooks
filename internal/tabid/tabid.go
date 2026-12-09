@@ -483,6 +483,10 @@ var shells = set("sh bash dash zsh ksh mksh ash fish busybox tcsh csh cmd powers
 // agents are the command names of the agents a hook runs under.
 var agents = set("claude grok copilot copilotd agy codex opencode")
 
+// winRoot are where a Windows session's processes start: the walk ends there, before a
+// parent id that Windows may have given to another process since.
+var winRoot = set("explorer services wininit winlogon svchost")
+
 // sharedHost tells whether the hook runs in another agent's host shared by several tabs
 // (if/hook-tab-identity#shared-host): Claude Code's background sessions (claude --bg, claude
 // agents, /background: a claude with --bg-spare or --bg-pty-host under claude daemon run),
@@ -502,7 +506,7 @@ func (d *detector) sharedHost() bool {
 		}
 		b := strings.ToLower(strings.TrimPrefix(sys.Base(p.Comm), "-"))
 		switch {
-		case strings.HasPrefix(b, "sshd") || b == "login" || b == "init" || b == "systemd" || b == "launchd":
+		case strings.HasPrefix(b, "sshd") || b == "login" || b == "init" || b == "systemd" || b == "launchd" || winRoot[b]:
 			return false
 		case !shells[b] && hostCmd(p.Comm, d.p.Args(pid)):
 			return true
@@ -512,20 +516,22 @@ func (d *detector) sharedHost() bool {
 	return false
 }
 
-// hostCmd tells whether a process, by its command name and arguments, is a shared host.
+// hostCmd tells whether a process, by its command name and arguments, is a shared host. The
+// arguments come joined by blanks, so a prompt's words would read as the program's own: the
+// host's words lead them (Claude Code's own name for the process may come first).
 func hostCmd(comm, args string) bool {
 	name, rest := agentOf(comm, strings.Fields(args))
 	switch name {
 	case "claude":
-		return hasOpt(rest, "--bg-spare") || hasOpt(rest, "--bg-pty-host") || subcmd(rest, "daemon", "run")
+		return leadOpt(rest, "--bg-spare", "--bg-pty-host") || subcmd(rest, 0, "daemon", "run")
 	case "grok":
-		return subcmd(rest, "agent", "leader")
+		return subcmd(rest, 0, "agent", "leader")
 	case "copilotd":
 		return true
 	case "copilot":
-		return hasOpt(rest, "--host-ahp")
+		return leadOpt(rest, "--host-ahp")
 	case "agy":
-		return subcmd(rest, "remote-control")
+		return subcmd(rest, 1, "remote-control")
 	}
 	return false
 }
@@ -575,31 +581,42 @@ func agentWord(w string) string {
 	return ""
 }
 
-// hasOpt tells whether an option is among the words, alone or with its value (--o=v).
-func hasOpt(words []string, opt string) bool {
-	for _, w := range words {
-		if w == opt || strings.HasPrefix(w, opt+"=") {
-			return true
+// leadOpt tells whether one of the options (alone or --o=v) comes before the first word that
+// is not an option; "bg-spare" or "bg-pty-host" may come first (Claude Code names its
+// processes "claude bg-spare" [measured 2.1.340]).
+func leadOpt(words []string, opts ...string) bool {
+	for k, w := range words {
+		if k == 0 && (w == "bg-spare" || w == "bg-pty-host") {
+			continue
+		}
+		if !strings.HasPrefix(w, "-") {
+			return false
+		}
+		for _, o := range opts {
+			if w == o || strings.HasPrefix(w, o+"=") {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-// subcmd tells whether the first words that are not options are cmd, in order.
-func subcmd(words []string, cmd ...string) bool {
-	k := 0
-	for k < len(words) && strings.HasPrefix(words[k], "-") {
-		k++
-	}
-	if len(words)-k < len(cmd) {
+// subcmd tells whether the words start with the command cmd, then at most more words of its
+// own, and then end or go on with an option: a prompt of the same first words goes on.
+func subcmd(words []string, more int, cmd ...string) bool {
+	if len(words) < len(cmd) {
 		return false
 	}
 	for i, c := range cmd {
-		if words[k+i] != c {
+		if words[i] != c {
 			return false
 		}
 	}
-	return true
+	k := len(cmd)
+	for n := 0; n < more && k < len(words) && !strings.HasPrefix(words[k], "-"); n++ {
+		k++
+	}
+	return k == len(words) || strings.HasPrefix(words[k], "-")
 }
 
 // --- Codex --------------------------------------------------------------------

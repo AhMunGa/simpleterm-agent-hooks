@@ -69,13 +69,13 @@ func TestRelinkerLook(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dir, ".tmp"+tun+".conf"), []byte("x"), 0o600)
 	w := newRelinker(dir, run, start.Add(-2*time.Second), []string{mine})
 	ctx := context.Background()
-	w.look(ctx)
+	w.look(ctx, true)
 	if got := found(w); len(got) != 1 || got[0] != tun {
 		t.Fatalf("first look: %v, want %s", got, tun)
 	}
 	// Touched or written again: not a second time.
 	linkFile(t, dir, tun, "http://127.0.0.1:9", true)
-	w.look(ctx)
+	w.look(ctx, false)
 	if got := found(w); len(got) != 0 {
 		t.Errorf("the same id again: %v", got)
 	}
@@ -89,10 +89,58 @@ func TestRelinkerLook(t *testing.T) {
 	if !w.changed() {
 		t.Error("the file written out is not seen as changed")
 	}
-	w.look(ctx)
+	w.look(ctx, false)
 	if got := found(w); len(got) != 1 || got[0] != partial {
 		t.Errorf("written out: %v, want %s", got, partial)
 	}
+	// After the first look a file that appears is new whatever its time (a clock behind).
+	skew := strings.Repeat("88", 16)
+	sf := linkFile(t, dir, skew, "http://127.0.0.1:6", true)
+	_ = os.Chtimes(sf, start.Add(-time.Hour), start.Add(-time.Hour))
+	w.look(ctx, false)
+	if got := found(w); len(got) != 1 || got[0] != skew {
+		t.Errorf("a new file with an old time: %v, want %s", got, skew)
+	}
+	// The file from before the hook stays out.
+	_ = os.Chtimes(of, time.Now(), time.Now())
+	w.look(ctx, false)
+	if got := found(w); len(got) != 0 {
+		t.Errorf("the file from before: %v", got)
+	}
+}
+
+// A tunnel that does not take connections yet when its file appears is tried twice more, a
+// second apart.
+func TestReplayRetry(t *testing.T) {
+	askHome(t)
+	t.Setenv("SIMPLETERM_HOOK_TEST_NONCE", "")
+	plain := t.TempDir()
+	t.Setenv("SIMPLETERM_HOOK_TEST_PLAIN", plain)
+	l := askLink(true, true)
+	l.ID, l.File = strings.Repeat("9a", 16), "t9a"
+	l.URL = "http://127.0.0.1:1" // nobody listens there
+	r, cancel := askRequest(t)
+	defer cancel()
+	r.replays = make(chan replayed, links.Max)
+	r.replay(l)
+	d := <-r.replays
+	if d.a.code != 0 {
+		t.Fatalf("a closed port answered %d", d.a.code)
+	}
+	// It tried three times.
+	if n := strings.Count(readLog(t, r.h), "ingest ev=permission link="+l.Short()); n != 3 {
+		t.Errorf("%d tries, want 3", n)
+	}
+	r.replayDone(d)
+	if r.links[0].waiting || r.links[0].inflight {
+		t.Errorf("%+v", r.links[0])
+	}
+}
+
+func readLog(t *testing.T, h *Hook) string {
+	t.Helper()
+	b, _ := os.ReadFile(h.logFile())
+	return string(b)
 }
 
 // A tunnel written while the request waits is handed on within the tick, without a look into

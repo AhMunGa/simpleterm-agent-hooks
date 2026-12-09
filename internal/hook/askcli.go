@@ -326,6 +326,7 @@ type asker struct {
 	say      bool // standard error is a terminal: what happens is told there
 	open     bool // a prompt waits on its line
 	guard    *os.File
+	guarded  bool // the guard was started, or tried
 	deadline time.Time
 	signaled atomic.Bool
 }
@@ -666,6 +667,7 @@ func (a *asker) read() chan string {
 // tunnel the request goes to later (relink.go) is named to it on the pipe first (guardAdd).
 func (a *asker) startGuard() {
 	h, r := a.h, a.r
+	a.guarded = true
 	var to []Addressed
 	for _, k := range r.links {
 		to = append(to, Addressed{k.l.File, h.resultEvent("req", r.id, h.Rid, "gone", "")})
@@ -693,10 +695,13 @@ func (a *asker) startGuard() {
 	a.guard = wr
 }
 
-// guardAdd names a link the request goes to now to the guard, or starts the guard with it.
+// guardAdd names a link the request goes to now to the guard, or starts the guard with it
+// when there was none to start with (no poll runs yet: the copy of the run is whole).
 func (a *asker) guardAdd(k *reqLink) {
 	if a.guard == nil {
-		a.startGuard()
+		if !a.guarded {
+			a.startGuard()
+		}
 		return
 	}
 	_, _ = a.guard.WriteString("add " + k.l.File + "\n")

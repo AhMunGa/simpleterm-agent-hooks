@@ -566,8 +566,9 @@ fields and skip the rest). The contract is in the SimpleTerm app's specs (`index
   now and a nonce of that link's own. It waits on that tunnel as on the others, checks its decision
   the same way, and that tunnel hears how the request ended (`resolved`) like every other link that
   got it, so no card stays. Each link id gets it once (a link file written again gets nothing more;
-  a relay link that appears gets nothing), 16 tunnels a request at most. Where the agent's own
-  window shows while the hook waits (Claude Code, OpenCode, `simpleterm ask`), a request whose
+  a relay link that appears gets nothing; a tunnel that takes no connection yet is tried twice
+  more, a second apart), 16 tunnels a request at most. Where the agent's own window shows while
+  the hook waits (Claude Code but a subagent, OpenCode, `simpleterm ask`), a request whose
   tunnel's connection ended and that no other link waits on waits 20 seconds more for the app's
   next connection. There is no daemon: only a hook that waits looks, with one `stat` of
   `~/.simpleterm/links` every 250 ms, a look into it when its time changes, and one every 2 seconds
@@ -1068,9 +1069,10 @@ Codex plan picker.
 - **Sessions in another agent's shared host** (Claude Code's background sessions, Grok Build's
   leader, a Copilot CLI AHP host, Antigravity CLI's remote control) are `c` `daemon`: the hook
   does not bind them to the tab that shows them (a `claude attach`, a Grok TUI); the app places
-  them by their session id. The hosts are told by their arguments as `ps` shows them, joined by
-  blanks: a `claude` started with the prompt `"daemon run …"`, or a `grok` with `"agent
-  leader …"`, reads as a host too. SimpleTerm `if/hook-tab-identity#shared-host`, issue #1415.
+  them by their session id. The hosts are told by the arguments they start with, as `ps` shows
+  them, joined by blanks: a `claude` whose whole prompt is `daemon run`, or a `grok` whose
+  whole prompt is `agent leader`, reads as a host too; a host started with an option and its value
+  before its own arguments is not seen. SimpleTerm `if/hook-tab-identity#shared-host`, issue #1415.
 - **The tab of an agent is not always known.** Inside screen, abduco and dtach the hook says only
   that it is inside a multiplexer; a tmux or herdr client that runs inside another multiplexer is
   only counted; OpenCode 2.x is always `c` `daemon`; Zellij is not detected, so an agent there
