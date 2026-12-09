@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.13.0 - unreleased
+## 0.13.0 - 2026-12-09
 
 - **`simpleterm ask`: a script asks you, on your devices and its terminal** (issue AhMunGa/simple-term#934).
   `simpleterm ask "Deploy?"` (also `simpleterm-hook ask`) sends the agents' own request (event format v2, `app`

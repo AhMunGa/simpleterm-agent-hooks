@@ -54,8 +54,10 @@ MOCK = HERE / "mock_relay.py"
 # drops it, since its id may be anyone's later. observe() looks at least once a second (watch()), and
 # ids come round only after tens of thousands of new processes, so a group is dropped long before its id
 # could name another run's processes (two runs at once counted each other's: AhMunGa/simple-term#449).
-GROUPS = {}  # group id -> (Suite, time.monotonic() when added)
+GROUPS = {}  # group id -> (Suite, time.monotonic() when added, Windows FILETIME or None)
 GROUPS_LOCK = threading.Lock()
+# Windows: FILETIME (100-ns ticks since 1601-01-01 UTC) 5 s before this run started; older processes are the host's.
+WIN_RUN_START_FT = int((time.time() + 11644473600) * 10_000_000) - 50_000_000 if IS_WIN else 0
 SUITES = []  # every suite of the run: a process whose command names a suite's folder is the run's
 # A `sleep` this long or longer is a timer no case waits out (bg_done_after's 600 s, the 15 s watchdog of
 # a version measurement), and so is a background process of the program that only waits (busy()).
@@ -65,7 +67,7 @@ PARKED_AGE = 3
 
 def track(pgid, suite):
     with GROUPS_LOCK:
-        GROUPS[pgid] = (suite, time.monotonic())
+        GROUPS[pgid] = (suite, time.monotonic(), None)
 
 
 # --- Windows ---------------------------------------------------------------------------
@@ -79,9 +81,13 @@ while ($null -ne [Console]::In.ReadLine()) {
     $now = Get-Date
     foreach ($p in @(Get-CimInstance Win32_Process)) {
         $age = 0
-        if ($p.CreationDate) { $age = [int][Math]::Floor(($now - $p.CreationDate).TotalSeconds) }
+        $ct = 0
+        if ($p.CreationDate) {
+            $age = [int][Math]::Floor(($now - $p.CreationDate).TotalSeconds)
+            $ct = [int64]$p.CreationDate.ToFileTimeUtc()
+        }
         $c = ([string]$p.CommandLine) -replace '[\r\n\t]', ' '
-        [Console]::Out.WriteLine([string]$p.ProcessId + "`t" + [string]$p.ParentProcessId + "`t" + [string]$age + "`t" + $c)
+        [Console]::Out.WriteLine([string]$p.ProcessId + "`t" + [string]$p.ParentProcessId + "`t" + [string]$age + "`t" + [string]$ct + "`t" + $c)
     }
     [Console]::Out.WriteLine('.')
     [Console]::Out.Flush()
@@ -130,9 +136,10 @@ class WinProcs:
                         line = line.decode("utf-8", "replace").rstrip("\r\n")
                         if line == ".":
                             break
-                        f = line.split("\t", 3)
-                        if len(f) == 4 and f[0].isdigit() and f[1].isdigit():
-                            rows.append((int(f[0]), int(f[1]), int(f[2]) if f[2].isdigit() else 0, f[3]))
+                        f = line.split("\t", 4)
+                        if len(f) == 5 and f[0].isdigit() and f[1].isdigit():
+                            rows.append((int(f[0]), int(f[1]), int(f[2]) if f[2].isdigit() else 0, f[4],
+                                         int(f[3]) if f[3].isdigit() else 0))
                     return [r for r in rows if r[0] != self.proc.pid]
                 except OSError:
                     self._stop()
@@ -223,11 +230,13 @@ def pid_alive(pid):
 
 
 def ps_rows(command=False):
-    """(pid, ppid, pgid, stat, command) of every process (the command only when asked: it costs twice
-    as much), or None when `ps` failed (a machine out of processes)."""
+    """(pid, ppid, pgid, stat, command, ct) of every process (the command only when asked: it costs twice
+    as much), or None when `ps` failed (a machine out of processes). On Windows `ct` is the process's
+    CreationDate FILETIME (0 on POSIX), and processes started before this run are excluded."""
     if IS_WIN:  # every process its own group (see Windows above); the command always
         rows = WIN_PROCS.look()
-        return None if rows is None else [(pid, ppid, pid, "S", cmd) for pid, ppid, _, cmd in rows]
+        return None if rows is None else [
+            (pid, ppid, pid, "S", cmd, ct) for pid, ppid, _, cmd, ct in rows if ct >= WIN_RUN_START_FT]
     cols = "pid=,ppid=,pgid=,stat=" + (",command=" if command else "")
     me = os.getpid()
     for _ in range(3):
@@ -239,7 +248,7 @@ def ps_rows(command=False):
         for line in out.splitlines():
             f = line.split(None, 4)
             if len(f) >= 4 and f[0].isdigit() and f[1].isdigit() and f[2].isdigit():
-                rows.append((int(f[0]), int(f[1]), int(f[2]), f[3], f[4] if len(f) > 4 else ""))
+                rows.append((int(f[0]), int(f[1]), int(f[2]), f[3], f[4] if len(f) > 4 else "", 0))
         if any(r[0] == me for r in rows):
             return rows
         time.sleep(0.2)
@@ -255,14 +264,28 @@ def observe(command=False):
     if rows is None:
         return None
     present = {r[2] for r in rows}
+    by_pid = {r[0]: r for r in rows}
     with GROUPS_LOCK:
-        for g, (_, added) in list(GROUPS.items()):
-            if added < t and g not in present:
-                del GROUPS[g]
-        owner = {r[0]: GROUPS[r[2]][0] for r in rows if r[2] in GROUPS and not r[3].startswith("Z")}
-        for pid, ppid, pgid, stat, _ in rows:
+        for g, (suite, added, seen_ct) in list(GROUPS.items()):
+            if g not in present:
+                if added < t:
+                    del GROUPS[g]
+                continue
+            if IS_WIN:
+                cur_ct = by_pid[g][5]
+                if seen_ct is None:
+                    GROUPS[g] = (suite, added, cur_ct)
+                elif cur_ct != seen_ct:
+                    # Windows reused this PID for a newer process; stop tracking the old one.
+                    del GROUPS[g]
+        owner = {r[0]: (GROUPS[r[2]][0], r[5]) for r in rows if r[2] in GROUPS and not r[3].startswith("Z")}
+        for pid, ppid, pgid, stat, _, ct in rows:
             if pgid not in GROUPS and ppid in owner and not stat.startswith("Z"):
-                GROUPS[pgid] = (owner[ppid], t)
+                suite, p_ct = owner[ppid]
+                # Windows never reparents orphans: ignore a pre-existing process with a stale PPID.
+                if IS_WIN and ct < p_ct:
+                    continue
+                GROUPS[pgid] = (suite, t, ct if IS_WIN else None)
     return rows
 
 
@@ -278,7 +301,9 @@ def ours(rows, suites=None, but=(), groups=()):
     they started; but not the processes `but` (pids) and what runs under them."""
     me = os.getpid()
     with GROUPS_LOCK:
-        mine_g = {g for g, (o, _) in GROUPS.items() if suites is None or o in suites} | set(groups)
+        mine_g = {g: seen_ct for g, (o, _, seen_ct) in GROUPS.items() if suites is None or o in suites}
+        for g in groups:
+            mine_g.setdefault(g, None)
     marks = [str(x.tmp) for x in (SUITES if suites is None else suites)]
     if IS_WIN:
         # Command lines there: any case.
@@ -293,6 +318,9 @@ def ours(rows, suites=None, but=(), groups=()):
     live = {r[0]: r for r in rows if not r[3].startswith("Z") and r[0] != me and not (r[1] == me and r[4].startswith("ps "))}
     kids = {}
     for r in live.values():
+        p = live.get(r[1])
+        if IS_WIN and p is not None and r[5] < p[5]:
+            continue
         kids.setdefault(r[1], []).append(r[0])
 
     def under(pids):
@@ -304,7 +332,11 @@ def ours(rows, suites=None, but=(), groups=()):
                     todo.append(k)
         return found
     skip = under([p for p in but if p in live])
-    mine = {pid for pid, r in live.items() if r[2] in mine_g or (r[4] and marked(r[4]))}
+    mine = {
+        pid for pid, r in live.items()
+        if (r[2] in mine_g and (not IS_WIN or mine_g[r[2]] is None or mine_g[r[2]] == r[5]))
+        or (r[4] and marked(r[4]))
+    }
     return {pid: live[pid] for pid in under(mine - skip) - skip}
 
 
@@ -326,7 +358,7 @@ def busy(procs, home=None, quiet=None):
     if not procs:
         return procs
     if IS_WIN:
-        info = [(str(pid), age, cmd) for pid, _, age, cmd in (WIN_PROCS.look() or []) if pid in procs]
+        info = [(str(pid), age, cmd) for pid, _, age, cmd, _ in (WIN_PROCS.look() or []) if pid in procs]
     else:
         out = subprocess.run(["ps", "-o", "pid=,etime=,command=", "-p", ",".join(map(str, procs))],
                              capture_output=True).stdout.decode("utf-8", "replace")
@@ -367,7 +399,7 @@ def commands(pids):
     if not pids:
         return []
     if IS_WIN:
-        return ["%d %s" % (pid, cmd[:140]) for pid, _, _, cmd in sorted(WIN_PROCS.look() or []) if pid in pids]
+        return ["%d %s" % (pid, cmd[:140]) for pid, _, _, cmd, _ in sorted(WIN_PROCS.look() or []) if pid in pids]
     out = subprocess.run(["ps", "-o", "pid=,command=", "-p", ",".join(map(str, sorted(pids)))],
                          capture_output=True).stdout.decode("utf-8", "replace")
     return [line.strip()[:140] for line in out.splitlines() if line.strip()]
@@ -10436,7 +10468,7 @@ def t_argv(s):
 def all_commands():
     """[(pid, command line)] of every process this user sees."""
     if IS_WIN:
-        return [(pid, cmd or "") for pid, _, _, cmd in (WIN_PROCS.look() or [])]
+        return [(pid, cmd or "") for pid, _, _, cmd, _ in (WIN_PROCS.look() or [])]
     out = subprocess.run(["ps", "-axww", "-o", "pid=,command="], capture_output=True).stdout.decode("utf-8", "replace")
     return [(int(p[0]), p[1]) for p in (x.split(None, 1) for x in out.splitlines()) if len(p) == 2]
 
