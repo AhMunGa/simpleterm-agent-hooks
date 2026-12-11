@@ -125,6 +125,31 @@ func TestLastFilePerTunnel(t *testing.T) {
 	}
 }
 
+// Runs read the file while others write it (a usage ask beside the done of the same turn): it
+// is never found empty, which would be an app that is not connected.
+func TestSentIsNeverFoundEmpty(t *testing.T) {
+	dir, id := t.TempDir(), tab(1, 0)
+	Sent(dir, id, "200")
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				Sent(dir, id, "200")
+			}
+		}
+	}()
+	defer func() { close(stop); <-done }()
+	for k := range 3000 {
+		if at, code, taken := last(dir, id); at == 0 || code != "200" || taken == 0 {
+			t.Fatalf("look %d: %d %q %d", k, at, code, taken)
+		}
+	}
+}
+
 // Many files of ended connections, all before the live ones by name
 // (AhMunGa/simple-term#327): the devices that are there keep their place.
 func TestListKeepsLiveLinks(t *testing.T) {
