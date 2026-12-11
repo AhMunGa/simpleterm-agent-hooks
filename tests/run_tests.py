@@ -4686,6 +4686,16 @@ def t_v2_usage_ask_gate(s):
             n, e = asks(), len(events())
             s.run("claude", stop(sid), {"SIMPLETERM": "1"})
             return bool(wait_for(lambda: asks() > n and len(events()) > e, within))
+
+        def asked_each(*replies_, **kw):
+            # One ask for each reply of the agent, each with its event and ended before the next.
+            for k, reply in enumerate(replies_):
+                answer(reply)
+                fresh()
+                if not asked(**kw):
+                    s.check("ask gate: ask %d of %d, its event" % (k + 1, len(replies_)), False,
+                            "%d asks, %s; %s" % (asks(), [x.get("uq") for x in events()], s.log_text()[-800:]))
+                s.settle("ask %d of %d" % (k + 1, len(replies_)))
         # Any version is asked (SimpleTerm hist/usage-ask#d22): executables and a session outside the measured ones.
         for v in ("2.2.0", "2.1.315"):
             setup(seed=v)
@@ -4748,10 +4758,7 @@ def t_v2_usage_ask_gate(s):
         # Three failed asks in a row (failed, timeout) stop the version: the fourth turn does not ask.
         # (No answer: the ask waits 60 seconds, SimpleTerm if/usage-ask#run.)
         setup(unknown)
-        for reply in (unknown, unknown, ""):
-            answer(reply)
-            fresh()
-            asked(within=85)
+        asked_each(unknown, unknown, "", within=85)
         fresh()
         turn()
         u = events()
@@ -4760,15 +4767,9 @@ def t_v2_usage_ask_gate(s):
                 "%d asks, off %s, fail %r, %s" % (asks(), off(), fails(), [x.get("uq") for x in u]))
         # An answer clears the count; sign-in results (not-subscriber, auth) leave it as it is.
         setup(unknown)
-        for reply in (unknown, unknown, ok):
-            answer(reply)
-            fresh()
-            asked()
+        asked_each(unknown, unknown, ok)
         s.check("ask gate: an answer clears the count", fails() is None and not off(), "fail %r, off %s" % (fails(), off()))
-        for reply in (unknown, unknown, nosub):
-            answer(reply)
-            fresh()
-            asked()
+        asked_each(unknown, unknown, nosub)
         s.check("ask gate: failed, failed, not-subscriber -> still 2, not stopped", fails() == "2.1.316 2" and not off(), "fail %r, off %s" % (fails(), off()))
         for f in run.glob("ask.claude.*.auth"):
             f.unlink()
@@ -8007,14 +8008,21 @@ def t_sub_sessions(s):
         env = {"COPILOT_CLI": "1", "COPILOT_CLI_BINARY_VERSION": "1.0.115"}
         ts = [1795531161898]
 
-        def ev(t, data, agent=None):
+        def line(t, data, agent=None):
             rec = dict({"type": t, "data": data}, **({"agentId": agent} if agent else {}))
             rec.update({"id": "e7895550-3728-4d1e-9d27-15d2f75c72e8", "timestamp": "2026-11-24T14:39:22.423Z"})
-            lines.append(json.dumps(rec, separators=(",", ":")))
+            return json.dumps(rec, separators=(",", ":"))
+
+        def ev(t, data, agent=None):
+            lines.append(line(t, data, agent))
             write(tx, "\n".join(lines) + "\n")
 
+        def start_line(hook, inp):
+            return line("hook.start", {"hookInvocationId": "402928cf-3e4d-4b50-800c-503d06c66f54", "hookType": hook, "input": inp})
+
         def hook_start(hook, inp):
-            ev("hook.start", {"hookInvocationId": "402928cf-3e4d-4b50-800c-503d06c66f54", "hookType": hook, "input": inp})
+            lines.append(start_line(hook, inp))
+            write(tx, "\n".join(lines) + "\n")
 
         def cop(hook, want, sid=None, write_start=True, **kw):
             sid = sid or P
@@ -8062,7 +8070,10 @@ def t_sub_sessions(s):
         s.check("sub sessions: copilot, no session record of the sub-agent", not records(S), str(records(S)))
 
         # Copilot writes events.jsonl in batches: the sub-agent's line may come after the agentStop hook started
-        # (1.0.115, 3 runs of 3), then the hook's own hook.start line. The hook waits for its line.
+        # (1.0.115, 3 runs of 3), then the hook's own hook.start line. The hook waits for its line: a second at most,
+        # 30 here (SIMPLETERM_HOOK_TEST_SETTLE), so that a loaded machine's late lines are not too late. They are
+        # appended, as Copilot does it: written anew, the file is empty for a moment, and the hook that looks then
+        # takes it for one without hook.start lines, which it does not wait for.
         P = "crace-main"
         tx = s.tmp / "crace" / "events.jsonl"
         lines = []
@@ -8071,18 +8082,25 @@ def t_sub_sessions(s):
         ts[0] += 37
         stop = {"sessionId": P, "timestamp": ts[0], "cwd": "/w/proj", "transcriptPath": str(tx), "stopReason": "end_turn",
                 "stop_hook_active": False}
-        p = s.start("copilot", json.dumps(stop), env, args=("agentStop",))
-        time.sleep(0.6)
-        ev("subagent.started", {"toolCallId": "call_2_0", "agentName": "general-purpose", "agentDisplayName": "late",
-                                "agentDescription": "late line", "agentType": "general-purpose", "executionMode": "background"}, "csub-agent-2")
-        ev("assistant.message", {"content": "Started it."})
-        ev("assistant.turn_end", {"turnId": "0"})
-        hook_start("agentStop", stop)
+        began = run / (P + ".res")  # the hook writes it as it starts to wait
+        unlink_q(began)
+        p = s.start("copilot", json.dumps(stop), dict(env, SIMPLETERM_HOOK_TEST="1", SIMPLETERM_HOOK_TEST_SETTLE="30"), args=("agentStop",))
+        wait_for(began.exists, 30)
+        time.sleep(0.3)  # some looks at the record as it is
+        waits = [p.poll() is None]
+        add_lines(tx, line("subagent.started", {"toolCallId": "call_2_0", "agentName": "general-purpose", "agentDisplayName": "late",
+                                                "agentDescription": "late line", "agentType": "general-purpose",
+                                                "executionMode": "background"}, "csub-agent-2"),
+                  line("assistant.message", {"content": "Started it."}), line("assistant.turn_end", {"turnId": "0"}))
+        time.sleep(0.3)
+        waits.append(p.poll() is None)
+        add_lines(tx, start_line("agentStop", stop))
         s.finish(p)
         wait_for(lambda: len(evs(P)) >= 2, 6)
         s.settle("copilot race: the hook's sends")
         s.check("sub sessions: copilot, a sub-agent line written after the hook started still counts (background, no done)",
-                evs(P) == [("running", None), ("background", None)] and not relay(P), str(evs(P)) + str(relay(P))[:200])
+                waits == [True, True] and evs(P) == [("running", None), ("background", None)] and not relay(P),
+                "waits %s, %s %s" % (waits, evs(P), str(relay(P))[:200]))
 
         # Its own hook.start line never comes (other hook.start lines are there): after 1 s the hook reads the record
         # as it is and says so in its log, once.

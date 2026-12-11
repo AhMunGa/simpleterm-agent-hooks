@@ -1185,7 +1185,8 @@ read of another process (`ps`, `tmux`, `proc/`, `root/`); `none` turns those rea
 suite sets it, so that no case reads the processes of the machine it runs on; only `t_daemon_tabid` reads them, for
 the shared hosts it starts itself). `SIMPLETERM_HOOK_TEST_AGENTRUN` (a JSON list of `{"exe","argv"}`) makes the
 program a stand-in agent with those arguments that runs the next command line as its child, the last one the hook;
-`SIMPLETERM_HOOK_TEST_RECONNECT` is the seconds a request waits for the app's next connection (20).
+`SIMPLETERM_HOOK_TEST_RECONNECT` is the seconds a request waits for the app's next connection (20), `_SETTLE` those
+Copilot CLI's hook waits for its turn's lines (1).
 
 `tests/fixtures/v2/cases.json` holds hook inputs per agent and version, `expected.json` the plaintext every link
 gets, byte for byte. After a deliberate change, `python3 -I tests/run_tests.py --regen-v2` rewrites
