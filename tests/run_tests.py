@@ -67,9 +67,9 @@ LONG_TIMER = 15
 PARKED_AGE = 3
 
 
-def track(pgid, suite):
+def track(pgid, suite, ct=None):
     with GROUPS_LOCK:
-        GROUPS[pgid] = (suite, time.monotonic(), None)
+        GROUPS[pgid] = (suite, time.monotonic(), ct)
 
 
 # --- Windows ---------------------------------------------------------------------------
@@ -203,10 +203,8 @@ def win_snapshot():
         k.CloseHandle(snap)
 
 
-def win_end(pid, ct):
-    """Ends process `pid` on Windows if it is still the one that started at FILETIME `ct` (ids come round fast there).
-    Not taskkill /T: that ends whatever names `pid` as its parent, also the machine's own processes whose parent of that
-    id ended long ago (a CI machine's session and its runner; a run lost that way takes its log along)."""
+def win_kernel32():
+    """kernel32 with what win_started() and win_end() call."""
     import ctypes
     from ctypes import wintypes as w
     k = ctypes.WinDLL("kernel32")
@@ -215,15 +213,36 @@ def win_end(pid, ct):
     k.GetProcessTimes.argtypes = [w.HANDLE] + [ctypes.POINTER(w.FILETIME)] * 4
     k.TerminateProcess.argtypes = [w.HANDLE, w.UINT]
     k.CloseHandle.argtypes = [w.HANDLE]
+    return k
+
+
+def win_started(handle):
+    """The FILETIME at which the process of an open handle started, None when Windows does not say."""
+    import ctypes
+    from ctypes import wintypes as w
+    t = [w.FILETIME() for _ in range(4)]
+    if not win_kernel32().GetProcessTimes(handle, *[ctypes.byref(x) for x in t]):
+        return None
+    return t[0].dwHighDateTime << 32 | t[0].dwLowDateTime
+
+
+def same_start(a, b):
+    """Whether two FILETIMEs are the start of one process (the lister's is cut to the microsecond)."""
+    return abs(a - b) < 1000000
+
+
+def win_end(pid, ct):
+    """Ends process `pid` on Windows if it is still the one that started at FILETIME `ct` (ids come round fast there).
+    Not taskkill /T: that ends whatever names `pid` as its parent, also the machine's own processes whose parent of that
+    id ended long ago (a CI machine's session and its runner; a run lost that way takes its log along)."""
+    k = win_kernel32()
     h = k.OpenProcess(0x1001, False, pid)  # PROCESS_TERMINATE, PROCESS_QUERY_LIMITED_INFORMATION
     if not h:
         return
     try:
-        t = [w.FILETIME() for _ in range(4)]
-        if k.GetProcessTimes(h, *[ctypes.byref(x) for x in t]):
-            # The lister's time is cut to the microsecond.
-            if abs((t[0].dwHighDateTime << 32 | t[0].dwLowDateTime) - ct) < 1000000:
-                k.TerminateProcess(h, 1)
+        born = win_started(h)
+        if born is not None and same_start(born, ct):
+            k.TerminateProcess(h, 1)
     finally:
         k.CloseHandle(h)
 
@@ -343,7 +362,7 @@ def observe(command=False):
                 cur_ct = by_pid[g][5]
                 if seen_ct is None:
                     GROUPS[g] = (suite, added, cur_ct)
-                elif cur_ct != seen_ct:
+                elif not same_start(cur_ct, seen_ct):
                     # Windows reused this PID for a newer process; stop tracking the old one.
                     del GROUPS[g]
         owner = {r[0]: (GROUPS[r[2]][0], r[5]) for r in rows if r[2] in GROUPS and not r[3].startswith("Z")}
@@ -402,7 +421,7 @@ def ours(rows, suites=None, but=(), groups=()):
     skip = under([p for p in but if p in live])
     mine = {
         pid for pid, r in live.items()
-        if (r[2] in mine_g and (not IS_WIN or mine_g[r[2]] is None or mine_g[r[2]] == r[5]))
+        if (r[2] in mine_g and (not IS_WIN or mine_g[r[2]] is None or same_start(mine_g[r[2]], r[5])))
         or (r[4] and marked(r[4]))
     }
     return {pid: live[pid] for pid in under(mine - skip) - skip}
@@ -437,7 +456,9 @@ def busy(procs, home=None, quiet=None):
         if len(f) < 3 or not f[0].isdigit() or int(f[0]) not in procs:
             continue
         if IS_WIN and re.match(r"(?:\S*\\)?conhost\.exe\b", f[2].strip(), re.I):
-            parked.add(int(f[0]))  # a console host: no work of its own, it ends with its child
+            # A console host: no work of its own, it ends with its program. Every background child of the hook has one
+            # under it, and is not a shell that only waits for it.
+            procs = {pid: r for pid, r in procs.items() if pid != int(f[0])}
             continue
         m = re.match(r"(?:\S*/)?sleep (\d+)$", f[2].strip())
         try:
@@ -707,7 +728,8 @@ class Suite:
         if IS_WIN:
             kw.setdefault("creationflags", subprocess.CREATE_NEW_PROCESS_GROUP)
         p = subprocess.Popen(argv, start_new_session=True, **kw)
-        track(p.pid, self)
+        # (Windows: its start too, or a run that ended before the first look at it leaves its id to another suite's.)
+        track(p.pid, self, win_started(int(p._handle)) if IS_WIN else None)
         talk = p.communicate
 
         def communicate(*a, **k):
@@ -11740,10 +11762,12 @@ def t_tunnel_routing(s):
                 len(t) == 1 and A not in r and fast_of(rb) == [True] and rb[0]["received"] - t[0]["received"] >= 0.9
                 and isinstance(r_ts, int) and isinstance(t_ts, int) and r_ts >= t_ts + 1 and rb[0]["body"]["rid"] == t[0]["body"]["rid"],
                 "%s %s ts %s %s" % (list(r), fast_of(rb), t_ts, r_ts))
-        for name, hcheck in (("an app without the check (404)", None), ("an unknown rid (404)", {"http": 404}), ("503", {"http": 503})):
-            t, r = done("hold, " + name, route={"hold_sec": 1}, hold_check=hcheck)
+        # (Four seconds: the settle has to see the child that holds the done, not just wait until all is quiet.)
+        for name, hcheck, sec in (("an app without the check (404)", None, 4), ("an unknown rid (404)", {"http": 404}, 1), ("503", {"http": 503}, 1)):
+            t, r = done("hold, " + name, route={"hold_sec": sec}, hold_check=hcheck)
             s.check("routing: held, then %s: every relay link with fast (a duplicate, never a missed alert)" % name,
-                    fast_of(r.get(A, [])) == [True] and fast_of(r.get(B, [])) == [True], str({k[:8]: fast_of(v) for k, v in r.items()}))
+                    fast_of(r.get(A, [])) == [True] and fast_of(r.get(B, [])) == [True],
+                    "%s %s" % ({k[:8]: fast_of(v) for k, v in r.items()}, s.log_text()[-400:]))
     finally:
         tun.terminate()
         tun.wait(5)
