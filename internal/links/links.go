@@ -42,14 +42,16 @@ func LastFile(runDir, id string) string {
 	return filepath.Join(runDir, "tun."+id+".last")
 }
 
-// Sent keeps how a tunnel answered an event.
+// Sent keeps how a tunnel answered an event. In one step: the usage ask beside a turn's done
+// reads it as the done's answer comes, and a file it finds empty is an app that is not
+// connected, whose report is dropped.
 func Sent(runDir, id string, code string) {
 	f, now := LastFile(runDir, id), time.Now().Unix()
 	ok := now
 	if code != "200" {
 		_, _, ok = last(runDir, id)
 	}
-	_ = sys.Write(f, strconv.FormatInt(now, 10)+" "+code+" "+strconv.FormatInt(ok, 10)+"\n")
+	_ = sys.Put(f, strconv.FormatInt(now, 10)+" "+code+" "+strconv.FormatInt(ok, 10)+"\n")
 }
 
 func last(runDir, id string) (at int64, code string, taken int64) {

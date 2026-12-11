@@ -452,14 +452,15 @@ func (h *Hook) readCopilot() {
 
 // copilotSettled waits (1 s at most) until Copilot wrote the lines of the turn: it writes
 // its record in batches, and the line of this hook's own start comes after them. A file
-// with no such line at all is read as it is.
+// with no such line at all is read as it is. (A test may make the second longer: its own
+// lines come late on a loaded machine.)
 func (h *Hook) copilotSettled() {
 	f := inputFile(h.TPath)
 	if f == "" || !jsonx.IsDigits(h.In.Stamp) || len(h.In.Stamp) > 16 {
 		return
 	}
 	t := "\"timestamp\":" + h.In.Stamp
-	for range 10 {
+	for range 10 * testInt("SETTLE", 1) {
 		s, _, _ := sys.Tail(f, tailMax)
 		any, found := false, false
 		sys.Lines(s, func(l string) {

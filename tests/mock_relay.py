@@ -74,10 +74,10 @@ def seal_dext(plain, enc_hex, mac_hex, iv_hex=None, bad_mac=False):
     import os
     iv = iv_hex or os.urandom(16).hex()
     out = subprocess.run(
-        [OPENSSL, "enc", "-aes-256-cbc", "-K", enc_hex, "-iv", iv, "-a", "-A"],
+        [OPENSSL, "enc", "-aes-256-cbc", "-K", enc_hex, "-iv", iv],
         input=plain.encode("utf-8"), capture_output=True, check=True,
     )
-    ct = out.stdout.decode().strip()
+    ct = base64.b64encode(out.stdout).decode()  # (not openssl's -a: Git for Windows 2.56.1.windows.2's crashes on it)
     mac = hmac.new(bytes.fromhex(mac_hex), ("st1-dext." + iv + "." + ct).encode("ascii"), hashlib.sha256).hexdigest()
     if bad_mac:
         mac = ("0" if mac[0] != "0" else "1") + mac[1:]

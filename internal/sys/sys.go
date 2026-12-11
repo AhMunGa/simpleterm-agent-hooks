@@ -60,7 +60,11 @@ func Uint(v string) (int64, bool) {
 
 // Head is the first n bytes of a file.
 func Head(path string, n int64) (string, error) {
-	f, err := os.Open(path)
+	var f *os.File
+	err := retry(func() (err error) {
+		f, err = os.Open(path)
+		return err
+	})
 	if err != nil {
 		return "", err
 	}
@@ -214,14 +218,21 @@ func Claim(path, text string) bool {
 }
 
 // Replace writes a file in one step: a new file next to it, renamed over it.
-func Replace(path, text string, mode os.FileMode) error {
+func Replace(path, text string, mode os.FileMode) error { return replace(path, text, mode, true) }
+
+// Put writes a file of the user's only in one step, for one that other runs read at any time:
+// they find the text before or this one, where Write lets them find it empty. It may be lost
+// when the machine stops (Replace waits for the disk).
+func Put(path, text string) error { return replace(path, text, 0o600, false) }
+
+func replace(path, text string, mode os.FileMode, flush bool) error {
 	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp*")
 	if err != nil {
 		return err
 	}
 	tmp := f.Name()
 	_, err = f.WriteString(text)
-	if err == nil {
+	if err == nil && flush {
 		err = f.Sync()
 	}
 	err = errors.Join(err, f.Close())
@@ -241,7 +252,8 @@ func Replace(path, text string, mode os.FileMode) error {
 func Rename(from, to string) error { return retry(func() error { return os.Rename(from, to) }) }
 
 // retry goes on for a moment where another process has the file open: Windows
-// refuses to write or replace it meanwhile (a hook that reads it, a virus scan).
+// refuses to write or replace it meanwhile (a hook that reads it, a virus scan), or
+// to read it while it is replaced.
 func retry(fn func() error) error {
 	err := fn()
 	for i := 0; Windows && err != nil && !errors.Is(err, os.ErrNotExist) && i < 20; i++ {
