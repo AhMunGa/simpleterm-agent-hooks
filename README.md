@@ -1172,6 +1172,7 @@ its own home folder.
 go vet ./... && go test -race ./...
 python3 -I tests/run_tests.py                  # every case; --only t_name for one, --race for Go's race detector
 python3 -I tests/run_tests.py --bin <file>     # a program built before (go build -tags hooktest)
+python3 -I tests/run_tests.py --case-limit 900 # ends as hung, with every thread's stack, when a case takes longer (CI does)
 scripts/build-release.sh                       # every system, into dist/
 tests/win-remote.sh <ssh target>               # the cases on a Windows PC
 ```

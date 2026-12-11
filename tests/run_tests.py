@@ -10,7 +10,8 @@
 The cases run side by side in --jobs suites, each with its own temporary HOME (with ~/.simpleterm/links/*.conf)
 and its own mock_relay.py process. On Windows every folder of the user's is in the suite's (win_env); a check
 before any case stops the run otherwise (Suite.home_gate). WIN_SKIP lists the cases left out there.
-Cases wait for what they look for (wait_for, Suite.settle), not for a set time.
+Cases wait for what they look for (wait_for, Suite.settle), not for a set time. On a CI machine a case or a run that
+takes far too long ends the run and says where it stands (Watchdog; --case-limit, --run-limit).
 
 The program's test-only overrides (SIMPLETERM_HOOK_TEST=1 with SIMPLETERM_HOOK_TEST_IV/NONCE/RID/TS) pin the
 random values so the envelope can be compared byte for byte with the relay protocol's test vectors.
@@ -18,6 +19,7 @@ random values so the envelope can be compared byte for byte with the relay proto
 
 import argparse
 import base64
+import faulthandler
 import hashlib
 import http.server
 import json
@@ -73,8 +75,7 @@ def track(pgid, suite):
 # --- Windows ---------------------------------------------------------------------------
 # No process groups, ps or signals: every process is a group of its own (its pid) and what it starts is
 # added by observe() (parent pid), or found by its command line (Suite.marks). One PowerShell that stays
-# lists every process with Get-CimInstance Win32_Process (a start costs about a second); taskkill /T /F ends
-# a process and what runs under it.
+# lists every process with Get-CimInstance Win32_Process (a start costs about a second); win_end() ends one.
 WIN_LIST = r"""
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 while ($null -ne [Console]::In.ReadLine()) {
@@ -112,20 +113,29 @@ def ps_encoded(script):
 class WinProcs:
     """The process lister of a Windows run (WIN_LIST), one look at a time."""
 
+    LOOK = 30  # seconds a look may take (it takes one or two): WMI can hang, and every suite with it
+
     def __init__(self):
         self.lock = threading.Lock()
         self.proc = None
 
     def look(self):
-        """[(pid, ppid, seconds running, command)] of every process but the lister's, or None."""
-        with self.lock:
+        """[(pid, ppid, seconds running, command, FILETIME of its start)] of every process but the lister's, or None
+        (in minutes, not never: the others wait here)."""
+        if not self.lock.acquire(timeout=4 * self.LOOK):
+            return None
+        try:
             for _ in range(2):
+                late = None
                 try:
                     if self.proc is None or self.proc.poll() is not None:
                         self.proc = subprocess.Popen(
                             [win_powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                              "-EncodedCommand", ps_encoded(WIN_LIST)],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                    late = threading.Timer(self.LOOK, self.proc.kill)  # readline() below then finds the end
+                    late.daemon = True
+                    late.start()
                     self.proc.stdin.write(b"\n")
                     self.proc.stdin.flush()
                     rows = []
@@ -143,7 +153,12 @@ class WinProcs:
                     return [r for r in rows if r[0] != self.proc.pid]
                 except OSError:
                     self._stop()
+                finally:
+                    if late is not None:
+                        late.cancel()
             return None
+        finally:
+            self.lock.release()
 
     def _stop(self):
         if self.proc is not None:
@@ -157,6 +172,60 @@ class WinProcs:
     def close(self):
         with self.lock:
             self._stop()
+
+
+def win_snapshot():
+    """[(pid, ppid, name of the program)] of every process on Windows, from the system itself: no PowerShell and no WMI,
+    which may be what hangs (hang_report)."""
+    import ctypes
+    from ctypes import wintypes as w
+
+    class Entry(ctypes.Structure):  # PROCESSENTRY32W
+        _fields_ = [("size", w.DWORD), ("usage", w.DWORD), ("pid", w.DWORD), ("heap", ctypes.c_size_t), ("module", w.DWORD),
+                    ("threads", w.DWORD), ("ppid", w.DWORD), ("priority", w.LONG), ("flags", w.DWORD), ("exe", w.WCHAR * 260)]
+    k = ctypes.WinDLL("kernel32")
+    k.CreateToolhelp32Snapshot.restype = w.HANDLE
+    k.CreateToolhelp32Snapshot.argtypes = [w.DWORD, w.DWORD]
+    k.CloseHandle.argtypes = [w.HANDLE]
+    for fn in (k.Process32FirstW, k.Process32NextW):
+        fn.argtypes = [w.HANDLE, ctypes.POINTER(Entry)]
+    snap = k.CreateToolhelp32Snapshot(2, 0)  # TH32CS_SNAPPROCESS
+    if not snap or snap == w.HANDLE(-1).value:
+        return []
+    try:
+        e, rows = Entry(size=ctypes.sizeof(Entry)), []
+        more = k.Process32FirstW(snap, ctypes.byref(e))
+        while more:
+            rows.append((e.pid, e.ppid, e.exe))
+            more = k.Process32NextW(snap, ctypes.byref(e))
+        return rows
+    finally:
+        k.CloseHandle(snap)
+
+
+def win_end(pid, ct):
+    """Ends process `pid` on Windows if it is still the one that started at FILETIME `ct` (ids come round fast there).
+    Not taskkill /T: that ends whatever names `pid` as its parent, also the machine's own processes whose parent of that
+    id ended long ago (a CI machine's session and its runner; a run lost that way takes its log along)."""
+    import ctypes
+    from ctypes import wintypes as w
+    k = ctypes.WinDLL("kernel32")
+    k.OpenProcess.restype = w.HANDLE
+    k.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+    k.GetProcessTimes.argtypes = [w.HANDLE] + [ctypes.POINTER(w.FILETIME)] * 4
+    k.TerminateProcess.argtypes = [w.HANDLE, w.UINT]
+    k.CloseHandle.argtypes = [w.HANDLE]
+    h = k.OpenProcess(0x1001, False, pid)  # PROCESS_TERMINATE, PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return
+    try:
+        t = [w.FILETIME() for _ in range(4)]
+        if k.GetProcessTimes(h, *[ctypes.byref(x) for x in t]):
+            # The lister's time is cut to the microsecond.
+            if abs((t[0].dwHighDateTime << 32 | t[0].dwLowDateTime) - ct) < 1000000:
+                k.TerminateProcess(h, 1)
+    finally:
+        k.CloseHandle(h)
 
 
 WIN_PROCS = WinProcs() if IS_WIN else None
@@ -176,12 +245,12 @@ if IS_WIN:
         """fn again for up to 3 s while Windows refuses it (PermissionError: a hook or its background child has the
         file open; .NET opens files without delete sharing)."""
         def run(*a, **kw):
-            end = time.time() + 3
+            end = time.monotonic() + 3
             while True:
                 try:
                     return fn(*a, **kw)
                 except PermissionError:
-                    if time.time() >= end:
+                    if time.monotonic() >= end:
                         raise
                     time.sleep(0.1)
         return run
@@ -191,12 +260,11 @@ if IS_WIN:
 
 
 def kill_pids(pids, hard):
-    """TERM (hard: KILL) to every one of `pids`; on Windows taskkill /T /F, which also ends what runs under each."""
+    """TERM (hard: KILL) to every one of `pids` ({pid: row}, ours(): what runs under each is there too); on Windows
+    win_end()."""
     if IS_WIN:
-        pids = sorted(pids)
-        for i in range(0, len(pids), 40):
-            subprocess.run([win_system32("taskkill.exe"), "/T", "/F"] + [a for p in pids[i:i + 40] for a in ("/PID", str(p))],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for pid, row in pids.items():
+            win_end(pid, row[5])
         return
     for pid in pids:
         try:
@@ -241,8 +309,8 @@ def ps_rows(command=False):
     me = os.getpid()
     for _ in range(3):
         try:
-            out = subprocess.run(["ps", "-A", "-o", cols], capture_output=True).stdout.decode("utf-8", "replace")
-        except OSError:
+            out = subprocess.run(["ps", "-A", "-o", cols], capture_output=True, timeout=30).stdout.decode("utf-8", "replace")
+        except (OSError, subprocess.SubprocessError):
             out = ""
         rows = []
         for line in out.splitlines():
@@ -450,6 +518,22 @@ def perm_input(command="npm test", cwd="/home/u/api", session="sess-1", tool="Ba
     })
 
 
+def start_mock(openssl):
+    """A mock relay: (its process, its port)."""
+    p = subprocess.Popen(
+        [sys.executable, "-I"] + PY_FLAGS + [str(MOCK), "--openssl", openssl or "/usr/bin/openssl", "--parent-pipe"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    )
+    late = threading.Timer(60, p.kill)  # readline() then finds the end
+    late.daemon = True
+    late.start()
+    f = p.stdout.readline().split()
+    late.cancel()
+    if len(f) != 2:
+        raise RuntimeError("the mock relay did not start")
+    return p, int(f[1])
+
+
 class Suite:
     """One HOME with the program in its place, and its own relay."""
 
@@ -483,11 +567,7 @@ class Suite:
         if self.relay:
             self.relay.terminate()
             self.relay.wait(5)
-        self.relay = subprocess.Popen(
-            [sys.executable, "-I"] + PY_FLAGS + [str(MOCK), "--openssl", self.openssl or "/usr/bin/openssl", "--parent-pipe"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-        )
-        self.port = int(self.relay.stdout.readline().split()[1])
+        self.relay, self.port = start_mock(self.openssl)
         self.url = "http://127.0.0.1:%d" % self.port
         self.mocks = [self.url]
 
@@ -566,11 +646,8 @@ class Suite:
 
     def spawn_mock(self):
         """Another mock relay (the app's end of a tunnel); returns (process, ctl)."""
-        proc = subprocess.Popen(
-            [sys.executable, "-I"] + PY_FLAGS + [str(MOCK), "--openssl", self.openssl or "/usr/bin/openssl", "--parent-pipe"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-        )
-        url = "http://127.0.0.1:%d" % int(proc.stdout.readline().split()[1])
+        proc, port = start_mock(self.openssl)
+        url = "http://127.0.0.1:%d" % port
 
         def ctl(path, obj=None):
             data = None if obj is None else json.dumps(obj).encode()
@@ -670,8 +747,8 @@ class Suite:
         try:
             out, err = p.communicate(input, timeout=timeout)
         except subprocess.TimeoutExpired:
+            # (Not read to the end: what it started may hold its output open, and run on. reap() ends that.)
             p.kill()
-            out, err = p.communicate()
             raise
         return subprocess.CompletedProcess(argv, p.returncode, out, err)
 
@@ -710,7 +787,7 @@ class Suite:
         `timeout` seconds a failed check says what was waited for and what still ran. Returns whether
         all ended."""
         skip = [p.pid for p in but]
-        end = time.time() + timeout
+        end = time.monotonic() + timeout
         # Windows: a child may not be seen as running for a moment. Done there once nothing ran and the relay heard
         # nothing new for WIN_QUIET seconds.
         quiet = WIN_QUIET if IS_WIN else 0
@@ -728,12 +805,12 @@ class Suite:
                     if self.pending():
                         since = None
                     elif since is None or n != seen:
-                        since, seen = time.time(), n
-                    elif time.time() - since >= quiet:
+                        since, seen = time.monotonic(), n
+                    elif time.monotonic() - since >= quiet:
                         return True
                 else:
                     since = None
-            if time.time() >= end:
+            if time.monotonic() >= end:
                 break
             time.sleep(0.2)
         self.check("settle: %s within %d s" % (what, timeout), False, "still running: %s" % commands({k: v for k, v in (left or {}).items() if v})
@@ -841,8 +918,8 @@ def term_seqs(text):
 
 
 def wait_for(fn, timeout=10, step=0.1):
-    end = time.time() + timeout
-    while time.time() < end:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
         v = fn()
         if v:
             return v
@@ -10542,6 +10619,7 @@ def t_command_ended(s):
             p = s.popen(argv(w if IS_WIN else c), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=s.env(), cwd=str(s.tmp))
             p.stdin.write(perm[a].encode())
             p.stdin.close()
+            p.stdin = None
             wait_for(lambda: s.records("/v1/decision"), 30)
             p.terminate()
             t0 = time.time()
@@ -10550,8 +10628,8 @@ def t_command_ended(s):
             s.check("command ended: %s in %s -> the devices hear it (gone)" % (a, name), res.get("out") == "gone" and "applied" not in (end or [{}])[0].get("body", {"applied": 1}),
                     "%s after %.1f s; %s" % (res, time.time() - t0, s.log_text()[-300:]))
             s.settle("the hook's end")
-            s.check("command ended: %s in %s -> nothing printed, one end" % (a, name), p.stdout.read() == b"" and len(ingests(s, "resolved")) == 1, str(len(ingests(s, "resolved"))))
-            p.wait(10)
+            out = p.communicate(timeout=30)[0]
+            s.check("command ended: %s in %s -> nothing printed, one end" % (a, name), out == b"" and len(ingests(s, "resolved")) == 1, str(len(ingests(s, "resolved"))))
 
 
 def t_cli(s):
@@ -11746,6 +11824,32 @@ def t_tunnel_first_waits(s):
         tun.wait(5)
 
 
+def t_hang(s):
+    """Not a case of a run: t_watchdog runs it, in a run of its own. It hangs, as does a process it started."""
+    p = s.popen([sys.executable, "-I", "-c", "import time\ntime.sleep(600)", str(s.tmp)])
+    print("t_hang started %d" % p.pid, flush=True)
+    threading.Event().wait()
+
+
+def t_watchdog(s):
+    """A case that hangs ends the run in time, with exit code 1: the output names the case, where its thread stands and
+    the process it left, and that process is ended."""
+    cmd = [sys.executable, "-I"] + PY_FLAGS + [str(HERE / "run_tests.py"), "--bin", str(BIN), "--only", "t_hang", "--case-limit", "3"]
+    env = dict(os.environ, TMPDIR=str(s.tmp), TEMP=str(s.tmp), TMP=str(s.tmp))
+    env.pop("GITHUB_ACTIONS", None)
+    t0 = time.monotonic()
+    p = s.proc_run(cmd + (["--openssl", s.openssl] if s.openssl else []), env=env, timeout=240, stdin=subprocess.DEVNULL)
+    el = time.monotonic() - t0
+    out, err = p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+    pid = (re.search(r"t_hang started (\d+)", out) or [None, "0"])[1]
+    s.check("watchdog: a case that hangs ends the run with exit code 1", p.returncode == 1 and "TOTAL FAILURES" not in out,
+            "rc %s after %.0f s; %s" % (p.returncode, el, (out + err)[-800:]))
+    s.check("watchdog: it names the case", "== HANG: t_hang has taken" in err and "under way: t_hang for" in err, err[:800])
+    s.check("watchdog: it shows where the case's thread stands", re.search(r'run_tests\.py", line \d+ in t_hang\b', err), err[-1500:])
+    s.check("watchdog: it lists the process the case left", pid != "0" and re.search(r"(?m)^   %s \(\d+\) " % pid, err), "pid %s; %s" % (pid, err[-1500:]))
+    s.check("watchdog: that process is ended", wait_for(lambda: not pid_alive(pid), 10), pid)
+
+
 TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t_timeout, t_multi_link,
          t_tunnel, t_revoked, t_simpleterm_gating, t_local_answer, t_same_second_prompt, t_notifications, t_background_work, t_background_work_kinds, t_background_screen_values, t_background_screen_clear, t_question_while_background, t_copilot_session_end, t_usage_ask_deadline, t_service_shells, t_user_prompt_old_tasks, t_schedules, t_schedule_end, t_done_delay, t_background_events_and_badges, t_small_audit_fixes, t_codex_goal, t_agent_gone, t_events,
          t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_cli, t_usage_read, t_usage_active, t_usage_vendor, t_scan_doctor, t_install, t_opencode_sub,
@@ -11756,7 +11860,7 @@ TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t
          t_v2_state, t_v2_state_turns, t_sub_sessions, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
          t_v2_versions, t_v2_claude_question_once, t_alerts_vectors, t_alerts_file, t_alerts_relay,
          t_ask_remote, t_ask_devices, t_ask_choices, t_ask_timeout, t_ask_signal, t_ask_unreachable, t_ask_args, t_ask_tty,
-         t_replay_reconnect, t_daemon_tabid, t_tunnel_routing, t_tunnel_first_waits]
+         t_replay_reconnect, t_daemon_tabid, t_tunnel_routing, t_tunnel_first_waits, t_watchdog]
 
 # Seconds a settle on Windows waits after the last process and relay request (Suite.settle).
 WIN_QUIET = 1
@@ -11837,16 +11941,16 @@ def run_suite(suite, cases, lock):
             sem.acquire()
         suite.case = t.__name__
         t0 = time.time()
-        try:
-            t(suite)
-        except Exception as e:  # report and continue with the next case
-            import traceback
-            suite.check("%s raised" % t.__name__, False, repr(e) + " " + traceback.format_exc()[-500:])
-        finally:
-            suite.reap()
-            suite.screen_report()
-            if sem:
-                sem.release()
+        UNDER_WAY[suite] = (t.__name__, time.monotonic())
+        for step in (lambda: t(suite), suite.reap, suite.screen_report):
+            try:
+                step()
+            except Exception as e:  # report and continue with the next case
+                import traceback
+                suite.check("%s raised" % t.__name__, False, repr(e) + " " + traceback.format_exc()[-500:])
+        del UNDER_WAY[suite]
+        if sem:
+            sem.release()
         TIMES[t.__name__] = time.time() - t0
         if os.environ.get("CI"):
             print("   %s done in %.0f s (%s)" % (t.__name__, TIMES[t.__name__], suite.name), file=sys.stderr, flush=True)
@@ -11857,6 +11961,100 @@ def run_suite(suite, cases, lock):
 
 
 TIMES = {}  # case -> seconds
+UNDER_WAY = {}  # suite -> (the case it runs, time.monotonic() at its start)
+
+
+# --- a run that hangs ----------------------------------------------------------------
+# The longest case takes 5 minutes on a CI machine (Windows) and the run 7. A job that the CI ends at its own limit
+# (test.yml) tells nothing, not even its log when the machine is what hangs: the run ends itself before that.
+CASE_LIMIT = 15 * 60
+RUN_LIMIT = 30 * 60
+
+
+def bounded(fn, seconds, default=None):
+    """fn(), or `default` when it takes longer than `seconds` (left behind then, on its own thread) or raises."""
+    got = []
+    th = threading.Thread(target=lambda: got.append(fn()), daemon=True)
+    th.start()
+    th.join(seconds)
+    return got[0] if got else default
+
+
+def run_processes():
+    """'pid (parent pid) command' lines of what this run started, for hang_report()."""
+    rows = bounded(lambda: observe(command=True), 30)
+    if rows is not None:
+        return ["%d (%d) %s" % (pid, r[1], r[4][:200]) for pid, r in sorted(ours(rows, groups=own_group()).items())]
+    if not IS_WIN:
+        return ["(ps did not answer)"]
+    # (The program's name only. What ended has left its children under its id.)
+    rows, under = win_snapshot(), {os.getpid()}
+    for _ in range(8):
+        under.update(pid for pid, ppid, _ in rows if ppid in under)
+    return ["(no list of the commands: PowerShell did not answer)"] + [
+        "%d (%d) %s" % r for r in sorted(rows) if r[0] in under or r[2].lower().startswith("simpleterm")]
+
+
+def hang_report(why):
+    """What a run that hangs says before it ends: why, the cases under way, where every thread stands, the processes
+    it started and the checks that failed so far."""
+    def say(text):
+        print(text, file=sys.stderr, flush=True)
+    now = time.monotonic()
+    say("== HANG: %s" % why)
+    if os.environ.get("GITHUB_ACTIONS"):
+        print("::error title=run_tests.py hangs::%s" % why, flush=True)
+    for suite, (case, t0) in sorted(UNDER_WAY.copy().items(), key=lambda kv: kv[1][1]):
+        say("   under way: %s for %.0f s (%s)" % (case, now - t0, suite.name))
+    say("== where every thread stands")
+    faulthandler.dump_traceback(all_threads=True)
+    say("== processes of this run")
+    for line in run_processes():
+        say("   " + line)
+    bad = [r for s in SUITES[:] for r in s.results[:] if not r[1]]
+    say("== failed so far: %d" % len(bad))
+    for name, _, detail in bad[:20]:
+        say("   FAIL %s :: %s" % (name, detail[:500]))
+
+
+class Watchdog:
+    """Ends a run whose case takes longer than `case_limit` seconds, or that does itself than `run_limit` (0: none), with
+    a hang_report() and exit code 1. All it needs is a thread: no signals, which Windows does not have."""
+
+    def __init__(self, case_limit, run_limit):
+        self.case_limit, self.run_limit = case_limit, run_limit
+        self.t0, self.over = time.monotonic(), threading.Event()
+
+    def start(self):
+        if self.run_limit:
+            # Should no Python thread get to run any more.
+            faulthandler.dump_traceback_later(self.run_limit + 180, exit=True)
+        threading.Thread(target=self._watch, daemon=True).start()
+
+    def stop(self):
+        self.over.set()
+        faulthandler.cancel_dump_traceback_later()
+
+    def _why(self):
+        now = time.monotonic()
+        for case, t0 in list(UNDER_WAY.copy().values()):
+            if self.case_limit and now - t0 > self.case_limit:
+                return "%s has taken %.0f s (%d at most)" % (case, now - t0, self.case_limit)
+        if self.run_limit and now - self.t0 > self.run_limit:
+            return "the run has taken %.0f s (%d at most)" % (now - self.t0, self.run_limit)
+        return None
+
+    def _watch(self):
+        while not self.over.wait(1):
+            why = self._why()
+            if why:
+                try:
+                    hang_report(why)
+                    bounded(end_ours, 60)
+                finally:
+                    sys.stdout.flush()
+                    sys.stderr.flush()
+                    os._exit(1)
 
 
 def own_group():
@@ -11895,6 +12093,8 @@ def run_in_own_group(run):
     suites started ends with it (end_ours)."""
     if IS_WIN:
         code = 1
+        # Ctrl+Break ends a cancelled CI job: as Ctrl+C, so that what the run started ends too.
+        signal.signal(signal.SIGBREAK, signal.default_int_handler)
         try:
             run()
         except SystemExit as e:
@@ -11997,7 +12197,14 @@ def main():
     ap.add_argument("--race", action="store_true", help="build the program with Go's race detector")
     ap.add_argument("--openssl", help="the openssl of the mock relay (default: openssl in PATH)")
     ap.add_argument("--regen-v2", action="store_true", help="write tests/fixtures/v2/expected.json from the program and exit")
+    on_ci = bool(os.environ.get("CI"))
+    ap.add_argument("--case-limit", type=int, default=CASE_LIMIT if on_ci else 0,
+                    help="seconds a case may take before the run ends as hung (0: no limit; default: %d on a CI machine)" % CASE_LIMIT)
+    ap.add_argument("--run-limit", type=int, default=RUN_LIMIT if on_ci else 0,
+                    help="seconds the run may take, likewise (default: %d on a CI machine)" % RUN_LIMIT)
     args = ap.parse_args()
+    watchdog = Watchdog(args.case_limit, args.run_limit)
+    watchdog.start()
     BIN = Path(args.bin).resolve() if args.bin else build(args.race)
     if args.regen_v2:
         regen_v2()
@@ -12021,11 +12228,11 @@ def main():
     for p in versions:
         print("   FAIL " + p)
     failed += len(versions)
-    unknown = set(args.only or ()) - {t.__name__ for t in TESTS}
+    unknown = set(args.only or ()) - {t.__name__ for t in TESTS + [t_hang]}
     if unknown:
         print("   FAIL no such case: " + ", ".join(sorted(unknown)))
         failed += len(unknown)
-    cases = [t for t in TESTS if not args.only or t.__name__ in args.only]
+    cases = [t for t in TESTS + [t_hang] if t.__name__ in args.only] if args.only else TESTS[:]
     if IS_WIN:
         left_out = [t for t in cases if t.__name__ in WIN_SKIP]
         cases = [t for t in cases if t.__name__ not in WIN_SKIP]
@@ -12044,19 +12251,17 @@ def main():
         print("TOTAL FAILURES:", failed + 1)
         sys.exit(1)
 
-    if os.environ.get("CI"):
-        # Where every thread stands, should a run on a CI machine not end.
-        import faulthandler
-        faulthandler.dump_traceback_later(2100, exit=False)
     stop = threading.Event()
     watcher = threading.Thread(target=watch, args=(stop,), daemon=True)
     watcher.start()
     n, lock = len(cases), threading.Lock()
-    threads = [threading.Thread(target=run_suite, args=(s, cases, lock)) for s in suites]
+    # (Daemons: a run that is interrupted does not go on with the cases that are left.)
+    threads = [threading.Thread(target=run_suite, args=(s, cases, lock), daemon=True) for s in suites]
     for th in threads:
         th.start()
     for th in threads:
-        th.join()
+        while th.is_alive():
+            th.join(1)  # (Windows: Ctrl+C only comes through between two waits.)
 
     results = [r for s in suites for r in s.results]
     bad = [r for r in results if not r[1]]
@@ -12077,6 +12282,7 @@ def main():
     failed += len(left)
     if not args.bin:
         shutil.rmtree(str(BIN.parent), ignore_errors=True)
+    watchdog.stop()
     print("TOTAL FAILURES:", failed)
     sys.exit(1 if failed else 0)
 
