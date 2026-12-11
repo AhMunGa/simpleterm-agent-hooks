@@ -943,8 +943,8 @@ def decision_json(out):
 def openssl_seal(plain, enc, mac, iv, openssl, prefix="st1."):
     """The envelope of `plain` under the vector keys, made with openssl itself (the reference)."""
     import hmac as _hmac
-    ct = subprocess.run([openssl, "enc", "-aes-256-cbc", "-K", enc, "-iv", iv, "-a", "-A"], input=plain.encode("utf-8"),
-                        capture_output=True, check=True).stdout.decode().strip()
+    ct = base64.b64encode(subprocess.run([openssl, "enc", "-aes-256-cbc", "-K", enc, "-iv", iv], input=plain.encode("utf-8"),
+                                         capture_output=True, check=True).stdout).decode()
     m = _hmac.new(bytes.fromhex(mac), (prefix + iv + "." + ct).encode("ascii"), hashlib.sha256).hexdigest()
     return ct, m
 
@@ -11906,12 +11906,18 @@ def win_env(home, tmp, first=None):
     return env
 
 
-def openssl_runs(path):
-    """Whether `openssl version` answers (the mock relay's AES-256-CBC needs no more than OpenSSL 1.1)."""
-    try:
-        return subprocess.run([path, "version"], capture_output=True, timeout=10).stdout.startswith(b"OpenSSL")
-    except (OSError, subprocess.SubprocessError):
-        return False
+def openssl_fault(path):
+    """Why the mock relay cannot use the openssl at `path`, None when it can: it enciphers and deciphers the protocol's
+    test vector (AES-256-CBC, no more than OpenSSL 1.1 has). One that cannot fails some fifty checks all over the run."""
+    plain, ct = V_PLAIN.encode("utf-8"), base64.b64decode(V_CT)
+    for mode, given, want in (("-e", plain, ct), ("-d", ct, plain)):
+        try:
+            p = subprocess.run([path, "enc", mode, "-aes-256-cbc", "-K", V_ENC, "-iv", V_IV], input=given, capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as e:
+            return repr(e)
+        if p.returncode != 0 or p.stdout != want:
+            return "enc %s gives exit code %d, %d bytes (%d expected) %r" % (mode, p.returncode, len(p.stdout), len(want), p.stderr[-200:])
+    return None
 
 
 # Tests that keep the CPU busy (t_service_shells: some 200 Stop hooks, about 40 s of CPU a suite):
@@ -12220,8 +12226,9 @@ def main():
             os.environ.pop(k, None)
     failed = 0
     openssl = args.openssl or shutil.which("openssl")
-    if not openssl or not openssl_runs(openssl):
-        print("no openssl for the mock relay at %s (--openssl PATH)" % (openssl or "PATH"))
+    fault = openssl_fault(openssl) if openssl else "not found"
+    if fault:
+        print("no openssl for the mock relay at %s: %s (--openssl PATH)" % (openssl or "PATH", fault))
         sys.exit(1)
     versions = versions_check()
     print("== versions: %s" % ("ok" if not versions else "%d differ" % len(versions)))
