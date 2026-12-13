@@ -732,6 +732,7 @@ terminal it runs in, when it has one. The answer is the exit code; a choice is a
 | `simpleterm-hook usage ask --agent <claude\|codex\|agy>` | asks the agent now, under the same conditions as at a turn's end |
 | `simpleterm-hook usage vendor --agent <claude\|codex\|grok\|agy>` | asks the vendor's usage address with the agent's sign-in on this host (agy: asks agy) |
 | `simpleterm-hook self-update [--check\|--rollback]` | installs the newest release, only tells, or goes back to the version before |
+| `simpleterm-hook image preview [--max <px>] [<file>]` | a smaller copy of an image file, made in memory: what the app shows of a picture before the file itself ([below](#image-preview)) |
 | `simpleterm-hook version [--json]` | the version |
 | `simpleterm-hook ctl <command> --agent opencode --b64 <request>` | lets the app drive OpenCode's background service for a session: see [OpenCode control](#opencode-control-ctl) |
 
@@ -760,6 +761,33 @@ turn, and answer a permission request or a question form. The TUI shows each cha
 - Only versions 2.4 to 2.x are driven, and only when the service's API document lists every operation `ctl`
   uses; an answer of another shape also ends in exit 3.
 
+
+## Image preview
+
+`simpleterm-hook image preview` is how the SimpleTerm app shows a picture on this host over a slow link: a copy of
+about 20 KB (512 pixels) for a chat's thumbnail and about 150 KB (1600 pixels) for its viewer, instead of a screenshot
+of several MB. It reads the file, decodes it, turns it upright by its EXIF orientation, makes it smaller and encodes it
+again, all in memory: nothing is written, nothing keeps running, and only pixels go out (no EXIF, GPS, ICC profile or
+text of the file). PNG, JPEG and the first frame of a GIF; a file whose header names more than 50 million pixels, or
+pixels that take more than 200 MB decoded (a 16-bit PNG takes 8 bytes a pixel, a progressive JPEG up to 15), is not
+decoded. The pictures are JPEG, or PNG when they have transparent parts. The app reads the file itself when it
+needs it whole (zoomed in, saved) and on a host without this command.
+
+With a file, the picture goes to standard output (exit 1 and why on standard error when there is none). Without one,
+the requests come on standard input, so no file name goes through a shell's words (Windows' cmd and PowerShell
+included), and the answer is framed:
+
+```
+request lines (UTF-8, at most 64 of at most 4,096 bytes):  <max> <size> <mtime> <path>
+answer:  stp1 <n>
+         <k> ok <type> <bytes> <width> <height> <src-width> <src-height> <size> <mtime>   then <bytes> bytes
+         <k> same | <k> missing | denied | notfile | big | format | bad | error
+         stp1 end
+```
+
+`<max>` is the long side (0: `--max`, default 1600); `<size> <mtime>` are those of an earlier answer for the file
+(`0 0` for none): when the file still has them, the answer is `same` and nothing is decoded. A path may start with
+`~/`. Each request gets one line, in order; `<size>` and `<mtime>` (Unix nanoseconds) are the file's.
 
 ## Context and rate limits
 

@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/admin"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/ctl"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/hook"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/picture"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/version"
@@ -30,6 +32,8 @@ const help = `usage: simpleterm-hook <command>
                                              drive the agent's own control server for the app
                                              (simpleterm-hook ctl help)
   scan [--json]                              agents and plugins on this host
+  image preview [--max <px>] [<file>]        a smaller copy of an image file, for the app
+                                             (no file: the requests on standard input)
   doctor [--json] [--send-test]              find out why no alert arrives
   self-update [--check|--rollback|--install]
   version [--json]
@@ -96,6 +100,51 @@ func usageCmd(a []string) int {
 	return hook.UsageVendor(n, f["json"] != "")
 }
 
+// imageCmd is "image preview [--max <px>] [<file>]". With a file it writes that file's
+// picture; without one it answers the requests on standard input, which is how the app asks:
+// no path goes through a shell's arguments (README.md, "image preview").
+func imageCmd(a []string) int {
+	if len(a) == 0 || a[0] != "preview" {
+		return misuse()
+	}
+	side, file := 0, ""
+	for k := 1; k < len(a); k++ {
+		v, isMax := strings.CutPrefix(a[k], "--max=")
+		switch {
+		case a[k] == "--max" && k+1 < len(a):
+			k++
+			v, isMax = a[k], true
+		case a[k] == "--" && k+1 == len(a)-1 && file == "":
+			k++
+			file = a[k]
+			continue
+		case !isMax && !strings.HasPrefix(a[k], "-") && file == "":
+			file = a[k]
+			continue
+		}
+		n, err := strconv.Atoi(v)
+		if !isMax || err != nil || n < picture.MinSide || n > picture.MaxSide {
+			return misuse()
+		}
+		side = n
+	}
+	side = picture.Side(side, picture.DefaultMax)
+	if file == "" {
+		if err := picture.Serve(os.Stdin, os.Stdout, side); err != nil {
+			return 1
+		}
+		return 0
+	}
+	p, err := picture.Make(file, side)
+	if err != nil {
+		return fail(file+":", err)
+	}
+	if _, err := os.Stdout.Write(p.Data); err != nil {
+		return 1
+	}
+	return 0
+}
+
 func run(a []string) int {
 	if len(a) == 0 {
 		return misuse()
@@ -117,6 +166,8 @@ func run(a []string) int {
 		return usageCmd(a[1:])
 	case "ctl":
 		return ctl.Run(a[1:], os.Stdin, os.Stdout, os.Stderr)
+	case "image":
+		return imageCmd(a[1:])
 	case "scan":
 		f, ok := options(a[1:], "json", "")
 		if !ok {
