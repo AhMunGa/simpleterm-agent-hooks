@@ -29,12 +29,14 @@ import select
 import shutil
 import socketserver
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import urllib.request
+import zlib
 from pathlib import Path
 
 # Windows has no pty, fork, process groups, signals or ps (see "Windows" below). Everything this module runs at import, and every case
@@ -10662,7 +10664,8 @@ def t_cli(s):
     s.check("cli version --json", json.loads(s.cli("version", "--json")[1]) == {"v": 1, "version": v})
     s.check("cli help", s.cli("help")[0] == 0 and "usage vendor" in s.cli("help")[1])
     for a in ((), ("bogus",), ("usage",), ("usage", "ask"), ("usage", "ask", "--agent", "copilot"), ("usage", "read", "--agent", "x"),
-              ("scan", "--x"), ("self-update", "--check", "--rollback")):
+              ("scan", "--x"), ("self-update", "--check", "--rollback"), ("image",), ("image", "bogus"), ("image", "preview", "--max", "x"),
+              ("image", "preview", "--max", "9"), ("image", "preview", "a.png", "b.png"), ("image", "preview", "--json")):
         s.check("cli misuse %s: 2, nothing on stdout" % " ".join(a), s.cli(*a)[:2] == (2, ""), str(s.cli(*a))[:200])
     rc, out, err = s.cli("ask", "Deploy?")
     s.check("cli ask: nobody can answer here (no link, no terminal): 4 at once, never a yes",
@@ -10671,6 +10674,57 @@ def t_cli(s):
     for a in (("hook",), ("hook", "bogus"), ("hook", "claude", "bogus"), ("hook", "agy", "bogus")):
         p = s.proc_run([str(BIN)] + list(a), input=b"\xff{not json", env=s.env(), cwd=str(s.tmp), timeout=30)
         s.check("cli %s with bad input: 0" % " ".join(a), p.returncode == 0, "%s %r" % (p.returncode, p.stderr[-300:]))
+
+
+def png_bytes(w, h):
+    """A w×h PNG, opaque grey, by zlib alone."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    rows = b"".join(b"\x00" + bytes([128, 128, 128]) * w for _ in range(h))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows))
+            + chunk(b"IEND", b""))
+
+
+def t_image_preview(s):
+    """image preview: the files named on standard input (never in an argument, so names a shell would read go as
+    they are, on Windows too) each get a picture or a word, in order; nothing is written."""
+    s.setup([])
+    d = s.tmp / "pics"
+    names = ["plain.png", "it's $HOME %PATH% `x` ; & (1).png", "한글 사진.png"]
+    for n in names:
+        (d / n).parent.mkdir(parents=True, exist_ok=True)
+        (d / n).write_bytes(png_bytes(1200, 600))
+    (s.home / "pics").mkdir(parents=True, exist_ok=True)
+    (s.home / "pics" / "mine.png").write_bytes(png_bytes(40, 20))
+    (d / "notes.txt").write_bytes(b"not a picture")
+    reqs = ["512 0 0 %s" % (d / n) for n in names] + ["0 0 0 ~/pics/mine.png", "0 0 0 %s" % (d / "notes.txt"), "0 0 0 %s" % (d / "gone.png")]
+    files = lambda: sorted(str(p) for root in (s.home, s.tmp) for p in root.rglob("*"))
+    before = files()
+    p = s.proc_run([str(BIN), "image", "preview", "--max", "1600"], input=("\n".join(reqs) + "\n").encode("utf-8"), env=s.env(),
+                   cwd=str(s.tmp), timeout=60)
+    out, words, pics = p.stdout, [], []
+    head, _, out = out.partition(b"\n")
+    for _ in reqs:
+        line, _, out = out.partition(b"\n")
+        f = line.decode().split(" ")
+        words.append(f[1] if len(f) > 1 else line)
+        if f[1:2] == ["ok"]:
+            n = int(f[3])
+            pics.append((f, out[:n]))
+            out = out[n:]
+    s.check("image preview: a header, a line for every request in order, the end",
+            p.returncode == 0 and head == b"stp1 6" and words == ["ok", "ok", "ok", "ok", "format", "missing"] and out == b"stp1 end\n",
+            "%s %r %s %r" % (p.returncode, head, words, out[:200]))
+    s.check("image preview: JPEG pictures 512 wide of the 1200×600 files, the small one as it is",
+            [(f[2], f[4], f[5], f[6], f[7]) for f, _ in pics] == [("jpeg", "512", "256", "1200", "600")] * 3 + [("jpeg", "40", "20", "40", "20")]
+            and all(b[:3] == b"\xff\xd8\xff" for _, b in pics), str([f for f, _ in pics]))
+    s.check("image preview: no file written", files() == before)
+    one = s.proc_run([str(BIN), "image", "preview", "--max", "64", str(d / names[1])], env=s.env(), cwd=str(s.tmp), timeout=60,
+                     stdin=subprocess.DEVNULL)
+    s.check("image preview of one file: the picture on standard output", one.returncode == 0 and one.stdout[:3] == b"\xff\xd8\xff",
+            "%s %r %r" % (one.returncode, one.stdout[:8], one.stderr[-200:]))
+    rc, out, err = s.cli("image", "preview", str(d / "notes.txt"))
+    s.check("image preview of one file that is no picture: 1, why on standard error", rc == 1 and out == "" and "format" in err, "%s %r" % (rc, err))
 
 
 def t_usage_read(s):
@@ -11876,7 +11930,7 @@ def t_watchdog(s):
 
 TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t_timeout, t_multi_link,
          t_tunnel, t_revoked, t_simpleterm_gating, t_local_answer, t_same_second_prompt, t_notifications, t_background_work, t_background_work_kinds, t_background_screen_values, t_background_screen_clear, t_question_while_background, t_copilot_session_end, t_usage_ask_deadline, t_service_shells, t_user_prompt_old_tasks, t_schedules, t_schedule_end, t_done_delay, t_background_events_and_badges, t_small_audit_fixes, t_codex_goal, t_agent_gone, t_events,
-         t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_cli, t_usage_read, t_usage_active, t_usage_vendor, t_scan_doctor, t_install, t_opencode_sub,
+         t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_cli, t_image_preview, t_usage_read, t_usage_active, t_usage_vendor, t_scan_doctor, t_install, t_opencode_sub,
          t_usage_claude, t_usage_window, t_usage_claude_big, t_usage_claude_huge, t_usage_relay_policy, t_usage_delivery, t_usage_codex, t_notify,
          t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
