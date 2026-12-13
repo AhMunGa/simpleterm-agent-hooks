@@ -117,6 +117,10 @@ func Size(path string) int64 {
 	return st.Size()
 }
 
+// Private tells whether a file is this user's and closed to others (on Windows: true; its
+// folders under the profile are the user's).
+func Private(st os.FileInfo) bool { return ownFile(st) && (Windows || st.Mode().Perm()&0o077 == 0) }
+
 // IsFile tells whether path is a plain file (links followed).
 func IsFile(path string) bool { return path != "" && Size(path) >= 0 }
 
