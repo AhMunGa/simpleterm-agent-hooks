@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"errors"
 	"image"
+	"image/color"
 	_ "image/gif" // the first frame of a GIF
 	"image/jpeg"
 	"image/png"
@@ -26,10 +27,12 @@ const (
 	// MinSide and MaxSide bound the long side that can be asked.
 	MinSide = 16
 	MaxSide = 4096
-	// MaxPixels is the most pixels a file may have by its header. A file that names more is
-	// not decoded, so a small file that claims a huge image cannot take the server's memory
-	// (50 million pixels are 200 MB decoded).
-	MaxPixels = 50_000_000
+	// MaxPixels is the most pixels a file may have by its header, and MaxDecodeBytes the most
+	// memory its decoded pixels may take by the header's kind of image (a 16-bit PNG takes 8
+	// bytes a pixel, a progressive JPEG up to 15). A file over either is not decoded, so a
+	// small file that claims a huge image cannot take the memory of a server where agents run.
+	MaxPixels      = 50_000_000
+	MaxDecodeBytes = 200 << 20
 	// Quality of the JPEG pictures.
 	Quality = 80
 )
@@ -44,7 +47,7 @@ const (
 	Missing = Problem("missing") // no such file
 	Denied  = Problem("denied")  // it cannot be read
 	NotFile = Problem("notfile") // a folder, a device, a pipe
-	Big     = Problem("big")     // more than MaxPixels
+	Big     = Problem("big")     // more than MaxPixels or MaxDecodeBytes
 	Format  = Problem("format")  // not a PNG, JPEG or GIF, or a damaged one
 	Failed  = Problem("error")   // anything else
 )
@@ -122,15 +125,15 @@ func Make(path string, side int) (*Picture, error) {
 	if cfg.Width <= 0 || cfg.Height <= 0 {
 		return nil, Format
 	}
-	if int64(cfg.Width)*int64(cfg.Height) > MaxPixels {
-		return nil, Big
-	}
-	orientation := 1
+	orientation, progressive := 1, false
 	if format == "jpeg" {
 		if err := rewind(f, r); err != nil {
 			return nil, Failed
 		}
-		orientation = jpegOrientation(r)
+		orientation, progressive = jpegHeader(r)
+	}
+	if px := int64(cfg.Width) * int64(cfg.Height); px > MaxPixels || px*bytesPerPixel(cfg.ColorModel, progressive) > MaxDecodeBytes {
+		return nil, Big
 	}
 	if err := rewind(f, r); err != nil {
 		return nil, Failed
@@ -144,6 +147,32 @@ func Make(path string, side int) (*Picture, error) {
 		defer debug.FreeOSMemory()
 	}
 	return encode(src, orientation, side, info)
+}
+
+// bytesPerPixel is the most memory a pixel of an image of model m takes while it is decoded:
+// the decoded image, and for a progressive JPEG its coefficients (an int32 for every sample
+// of every component, at most as many as the pixels).
+func bytesPerPixel(m color.Model, progressive bool) int64 {
+	var n, components int64 = 4, 3
+	switch m {
+	case color.RGBA64Model, color.NRGBA64Model:
+		n = 8
+	case color.Gray16Model:
+		n = 2
+	case color.GrayModel:
+		n, components = 1, 1
+	case color.YCbCrModel:
+		n = 3 // 4:4:4 at most
+	case color.CMYKModel:
+		n, components = 4, 4
+	}
+	if _, ok := m.(color.Palette); ok {
+		n = 1
+	}
+	if progressive {
+		n += 4 * components
+	}
+	return n
 }
 
 // open opens a regular file only: a pipe or a device could block the read for ever.

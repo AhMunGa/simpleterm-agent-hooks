@@ -139,6 +139,41 @@ func rowReader(m image.Image) func(y, x0 int, line []float32) {
 				set(line, x, v, v, v, 255)
 			}
 		}
+	case *image.NRGBA64:
+		return func(y, x0 int, line []float32) {
+			p := m.Pix[m.PixOffset(x0, y):]
+			for x := range n {
+				q := p[x*8 : x*8+8 : x*8+8]
+				a := float32(uint16(q[6])<<8|uint16(q[7])) / 65535
+				set(line, x, float32(uint16(q[0])<<8|uint16(q[1]))/257*a, float32(uint16(q[2])<<8|uint16(q[3]))/257*a,
+					float32(uint16(q[4])<<8|uint16(q[5]))/257*a, a*255)
+			}
+		}
+	case *image.RGBA64:
+		return func(y, x0 int, line []float32) {
+			p := m.Pix[m.PixOffset(x0, y):]
+			for x := range n {
+				q := p[x*8 : x*8+8 : x*8+8]
+				set(line, x, float32(uint16(q[0])<<8|uint16(q[1]))/257, float32(uint16(q[2])<<8|uint16(q[3]))/257,
+					float32(uint16(q[4])<<8|uint16(q[5]))/257, float32(uint16(q[6])<<8|uint16(q[7]))/257)
+			}
+		}
+	case *image.Gray16:
+		return func(y, x0 int, line []float32) {
+			p := m.Pix[m.PixOffset(x0, y):]
+			for x := range n {
+				v := float32(uint16(p[x*2])<<8|uint16(p[x*2+1])) / 257
+				set(line, x, v, v, v, 255)
+			}
+		}
+	case *image.CMYK:
+		return func(y, x0 int, line []float32) {
+			p := m.Pix[m.PixOffset(x0, y):]
+			for x := range n {
+				r, g, b := color.CMYKToRGB(p[x*4], p[x*4+1], p[x*4+2], p[x*4+3])
+				set(line, x, float32(r), float32(g), float32(b), 255)
+			}
+		}
 	case *image.Paletted:
 		var pal [256][4]float32
 		for i, c := range m.Palette {

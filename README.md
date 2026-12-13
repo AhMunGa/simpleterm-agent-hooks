@@ -742,8 +742,9 @@ terminal it runs in, when it has one. The answer is the exit code; a choice is a
 about 20 KB (512 pixels) for a chat's thumbnail and about 150 KB (1600 pixels) for its viewer, instead of a screenshot
 of several MB. It reads the file, decodes it, turns it upright by its EXIF orientation, makes it smaller and encodes it
 again, all in memory: nothing is written, nothing keeps running, and only pixels go out (no EXIF, GPS, ICC profile or
-text of the file). PNG, JPEG and the first frame of a GIF; a file whose header names more than 50 million pixels is
-not decoded. The pictures are JPEG, or PNG when they have transparent parts. The app reads the file itself when it
+text of the file). PNG, JPEG and the first frame of a GIF; a file whose header names more than 50 million pixels, or
+pixels that take more than 200 MB decoded (a 16-bit PNG takes 8 bytes a pixel, a progressive JPEG up to 15), is not
+decoded. The pictures are JPEG, or PNG when they have transparent parts. The app reads the file itself when it
 needs it whole (zoomed in, saved) and on a host without this command.
 
 With a file, the picture goes to standard output (exit 1 and why on standard error when there is none). Without one,

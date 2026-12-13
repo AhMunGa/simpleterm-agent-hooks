@@ -6,49 +6,54 @@ import (
 	"io"
 )
 
-// jpegOrientation is the EXIF orientation (1 to 8) of the JPEG r starts with; 1 when it has
-// none. Only the segments before the image data are read.
-func jpegOrientation(r *bufio.Reader) int {
+// jpegHeader reads the segments of the JPEG r starts with up to its image data: the EXIF
+// orientation (1 to 8; 1 when there is none) and whether the image is progressive, which
+// takes more memory to decode.
+func jpegHeader(r *bufio.Reader) (orientation int, progressive bool) {
+	orientation = 1
 	var two [2]byte
 	if _, err := io.ReadFull(r, two[:]); err != nil || two != [2]byte{0xFF, 0xD8} {
-		return 1
+		return
 	}
+	exif := false
 	for {
 		// A marker: 0xFF (fill bytes may repeat it), then its kind.
 		c, err := r.ReadByte()
 		if err != nil || c != 0xFF {
-			return 1
+			return
 		}
 		for c == 0xFF {
 			if c, err = r.ReadByte(); err != nil {
-				return 1
+				return
 			}
 		}
 		switch {
 		case c == 0xD8 || (c >= 0xD0 && c <= 0xD7) || c == 0x01:
 			continue // no length
 		case c == 0xDA || c == 0xD9:
-			return 1 // the image data or the end: no EXIF before it
+			return // the image data, or the end
+		case c == 0xC2 || c == 0xC6 || c == 0xCA || c == 0xCE:
+			progressive = true
 		}
 		if _, err := io.ReadFull(r, two[:]); err != nil {
-			return 1
+			return
 		}
 		n := int(binary.BigEndian.Uint16(two[:])) - 2
 		if n < 0 {
-			return 1
+			return
 		}
-		if c != 0xE1 {
+		if c != 0xE1 || exif {
 			if _, err := r.Discard(n); err != nil {
-				return 1
+				return
 			}
 			continue
 		}
 		seg := make([]byte, n)
 		if _, err := io.ReadFull(r, seg); err != nil {
-			return 1
+			return
 		}
 		if o, ok := exifOrientation(seg); ok {
-			return o
+			orientation, exif = o, true
 		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -96,14 +97,16 @@ func exifJPEG(t *testing.T, m image.Image, o int) []byte {
 	return out.Bytes()
 }
 
-// bombPNG is a PNG whose header claims w×h and that has no pixels.
-func bombPNG(w, h uint32) []byte {
+// bombPNG is an 8-bit RGBA PNG whose header claims w×h and that has no pixels.
+func bombPNG(w, h uint32) []byte { return bombPNGDepth(w, h, 8) }
+
+func bombPNGDepth(w, h uint32, depth byte) []byte {
 	var b bytes.Buffer
 	b.WriteString("\x89PNG\r\n\x1a\n")
 	ihdr := make([]byte, 13)
 	binary.BigEndian.PutUint32(ihdr, w)
 	binary.BigEndian.PutUint32(ihdr[4:], h)
-	ihdr[8], ihdr[9] = 8, 6 // 8-bit RGBA
+	ihdr[8], ihdr[9] = depth, 6 // RGBA
 	chunk := func(kind string, data []byte) {
 		_ = binary.Write(&b, binary.BigEndian, uint32(len(data)))
 		b.WriteString(kind)
@@ -331,6 +334,38 @@ func TestHugeHeaderIsNotDecoded(t *testing.T) {
 	}
 }
 
+func TestDecodeMemoryByKindOfImage(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "x")
+	// 49 million pixels: 196 MB as 8-bit RGBA passes the header check (and fails on its
+	// missing pixels), 392 MB as 16-bit does not.
+	for _, c := range []struct {
+		data []byte
+		want error
+	}{
+		{bombPNGDepth(7000, 7000, 8), Format},
+		{bombPNGDepth(7000, 7000, 16), Big},
+		// 36 million pixels of YCbCr: 108 MB baseline, 540 MB progressive.
+		{jpegSOF(0xC0, 6000, 6000), Format},
+		{jpegSOF(0xC2, 6000, 6000), Big},
+	} {
+		writeFile(t, p, c.data)
+		if _, err := Make(p, 512); err != c.want {
+			t.Errorf("%x: %v, want %v", c.data[:20], err, c.want)
+		}
+	}
+}
+
+// jpegSOF is a JPEG of a start-of-frame marker sof, w×h with three components, a scan
+// header and no image data.
+func jpegSOF(sof byte, w, h uint16) []byte {
+	b := []byte{0xFF, 0xD8, 0xFF, sof, 0, 17, 8, byte(h >> 8), byte(h), byte(w >> 8), byte(w), 3}
+	for id := byte(1); id <= 3; id++ {
+		b = append(b, id, 0x11, 0)
+	}
+	b = append(b, 0xFF, 0xDA, 0, 12, 3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0)
+	return append(b, 0xFF, 0xD9)
+}
+
 func TestRequestLines(t *testing.T) {
 	var in strings.Builder
 	in.WriteString("\xef\xbb\xbf512 1 2 /a b/c d.png\r\n\n")
@@ -363,6 +398,54 @@ func TestFit(t *testing.T) {
 	}
 	if Side(0, 1600) != 1600 || Side(1, 1600) != MinSide || Side(99999, 1600) != MaxSide {
 		t.Error("Side")
+	}
+}
+
+func TestRowReadersMatchAt(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 2))
+	b := image.Rect(3, 2, 10, 6)
+	fill := func(pix []uint8) {
+		for i := range pix {
+			pix[i] = uint8(r.IntN(256))
+		}
+	}
+	rgba, nrgba, gray := image.NewRGBA(b), image.NewNRGBA(b), image.NewGray(b)
+	rgba64, nrgba64, gray16, cmyk := image.NewRGBA64(b), image.NewNRGBA64(b), image.NewGray16(b), image.NewCMYK(b)
+	for _, p := range [][]uint8{nrgba.Pix, gray.Pix, nrgba64.Pix, gray16.Pix, cmyk.Pix} {
+		fill(p)
+	}
+	// Premultiplied pixels hold no colour above their alpha.
+	for i := 0; i < len(rgba.Pix); i += 4 {
+		a := uint8(r.IntN(256))
+		rgba.Pix[i], rgba.Pix[i+1], rgba.Pix[i+2], rgba.Pix[i+3] = a/2, a/3, a, a
+	}
+	for i := 0; i < len(rgba64.Pix); i += 8 {
+		rgba64.Pix[i+6], rgba64.Pix[i+7] = 0xFF, 0xFF
+		fill(rgba64.Pix[i : i+6])
+	}
+	ycc := image.NewYCbCr(b, image.YCbCrSubsampleRatio420)
+	fill(ycc.Y)
+	fill(ycc.Cb)
+	fill(ycc.Cr)
+	pal := image.NewPaletted(b, color.Palette{color.NRGBA{1, 2, 3, 255}, color.NRGBA{200, 100, 50, 128}})
+	for i := range pal.Pix {
+		pal.Pix[i] = uint8(r.IntN(2))
+	}
+	for _, m := range []image.Image{rgba, nrgba, gray, rgba64, nrgba64, gray16, cmyk, ycc, pal} {
+		read := rowReader(m)
+		line := make([]float32, b.Dx()*4)
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			read(y, b.Min.X, line)
+			for x := range b.Dx() {
+				cr, cg, cb, ca := m.At(b.Min.X+x, y).RGBA()
+				want := []float32{float32(cr) / 257, float32(cg) / 257, float32(cb) / 257, float32(ca) / 257}
+				for i, w := range want {
+					if d := line[x*4+i] - w; d > 1.01 || d < -1.01 {
+						t.Fatalf("%T at %d,%d channel %d: %v, want %v", m, x, y, i, line[x*4+i], w)
+					}
+				}
+			}
+		}
 	}
 }
 
