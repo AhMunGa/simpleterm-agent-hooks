@@ -36,6 +36,10 @@ type fake struct {
 	events   chan string
 	srv      *httptest.Server
 	sessions map[string]bool
+	// promptAnswer, when set, is the 200 body of a prompt the service took; cutPrompt takes
+	// it and closes the connection with no answer.
+	promptAnswer any
+	cutPrompt    bool
 }
 
 func newFake(t *testing.T) *fake {
@@ -131,10 +135,26 @@ func (f *fake) session(w http.ResponseWriter, r *http.Request, parts []string, b
 			f.send(w, 400, map[string]any{"_tag": "InvalidRequestError", "kind": "Payload"})
 			return
 		}
+		// The same id again is the same item [measured 2.4.5].
+		for _, it := range f.inbox {
+			if it["id"] == in["id"] {
+				f.send(w, 200, map[string]any{"data": it})
+				return
+			}
+		}
 		it := map[string]any{"id": in["id"], "sessionID": parts[0], "time": map[string]any{"created": 1797174229364},
 			"type": "user", "payload": map[string]any{"text": in["text"]}, "delivery": in["delivery"]}
 		f.inbox = append(f.inbox, it)
-		f.send(w, 200, map[string]any{"data": it})
+		switch {
+		case f.cutPrompt:
+			if c, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				_ = c.Close()
+			}
+		case f.promptAnswer != nil:
+			f.send(w, 200, f.promptAnswer)
+		default:
+			f.send(w, 200, map[string]any{"data": it})
+		}
 	case strings.HasPrefix(rest, "inbox/") && r.Method == "DELETE":
 		for i, it := range f.inbox {
 			if it["id"] == parts[2] {
@@ -391,6 +411,35 @@ func TestSendAndInbox(t *testing.T) {
 	r = call(t, "interrupt", map[string]any{"sid": sid})
 	if r.out["interrupted"] != false {
 		t.Fatalf("interrupt: %s", r.raw)
+	}
+}
+
+// Once the service may have taken a prompt, no answer says "no control here": the app would
+// type the same text into the terminal as well.
+func TestSendTakenIsNeverAFallback(t *testing.T) {
+	f := newFake(t)
+	home(t, f.srv.URL, 0o600)
+	again := map[string]any{"sid": sid, "text": "once", "id": "msg_26fee79780018dnHMvt2aaaaaa"}
+	expect(t, call(t, "send", again), ExitOK, "")
+	expect(t, call(t, "send", again), ExitOK, "")
+	items := func() int {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.inbox)
+	}
+	if n := items(); n != 1 {
+		t.Fatalf("the same id twice made %d items", n)
+	}
+	f.mu.Lock()
+	f.promptAnswer = map[string]any{"data": "a shape of a later version"}
+	f.mu.Unlock()
+	expect(t, call(t, "send", map[string]any{"sid": sid, "text": "two"}), ExitFailed, Failed)
+	f.mu.Lock()
+	f.promptAnswer, f.cutPrompt = nil, true
+	f.mu.Unlock()
+	expect(t, call(t, "send", map[string]any{"sid": sid, "text": "three"}), ExitFailed, Failed)
+	if n := items(); n != 3 {
+		t.Fatalf("the service took %d prompts", n)
 	}
 }
 

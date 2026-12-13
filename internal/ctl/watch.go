@@ -91,7 +91,7 @@ func (s *service) subscribe(ctx context.Context, sid string) (*stream, result) {
 	resp, err := s.hc.Do(req)
 	if err != nil {
 		cancel()
-		return nil, netResult(err)
+		return nil, netResult(err, false)
 	}
 	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		code := resp.StatusCode

@@ -201,8 +201,10 @@ func (s *service) request(ctx context.Context, method, path string, body any) (*
 
 // call does one request and decodes a 2xx body into out (nil: no body wanted). Every other
 // answer is a result: 401 auth, 404 of the session the session reason, anything that does not
-// decode the schema reason.
+// decode the schema reason — but for a write: once the service may have taken it, nothing says
+// "no control here" (the app would then type the same text again), only "not known".
 func (s *service) call(ctx context.Context, method, path string, body, out any) result {
+	write := method != http.MethodGet
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	req, err := s.request(ctx, method, path, body)
@@ -211,7 +213,7 @@ func (s *service) call(ctx context.Context, method, path string, body, out any) 
 	}
 	resp, err := s.hc.Do(req)
 	if err != nil {
-		return netResult(err)
+		return netResult(err, write)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
@@ -220,6 +222,9 @@ func (s *service) call(ctx context.Context, method, path string, body, out any) 
 	}
 	if resp.StatusCode/100 == 2 {
 		if out != nil && json.Unmarshal(data, out) != nil {
+			if write {
+				return result{code: ExitFailed, reason: Failed, status: resp.StatusCode}
+			}
 			return result{code: ExitUnavailable, reason: Schema, status: resp.StatusCode}
 		}
 		return ok(nil)
@@ -263,10 +268,17 @@ func tag(t string) string {
 	return t
 }
 
-// netResult: nobody listens (the service stopped) is unreachable; a timeout is not known.
-func netResult(err error) result {
+// netResult: nobody listens (the service stopped) is unreachable; a timeout is not known, and
+// so is a connection that broke after a write went out (write).
+func netResult(err error, write bool) result {
 	var ne net.Error
-	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) || isRefused(err) {
+	if errors.Is(err, syscall.ECONNREFUSED) || isRefused(err) {
+		return unavailable(Unreachable)
+	}
+	if errors.Is(err, syscall.ECONNRESET) {
+		if write {
+			return result{code: ExitFailed, reason: Failed}
+		}
 		return unavailable(Unreachable)
 	}
 	if errors.As(err, &ne) && ne.Timeout() {
@@ -566,7 +578,8 @@ func oneShot(cmd string, req Request) result {
 			return r
 		}
 		if !got.Data.valid() || got.Data.ID != id {
-			return unavailable(Schema)
+			// Taken, in a shape this build does not know: never "no control", or the app types it too.
+			return result{code: ExitFailed, reason: Failed}
 		}
 		return ok(map[string]any{"item": got.Data.item()})
 	case "inbox-list":
@@ -594,7 +607,7 @@ func oneShot(cmd string, req Request) result {
 			return r
 		}
 		if got.Interrupted == nil {
-			return unavailable(Schema)
+			return result{code: ExitFailed, reason: Failed}
 		}
 		return ok(map[string]any{"interrupted": *got.Interrupted})
 	case "permission-reply":

@@ -749,7 +749,8 @@ turn, and answer a permission request or a question form. The TUI shows each cha
   line answers. Exit 3 (`"reason"`: `no_service`, `disabled`, `not_local`, `unsafe_file`, `unreachable`,
   `auth`, `version`, `schema`, `session`, `agent`) means there is no such control here: the app goes on through the
   terminal as before. Exit 4 means the service refused (`gone`: answered or delivered already; `conflict`;
-  `invalid`).
+  `invalid`). Once the service may have taken a write (an answer it cannot read, a connection cut after
+  the request), the answer is exit 1, never 3, so the app does not type the same text as well.
 - The service's password is read from `~/.local/state/opencode/service.json` (`XDG_STATE_HOME`), which must be a
   file of yours that others cannot read, and is sent only to the loopback address that file names, never
   through a proxy and never after a redirect. It is not printed, logged or passed on.
