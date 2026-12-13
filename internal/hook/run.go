@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/ctl"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
@@ -87,6 +88,10 @@ func Run(agent, mode string, args []string, stdin io.Reader) {
 	}
 	// Where it cannot be made the states still go to the screen.
 	_ = sys.MkPrivate(h.StDir, h.runDir())
+	if h.Agent == "opencode" {
+		// The plugin runs this program from the server process of the session (ctl/owner.go).
+		ctl.NoteServer(h.RawSid, os.Getppid())
+	}
 	h.handle()
 }
 

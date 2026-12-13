@@ -734,6 +734,32 @@ terminal it runs in, when it has one. The answer is the exit code; a choice is a
 | `simpleterm-hook self-update [--check\|--rollback]` | installs the newest release, only tells, or goes back to the version before |
 | `simpleterm-hook image preview [--max <px>] [<file>]` | a smaller copy of an image file, made in memory: what the app shows of a picture before the file itself ([below](#image-preview)) |
 | `simpleterm-hook version [--json]` | the version |
+| `simpleterm-hook ctl <command> --agent opencode --b64 <request>` | lets the app drive OpenCode's background service for a session: see [OpenCode control](#opencode-control-ctl) |
+
+## OpenCode control (`ctl`)
+
+OpenCode 2.4 and later run every session of a user in one background service on `127.0.0.1`, which keeps
+the session's pending input (its inbox) and its permission requests and question forms. The TUI is a view of it.
+`ctl` lets the SimpleTerm app use that service for the session it shows, in a plain tab, tmux or herdr alike:
+send a prompt to steer or to queue, list the queue, drop an item, switch it between steer and queue, stop the
+turn, and answer a permission request or a question form. The TUI shows each change at once.
+
+- One call does one thing and ends; `watch` prints the session's state as JSON lines and ends when the app closes
+  its channel (or after 30 minutes, when the app opens another). There is no service of SimpleTerm's own.
+- The request comes as base64url JSON in `--b64`, so no text reaches the login shell's command line. One JSON
+  line answers. Exit 3 (`"reason"`: `no_service`, `disabled`, `not_local`, `unsafe_file`, `unreachable`,
+  `auth`, `version`, `schema`, `session`, `agent`) means there is no such control here: the app goes on through the
+  terminal as before. Exit 4 means the service refused (`gone`: answered or delivered already; `conflict`;
+  `invalid`). Once the service may have taken a write (an answer it cannot read, a connection cut after
+  the request), the answer is exit 1, never 3, so the app does not type the same text as well.
+- The service's password is read from `~/.local/state/opencode/service.json` (`XDG_STATE_HOME`), which must be a
+  file of yours that others cannot read, and is sent only to the loopback address that file names, never
+  through a proxy and never after a redirect. It is not printed, logged or passed on.
+- A `--standalone` TUI runs its session in a private server, but the session is in the same database, so the
+  service would find it too. Each hook run notes which OpenCode process it came from
+  (`~/.simpleterm/run/ocsrv.<session>`), and `ctl` leaves a session to the terminal while another live process has it.
+- Only versions 2.4 to 2.x are driven, and only when the service's API document lists every operation `ctl`
+  uses; an answer of another shape also ends in exit 3.
 
 
 ## Image preview
@@ -966,6 +992,7 @@ it to go back to the default).
   is a file in `~/.simpleterm/run` (mode 600, folder 700) that this process deletes first thing.
 - Answer signatures are compared in constant time, and the hook accepts one answer per request.
 - A tunnel (`127.0.0.1`) is never reached through a proxy.
+- `ctl` sends OpenCode's service password only to the service's loopback address; it never prints it.
 - A hook runs without any service: background work (a delayed `done`, a usage ask) is a child process
   with a time limit.
 - `self-update` and the install scripts run a downloaded file only after its SHA-256 matched the
@@ -1184,6 +1211,7 @@ cmd/simpleterm-hook/                   the program's commands
 internal/hook/                         what a hook does, per agent; usage asks; simpleterm ask
 internal/wire/, jsonx/, text/          the event format and its encryption; JSON; reading a message's text
 internal/links/, tabid/, usage/        link files and HTTP; the terminal tab; limits and their cache
+internal/ctl/                          ctl: OpenCode's background service for the app
 internal/admin/, sys/, version/        scan, doctor, self-update; the system; the version
 scripts/                               build-release.sh, install.sh, install.ps1
 tests/                                 tests of the program, the hook commands and the OpenCode plugin

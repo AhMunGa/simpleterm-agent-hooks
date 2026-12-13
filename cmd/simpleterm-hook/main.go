@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/admin"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/ctl"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/hook"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/picture"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
@@ -27,6 +28,9 @@ const help = `usage: simpleterm-hook <command>
   usage ask --agent <claude|codex|agy>       ask the agent for its limits now
   usage vendor --agent <claude|codex|grok|agy>
                                              ask the vendor with the login on this host
+  ctl <command> --agent opencode --b64 <request>
+                                             drive the agent's own control server for the app
+                                             (simpleterm-hook ctl help)
   scan [--json]                              agents and plugins on this host
   image preview [--max <px>] [<file>]        a smaller copy of an image file, for the app
                                              (no file: the requests on standard input)
@@ -160,6 +164,8 @@ func run(a []string) int {
 		hook.Notify(arg(1), arg(2))
 	case "usage":
 		return usageCmd(a[1:])
+	case "ctl":
+		return ctl.Run(a[1:], os.Stdin, os.Stdout, os.Stderr)
 	case "image":
 		return imageCmd(a[1:])
 	case "scan":
