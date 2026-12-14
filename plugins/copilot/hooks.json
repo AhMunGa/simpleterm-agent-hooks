@@ -5,7 +5,7 @@
       {
         "type": "command",
         "bash": "~/.simpleterm/bin/simpleterm-hook hook copilot sessionStart; exit 0",
-        "powershell": "& \"$HOME\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot sessionStart; exit 0",
+        "powershell": "& \"$env:USERPROFILE\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot sessionStart; exit 0",
         "timeoutSec": 10
       }
     ],
@@ -13,7 +13,7 @@
       {
         "type": "command",
         "bash": "~/.simpleterm/bin/simpleterm-hook hook copilot userPromptSubmitted; exit 0",
-        "powershell": "& \"$HOME\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot userPromptSubmitted; exit 0",
+        "powershell": "& \"$env:USERPROFILE\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot userPromptSubmitted; exit 0",
         "timeoutSec": 10
       }
     ],
@@ -21,7 +21,7 @@
       {
         "type": "command",
         "bash": "~/.simpleterm/bin/simpleterm-hook hook copilot preToolUse; exit 0",
-        "powershell": "& \"$HOME\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot preToolUse; exit 0",
+        "powershell": "& \"$env:USERPROFILE\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot preToolUse; exit 0",
         "timeoutSec": 10,
         "matcher": "exit_plan_mode|ask_user"
       }
@@ -30,7 +30,7 @@
       {
         "type": "command",
         "bash": "~/.simpleterm/bin/simpleterm-hook hook copilot notification; exit 0",
-        "powershell": "& \"$HOME\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot notification; exit 0",
+        "powershell": "& \"$env:USERPROFILE\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot notification; exit 0",
         "timeoutSec": 10
       }
     ],
@@ -38,7 +38,7 @@
       {
         "type": "command",
         "bash": "~/.simpleterm/bin/simpleterm-hook hook copilot postToolUse; exit 0",
-        "powershell": "& \"$HOME\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot postToolUse; exit 0",
+        "powershell": "& \"$env:USERPROFILE\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot postToolUse; exit 0",
         "timeoutSec": 10
       }
     ],
@@ -46,7 +46,7 @@
       {
         "type": "command",
         "bash": "~/.simpleterm/bin/simpleterm-hook hook copilot agentStop; exit 0",
-        "powershell": "& \"$HOME\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot agentStop; exit 0",
+        "powershell": "& \"$env:USERPROFILE\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot agentStop; exit 0",
         "timeoutSec": 30
       }
     ],
@@ -54,7 +54,7 @@
       {
         "type": "command",
         "bash": "~/.simpleterm/bin/simpleterm-hook hook copilot subagentStart; exit 0",
-        "powershell": "& \"$HOME\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot subagentStart; exit 0",
+        "powershell": "& \"$env:USERPROFILE\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot subagentStart; exit 0",
         "timeoutSec": 10
       }
     ],
@@ -62,7 +62,7 @@
       {
         "type": "command",
         "bash": "~/.simpleterm/bin/simpleterm-hook hook copilot subagentStop; exit 0",
-        "powershell": "& \"$HOME\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot subagentStop; exit 0",
+        "powershell": "& \"$env:USERPROFILE\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot subagentStop; exit 0",
         "timeoutSec": 10
       }
     ],
@@ -70,7 +70,7 @@
       {
         "type": "command",
         "bash": "~/.simpleterm/bin/simpleterm-hook hook copilot errorOccurred; exit 0",
-        "powershell": "& \"$HOME\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot errorOccurred; exit 0",
+        "powershell": "& \"$env:USERPROFILE\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot errorOccurred; exit 0",
         "timeoutSec": 10
       }
     ],
@@ -78,7 +78,7 @@
       {
         "type": "command",
         "bash": "~/.simpleterm/bin/simpleterm-hook hook copilot sessionEnd; exit 0",
-        "powershell": "& \"$HOME\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot sessionEnd; exit 0",
+        "powershell": "& \"$env:USERPROFILE\\.simpleterm\\bin\\simpleterm-hook.exe\" hook copilot sessionEnd; exit 0",
         "timeoutSec": 10
       }
     ]

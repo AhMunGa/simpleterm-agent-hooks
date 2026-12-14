@@ -7,8 +7,11 @@
   when installed), not `cmd.exe`: the `cmd` line (`if exist ... & exit /b 0`) stopped at PowerShell's parser
   with exit 1, and every Codex hook showed **Hook failed** (measured with Codex 0.172.0 on Windows 10). The line is
   now PowerShell's: it runs the program when it is there and always ends with 0. Trust the changed hooks once in
-  `codex` after the update. The Windows tests run it the way Codex does. Claude Code 2.1.332 (Git Bash) and the
-  other agents' lines were right and are unchanged.
+  `codex` after the update. The Windows tests run it the way Codex does. Codex's `SessionEnd` hook may take 10
+  seconds instead of 3 (Windows PowerShell alone can take seconds to start), and the Codex and Copilot CLI lines name
+  the program by `%USERPROFILE%`, as the program finds its folder (PowerShell's `$HOME` can be another folder for
+  a domain account with a home drive). Claude Code 2.1.332 (Git Bash) and Antigravity CLI's lines were right and are
+  unchanged.
 
 ## 0.14.1 - 2026-12-14
 
