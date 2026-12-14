@@ -235,6 +235,26 @@ func (c Cache) Seen(a Account, r Report) {
 	})
 }
 
+// live tells whether a window still says something at now: it has not started, or its reset
+// is still to come.
+func (i item) live(now int64) bool { return i.Reset == 0 || i.Reset > now }
+
+// Stale tells whether an ask would mend what the account's entry shows (if/usage-ask#heal):
+// there is none, a session that could not open the login keychain left login_locked, or every
+// window it has is past its reset. An entry without windows (an answer that had none) is not.
+func (c Cache) Stale(a Account, now int64) bool {
+	e, ok := c.Load(a)
+	if !ok || (e.Err != nil && *e.Err == Locked) {
+		return true
+	}
+	for _, i := range e.Lims {
+		if i.live(now) {
+			return false
+		}
+	}
+	return len(e.Lims) > 0
+}
+
 // --- usage read -----------------------------------------------------------------------------------
 
 // Row is an entry with its account's name, as usage read prints it.
@@ -286,7 +306,7 @@ func (c Cache) Read(agent string, now int64) []Row {
 			// A window whose reset has passed says nothing any more.
 			live := []item{}
 			for _, i := range e.Lims {
-				if i.Reset == 0 || i.Reset > now {
+				if i.live(now) {
 					live = append(live, i)
 				}
 			}

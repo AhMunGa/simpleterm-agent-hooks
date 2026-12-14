@@ -12,7 +12,7 @@ import (
 )
 
 // Waits a phone can only show (if/relay-wait-ends#alert-only, #window): the session's
-// next ending hook tells the relays that they are over. Record
+// next ending hook tells the links (tunnels and relays) that they are over. Record
 // run/aw.<agent>.<session>.<m|a<subagent>>.<rid>: line 1 the req.id, 2 how the waiting
 // call's tool end is known, then "l <rid> <link file>" for each link the wait went to,
 // then for match t one "f <field> <digest>" per top-level field of the tool input.
@@ -38,20 +38,23 @@ func (h *Hook) keepAlert(rid, match string) {
 	if h.AwSid == "" || len(h.Links) == 0 || h.Spec == nil {
 		return
 	}
-	// None for an alert the level keeps from every relay: the send's own answer for this
-	// rid, never a second read of the file. Every alert kept here is a question.
-	if h.hasRelay() && h.holdRelays("question", rid) {
-		return
+	// An alert the level keeps from every relay still goes to the tunnels: only they are
+	// kept. The send's own answer for this rid, never a second read of the file. Every alert
+	// kept here is a question.
+	held := h.hasRelay() && h.holdRelays("question", rid)
+	var to []waitLink
+	for _, f := range h.Links {
+		if l, _ := links.Load(f, h.runDir()); !held || (l != nil && l.Tunnel) {
+			to = append(to, waitLink{rid, f})
+		}
 	}
-	to := make([]waitLink, len(h.Links))
-	for k, f := range h.Links {
-		to[k] = waitLink{rid, f}
+	if len(to) > 0 {
+		h.writeWait(rid, h.Spec.S("req.id"), match, to)
 	}
-	h.writeWait(rid, h.Spec.S("req.id"), match, to)
 }
 
-// keep keeps the relay copies of a request that is handed back to the agent's window:
-// each relay it went to, with the rid it carried there.
+// keep keeps the copies of a request that is handed back to the agent's window: each link
+// told it went there (the tunnels' cards stay too), with the rid it carried there.
 func (r *request) keep() {
 	h := r.h
 	if h.AwSid == "" {
@@ -59,10 +62,9 @@ func (r *request) keep() {
 	}
 	var to []waitLink
 	for _, k := range r.links {
-		if k.l.Tunnel || !k.marked || (k.took && !k.ans.ok() && (k.ans.code != 0 || k.ans.push == "seal")) {
-			continue
+		if k.told() {
+			to = append(to, waitLink{k.rid, k.l.File})
 		}
-		to = append(to, waitLink{k.rid, k.l.File})
 	}
 	if len(to) == 0 {
 		return
@@ -240,7 +242,9 @@ func (h *Hook) endWaits(out string, toolEnd bool, req string) {
 			if len(p) != 3 || p[0] != "l" || !wire.IsHex(p[1], 16) {
 				return
 			}
-			if l, _ := links.Load(p[2], h.runDir()); l != nil && !l.Tunnel {
+			// Tunnels too: a late hook (agy's next model call) sends the app no state that
+			// would close the card (AhMunGa/simple-term#1541).
+			if l, _ := links.Load(p[2], h.runDir()); l != nil {
 				to = append(to, Addressed{p[2], c.resultEvent("req", id, p[1], out, "")})
 			}
 		})

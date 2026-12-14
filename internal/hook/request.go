@@ -678,18 +678,23 @@ func (r *request) finish(out string, from *reqLink, act string) {
 	}
 }
 
+// told tells whether link k hears how the request ended: one that took it, a replay still
+// on its way (the app may show it), and a relay it went to that gave no HTTP answer (it may
+// hold the request). Not a refusal, nor a send that was never made.
+func (k *reqLink) told() bool {
+	switch {
+	case k.took && k.ans.ok(), k.inflight:
+		return true
+	case k.l.Tunnel || !k.marked:
+		return false
+	}
+	return !k.took || (k.ans.code == 0 && k.ans.push != "seal")
+}
+
 // ends are the request-level results of an end, one for every link that is told.
 func (r *request) ends(out string, from *reqLink, act string) (to []Addressed) {
 	for _, k := range r.links {
-		switch {
-		case k.took && k.ans.ok():
-		// A replay still on its way: the app may show it.
-		case k.inflight:
-		case k.l.Tunnel || !k.marked:
-			continue
-		// A relay that gave no HTTP answer may hold the request: it gets the end too. A
-		// refusal and a send that was never made do not.
-		case k.took && (k.ans.code != 0 || k.ans.push == "seal"):
+		if !k.told() {
 			continue
 		}
 		o, what := out, act
