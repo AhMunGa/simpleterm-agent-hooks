@@ -7,7 +7,7 @@
           {
             "type": "command",
             "command": "~/.simpleterm/bin/simpleterm-hook hook codex; exit 0",
-            "commandWindows": "if exist \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" hook codex & exit /b 0",
+            "commandWindows": "$h = \"$env:USERPROFILE\\.simpleterm\\bin\\simpleterm-hook.exe\"; if (Test-Path -LiteralPath $h) { & $h hook codex }; exit 0",
             "timeout": 30
           }
         ]
@@ -19,7 +19,7 @@
           {
             "type": "command",
             "command": "~/.simpleterm/bin/simpleterm-hook hook codex; exit 0",
-            "commandWindows": "if exist \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" hook codex & exit /b 0",
+            "commandWindows": "$h = \"$env:USERPROFILE\\.simpleterm\\bin\\simpleterm-hook.exe\"; if (Test-Path -LiteralPath $h) { & $h hook codex }; exit 0",
             "timeout": 30
           }
         ]
@@ -31,7 +31,7 @@
           {
             "type": "command",
             "command": "~/.simpleterm/bin/simpleterm-hook hook codex; exit 0",
-            "commandWindows": "if exist \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" hook codex & exit /b 0",
+            "commandWindows": "$h = \"$env:USERPROFILE\\.simpleterm\\bin\\simpleterm-hook.exe\"; if (Test-Path -LiteralPath $h) { & $h hook codex }; exit 0",
             "timeout": 30
           }
         ]
@@ -43,7 +43,7 @@
           {
             "type": "command",
             "command": "~/.simpleterm/bin/simpleterm-hook hook codex; exit 0",
-            "commandWindows": "if exist \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" hook codex & exit /b 0",
+            "commandWindows": "$h = \"$env:USERPROFILE\\.simpleterm\\bin\\simpleterm-hook.exe\"; if (Test-Path -LiteralPath $h) { & $h hook codex }; exit 0",
             "timeout": 600,
             "statusMessage": "Waiting for approval in SimpleTerm"
           }
@@ -56,7 +56,7 @@
           {
             "type": "command",
             "command": "~/.simpleterm/bin/simpleterm-hook hook codex; exit 0",
-            "commandWindows": "if exist \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" hook codex & exit /b 0",
+            "commandWindows": "$h = \"$env:USERPROFILE\\.simpleterm\\bin\\simpleterm-hook.exe\"; if (Test-Path -LiteralPath $h) { & $h hook codex }; exit 0",
             "timeout": 30
           }
         ]
@@ -68,7 +68,7 @@
           {
             "type": "command",
             "command": "~/.simpleterm/bin/simpleterm-hook hook codex; exit 0",
-            "commandWindows": "if exist \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" hook codex & exit /b 0",
+            "commandWindows": "$h = \"$env:USERPROFILE\\.simpleterm\\bin\\simpleterm-hook.exe\"; if (Test-Path -LiteralPath $h) { & $h hook codex }; exit 0",
             "timeout": 30
           }
         ]
@@ -80,7 +80,7 @@
           {
             "type": "command",
             "command": "~/.simpleterm/bin/simpleterm-hook hook codex; exit 0",
-            "commandWindows": "if exist \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" hook codex & exit /b 0",
+            "commandWindows": "$h = \"$env:USERPROFILE\\.simpleterm\\bin\\simpleterm-hook.exe\"; if (Test-Path -LiteralPath $h) { & $h hook codex }; exit 0",
             "timeout": 30
           }
         ]
@@ -92,7 +92,7 @@
           {
             "type": "command",
             "command": "~/.simpleterm/bin/simpleterm-hook hook codex; exit 0",
-            "commandWindows": "if exist \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" hook codex & exit /b 0",
+            "commandWindows": "$h = \"$env:USERPROFILE\\.simpleterm\\bin\\simpleterm-hook.exe\"; if (Test-Path -LiteralPath $h) { & $h hook codex }; exit 0",
             "timeout": 30
           }
         ]
@@ -104,7 +104,7 @@
           {
             "type": "command",
             "command": "~/.simpleterm/bin/simpleterm-hook hook codex; exit 0",
-            "commandWindows": "if exist \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" hook codex & exit /b 0",
+            "commandWindows": "$h = \"$env:USERPROFILE\\.simpleterm\\bin\\simpleterm-hook.exe\"; if (Test-Path -LiteralPath $h) { & $h hook codex }; exit 0",
             "timeout": 30
           }
         ]
@@ -116,7 +116,7 @@
           {
             "type": "command",
             "command": "~/.simpleterm/bin/simpleterm-hook hook codex; exit 0",
-            "commandWindows": "if exist \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" hook codex & exit /b 0",
+            "commandWindows": "$h = \"$env:USERPROFILE\\.simpleterm\\bin\\simpleterm-hook.exe\"; if (Test-Path -LiteralPath $h) { & $h hook codex }; exit 0",
             "timeout": 30
           }
         ]
@@ -128,8 +128,8 @@
           {
             "type": "command",
             "command": "~/.simpleterm/bin/simpleterm-hook hook codex; exit 0",
-            "commandWindows": "if exist \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" hook codex & exit /b 0",
-            "timeout": 3
+            "commandWindows": "$h = \"$env:USERPROFILE\\.simpleterm\\bin\\simpleterm-hook.exe\"; if (Test-Path -LiteralPath $h) { & $h hook codex }; exit 0",
+            "timeout": 10
           }
         ]
       }
