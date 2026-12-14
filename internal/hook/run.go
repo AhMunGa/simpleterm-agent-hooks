@@ -81,8 +81,15 @@ func Run(agent, mode string, args []string, stdin io.Reader) {
 	if len(h.Links) == 0 && os.Getenv("SIMPLETERM") != "1" && (h.Agent != "opencode" || !h.OC.St) {
 		// But the app takes its tunnel's file with it, and for a day after it looked at this
 		// host's usage the cache is kept up at turn ends (if/usage-cache#active).
-		if (h.Event == "Stop" || h.Event == "StopFailure") && h.AgentID == "" && !h.titleReply() && h.usageActive() {
-			h.usageReport()
+		switch {
+		case h.AgentID != "" || !h.usageActive():
+		case h.Event == "Stop" || h.Event == "StopFailure":
+			if !h.titleReply() {
+				h.usageReport()
+			}
+		default:
+			// A heal (usageAsk).
+			h.usageAsk()
 		}
 		return
 	}
@@ -274,10 +281,14 @@ func (h *Hook) handle() {
 	switch key {
 	case "agy:PreInvocation":
 		// It runs before every model call; only the first of a turn is its start. A later one
-		// still ends the session's kept waits (the answer to ask_question).
+		// still ends the session's kept waits (the answer to ask_question) and heals the usage
+		// entry (usageAsk).
 		late = h.In.Invocation != "" && h.In.Invocation != "0"
-		if late && !hasWaits(h.runDir(), "agy."+h.AwSid) {
-			return
+		if late {
+			h.usageAsk()
+			if !hasWaits(h.runDir(), "agy."+h.AwSid) {
+				return
+			}
 		}
 	case "codex:PostModelRequest":
 		if h.In.Status != "failed" {
@@ -679,6 +690,7 @@ func (h *Hook) agy() {
 		h.noteTurn()
 		h.sendState("running", nil)
 		h.sessTurn("running", in.LastInput)
+		h.usageAsk()
 	case "Stop":
 		h.agyStop()
 	}

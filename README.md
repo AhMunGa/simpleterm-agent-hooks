@@ -822,7 +822,12 @@ Claude Code and Antigravity CLI give their limits to no hook, so at the end of a
 agent itself. Codex writes its limits to its rollout file, which the hook reads after every turn, and
 the hook asks Codex as well (all its limit ids, also between requests).
 
-**When.** After a turn ends, and only:
+**When.** After a turn ends; and for Claude Code and Antigravity also at a session's other hooks (Claude
+Code: its start, a prompt, a tool's end at most every 20 seconds; Antigravity: before each model call) when
+what the server knows of that account would show nothing: no answer yet, `login_locked`, or every window
+past its reset. Such an ask is not made from a session the macOS login keychain is shut to (an SSH login:
+checked at most every 5 minutes), where Claude Code would answer as signed out. A healthy account costs those
+hooks one read of a small file. Every ask, and only:
 
 - while the SimpleTerm app is connected (an SSH tunnel took the last event within 10 minutes), or within
   24 hours after SimpleTerm last looked at this server's usage (`~/.simpleterm/run/usage.active`);
@@ -898,8 +903,8 @@ logged.
 API key, a gateway), the app gets that answer once, and the agent is not asked again until its credentials
 file is newer than that answer (Antigravity: for an hour, or until its token file is newer). A Claude Code
 that keeps its sign-in in the macOS keychain has no such file: delete `~/.simpleterm/run/ask.claude.*.auth`
-to have it asked again. A keychain that is locked to the SSH session is `login_locked`; the next turn asks
-again.
+to have it asked again. A keychain that is locked to the SSH session is `login_locked`; the next hook of an
+agent that runs on the Mac's own screen asks again (above), within 5 minutes.
 
 **To turn asking off**, set `usage_ask=off` (or `0`, `no`, `false`, in any case) in
 `~/.simpleterm/agent-hook.conf`; to turn off only Codex's, set `usage_ask_codex=off`. Its limits still come

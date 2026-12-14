@@ -53,6 +53,48 @@ func TestCacheKeepsTheNewer(t *testing.T) {
 	}
 }
 
+// Stale: what an ask would mend (if/usage-ask#heal).
+func TestCacheStale(t *testing.T) {
+	c, a := CacheIn(home(t)), DefaultAccount("claude")
+	const now = 1800000000
+	if !c.Stale(a, now) {
+		t.Error("no entry: not stale")
+	}
+	answer := func(ws ...Window) {
+		t.Helper()
+		if _, err := c.Answered(a, Report{Windows: ws}, "ask", now-60, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := func(id string, reset int64) Window {
+		return Window{ID: id, Pct: "10", Min: 300, Reset: reset, Src: "ask", At: now - 60}
+	}
+	answer(w("five_hour", now+60), w("seven_day", now-60))
+	if c.Stale(a, now) {
+		t.Error("a live window: stale")
+	}
+	if _, err := c.Failed(a, Timeout); err != nil || c.Stale(a, now) {
+		t.Errorf("a live window that failed again: stale (%v)", err)
+	}
+	if _, err := c.Failed(a, Locked); err != nil || !c.Stale(a, now) {
+		t.Errorf("login_locked: not stale (%v)", err)
+	}
+	answer(w("five_hour", now), w("seven_day", now-60))
+	if !c.Stale(a, now) {
+		t.Error("every window past its reset: not stale")
+	}
+	// Not started yet (no reset): it still says 0.
+	answer(w("five_hour", 0))
+	if c.Stale(a, now) {
+		t.Error("a window not started: stale")
+	}
+	// An answer with no window: an ask would say the same.
+	answer()
+	if c.Stale(a, now) {
+		t.Error("no window at all: stale")
+	}
+}
+
 func TestCacheTogether(t *testing.T) {
 	c, a := CacheIn(home(t)), DefaultAccount("claude")
 	if err := os.MkdirAll(c.Dir, 0o700); err != nil {

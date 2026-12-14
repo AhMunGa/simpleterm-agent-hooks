@@ -5164,6 +5164,43 @@ def t_v2_usage_ask(s):
                     ("codex.primary", 4, "ask"), ("codex.secondary", 3, "ask"), ("codex_bengalfox.primary", 17, "ask"), ("codex_bengalfox.secondary", 3, "ask")]
                 and p.get("plan") == "plus" and p.get("uq", {}).get("ok") is True, str(p)[:500])
         (s.tmp / "reply2").unlink()
+        # A long turn heals what an ask would mend at its other hooks too (SimpleTerm if/usage-ask#conditions,
+        # AhMunGa/simple-term#1541): with no entry a prompt asks, once per 5 minutes; a session the login keychain is
+        # shut to asks nothing; a live window leaves it alone.
+        cache = run / "usage-cache"
+        prompt = cc_event("sk1", "UserPromptSubmit", prompt="go on", transcript_path=str(tr))
+        kc = {"SIMPLETERM": "1", "SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_KEYCHAIN": "open"}
+
+        def asked_events():
+            return [x for x in ask_events() if x.get("app") == "claude-code" and "uq" in x]
+        setup(ok)
+        shutil.rmtree(cache, ignore_errors=True)
+        s.run("claude", prompt, kc)
+        u = wait_for(asked_events, 25)
+        s.check("heal: a prompt with no usage entry asks, its answer to the tunnel",
+                asks() == 1 and u and u[0]["uq"].get("ok") is True and "usage-ask claude 2.1.316" in s.log_text(), str(asks()) + str(ask_events())[:300])
+        s.run("claude", prompt, kc)
+        s.settle("the prompt hook's ask, if any")
+        s.check("heal: not again within 5 minutes", asks() == 1, str(asks()))
+        setup(ok)
+        s.run("claude", prompt, dict(kc, SIMPLETERM_HOOK_TEST_KEYCHAIN="locked"))
+        s.settle("the prompt hook's ask, if any")
+        s.check("heal: a session the keychain is shut to asks nothing", asks() == 0, str(asks()))
+        # An entry with a live window: the slot gone, still nothing to heal.
+        setup(ok)
+        s.run("claude", prompt, kc)
+        wait_for(asked_events, 25)
+        s.settle("the prompt hook's ask")
+        for f in run.glob("ask.claude.*"):
+            f.unlink()
+        for f in cache.glob("claude.*.json"):
+            j = json.loads(f.read_text())
+            for x in j["lims"]:
+                x["resets_at"] = int(time.time()) + 3600
+            f.write_text(json.dumps(j) + "\n")
+        s.run("claude", prompt, kc)
+        s.settle("the prompt hook's ask, if any")
+        s.check("heal: a live window, nothing to heal", asks() == 1 and list(cache.glob("claude.*.json")), str(asks()))
     finally:
         (s.home / ".codex" / "auth.json").unlink() if (s.home / ".codex" / "auth.json").exists() else None
         tun.terminate()
@@ -5797,9 +5834,10 @@ def t_relay_wait_ends(s):
 def t_wait_ends_alert(s):
     """SimpleTerm if/relay-wait-ends#alert-only, #window and #vectors: an alert-only wait (an input alert to relays without nh)
     and a request handed back to the agent window are kept per agent and raw session id (and agent_id), before the alert
-    goes out; the session's first ending hook sends resolved terminal to each relay link with that link's rid (gone at the
-    session end), notifications, tool starts, view events and other sessions' or sub-agents' hooks end nothing, a kept wait
-    older than an hour is dropped, tunnels get nothing new. Inputs follow the measured hooks (hist/relay-resolved#e3)."""
+    goes out; the session's first ending hook sends resolved terminal to each link with that link's rid, the tunnels too
+    (gone at the session end; AhMunGa/simple-term#1541), notifications, tool starts, view events and other sessions' or
+    sub-agents' hooks end nothing, a kept wait older than an hour is dropped. Inputs follow the measured hooks
+    (hist/relay-resolved#e3)."""
     def res(r):
         return ((r.get("plain_json") or {}).get("res")) or {}
 
@@ -5866,22 +5904,60 @@ def t_wait_ends_alert(s):
     settle("a second ending hook")
     s.check("wait end: forgotten after its end (a later Stop sends nothing more)", len(ends()) == 1, str(len(ends())))
 
-    # Two relay links and a tunnel: Stop ends it on each relay link with that link's rid; the tunnel gets nothing new.
+    # Two relay links and a tunnel: Stop ends it on each link with that link's rid, the tunnel too: the app closes its
+    # card at once, with no state event to wait for (AhMunGa/simple-term#1541).
     tun, tctl = s.spawn_mock()
-    try:
-        s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url, "fmt": 2}), relay, (LINK_B, {"fmt": 2, "push": "disabled"})])
+
+    def with_tunnel(links, conf=None):
+        s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url, "fmt": 2})] + links, conf=conf)
         tctl("/_ctl/reset", {})
         tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, push="suppressed", unknown_error="unknown", max_body=65536)}})
+
+    def tunnel_ends(what, ev, outs):
+        """The tunnel's request-level ends, in order: outs, each naming the rid, req, app and sid of the request it got."""
+        got, t_end = ingests(s, ev, tctl), ingests(s, "resolved", tctl)
+        p = (got[0].get("plain_json") or {}) if got else {}
+        s.check("wait end %s: the tunnel gets %s naming its request" % (what, " then ".join(outs)),
+                len(got) == 1 and [res(r).get("out") for r in t_end] == outs
+                and all(res(r).get("scope") == "req" and res(r).get("rrid") == got[0]["body"]["rid"] and "rrid" not in r["body"]
+                        and res(r).get("req") == (p.get("req") or {}).get("id")
+                        and (r.get("plain_json") or {}).get("app") == p.get("app") and (r.get("plain_json") or {}).get("sid") == p.get("sid")
+                        for r in t_end),
+                str([(res(r), (r.get("plain_json") or {}).get("sid")) for r in t_end])[:500] + " want rid " + str([r["body"]["rid"] for r in got])
+                + " sid " + str(p.get("sid")))
+
+    try:
+        with_tunnel([relay, (LINK_B, {"fmt": 2, "push": "disabled"})])
         run("claude", url)
         settle("url form")
         run("claude", stop)
         settle("Stop")
         by = {r["link"]: r for r in ends()}
         qs = {r["link"]: r["body"]["rid"] for r in ingests(s, "question")}
-        s.check("wait end two relays -> Stop: terminal on each link with its rid, nothing to the tunnel",
-                set(by) == {LINK_A["id"], LINK_B["id"]} and all(by[k]["body"].get("rrid") == qs.get(k) and res(by[k]).get("out") == "terminal" for k in by)
-                and not ingests(s, "resolved", tctl),
-                str([(k[:8], res(v), v["body"].get("rrid")) for k, v in by.items()]) + str(len(ingests(s, "resolved", tctl))))
+        s.check("wait end two relays and a tunnel -> Stop: terminal on each relay link with its rid",
+                set(by) == {LINK_A["id"], LINK_B["id"]} and all(by[k]["body"].get("rrid") == qs.get(k) and res(by[k]).get("out") == "terminal" for k in by),
+                str([(k[:8], res(v), v["body"].get("rrid")) for k, v in by.items()]))
+        tunnel_ends("two relays and a tunnel -> Stop", "question", ["terminal"])
+        # Antigravity's ask_question answered in the terminal: its next model call (a later PreInvocation) is the only
+        # hook that tells it, and it sends the app no state.
+        amain = {"conversationId": "c0ffee00-1111-4222-8333-444455556666", "cwd": "/w/agyproj", "workspacePaths": ["/w/agyproj"], "modelName": "m"}
+        with_tunnel([relay])
+        run("agy", dict(amain, hookEventName="PreToolUse", stepIdx=1, toolCall={"args": {"questions": [{"options": ["A", "B"], "question": "Which?"}]},
+                                                                               "id": "5bd2d4e0", "name": "ask_question"}), args=("PreToolUse",))
+        settle("agy ask_question")
+        rid = alert_rids()
+        run("agy", dict(amain, hookEventName="PreInvocation", initialNumSteps=2, invocationNum=1, lastUserInput=""), args=("PreInvocation",))
+        settle("agy's next model call")
+        end_ok("agy ask_question -> its next model call", rid[0] if rid else None)
+        tunnel_ends("agy ask_question -> its next model call", "question", ["terminal"])
+        # A request handed back to the window: the tunnel heard window, and hears terminal at the waiting call's end.
+        with_tunnel([(LINK_A, {"fmt": 2})], conf={"claude_wait": 2})
+        eti = {"file_path": "/w/proj/a.py", "old_string": "x = 1", "new_string": "x = 2", "replace_all": False}
+        run("claude", dict(cl, hook_event_name="PermissionRequest", permission_mode="default", tool_name="Edit", tool_input=eti))
+        settle("claude Edit past its limit")
+        run("claude", dict(post, tool_name="Edit", tool_input=eti, tool_use_id="toolu_e", tool_response={"filePath": "/w/proj/a.py"}))
+        settle("PostToolUse")
+        tunnel_ends("claude permission past its limit -> its PostToolUse", "permission", ["window", "terminal"])
     finally:
         tun.terminate()
         tun.wait(5)

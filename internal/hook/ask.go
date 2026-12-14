@@ -140,6 +140,9 @@ func agyTokens() (out []string) {
 	return out
 }
 
+// askSlot is run/ask.<agent>.<hash>: the start of the account's last ask.
+func (h *Hook) askSlot(a usage.Account) string { return h.run("ask." + a.Agent + "." + a.Hash()) }
+
 // askRecent: the last ask started less than 5 minutes ago (a time more than 60 seconds ahead
 // does not count).
 func (h *Hook) askRecent(slot string) bool {
@@ -167,7 +170,7 @@ func (h *Hook) askReady(agent, exe string, measure func(exe string)) (p askPlan,
 	if h.askStopped(agent, p.ver) || h.askFails(agent, p.ver) >= 3 {
 		return p, "stopped"
 	}
-	p.slot = h.run("ask." + agent + "." + p.acct.Hash())
+	p.slot = h.askSlot(p.acct)
 	login := ""
 	switch agent {
 	case "claude":
@@ -215,18 +218,34 @@ func (h *Hook) askReady(agent, exe string, measure func(exe string)) (p askPlan,
 	return p, ""
 }
 
-// usageAsk starts an ask at a turn's end.
+// usageAsk starts an ask at a turn's end. At the other hooks of a Claude Code or Antigravity
+// session (Antigravity: before each model call) it heals an entry an ask would mend
+// (usage.Stale: none, login_locked, every window past its reset), so a long turn does not show
+// nothing until its end (AhMunGa/simple-term#1541). With nothing to heal that costs one read of
+// the entry.
 func (h *Hook) usageAsk() {
+	heal := false
 	switch h.Agent + ":" + h.Event {
 	case "claude:Stop", "claude:StopFailure", "codex:Stop", "agy:Stop":
+	case "claude:SessionStart", "claude:UserPromptSubmit", "claude:PostToolUse", "claude:PostToolUseFailure",
+		"claude:PostCompact", "claude:PostModelSwitch", "agy:PreInvocation":
+		if heal = usage.CacheIn(h.StDir).Stale(usage.AccountOf(h.Agent), h.Now); !heal {
+			return
+		}
 	default:
 		return
 	}
-	if !h.confOn("usage_ask") || (h.Agent == "codex" && !h.confOn("usage_ask_codex")) || !(h.tunnelLive() || h.usageActive()) {
+	if !h.usageOn() || !h.confOn("usage_ask") || (h.Agent == "codex" && !h.confOn("usage_ask_codex")) || !(h.tunnelLive() || h.usageActive()) {
 		return
 	}
 	exe := sys.LookPath(h.Agent)
 	if exe == "" {
+		return
+	}
+	// A heal waits out the 5 minutes before it looks at the keychain, and a session the login
+	// keychain is shut to (an SSH login on macOS) asks nothing: Claude Code would answer
+	// not-subscriber there and stop the asks.
+	if heal && (h.askRecent(h.askSlot(usage.AccountOf(h.Agent))) || h.keychainShut()) {
 		return
 	}
 	p, why := h.askReady(h.Agent, exe, func(exe string) { h.measureVersion(h.Agent, exe) })
@@ -382,8 +401,34 @@ func (h *Hook) agyEnv(c *exec.Cmd) error {
 	return nil
 }
 
+// keychainShut is keychainLocked for this session, looked at once per 5 minutes
+// (run/<session>.kc: shut or open): a heal that askReady then turns down (a stopped
+// version, a refresh due) comes again at every model call.
+func (h *Hook) keychainShut() bool {
+	f := h.run(h.Sid + ".kc")
+	if a, ok := sys.Age(f); ok && a < 5*time.Minute && a > -time.Minute {
+		switch sys.Line(f, 1) {
+		case "shut":
+			return true
+		case "open":
+			return false
+		}
+	}
+	shut := keychainLocked()
+	v := "open"
+	if shut {
+		v = "shut"
+	}
+	_ = sys.Write(f, v+"\n")
+	return shut
+}
+
 // keychainLocked: macOS does not open the login keychain to this session.
-func keychainLocked() bool {
+var keychainLocked = func() bool {
+	// Tests say which (macOS reads a test's own HOME as a shut keychain).
+	if v := sys.TestEnv("KEYCHAIN"); v != "" {
+		return v == "locked"
+	}
 	if runtime.GOOS != "darwin" {
 		return false
 	}
