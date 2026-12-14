@@ -1094,14 +1094,15 @@ All six agents run the same program, `%USERPROFILE%\.simpleterm\bin\simpleterm-h
 | Agent | Runs its hooks with |
 |---|---|
 | Claude Code, Grok Build | Git Bash or PowerShell, whichever the agent picks |
-| Codex | `cmd.exe` (`commandWindows`) |
+| Codex | PowerShell: its `commandWindows` with `-NoProfile -Command` (PowerShell 7 when installed) |
 | Antigravity CLI | `cmd.exe` |
 | Copilot CLI | PowerShell |
 | OpenCode | no shell |
 
-The tests run every registered command in these shells on Windows. They were not run inside the agents
-themselves on Windows yet. Not on Windows: which tab looks at a tmux or herdr pane, and the watch on the
-Codex plan picker.
+The tests run every registered command in these shells on Windows. Measured inside the agents on Windows 10:
+Claude Code 2.1.332 runs Git Bash (`bash.exe -c`), Codex 0.172.0 Windows PowerShell 5.1. Antigravity CLI over SSH
+reads no sign-in from the Windows credential store: sign in once inside an SSH session (`agy`). Not on
+Windows: which tab looks at a tmux or herdr pane, and the watch on the Codex plan picker.
 
 ## Known limitations
 

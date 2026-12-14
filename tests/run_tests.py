@@ -10535,7 +10535,7 @@ def registered():
             out.append(("claude", ev, h["command"], h["command"], ("gitbash", "powershell", "pwsh")))
     for ev, groups in json.loads((P / "simpleterm" / "hooks" / "codex-hooks.json").read_text())["hooks"].items():
         for h in (h for g in groups for h in g["hooks"]):
-            out.append(("codex", ev, h["command"], h["commandWindows"], ("comspec",)))
+            out.append(("codex", ev, h["command"], h["commandWindows"], ("codex",)))
     for ev, groups in json.loads((P / "antigravity" / "hooks.json").read_text())["simpleterm-agent-hooks"].items():
         for h in (h for g in groups for h in g.get("hooks", [g])):
             out.append(("agy", ev, h["command"], h["command"], ("cmd",)))
@@ -10552,12 +10552,13 @@ def shell_lines(kind):
         for n, flag in (("sh", "-c"), ("dash", "-c"), ("bash", "-c"), ("zsh", "-c"), ("ksh", "-c"), ("bash", "-lc"), ("zsh", "-lc"), ("fish", "-lc")):
             f = shutil.which(n, path="/bin:/usr/bin:/usr/local/bin:/opt/homebrew/bin")
             # fish: Codex runs the user's own shell; nobody runs the other commands with it.
-            if f and (n != "fish" or kind == "comspec"):
+            if f and (n != "fish" or kind == "codex"):
                 out.append((n + " " + flag, lambda c, f=f, flag=flag: [f, flag, c]))
         return out
     cmd = win_system32("cmd.exe")
-    if kind == "comspec":  # Codex: %COMSPEC% /C "<command>", not escaped
-        return [("cmd /C", lambda c: '"%s" /C "%s"' % (cmd, c))]
+    if kind == "codex":  # Codex: the shell of its commands, PowerShell 7 or else Windows PowerShell, -NoProfile -Command
+        return [(n + " -Command", lambda c, f=f: [f, "-NoProfile", "-Command", c])
+                for n, f in (("powershell", win_powershell()), ("pwsh", shutil.which("pwsh"))) if f and os.path.exists(f)]
     if kind == "cmd":  # Antigravity CLI: the command as it is
         return [("cmd /c", lambda c: '"%s" /c %s' % (cmd, c))]
     f = {"powershell": win_powershell(), "pwsh": shutil.which("pwsh"), "gitbash": r"C:\Program Files\Git\bin\bash.exe"}[kind]
