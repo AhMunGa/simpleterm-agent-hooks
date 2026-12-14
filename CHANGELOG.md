@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.14.1 - 2026-12-14
+
+- **A question answered in the terminal leaves the app at once** (issue AhMunGa/simple-term#1541). The end of a wait
+  the app can only show (Antigravity's `ask_question`, Grok Build's and Copilot CLI's questions and plan reviews,
+  Claude Code's forms, a request handed back to the agent's window) now goes to the SSH tunnels too, as
+  `resolved` `terminal` (`gone` at the session's end), not only to the relays. Antigravity tells the answer only
+  by its next model call, which sends the app no state, so its card stayed until the turn ended. A wait whose
+  alert the session's level kept from every relay is kept for the tunnels, and a request that timed out to the
+  window (`window`) hears `terminal` when the window is answered.
+- **Usage heals during a long turn** (issue AhMunGa/simple-term#1541). When what the server knows of a Claude Code or
+  Antigravity account would show nothing (no answer yet, `login_locked` from a usage read over SSH, every window
+  past its reset), the session's other hooks ask too: Claude Code at its start, a prompt or a tool's end,
+  Antigravity before a model call. The turn end's guards all hold (once per 5 minutes, `usage_ask`, the app
+  connected or looked within 24 hours, no sign-in refresh due, stopped versions), and a session the macOS login
+  keychain is shut to asks nothing, looking again at most every 5 minutes. Codex is asked at its turn ends as
+  before.
+
 ## 0.14.0 - 2026-12-14
 
 - **Image preview: a small copy of a picture, made in memory** (issue AhMunGa/simple-term#1461).
