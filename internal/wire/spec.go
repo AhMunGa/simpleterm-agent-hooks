@@ -548,6 +548,9 @@ func (x *specer) req(rk string) []int {
 
 var claudeQ = qFields{"question", "header", "multiSelect", "options", "label", "description", ""}
 
+// grokQ: Grok Build's ask_user_question names its several-choices field multi_select (AhMunGa/simpleterm-agent-hooks#40).
+var grokQ = qFields{"question", "header", "multi_select", "options", "label", "description", ""}
+
 func (x *specer) ask(rk, win, tool string) {
 	switch rk {
 	case "claude_perm", "claude_askpre":
@@ -687,7 +690,7 @@ func (x *specer) ask(rk, win, tool string) {
 		case win == "mcp":
 			x.askMcp(x.ms, x.mt, x.fs("pre.toolInput"))
 		case win == "question" && x.has("pre.toolInput.questions.0.question"):
-			x.askQs("pre.toolInput.questions", claudeQ, false)
+			x.askQs("pre.toolInput.questions", grokQ, false)
 		default:
 			x.askText(x.fs("message"))
 		}

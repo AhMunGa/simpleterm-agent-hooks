@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.14.0 - 2026-12-14
+
+- **Image preview: a small copy of a picture, made in memory** (issue AhMunGa/simple-term#1461).
+  `simpleterm-hook image preview [--max <px>] [<file>]` decodes a PNG, a JPEG or a GIF's first frame, turns it upright
+  by its EXIF orientation and encodes a smaller copy (JPEG, or PNG when it has transparent parts: about 20 KB at 512
+  pixels, 150 KB at 1600), so the app shows a picture on this host instead of fetching the file. Nothing is written,
+  nothing keeps running, and no EXIF, GPS, ICC profile or text of the file goes out. Without a file the requests come
+  framed on standard input (no path goes through a shell's words), a file that still has the size and mtime of an
+  earlier answer gets `same` without a decode, and a header naming more than 50 million pixels or 200 MB decoded is
+  not decoded ([Image preview](README.md#image-preview)).
+- **OpenCode control for the app** (issue AhMunGa/simple-term#1514). `simpleterm-hook ctl <command> --agent opencode
+  --b64 <request>` drives OpenCode 2.4+'s background service for one session: send a prompt to steer or to queue
+  (an idempotent id), list, drop or switch the queued items, stop the turn, answer a permission request or a question
+  form, and `watch` the session as JSON lines; no daemon. The service's password is read from its private
+  `service.json` and sent only to its loopback address, never printed or logged. Exit 3 (with a reason) leaves the
+  app on the terminal as before, exit 4 is the service's refusal, and a write the service may have taken answers
+  exit 1, so the app never types the same text too. A `--standalone` TUI's session stays with the terminal
+  ([OpenCode control](README.md#opencode-control-ctl)).
+- **Grok Build's several-choices questions** (issue AhMunGa/simpleterm-agent-hooks#40). Grok's `ask_user_question`
+  names the field `multi_select` (1.0.104); the hook read Claude Code's `multiSelect`, so `req.ask.qs.N.multi` was
+  always `false` and the app sent such a question back to the terminal instead of answering it on the card.
+- A turn's usage report is no longer lost beside its `done`: the app's connection mark (`run/tun.<id>.last`) is
+  written in one step, so a usage ask no longer reads it half written and takes the app for gone.
+
 ## 0.13.0 - 2026-12-09
 
 - **`simpleterm ask`: a script asks you, on your devices and its terminal** (issue AhMunGa/simple-term#934).

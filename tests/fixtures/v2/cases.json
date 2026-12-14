@@ -1802,7 +1802,7 @@
   {
    "name": "grok_question",
    "agent": "grok",
-   "src": "Grok Build 1.0.70 [measured shapes]",
+   "src": "Grok Build 1.0.70 [measured shapes]; multi_select: 1.0.104's ask_user_question schema [measured]",
    "steps": [
     {
      "args": [
@@ -1833,7 +1833,20 @@
            "label": "Postgres"
           }
          ],
-         "multiSelect": false
+         "multi_select": false
+        },
+        {
+         "question": "Which features?",
+         "header": "Features",
+         "options": [
+          {
+           "label": "Auth"
+          },
+          {
+           "label": "Search"
+          }
+         ],
+         "multi_select": true
         }
        ]
       }
