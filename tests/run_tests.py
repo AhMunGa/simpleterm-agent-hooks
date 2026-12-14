@@ -10721,7 +10721,8 @@ def t_command_ended(s):
             p.stdin.write(perm[a].encode())
             p.stdin.close()
             p.stdin = None
-            wait_for(lambda: s.records("/v1/decision"), 30)
+            # (Windows PowerShell can take long to start on a loaded machine: the wait ends once the hook asks.)
+            wait_for(lambda: s.records("/v1/decision"), 120)
             p.terminate()
             t0 = time.time()
             end = wait_for(lambda: ingests(s, "resolved"), 15)
