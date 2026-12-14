@@ -81,9 +81,14 @@ func Run(agent, mode string, args []string, stdin io.Reader) {
 	if len(h.Links) == 0 && os.Getenv("SIMPLETERM") != "1" && (h.Agent != "opencode" || !h.OC.St) {
 		// But the app takes its tunnel's file with it, and for a day after it looked at this
 		// host's usage the cache is kept up at turn ends (if/usage-cache#active).
-		if (h.Event == "Stop" || h.Event == "StopFailure") && h.AgentID == "" && !h.titleReply() && h.usageActive() {
-			h.usageReport()
-		} else if h.AgentID == "" && h.usageActive() {
+		switch {
+		case h.AgentID != "" || !h.usageActive():
+		case h.Event == "Stop" || h.Event == "StopFailure":
+			if !h.titleReply() {
+				h.usageReport()
+			}
+		default:
+			// A heal (usageAsk).
 			h.usageAsk()
 		}
 		return

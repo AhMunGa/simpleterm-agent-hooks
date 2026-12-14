@@ -401,19 +401,26 @@ func (h *Hook) agyEnv(c *exec.Cmd) error {
 	return nil
 }
 
-// keychainShut is keychainLocked for this session, looked at once per 5 minutes while it is
-// shut (run/<session>.kc).
+// keychainShut is keychainLocked for this session, looked at once per 5 minutes
+// (run/<session>.kc: shut or open): a heal that askReady then turns down (a stopped
+// version, a refresh due) comes again at every model call.
 func (h *Hook) keychainShut() bool {
 	f := h.run(h.Sid + ".kc")
 	if a, ok := sys.Age(f); ok && a < 5*time.Minute && a > -time.Minute {
-		return true
+		switch sys.Line(f, 1) {
+		case "shut":
+			return true
+		case "open":
+			return false
+		}
 	}
-	if !keychainLocked() {
-		_ = os.Remove(f)
-		return false
+	shut := keychainLocked()
+	v := "open"
+	if shut {
+		v = "shut"
 	}
-	_ = sys.Write(f, "")
-	return true
+	_ = sys.Write(f, v+"\n")
+	return shut
 }
 
 // keychainLocked: macOS does not open the login keychain to this session.

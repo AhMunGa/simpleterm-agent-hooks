@@ -120,7 +120,7 @@ func TestUsageHeal(t *testing.T) {
 }
 
 // A heal waits out the 5 minutes of the last ask before it looks at the keychain, and looks at
-// a shut keychain once per 5 minutes; a turn end after it is not held back by the mark.
+// the keychain once per 5 minutes a session.
 func TestUsageHealGuards(t *testing.T) {
 	h, locked, n := healHook(t, "claude", "PostToolUse", "2.1.400", "")
 	h.usageAsk()
@@ -145,7 +145,18 @@ func TestUsageHealGuards(t *testing.T) {
 	_ = os.Chtimes(h.run("s2.kc"), old, old)
 	*locked = false
 	h.usageAsk()
-	if !asked(h) || *n != 3 || sys.IsFile(h.run("s2.kc")) {
+	if !asked(h) || *n != 3 || sys.Line(h.run("s2.kc"), 1) != "open" {
 		t.Errorf("open again: asked %v, keychain looked at %d", asked(h), *n)
+	}
+	// Turned down after the keychain (a version stopped meanwhile): not looked at again.
+	_ = os.Remove(h.askSlot(usage.AccountOf("claude")))
+	if err := sys.Write(h.run("ask.claude.off"), "2.1.400\n"); err != nil {
+		t.Fatal(err)
+	}
+	h.jobs = nil
+	h.usageAsk()
+	h.usageAsk()
+	if asked(h) || *n != 3 {
+		t.Errorf("stopped: asked %v, keychain looked at %d", asked(h), *n)
 	}
 }
