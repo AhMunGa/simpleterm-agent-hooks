@@ -1152,12 +1152,16 @@ Windows: which tab looks at a tmux or herdr pane, and the watch on the Codex pla
   the terminal that started it, so `TMUX`/`STY`/`HERDR_*` (`mux`) may be another session's (the hook
   sends no `pane`, `msess` or `msock` from the daemon for that reason). From 0.8.0 the hook ties
   a daemon hook (the notify program too) to a Codex screen by arguments only: the one started as
-  `codex resume <this session>`. Tied, `tab` is that screen's. A hook under another
-  `codex app-server` (an IDE's) is `c` `daemon` too. With no such screen it is `c`
+  `codex resume <this session>`. Tied, `tab` is that screen's. With no such screen it is `c`
   `daemon` with the Codex screens as candidates; the only screen is not taken for the session's,
   because an event can come after the session's screen has gone (a turn that goes on in the
-  daemon, the session's end half an hour later), when the only screen is another tab's. A session
-  record is made for a daemon hook at a prompt or a session's start, and only for a screen whose
+  daemon, the session's end half an hour later), when the only screen is another tab's. A hook
+  under another app's `codex app-server` (Orca's, VS Code's or another IDE's: one with neither
+  `--managed-daemon` nor Codex's default control socket `--listen unix://`) is `b` with `mux`
+  `unknown`, whatever tab started the app, and makes no new session record (one that is there is
+  kept up; SimpleTerm issue #1603). Codex's daemon from a binary that predates `--managed-daemon`
+  (it listens on `unix://`) is `c` `daemon` as before, not tied to a screen. A session record
+  is made for a daemon hook at a prompt or a session's start, and only for a screen whose
   environment has the tab marker (the tied one, else the only one); one that is there is kept up.
   So with two or more Codex screens of one user open at once (another terminal's too), none
   started as `resume <session>`, a new daemon session is not in the app's resume list;

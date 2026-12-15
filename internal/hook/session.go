@@ -40,16 +40,22 @@ func (h *Hook) sessFile() string {
 		// (if/session-record#scope). A record that is there is kept up without a look
 		// at any process. A new one is made only when a session starts or takes a
 		// prompt, and in the daemon only for a TUI whose own environment has the marker.
+		// Another app's app-server (an IDE's) is in no tab: its SIMPLETERM is that of a tab
+		// that started the app, if one did (AhMunGa/simple-term#1603).
 		if hasRecord(f) {
 			return f
 		}
 		if h.Event != "SessionStart" && h.Event != "UserPromptSubmit" {
 			return ""
 		}
-		if t := h.tab(); t.Daemon {
+		t := h.tab()
+		if t.Daemon {
 			if t.Bound {
 				return f
 			}
+			return ""
+		}
+		if t.St == "b" {
 			return ""
 		}
 	case "opencode":
