@@ -6440,8 +6440,10 @@ def t_plan_watch(s):
             "type": "item_completed", "turn_id": tid, "item": {"type": "Plan", "id": "p1", "text": "1. Add the test"}}},
             separators=(",", ":")) + "\n")
         sock = str(s.tmp / "tmux-sock")
+        # The screen in a tmux pane (its server above it), or in a herdr pane.
         screen_chain = {100: {"ppid": 90, "comm": "sh"}, 90: {"ppid": 80, "comm": "codex", "args": "codex --no-daemon -C /w"},
-                        80: {"ppid": 1, "comm": "-zsh"}}
+                        80: {"ppid": 70, "comm": "-zsh"}, 70: {"ppid": 1, "comm": "tmux", "args": "tmux new -s w"}}
+        herdr_chain = merged(screen_chain, {80: {"ppid": 71, "comm": "-zsh"}, 71: {"ppid": 1, "comm": "herdr", "args": "herdr server"}})
         daemon_chain = {100: {"ppid": 90, "comm": "sh"},
                         90: {"ppid": 1, "comm": "codex", "args": "codex app-server --listen unix:///tmp/x --managed-daemon"}}
         tm_env = {"TMUX": sock + ",4242,0", "TMUX_PANE": "%5"}
@@ -6619,7 +6621,7 @@ def t_plan_watch(s):
         # --- herdr: its own pane by the CLI.
         setup()
         rid = "a0a0a0a0a0a0a0e1"
-        root = fakes("herdr", [PW_DIALOG, PW_IDLE], PW_IDLE)
+        root = fakes("herdr", [PW_DIALOG, PW_IDLE], PW_IDLE, chain=herdr_chain)
         plan_stop("pw-herdr", env(root, hd_env, rid))
         s.settle("the plan watch (herdr)")
         # (Each link hears the end on its own; on a loaded machine one can come later.)
@@ -6830,7 +6832,7 @@ def t_plan_approved(s):
         rid = "c1c1c1c1c1c1c1d1"
         root = s.tmp / "pa-watch"
         tab_bin(root, procs={100: {"ppid": 90, "comm": "sh"}, 90: {"ppid": 80, "comm": "codex", "args": "codex --no-daemon -C /w"},
-                             80: {"ppid": 1, "comm": "-zsh"}})
+                             80: {"ppid": 70, "comm": "-zsh"}, 70: {"ppid": 1, "comm": "tmux", "args": "tmux new -s w"}})
         for tool in ("tmux", "herdr"):
             write(root / tool, PW_FAKE).chmod(0o755)
         write(root / "screens" / "1", PW_DIALOG)
@@ -8681,6 +8683,9 @@ def t_v2_tab(s):
         sock = "/tmp/tmux-1000/default"
         # The hook's ancestors: 100 the hook's sh, 90 the agent, 80 the login shell (the walk stops there).
         chain = {100: {"ppid": 90, "comm": "sh"}, 90: {"ppid": 80, "comm": "claude", "args": "claude"}, 80: {"ppid": 1, "comm": "-zsh"}}
+        # The same in a pane: the multiplexer's variables are the hook's own only under its server (AhMunGa/simple-term#1590).
+        tm_chain = merged(chain, {80: {"ppid": 70, "comm": "-zsh"}, 70: {"comm": "tmux", "args": "tmux new -s main"}})
+        sc_chain = merged(chain, {80: {"ppid": 75, "comm": "-zsh"}, 75: {"comm": "screen", "args": "SCREEN -S w"}})
         cases = []  # (sid, agent, input, env, tab, mux, pane, msess, msock)
 
         def cx_in(sid, event="PermissionRequest"):
@@ -8692,7 +8697,7 @@ def t_v2_tab(s):
                 d.update(prompt="go")
             return json.dumps(d)
 
-        def case(sid, env, tab, mux=None, pane=None, msess=None, msock=None, agent="claude", **bin_kw):
+        def case(sid, env, tab, mux=None, pane=None, msess=None, msock=None, agent="claude", event="PermissionRequest", **bin_kw):
             root = base / sid
             start = bin_kw.pop("start", "100")
             if bin_kw.pop("off", False):
@@ -8700,7 +8705,7 @@ def t_v2_tab(s):
             else:
                 tab_bin(root, **bin_kw)
                 e = dict(env, SIMPLETERM_HOOK_TEST="1", SIMPLETERM_HOOK_TEST_IDBIN=str(root), SIMPLETERM_HOOK_TEST_IDPPID=start)
-            cases.append((sid, agent, cx_in(sid) if agent == "codex" else v2_perm(session=sid), e, tab, mux, pane, msess, msock))
+            cases.append((sid, agent, cx_in(sid, event) if agent == "codex" else v2_perm(session=sid), e, tab, mux, pane, msess, msock))
 
         # Rules 3 and 4 (no multiplexer, no shared host).
         case("tb-a", {"LC_SIMPLETERM_TAB": MK_A, "SIMPLETERM": "1"}, {"st": "a", "tm": MK_A}, procs=chain)
@@ -8717,7 +8722,7 @@ def t_v2_tab(s):
         case("tb-off", {"LC_SIMPLETERM_TAB": MK_A}, {"st": "a", "tm": MK_A}, off=True)
         # Rule 2, tmux: the clients of the pane's session; a client is a tab unless a server is among its ancestors.
         tm_env = {"TMUX": sock + ",4242,0", "TMUX_PANE": "%3", "LC_SIMPLETERM_TAB": MK_C}
-        clients = merged(chain, {201: {"comm": "tmux", "tty": "ttys001", "env": {"LC_SIMPLETERM_TAB": MK_A}},
+        clients = merged(tm_chain, {201: {"comm": "tmux", "tty": "ttys001", "env": {"LC_SIMPLETERM_TAB": MK_A}},
                                  202: {"comm": "tmux", "tty": "ttys002", "env": {"LC_SIMPLETERM_TAB": MK_B}},
                                  203: {"comm": "tmux", "tty": "ttys003", "env": {"LC_SIMPLETERM_TAB": MK_C}},
                                  # 204 runs in a pane of another tmux: its marker is that server's first tab's
@@ -8738,15 +8743,15 @@ def t_v2_tab(s):
         # A client whose parent is gone, and a client that is gone itself, count in n only.
         case("tb-tmux-noread", tm_env, dict(mux, n=3, cl=[MK_A]), "tmux", "%3", None, sock,
              procs=clients, tmux=("%3", "$1", [(201, "$1"), (207, "$1"), (299, "$1")]))
-        nine = merged(chain, {210 + k: {"comm": "tmux", "tty": "ttys01%d" % k, "env": {"LC_SIMPLETERM_TAB": "st1-00000000000000d%d" % k}} for k in range(9)})
+        nine = merged(tm_chain, {210 + k: {"comm": "tmux", "tty": "ttys01%d" % k, "env": {"LC_SIMPLETERM_TAB": "st1-00000000000000d%d" % k}} for k in range(9)})
         case("tb-tmux-nine", tm_env, dict(mux, n=9, cl=["st1-00000000000000d%d" % k for k in range(8)]), "tmux", "%3", None, sock,
              procs=nine, tmux=("%3", "$1", [(210 + k, "$1") for k in range(9)]))
-        case("tb-tmux-none", tm_env, dict(mux, n=0, cl=[]), "tmux", "%3", None, sock, procs=chain, tmux=("%3", "$1", [(203, "$2")]))
+        case("tb-tmux-none", tm_env, dict(mux, n=0, cl=[]), "tmux", "%3", None, sock, procs=tm_chain, tmux=("%3", "$1", [(203, "$2")]))
         # The clients cannot be listed (no pane id, tmux fails): no n and no cl.
         case("tb-tmux-nopane", {"TMUX": sock + ",1,0"}, mux, "tmux", None, None, sock, procs=clients, tmux=("%3", "$1", [(201, "$1")]))
         case("tb-tmux-fail", tm_env, mux, "tmux", "%3", None, sock, procs=clients)
-        case("tb-tmux-quote", {"TMUX": '/tmp/a"b,1,0', "TMUX_PANE": "%3"}, mux, "tmux", "%3", procs=chain)
-        case("tb-tmux-long", {"TMUX": "/" + "s" * 256 + ",1,0", "TMUX_PANE": "%3"}, mux, "tmux", "%3", procs=chain)
+        case("tb-tmux-quote", {"TMUX": '/tmp/a"b,1,0', "TMUX_PANE": "%3"}, mux, "tmux", "%3", procs=tm_chain)
+        case("tb-tmux-long", {"TMUX": "/" + "s" * 256 + ",1,0", "TMUX_PANE": "%3"}, mux, "tmux", "%3", procs=tm_chain)
         # A tmux server among the ancestors without TMUX is no multiplexer (rule 2): the marker decides.
         case("tb-tmux-novar", {"LC_SIMPLETERM_TAB": MK_A}, {"st": "a", "tm": MK_A},
              procs=merged(chain, {80: {"ppid": 84, "comm": "-zsh"}, 84: {"ppid": 1, "comm": "/opt/homebrew/bin/tmux", "args": "tmux new -s w"}}))
@@ -8758,7 +8763,8 @@ def t_v2_tab(s):
               85: {"ppid": 84, "comm": "bash"}}
         case("tb-tmux-linux", tm_env, dict(mux, n=2, cl=[MK_A]), "tmux", "%3", None, sock, linux=lx, tmux=("%3", "$1", [(201, "$1"), (204, "$1")]))
         # herdr: the user's herdr processes run without a subcommand, of the pane's session.
-        hd = merged(chain, {301: {"comm": "herdr", "args": "herdr --session s2", "tty": "ttys021", "env": {"LC_SIMPLETERM_TAB": MK_A}},
+        hd = merged(chain, {80: {"ppid": 302, "comm": "-zsh"},
+                            301: {"comm": "herdr", "args": "herdr --session s2", "tty": "ttys021", "env": {"LC_SIMPLETERM_TAB": MK_A}},
                             302: {"comm": "herdr", "args": "/opt/homebrew/bin/herdr server", "env": {"LC_SIMPLETERM_TAB": MK_C}},
                             303: {"comm": "herdr", "args": "herdr --session s3", "tty": "ttys023", "env": {"LC_SIMPLETERM_TAB": MK_C}},
                             304: {"comm": "herdr", "args": "herdr pane run w1:p1 x", "env": {"LC_SIMPLETERM_TAB": MK_C}},
@@ -8768,9 +8774,17 @@ def t_v2_tab(s):
         case("tb-herdr", hd_env, dict(mux, n=2, cl=[MK_A, MK_B]), "herdr", "w1:p1", "s2", procs=hd)
         case("tb-herdr-default", dict(hd_env, HERDR_SESSION=""), dict(mux, n=1, cl=[MK_C]), "herdr", "w1:p1", procs=hd)
         case("tb-herdr-badsess", dict(hd_env, HERDR_SESSION="a b"), dict(mux, n=0, cl=[]), "herdr", "w1:p1", procs=hd)
-        case("tb-herdr-noprocs", hd_env, mux, "herdr", "w1:p1", "s2", procs=chain)
+        # Only the pane's server: no client of the session.
+        case("tb-herdr-noprocs", hd_env, dict(mux, n=0, cl=[]), "herdr", "w1:p1", "s2",
+             procs=merged(chain, {80: {"ppid": 302, "comm": "-zsh"}, 302: {"comm": "herdr", "args": "/opt/homebrew/bin/herdr server"}}))
         # screen: detected by STY; its clients are not listed in phase 1.
-        case("tb-screen", {"STY": "400.w", "LC_SIMPLETERM_TAB": MK_C}, mux, "screen", procs=chain)
+        case("tb-screen", {"STY": "400.w", "LC_SIMPLETERM_TAB": MK_C}, mux, "screen", procs=sc_chain)
+        # The variables of a pane the hook does not run in (AhMunGa/simple-term#1590): outside any multiplexer (an app
+        # started from the pane, a run whose pane closed) its tab and pane are not known and the app places the session
+        # by its id; inside another multiplexer, that one without a pane.
+        case("tb-tmux-outside", tm_env, {"st": "c", "why": "daemon"}, "unknown", procs=chain)
+        case("tb-herdr-outside", hd_env, {"st": "c", "why": "daemon"}, "unknown", procs=chain)
+        case("tb-tmux-in-herdr", tm_env, mux, "herdr", procs=hd)
         # abduco and dtach set no variable: the master among the ancestors tells. No mux field for them.
         case("tb-dtach", {"LC_SIMPLETERM_TAB": MK_C}, mux,
              procs={100: {"ppid": 90, "comm": "sh"}, 90: {"ppid": 110, "comm": "claude"}, 110: {"ppid": 111, "comm": "bash"},
@@ -8896,27 +8910,31 @@ def t_v2_tab(s):
             ("codex -i shot.png fix the bug", False),
             ("codex -C", False),
         ]
+        # A Codex command with no screen of its own (exec, e, review, mcp-server) asks nobody (AhMunGa/simple-term#1590):
+        # its turn's end carries the fields.
+        one_shot = {"codex exec fix the failing test", "codex e fix it now", "codex -C /w exec --json fix it", "codex review", "codex mcp-server"}
         for k, (args, sends) in enumerate(screens):
             case("tb-cx-screen-%d" % k, cx_tm, cx_tab, "tmux", "%9" if sends else None, None, sock if sends else None,
-                 procs=on_screen(args), tmux=cx_cl, **cx)
+                 procs=on_screen(args), tmux=cx_cl, event="Stop" if args in one_shot else "PermissionRequest", **cx)
         # A path with a blank: the program ends at the word whose last part is codex.
         case("tb-cx-screen-space", cx_tm, cx_tab, "tmux", "%9", None, sock,
              procs=on_screen("/Users/u/Application Support/codex/bin/codex resume x", comm="/Users/u/Application Support/codex/bin/codex"), tmux=cx_cl, **cx)
         case("tb-cx-exec-space", cx_tm, cx_tab, "tmux", None, None, None,
-             procs=on_screen("/Users/u/Application Support/codex/bin/codex exec fix the bug", comm="/Users/u/Application Support/codex/bin/codex"), tmux=cx_cl, **cx)
+             procs=on_screen("/Users/u/Application Support/codex/bin/codex exec fix the bug", comm="/Users/u/Application Support/codex/bin/codex"), tmux=cx_cl,
+             event="Stop", **cx)
         case("tb-cx-exec-space-dir", cx_tm, cx_tab, "tmux", None, None, None,
              procs=on_screen("/Users/u/codex dir/codex exec fix the bug", comm="/Users/u/codex dir/codex"), tmux=cx_cl, **cx)
         # herdr: the screen's pane and session; codex exec there sends neither.
         hscr = merged(hd, {500: {"ppid": 510, "comm": "sh"}, 510: tui({}, "codex --no-daemon")})
         case("tb-cx-screen-herdr", hd_env, dict(mux, n=2, cl=[MK_A, MK_B]), "herdr", "w1:p1", "s2", procs=hscr, **cx)
         case("tb-cx-exec-herdr", hd_env, dict(mux, n=2, cl=[MK_A, MK_B]), "herdr",
-             procs=merged(hscr, {510: tui({}, "codex exec go on")}), **cx)
+             procs=merged(hscr, {510: tui({}, "codex exec go on")}), event="Stop", **cx)
         # The same from /proc (its arguments split at NUL, read back joined by blanks).
         lxs = merged(lx, {90: {"ppid": 80, "comm": "codex", "args": "codex --no-daemon"}})
         case("tb-cx-screen-linux", tm_env, dict(mux, n=2, cl=[MK_A]), "tmux", "%3", None, sock, linux=lxs,
              tmux=("%3", "$1", [(201, "$1"), (204, "$1")]), agent="codex")
         case("tb-cx-exec-linux", tm_env, dict(mux, n=2, cl=[MK_A]), "tmux", linux=merged(lxs, {90: {"ppid": 80, "comm": "codex", "args": "codex exec x y"}}),
-             tmux=("%3", "$1", [(201, "$1"), (204, "$1")]), agent="codex")
+             tmux=("%3", "$1", [(201, "$1"), (204, "$1")]), agent="codex", event="Stop")
         # No codex among the ancestors, or nothing can be read: whether it is the daemon is not known,
         # so unknown, and no scope field of an environment that may be another tab's.
         case("tb-cx-nohost", stale, {"st": "c", "why": "daemon"}, "tmux",
@@ -8978,6 +8996,15 @@ def t_v2_tab(s):
         jn = (probe[0].get("plain_json") or {}) if probe else {}
         s.check("tab cx-notify-screen: the notify program of a screen sends the screen's pane and socket",
                 jn.get("tab") == cx_tab and jn.get("mux") == "tmux" and jn.get("pane") == "%9" and jn.get("msock") == sock, str(probe)[:400])
+        # codex exec asks nobody: its permission request goes nowhere and does not wait (AhMunGa/simple-term#1590).
+        root = tab_bin(base / "cx-exec-ask", procs=on_screen("codex exec fix it"), tmux=cx_cl)
+        t0 = time.time()
+        s.run("codex", cx_in("tb-cx-exec-ask"), dict(cx_tm, SIMPLETERM_HOOK_TEST="1", SIMPLETERM_HOOK_TEST_IDBIN=str(root), SIMPLETERM_HOOK_TEST_IDPPID="500"))
+        took = time.time() - t0
+        s.settle("codex exec's request")
+        s.check("tab tb-cx-exec-ask: codex exec's permission request sends nothing and does not wait",
+                "tb-cx-exec-ask" not in plains(tctl("/_ctl/records")["records"]) and "tb-cx-exec-ask" not in plains(s.records()) and took < 4,
+                "%.1f s %s" % (took, s.log_text()[-300:]))
         # The session record of a Codex hook (if/session-record#scope): in the daemon only for a TUI whose
         # own environment has the marker (the one tied by its arguments, else the only TUI); SIMPLETERM of
         # the daemon says nothing. Made at a prompt or a session's start only; one that is there is kept up.
@@ -11779,8 +11806,6 @@ def t_daemon_tabid(s):
             ("dt-copilotd", [["copilotd", "--port", "4321"]], stale, True),
             ("dt-copilot-ahp", [["copilot", "--host-ahp"]], herdr, True),
             ("dt-agy-rc", [["agy", "remote-control", "run"]], {}, True),
-            # An agent started inside a host's session has the host's environment too.
-            ("dt-nested", [["grok", "agent", "leader"], ["claude", "-p", "review"]], stale, True),
             # The tab's own sessions: their marker counts (a here; c mux inside abduco or dtach on the machine that runs
             # the suite), never daemon.
             ("dt-claude-tab", [["claude", "--resume", "abc"]], {"LC_SIMPLETERM_TAB": MK_B, "SIMPLETERM": "1"}, False),
@@ -11789,7 +11814,9 @@ def t_daemon_tabid(s):
         ]
         for sid, chain, env, _ in cases:
             run = [{"exe": str(BIN), "argv": argv} for argv in chain[1:]] + [{"exe": str(BIN), "argv": [str(BIN), "hook", "claude"]}]
-            e = s.env(dict(env, SIMPLETERM_HOOK_TEST="1", SIMPLETERM_HOOK_TEST_IDBIN="", SIMPLETERM_HOOK_TEST_AGENTRUN=json.dumps(run)))
+            # (IDTOP: the walk up ends below this suite, whatever runs it.)
+            e = s.env(dict(env, SIMPLETERM_HOOK_TEST="1", SIMPLETERM_HOOK_TEST_IDBIN="", SIMPLETERM_HOOK_TEST_IDTOP=str(os.getpid()),
+                           SIMPLETERM_HOOK_TEST_AGENTRUN=json.dumps(run)))
             p = s.popen(chain[0], executable=str(BIN), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                         env=e, cwd=str(s.tmp))
             out, err = p.communicate(v2_perm(session=sid).encode(), timeout=90)
@@ -11810,6 +11837,59 @@ def t_daemon_tabid(s):
             s.check("daemon tab %s: %s" % (sid, "c daemon, mux unknown, no pane fields" if host else "its tab's own"), ok,
                     str({k: (j or {}).get(k) for k in ("tab", "mux", "pane", "msess", "msock")}))
         s.settle("the sends")
+
+        # An agent that another agent's session started (AhMunGa/simple-term#1590): a command that session ran through a
+        # shell (a stand-in too: this program, a shell only by its arguments). It has that session's environment and
+        # terminal and nobody at its prompt: nothing of it is sent, and a request does not wait (claude_wait is 5 s
+        # here); Antigravity CLI gets its own default answer. A run of one prompt in a tab of its own asks nobody either,
+        # but its turn's end is told; a sub-agent of a tab's session (agent_id, the same process) asks as before.
+        def agent_run(chain, hook, stdin):
+            run = [{"exe": str(BIN), "argv": argv} for argv in chain[1:]] + [{"exe": str(BIN), "argv": [str(BIN), "hook"] + hook}]
+            e = s.env(dict(LC_SIMPLETERM_TAB=MK_B, SIMPLETERM="1", SIMPLETERM_HOOK_TEST="1", SIMPLETERM_HOOK_TEST_IDBIN="",
+                           SIMPLETERM_HOOK_TEST_IDTOP=str(os.getpid()), SIMPLETERM_HOOK_TEST_AGENTRUN=json.dumps(run)))
+            t0 = time.time()
+            p = s.popen(chain[0], executable=str(BIN), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        env=e, cwd=str(s.tmp))
+            out, _ = p.communicate(stdin.encode(), timeout=90)
+            return p.returncode, out.decode("utf-8", "replace").strip(), time.time() - t0
+
+        def cx_perm(sid):
+            return json.dumps({"session_id": sid, "turn_id": "t1", "cwd": "/w/api", "hook_event_name": "PermissionRequest",
+                               "tool_name": "Bash", "tool_input": {"command": "rm -rf build"}, "permission_mode": "default"})
+        quiet = [  # (sid, the stand-ins from the top, the hook's arguments, its input)
+            ("nt-agy-claude", [["agy", "--dangerously-skip-permissions"], ["zsh", "-c", "claude -p review"], ["claude", "-p", "review"]],
+             ["claude"], v2_perm(session="nt-agy-claude")),
+            ("nt-claude-codex", [["claude", "--model", "opus"], ["bash", "-c", "codex exec fix it"], ["codex", "exec", "fix it"]],
+             ["codex"], cx_perm("nt-claude-codex")),
+            ("nt-codex-agy", [["codex", "--no-daemon"], ["sh", "-c", "agy -p go"], ["agy", "-p", "go"]],
+             ["agy", "PreToolUse"], agy_input(tool="ask_question", args={"questions": [{"question": "Which one?"}]},
+                                              extra={"conversationId": "nt-codex-agy"})),
+            ("nt-gemini-claude", [["gemini"], ["zsh", "-c", "claude -p x"], ["claude", "-p", "x"]], ["claude"], v2_perm(session="nt-gemini-claude")),
+            ("nt-grok-claude", [["grok", "agent", "leader"], ["claude", "-p", "review"]], ["claude"], v2_perm(session="nt-grok-claude")),
+            ("nt-claude-claude", [["claude"], ["zsh", "-c", "claude"], ["claude"]], ["claude"], v2_perm(session="nt-claude-claude")),
+            ("hl-claude-p", [["claude", "-p", "fix it"]], ["claude"], v2_perm(session="hl-claude-p")),
+        ]
+        for sid, chain, hook, stdin in quiet:
+            code, out, took = agent_run(chain, hook, stdin)
+            want = '{"decision":"allow"}' if hook[0] == "agy" else ""
+            s.check("nested %s: the hook ends at once and prints %s" % (sid, want or "nothing"), code == 0 and out == want and took < 4,
+                    "%s %r %.1f s" % (code, out[-200:], took))
+        agent_run([["claude", "--model", "opus"]], ["claude"], v2_perm(session="sa-claude-sub", agent_id="a1b2c3", agent_type="Explore"))
+        agent_run([["claude", "-p", "fix it"]], ["claude"], cc_event("hl-claude-p", "Stop", last_assistant_message="fixed it", transcript_path="/nonexistent/t.jsonl"))
+        wait_for(lambda: "sa-claude-sub" in plains() and [r for r in ingests(s, "done", tctl) if (r.get("plain_json") or {}).get("sid") == "hl-claude-p"], 30)
+        s.settle("the nested runs")
+        got = plains()
+        s.check("nested: no request of a nested agent or of a run of one prompt is sent",
+                not [sid for sid, *_ in quiet if sid in got] and not [r for r in ingests(s, None, tctl) if (r.get("plain_json") or {}).get("sid") in
+                                                                       {q[0] for q in quiet[:-1]}], str(sorted(got)))
+        s.check("nested: a sub-agent of a tab's session asks as before", (got.get("sa-claude-sub") or {}).get("tab", {}).get("st") == "a",
+                str(got.get("sa-claude-sub"))[:300])
+        s.check("nested: a run of one prompt tells its turn's end",
+                bool([r for r in ingests(s, "done", tctl) if (r.get("plain_json") or {}).get("sid") == "hl-claude-p"]), s.log_text()[-300:])
+        log = s.log_text()
+        s.check("nested: the log names why a request was not sent",
+                "skip nested under=agy PermissionRequest" in log and "skip nested under=claude PermissionRequest" in log
+                and "skip headless PermissionRequest" in log, log[-600:])
     finally:
         tun.terminate()
         tun.wait(5)

@@ -89,6 +89,7 @@ type Hook struct {
 	Tab     *tabid.Tab
 	Al      alertState
 
+	procs     *tabid.Look
 	input     string
 	logged    int32 // atomic: links are sent to side by side
 	conf      *string
