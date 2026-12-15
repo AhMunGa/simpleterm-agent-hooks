@@ -713,13 +713,16 @@ func headless(name string, words []string) bool {
 	return false
 }
 
-// agentOf is the agent a process runs ("" for none) and the words after its program. The program
-// is the first word, or the script after a JS runtime and its options; a path with blanks comes
-// split, so its words are joined while what they name is not there (4 at most). A word after the
-// program is its argument, never a program: make claude, npm run codex, sh -c claude. Without
-// arguments (another user's process) the command name says it. Claude Code names itself in its
-// arguments: on macOS its command name is its version (~/.local/share/claude/versions/2.1.340), and
-// a background session's arguments start "claude bg-spare" [measured 2.1.340].
+// agentOf is the agent a process runs ("" for none) and the words after its program. The arguments
+// come joined by blanks, so a path with blanks comes split: the program is the first words (4 at
+// most) whose last part is the command name, the program's own file name; else it is the first word
+// alone (a program may name itself: Claude Code's command name on macOS is its version,
+// ~/.local/share/claude/versions/2.1.340, and its words start "claude" [measured 2.1.340]). Words
+// are joined only on that sign, never because a path is not there: /usr/bin/vim notes/claude is vim.
+// After a JS runtime the program is its script: the first word that is not an option, or the words
+// from there that name a file that is there. A word after the program is its argument, never a
+// program: make claude, npm run codex, sh -c claude. Without arguments (another user's process) the
+// command name says it.
 func agentOf(comm string, f []string) (string, []string) {
 	if len(f) == 0 {
 		if c := strings.Fields(comm); len(c) > 0 {
@@ -727,44 +730,69 @@ func agentOf(comm string, f []string) (string, []string) {
 		}
 		return "", nil
 	}
-	name, w, k := program(f, 0)
-	if name == "" && runtimes[runtimeName(w)] {
-		for j := k + 1; j < len(f); j++ {
-			if !strings.HasPrefix(f[j], "-") {
-				name, _, k = program(f, j)
-				break
-			}
-		}
+	k := progEnd(comm, f)
+	prog := strings.Join(f[:k+1], " ")
+	if n := agentWord(prog); n != "" {
+		return n, f[k+1:]
 	}
-	if name == "" {
+	if !runtimes[runtimeName(prog)] {
 		return "", nil
 	}
-	return name, f[k+1:]
+	for j := k + 1; j < len(f); j++ {
+		if strings.HasPrefix(f[j], "-") {
+			continue
+		}
+		for e := j; e < len(f) && e-j < 4; e++ {
+			s := strings.Join(f[j:e+1], " ")
+			if e > j {
+				if _, err := os.Stat(s); err != nil {
+					continue
+				}
+			}
+			if n := agentWord(s); n != "" {
+				return n, f[e+1:]
+			}
+		}
+		break
+	}
+	return "", nil
 }
 
-// program is the agent the program that starts at word i names, the program's path and the index
-// of its last word. A word with a path separator that names nothing there takes the next word too.
-func program(f []string, i int) (name, path string, last int) {
-	w := f[i]
-	for k := i; ; k++ {
-		if n := agentWord(w); n != "" {
-			return n, w, k
-		}
-		if k+1 == len(f) || k+1-i == 4 || !strings.ContainsAny(w, "/\\") {
-			return "", w, k
-		}
-		if _, err := os.Stat(w); err == nil {
-			return "", w, k
-		}
-		w += " " + f[k+1]
+// progEnd is the index of the program's last word: the first of the first 4 words joined whose last
+// part is the command name, else 0.
+func progEnd(comm string, f []string) int {
+	c := lastPart(comm)
+	if c == "" {
+		return 0
 	}
+	w := ""
+	for k := 0; k < len(f) && k < 4; k++ {
+		if k > 0 {
+			w += " "
+		}
+		w += f[k]
+		if sameName(lastPart(w), c) {
+			return k
+		}
+	}
+	return 0
+}
+
+// lastPart is a path's last part.
+func lastPart(p string) string { return p[strings.LastIndexAny(p, "/\\")+1:] }
+
+// sameName tells whether a program's file name is a command name: the name cut to 15 bytes
+// (Linux) or 16 (macOS), in any case on Windows.
+func sameName(name, comm string) bool {
+	if sys.Windows {
+		name, comm = strings.ToLower(name), strings.ToLower(comm)
+	}
+	return name == comm || (len(comm) >= 15 && strings.HasPrefix(name, comm))
 }
 
 // runtimeName is a program's name without its folder and .exe.
 func runtimeName(w string) string {
-	b := strings.ToLower(strings.ReplaceAll(w, "\\", "/"))
-	b = b[strings.LastIndexByte(b, '/')+1:]
-	return strings.TrimSuffix(b, ".exe")
+	return strings.TrimSuffix(strings.ToLower(lastPart(w)), ".exe")
 }
 
 // agentWord is the agent a program's path names: its last part (without .exe, or .js and the

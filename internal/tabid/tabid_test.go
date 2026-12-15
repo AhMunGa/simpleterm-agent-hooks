@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -165,7 +166,7 @@ func TestHostCmd(t *testing.T) {
 		{"claude", "claude --bg-spare=/tmp/x.sock", true},
 		{"node", "node --no-warnings /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js --bg-pty-host /tmp/p.sock", true},
 		{"claude.exe", "C:\\Users\\u\\.local\\bin\\claude.exe --bg-spare C:\\x.sock", true},
-		{"claude", "/Users/u/Application Support/claude/versions/2.1.340 daemon run", true},
+		{"2.1.340", "/Users/u/Application Support/claude/versions/2.1.340 daemon run", true},
 		// Not hosts: a session of a tab, its client of a background session, a prompt.
 		{"2.1.340", "claude --model opus --effort xhigh --permission-mode auto", false},
 		{"2.1.340", "/Users/u/.local/share/claude/versions/2.1.340 attach 23e74baf", false},
@@ -503,7 +504,10 @@ func TestAgentOf(t *testing.T) {
 	}{
 		{"claude", "claude --model opus", "claude", "--model opus"},
 		{"2.1.340", "/Users/u/.local/share/claude/versions/2.1.340 --resume x", "claude", "--resume x"},
-		{"claude", "/Users/u/Application Support/claude/versions/2.1.340 daemon run", "claude", "daemon run"},
+		{"2.1.340", "/Users/u/Application Support/claude/versions/2.1.340 daemon run", "claude", "daemon run"},
+		{"codex", "/Users/u/My Tools/codex exec x", "codex", "exec x"},
+		{"codex.exe", "C:\\Users\\Claude Martin\\AppData\\Roaming\\npm\\codex.exe exec x", "codex", "exec x"},
+		{"Code.exe", "C:\\Users\\Claude Martin\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe --type=renderer", "", ""},
 		{"node", "node --no-warnings /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js -p hi", "claude", "-p hi"},
 		{"node", "node /opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js exec x", "codex", "exec x"},
 		{"node", "node /opt/homebrew/lib/node_modules/@google/gemini-cli/dist/index.js -p x", "gemini", "-p x"},
@@ -519,6 +523,14 @@ func TestAgentOf(t *testing.T) {
 		{"bash", "bash -c claude -p x", "", ""},
 		{"tail", "tail -f logs/claude", "", ""},
 		{"vim", "/usr/bin/vim notes/claude", "", ""},
+		// Words are joined only where the command name says so, never because a path is not there.
+		{"vim", "/nonexistent/vim notes/claude", "", ""},
+		{"vim", "vim notes/claude", "", ""},
+		{"vim.exe", "C:\\nonexistent\\vim.exe notes\\claude", "", ""},
+		{"nvim", "/nonexistent/vim notes/claude", "", ""},
+		{"", "/nonexistent/vim notes/claude", "", ""},
+		{"node", "node /nonexistent/dir with space/codex.js exec", "", ""},
+		{"node", "node /nonexistent/vim notes/claude", "", ""},
 		{"copilot-runtime", "/Applications/x/copilot-runtime --headless", "", ""},
 		{"node", "node server.js", "", ""},
 		{"node", "node", "", ""},
@@ -528,6 +540,24 @@ func TestAgentOf(t *testing.T) {
 		if name != c.name || strings.Join(rest, " ") != c.rest {
 			t.Errorf("%q %q: %q %q, want %q %q", c.comm, c.args, name, rest, c.name, c.rest)
 		}
+	}
+	// A runtime's script in a folder with blanks that is there.
+	dir := filepath.Join(t.TempDir(), "my tools", "codex dir")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "codex.js")
+	if err := os.WriteFile(script, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range []string{"node " + script + " exec x", "node --no-warnings " + script + " exec x"} {
+		if name, rest := agentOf("node", strings.Fields(args)); name != "codex" || strings.Join(rest, " ") != "exec x" {
+			t.Errorf("%q: %q %q, want codex exec x", args, name, rest)
+		}
+	}
+	// The same words with a folder that is not there name nothing.
+	if name, _ := agentOf("node", strings.Fields("node "+filepath.Join(filepath.Dir(dir), "gone dir", "codex.js")+" exec")); name != "" {
+		t.Errorf("a script that is not there: %q", name)
 	}
 }
 

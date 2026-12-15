@@ -1015,8 +1015,8 @@ it to go back to the default).
   runs the hook (another agent's shared host from 0.13.0; another agent's command or a run of one
   prompt, SimpleTerm issue #1590) and which multiplexer it runs in, it reads the command names and
   arguments of the hook's ancestors (up to the way into the machine, a multiplexer's server or the
-  system's own processes), checks with one `stat` whether a program's path with blanks names a file,
-  and keeps nothing of them.
+  system's own processes), checks with a `stat` whether a JS runtime's script path with blanks names a
+  file, and keeps nothing of them.
 - A permission answer is signed by the device; the hook ignores an answer whose signature does not match.
 - The hook keeps a 200-line log in `~/.simpleterm/agent-hook.log` with event types, the first
   8 characters of link IDs and HTTP results, never message text or host names.
