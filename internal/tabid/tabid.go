@@ -880,14 +880,19 @@ func (d *detector) codex() bool {
 	}
 	args := " " + d.p.Args(host.Pid) + " "
 	if strings.Contains(args, " app-server ") {
-		d.unclear("daemon")
 		d.noScope()
-		// Another app-server is an IDE's: the daemon's TUIs are not its clients.
-		if strings.Contains(args, " --managed-daemon ") {
-			d.t.Daemon = true
-			if !sys.Windows {
-				d.daemon(host.Pid)
-			}
+		// Another app-server is another app's (Orca's, VS Code's or another IDE's, started
+		// without --managed-daemon; AhMunGa/simple-term#1603): its sessions are that app's, in
+		// no tab, and the daemon's TUIs are not its clients. Its environment is the app's, maybe
+		// that of a tab that started the app: it names no tab and no multiplexer.
+		if !strings.Contains(args, " --managed-daemon ") {
+			d.t.St, d.t.Why, d.t.Mux = "b", "", "unknown"
+			return true
+		}
+		d.unclear("daemon")
+		d.t.Daemon = true
+		if !sys.Windows {
+			d.daemon(host.Pid)
 		}
 		return true
 	}

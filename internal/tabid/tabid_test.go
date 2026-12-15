@@ -290,6 +290,98 @@ func TestSharedHost(t *testing.T) {
 	}
 }
 
+// A codex app-server started without --managed-daemon is another app's: Orca's, VS Code's
+// extension, another IDE's (AhMunGa/simple-term#1603). Its sessions are in no tab (b), whatever
+// marker, SIMPLETERM or multiplexer variables the app has from a tab that started it, and it
+// sends no scope field. Codex's own daemon keeps its rule.
+func TestCodexAppServer(t *testing.T) {
+	p := func(pid, ppid int, comm, args string) fake {
+		return fake{sys.Proc{Pid: pid, Ppid: ppid, Comm: comm}, args, "", nil}
+	}
+	// The environment of a tab that started the app (or Codex's daemon).
+	stale := map[string]string{"LC_SIMPLETERM_TAB": mkA, "SIMPLETERM": "1", "TMUX": "/tmp/tmux-501/default,99,0", "TMUX_PANE": "%3"}
+	herdr := map[string]string{"LC_SIMPLETERM_TAB": mkA, "SIMPLETERM": "1", "HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1", "HERDR_SESSION": "s2"}
+	hook := p(100, 90, "sh", "/bin/sh -c simpleterm-hook hook codex")
+	// Orca 1.4.305 [measured macOS]: Orca Agents, orca-provider-exec, codex ... app-server (the
+	// last word).
+	state := `-c hooks.state={"/Users/u/.codex/hooks.json:stop:0:0"={enabled=false}}`
+	agents := "/Users/u/Library/Application Support/orca/daemon-host/macos/terminal-host-ed01/app.noindex/Orca Agents.app/Contents/MacOS/Orca Agents"
+	orca := table{hook,
+		p(90, 80, "/opt/homebrew/bin/codex", "/opt/homebrew/bin/codex "+state+" app-server"),
+		p(80, 70, "/Applications/Orca.app/Contents/MacOS/orca-provider-exec",
+			"/Applications/Orca.app/Contents/MacOS/orca-provider-exec --cli-input-fd7 1000 3000 session stdin-end -- /opt/homebrew/bin/codex "+state+" app-server"),
+		p(70, 1, agents, agents+" --max-semi-space-size=4"),
+	}
+	// VS Code's Codex extension 26.1209 [measured macOS], under its extension host.
+	helper := "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin)"
+	ext := "/Users/u/.vscode/extensions/openai.chatgpt-26.1209.21055-darwin-arm64/bin/macos-aarch64/codex"
+	vscode := table{hook,
+		p(90, 80, ext, ext+" -c features.code_mode_host=true -c features.windows_sandbox_service=true app-server --analytics-default-enabled"),
+		p(80, 1, helper, helper+" --type=utility --utility-sub-type=node.mojom.NodeService"),
+	}
+	// The same extension in a VS Code server over SSH, and on Windows.
+	server := table{hook,
+		p(90, 80, "codex", "/home/u/.vscode-server/extensions/openai.chatgpt-26.1209.21055-linux-x64/bin/linux-x86_64/codex app-server --analytics-default-enabled"),
+		p(80, 1, "node", "/home/u/.vscode-server/cli/servers/Stable-abc/server/node /home/u/.vscode-server/cli/servers/Stable-abc/server/out/bootstrap-fork --type=extensionHost"),
+	}
+	windows := table{p(100, 90, "powershell.exe", "powershell.exe -NoProfile -Command simpleterm-hook hook codex"),
+		p(90, 80, "codex.exe", `C:\Users\u\.vscode\extensions\openai.chatgpt-26.1209.21055-win32-x64\bin\windows-x86_64\codex.exe app-server --analytics-default-enabled`),
+		p(80, 1, "Code.exe", `C:\Users\u\AppData\Local\Programs\Microsoft VS Code\Code.exe --type=utility`),
+	}
+	// Codex's daemon [measured 0.177.4 macOS], two TUIs in SSH tabs: one started as resume <session>.
+	const sid = "019b2c3d-0000-7000-8000-000000000001"
+	tui := func(pid int, args, mark string) fake {
+		return fake{sys.Proc{Pid: pid, Ppid: 30, Comm: "codex"}, args, "ttys002", map[string]string{marker: mark}}
+	}
+	daemon := func(more ...fake) table {
+		return append(table{hook,
+			p(90, 1, "codex", "/Users/u/.codex/packages/app-server-daemon/releases/0.177.4-aarch64-apple-darwin/bin/codex app-server --listen unix:// --analytics-default-enabled --managed-daemon"),
+			p(30, 31, "-zsh", "-zsh"), p(31, 1, "sshd", "sshd: u@ttys002")}, more...)
+	}
+	ide := Tab{St: "b", Mux: "unknown", N: -1}
+	// (Windows does not look for the daemon's TUIs.)
+	unbound := Tab{St: "c", Why: "daemon", Mux: "tmux", N: -1, Daemon: true}
+	for _, c := range []struct {
+		name     string
+		agent    string
+		procs    table
+		env      map[string]string
+		want     Tab
+		withTUIs *Tab // what the daemon's TUIs tell, where they are looked for
+	}{
+		{"orca", "codex", orca, stale, ide, nil},
+		{"orca, herdr pane of the starting tab", "codex", orca, herdr, ide, nil},
+		{"orca, nothing of a tab", "codex", orca, map[string]string{}, ide, nil},
+		{"orca, the notify program", "codex-notify", orca, stale, ide, nil},
+		{"vscode", "codex", vscode, stale, ide, nil},
+		{"vscode, a marker of another form", "codex", vscode, map[string]string{"LC_SIMPLETERM_TAB": "st1-XYZ"}, ide, nil},
+		{"vscode server", "codex", server, stale, ide, nil},
+		{"vscode on windows", "codex", windows, stale, ide, nil},
+		{"daemon, the session's TUI", "codex", daemon(tui(50, "codex", mkB), tui(51, "codex resume "+sid, mkC)), stale, unbound,
+			&Tab{St: "a", Tm: mkC, Mux: "tmux", N: -1, Daemon: true, Judged: true, Bound: true, Tied: true}},
+		{"daemon, no TUI of the session", "codex", daemon(tui(50, "codex", mkB), tui(51, "codex -C /w", mkC)), stale, unbound,
+			&Tab{St: "c", Why: "daemon", Mux: "tmux", N: 2, Cl: []string{mkB, mkC}, Daemon: true}},
+		{"daemon, the notify program", "codex-notify", daemon(tui(50, "codex", mkB), tui(51, "codex -C /w", mkC)), stale, unbound,
+			&Tab{St: "c", Why: "daemon", Mux: "tmux", N: 2, Cl: []string{mkB, mkC}, Daemon: true}},
+		// --managed-daemon as the last word.
+		{"daemon, its last word", "codex", table{hook, p(90, 1, "codex", "codex app-server --managed-daemon")}, stale, unbound,
+			&Tab{St: "c", Why: "daemon", Mux: "tmux", N: 0, Daemon: true}},
+	} {
+		env := c.env
+		d := &detector{in: Input{Agent: c.agent, RawSID: sid}, p: newMemo(c.procs), start: 100, env: func(k string) string { return env[k] }}
+		d.root = t.TempDir() // no container here
+		d.proc = d.root
+		d.run()
+		want := c.want
+		if c.withTUIs != nil && !sys.Windows {
+			want = *c.withTUIs
+		}
+		if !reflect.DeepEqual(d.t, want) {
+			t.Errorf("%s: %+v, want %+v", c.name, d.t, want)
+		}
+	}
+}
+
 // counting counts the reads of each process.
 type counting struct {
 	table

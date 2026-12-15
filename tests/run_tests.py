@@ -8940,10 +8940,31 @@ def t_v2_tab(s):
         case("tb-cx-nohost", stale, {"st": "c", "why": "daemon"}, "tmux",
              procs={80: {"ppid": 1, "comm": "-zsh"}, 500: {"ppid": 510, "comm": "sh"}, 510: {"ppid": 80, "comm": "node", "args": "node x.js"}}, **cx)
         case("tb-cx-noread", {"LC_SIMPLETERM_TAB": MK_A, "TMUX": "/x,1,0", "TMUX_PANE": "%2"}, {"st": "c", "why": "daemon"}, "tmux", agent="codex", off=True)
-        # Another app-server (an IDE's, not the managed daemon): its environment is not a tab's either.
-        case("tb-cx-appserver", stale, {"st": "c", "why": "daemon"}, "tmux",
+        # Another app's app-server (Orca's, an IDE's: no --managed-daemon; AhMunGa/simple-term#1603): its sessions are in no
+        # tab, whatever its environment (that of a tab that started the app) says, and its multiplexer is not known.
+        case("tb-cx-appserver", stale, {"st": "b"}, "unknown",
              procs={80: {"ppid": 1, "comm": "-zsh"}, 500: {"ppid": 501, "comm": "sh"},
                     501: {"ppid": 80, "comm": "codex", "args": "codex app-server --listen stdio://"}, 510: other}, **cx)
+        # Orca [measured macOS]: Orca Agents, orca-provider-exec, codex ... app-server (the last word). VS Code's
+        # extension [measured macOS] under its extension host, and in a VS Code server over SSH (/proc).
+        orca_cx = '/opt/homebrew/bin/codex -c hooks.state={"/Users/u/.codex/hooks.json:stop:0:0"={enabled=false}} app-server'
+        case("tb-cx-orca", dict(stale, HERDR_ENV="1", HERDR_PANE_ID="w1:p1", HERDR_SESSION="s2"), {"st": "b"}, "unknown",
+             procs={500: {"ppid": 501, "comm": "sh"}, 501: {"ppid": 502, "comm": "/opt/homebrew/bin/codex", "args": orca_cx},
+                    502: {"ppid": 503, "comm": "/Applications/Orca.app/Contents/MacOS/orca-provider-exec",
+                          "args": "/Applications/Orca.app/Contents/MacOS/orca-provider-exec --cli-input-fd7 1000 3000 session stdin-end -- " + orca_cx},
+                    503: {"ppid": 1, "comm": "Orca Agents", "args": "/Applications/Orca Agents.app/Contents/MacOS/Orca Agents --max-semi-space-size=4"},
+                    510: other}, **cx)
+        vsc = "/Users/u/.vscode/extensions/openai.chatgpt-26.1209.21055-darwin-arm64/bin/macos-aarch64/codex"
+        case("tb-cx-vscode", stale, {"st": "b"}, "unknown",
+             procs={500: {"ppid": 501, "comm": "sh"},
+                    501: {"ppid": 502, "comm": vsc, "args": vsc + " -c features.code_mode_host=true app-server --analytics-default-enabled"},
+                    502: {"ppid": 1, "comm": "Code Helper (Plugin)", "args": "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin) --type=utility"},
+                    510: other}, **cx)
+        case("tb-cx-vscode-linux", stale, {"st": "b"}, "unknown",
+             linux={80: {"ppid": 1, "comm": "node", "args": "/home/u/.vscode-server/cli/servers/Stable-abc/server/node /home/u/.vscode-server/cli/servers/Stable-abc/server/out/bootstrap-fork --type=extensionHost"},
+                    500: {"ppid": 501, "comm": "sh"},
+                    501: {"ppid": 80, "comm": "codex", "args": "/home/u/.vscode-server/extensions/openai.chatgpt-26.1209.21055-linux-x64/bin/linux-x86_64/codex app-server --analytics-default-enabled"}},
+             **cx)
         # The same from /proc: the candidates listed there, and a line feed inside another variable's
         # value does not make a marker.
         lcx = {80: {"ppid": 1, "comm": "bash"}, 500: {"ppid": 501, "comm": "sh"},
@@ -9028,6 +9049,9 @@ def t_v2_tab(s):
             ("cx-rec-builtin-other", {}, builtin, False, None),
             ("cx-rec-screen-tmux", dict(cx_tm, SIMPLETERM="1"), on_screen("codex --no-daemon"), True, "tmux"),
             ("cx-rec-exec-tmux", dict(cx_tm, SIMPLETERM="1"), on_screen("codex exec x y"), True, "tmux"),
+            # Another app's app-server (an IDE's): its SIMPLETERM is that of a tab that started the app (AhMunGa/simple-term#1603).
+            ("cx-rec-appserver", stale, {80: {"ppid": 1, "comm": "-zsh"}, 500: {"ppid": 501, "comm": "sh"},
+                                         501: {"ppid": 80, "comm": "codex", "args": "codex app-server --analytics-default-enabled"}}, False, None),
         ]
         for sid, env, procs, want, rmux in recs:
             r = rec_run(sid, env, procs)
