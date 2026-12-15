@@ -338,9 +338,15 @@ func TestCodexAppServer(t *testing.T) {
 			p(90, 1, "codex", "/Users/u/.codex/packages/app-server-daemon/releases/0.177.4-aarch64-apple-darwin/bin/codex app-server --listen unix:// --analytics-default-enabled --managed-daemon"),
 			p(30, 31, "-zsh", "-zsh"), p(31, 1, "sshd", "sshd: u@ttys002")}, more...)
 	}
+	// Its launcher leaves --managed-daemon out for a binary that predates it; the session's TUI is there.
+	oldDaemon := func(words string) table {
+		return table{hook, p(90, 1, "codex", "/Users/u/.codex/packages/app-server-daemon/releases/0.160.0-aarch64-apple-darwin/bin/codex "+words),
+			p(30, 31, "-zsh", "-zsh"), p(31, 1, "sshd", "sshd: u@ttys002"), tui(51, "codex resume "+sid, mkC)}
+	}
 	ide := Tab{St: "b", Mux: "unknown", N: -1}
 	// (Windows does not look for the daemon's TUIs.)
 	unbound := Tab{St: "c", Why: "daemon", Mux: "tmux", N: -1, Daemon: true}
+	legacy := Tab{St: "c", Why: "daemon", Mux: "tmux", N: -1}
 	for _, c := range []struct {
 		name     string
 		agent    string
@@ -366,6 +372,15 @@ func TestCodexAppServer(t *testing.T) {
 		// --managed-daemon as the last word.
 		{"daemon, its last word", "codex", table{hook, p(90, 1, "codex", "codex app-server --managed-daemon")}, stale, unbound,
 			&Tab{St: "c", Why: "daemon", Mux: "tmux", N: 0, Daemon: true}},
+		// Codex's daemon from a binary that predates --managed-daemon (its launcher leaves the flag
+		// out): the default control socket tells it, and it is c daemon as before, not tied.
+		{"daemon without the flag", "codex", oldDaemon("app-server --listen unix://"), stale, legacy, nil},
+		{"daemon without the flag, remote control", "codex", oldDaemon("app-server --remote-control --listen unix://"), stale, legacy, nil},
+		{"daemon without the flag, --listen=", "codex", table{hook, p(90, 1, "codex", "codex app-server --listen=unix://")}, herdr,
+			Tab{St: "c", Why: "daemon", Mux: "herdr", N: -1}, nil},
+		// Another socket is another program's.
+		{"an app on its own socket", "codex", table{hook, p(90, 80, "codex", "codex app-server --listen unix:///tmp/app.sock"), p(80, 1, "node", "node app.js")},
+			stale, ide, nil},
 	} {
 		env := c.env
 		d := &detector{in: Input{Agent: c.agent, RawSID: sid}, p: newMemo(c.procs), start: 100, env: func(k string) string { return env[k] }}

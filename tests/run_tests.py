@@ -8960,6 +8960,15 @@ def t_v2_tab(s):
                     501: {"ppid": 502, "comm": vsc, "args": vsc + " -c features.code_mode_host=true app-server --analytics-default-enabled"},
                     502: {"ppid": 1, "comm": "Code Helper (Plugin)", "args": "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin) --type=utility"},
                     510: other}, **cx)
+        # Codex's daemon from a binary that predates --managed-daemon (its launcher leaves the flag out): the default
+        # control socket tells it, c daemon as before, not tied. Another socket is another program's.
+        case("tb-cx-daemon-noflag", stale, {"st": "c", "why": "daemon"}, "tmux",
+             procs={80: {"ppid": 1, "comm": "-zsh"}, 500: {"ppid": 501, "comm": "sh"},
+                    501: {"ppid": 1, "comm": "codex", "args": "codex app-server --remote-control --listen unix://"},
+                    511: resumed("tb-cx-daemon-noflag", {"LC_SIMPLETERM_TAB": MK_B})}, **cx)
+        case("tb-cx-own-socket", stale, {"st": "b"}, "unknown",
+             procs={80: {"ppid": 1, "comm": "-zsh"}, 500: {"ppid": 501, "comm": "sh"},
+                    501: {"ppid": 80, "comm": "codex", "args": "codex app-server --listen unix:///tmp/app.sock"}}, **cx)
         case("tb-cx-vscode-linux", stale, {"st": "b"}, "unknown",
              linux={80: {"ppid": 1, "comm": "node", "args": "/home/u/.vscode-server/cli/servers/Stable-abc/server/node /home/u/.vscode-server/cli/servers/Stable-abc/server/out/bootstrap-fork --type=extensionHost"},
                     500: {"ppid": 501, "comm": "sh"},
@@ -9052,6 +9061,9 @@ def t_v2_tab(s):
             # Another app's app-server (an IDE's): its SIMPLETERM is that of a tab that started the app (AhMunGa/simple-term#1603).
             ("cx-rec-appserver", stale, {80: {"ppid": 1, "comm": "-zsh"}, 500: {"ppid": 501, "comm": "sh"},
                                          501: {"ppid": 80, "comm": "codex", "args": "codex app-server --analytics-default-enabled"}}, False, None),
+            # Codex's daemon without --managed-daemon (a binary that predates it): its SIMPLETERM, as before.
+            ("cx-rec-daemon-noflag", stale, {80: {"ppid": 1, "comm": "-zsh"}, 500: {"ppid": 501, "comm": "sh"},
+                                             501: {"ppid": 1, "comm": "codex", "args": "codex app-server --listen unix://"}}, True, "tmux"),
         ]
         for sid, env, procs, want, rmux in recs:
             r = rec_run(sid, env, procs)
