@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -109,6 +110,10 @@ func TestHerdrClientsByServer(t *testing.T) {
 		client(10, "herdr", mkA, map[string]string{}),
 		client(11, "herdr --session s2", mkB, map[string]string{}),
 		client(12, "herdr server", mkC, map[string]string{}),
+		// The hook, its agent and the pane's shell, under the server.
+		{sys.Proc{Pid: 20, Ppid: 21, Comm: "sh"}, "sh -c x", "", nil},
+		{sys.Proc{Pid: 21, Ppid: 22, Comm: "claude"}, "claude", "ttys009", nil},
+		{sys.Proc{Pid: 22, Ppid: 12, Comm: "-zsh"}, "-zsh", "ttys009", nil},
 	}, t}
 	for _, c := range []struct {
 		name, sock, sess, xdg string
@@ -125,7 +130,7 @@ func TestHerdrClientsByServer(t *testing.T) {
 	} {
 		env := map[string]string{"HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1", "HERDR_SESSION": c.sess,
 			"HERDR_SOCKET_PATH": c.sock, "XDG_CONFIG_HOME": c.xdg, "HOME": "/iso"}
-		d := &detector{in: Input{Agent: "claude"}, p: procs, home: "/home/u", env: func(k string) string { return env[k] }}
+		d := &detector{in: Input{Agent: "claude"}, p: procs, home: "/home/u", start: 20, env: func(k string) string { return env[k] }}
 		d.run()
 		if d.t.St != "c" || d.t.Why != "mux" || d.t.N != c.n || !reflect.DeepEqual(d.t.Cl, c.cl) {
 			t.Errorf("%s: %+v, want n=%d cl=%v", c.name, d.t, c.n, c.cl)
@@ -161,7 +166,7 @@ func TestHostCmd(t *testing.T) {
 		{"claude", "claude --bg-spare=/tmp/x.sock", true},
 		{"node", "node --no-warnings /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js --bg-pty-host /tmp/p.sock", true},
 		{"claude.exe", "C:\\Users\\u\\.local\\bin\\claude.exe --bg-spare C:\\x.sock", true},
-		{"claude", "/Users/u/Application Support/claude/versions/2.1.340 daemon run", true},
+		{"2.1.340", "/Users/u/Application Support/claude/versions/2.1.340 daemon run", true},
 		// Not hosts: a session of a tab, its client of a background session, a prompt.
 		{"2.1.340", "claude --model opus --effort xhigh --permission-mode auto", false},
 		{"2.1.340", "/Users/u/.local/share/claude/versions/2.1.340 attach 23e74baf", false},
@@ -202,10 +207,11 @@ func TestHostCmd(t *testing.T) {
 		{"opencode", "opencode serve --bg-spare", false},
 		{"node", "node server.js --bg-spare", false},
 		{"vim", "vim claude.md --bg-spare", false},
-		{"bash", "bash -c claude --bg-spare", true}, // (the walk passes shells over by their command name)
+		{"bash", "bash -c claude --bg-spare", false}, // (a word after the program is its argument)
+		{"make", "make claude --bg-spare", false},
 		{"", "", false},
 	} {
-		if got := hostCmd(c.comm, c.args); got != c.want {
+		if got := hostCmd(agentOf(c.comm, strings.Fields(c.args))); got != c.want {
 			t.Errorf("%q %q: %v, want %v", c.comm, c.args, got, c.want)
 		}
 	}
@@ -245,9 +251,6 @@ func TestSharedHost(t *testing.T) {
 		{"copilotd", tab(50, table{p(50, 1, "copilotd", "")}), stale, daemon},
 		{"copilot --host-ahp", tab(50, table{p(50, 1, "copilot", "copilot --host-ahp")}), stale, daemon},
 		{"agy remote-control", tab(40, table{p(40, 1, "agy", "agy remote-control run")}), map[string]string{}, daemon},
-		// An agent started inside a host's session has the host's environment too.
-		{"claude -p inside a grok leader's session", table{p(100, 95, "sh", "sh -c x"), p(95, 94, "2.1.340", "claude -p review"),
-			p(94, 60, "zsh", "zsh -c claude -p review"), p(60, 1, "grok", "grok agent leader")}, stale, daemon},
 		// Not hosts: the tab's own session, with its marker and multiplexer.
 		{"claude in a tab", tab(90, table{p(90, 80, "2.1.340", "claude --resume abc"), p(80, 79, "-zsh", "-zsh"), p(79, 1, "sshd", "sshd: u@ttys001")}), plain,
 			Tab{St: "a", Tm: mkB, N: -1}},
@@ -425,10 +428,11 @@ func TestSharedHostProcesses(t *testing.T) {
 		}
 		return pids
 	}
-	host := func(start int) bool {
-		d := &detector{in: Input{Agent: "claude"}, p: newMemo(sys.Table()), start: start}
-		return d.sharedHost()
+	origin := func(start int) Origin {
+		d := &detector{in: Input{Agent: "claude"}, p: newMemo(sys.Table()), start: start, top: os.Getpid()}
+		return d.origin()
 	}
+	host := func(start int) bool { return origin(start).Host }
 	versions := "/Users/u/.local/share/claude/versions/2.1.340"
 	for _, c := range []struct {
 		name string
@@ -441,7 +445,6 @@ func TestSharedHostProcesses(t *testing.T) {
 		{"grok leader", [][]string{{"/home/u/.grok/downloads/grok-1.0.104-linux-x86_64", "agent", "leader"}}},
 		{"copilot AHP host", [][]string{{"copilot", "--host-ahp"}}},
 		{"agy remote control", [][]string{{"agy", "remote-control", "run"}}},
-		{"claude -p in a grok leader's session", [][]string{{"grok", "agent", "leader"}, {"claude", "-p", "review"}}},
 	} {
 		pids := chain(c.cmds...)
 		if !host(pids[0]) {
@@ -453,8 +456,297 @@ func TestSharedHostProcesses(t *testing.T) {
 	pt := sys.Table()
 	for _, pid := range pids[1:] {
 		p, ok := pt.Get(pid)
-		if a := pt.Args(pid); !ok || a == "" || hostCmd(p.Comm, a) {
+		if a := pt.Args(pid); !ok || a == "" || hostCmd(agentOf(p.Comm, strings.Fields(a))) {
 			t.Errorf("process %d (%q, %q): a host", pid, p.Comm, a)
 		}
+	}
+	// An agent another agent's session started (AhMunGa/simple-term#1590), through the stand-ins of a
+	// shell (they are this program, so a shell only by its arguments): the hook's agent and the one
+	// above it. The walk ends at this test's own process.
+	for _, c := range []struct {
+		name string
+		cmds [][]string
+		want Origin
+	}{
+		{"agy, zsh, claude -p", [][]string{{"agy", "--dangerously-skip-permissions"}, {"zsh", "-c", "claude -p x"}, {"claude", "-p", "x"}},
+			Origin{Agent: "claude", Headless: true, Under: "agy"}},
+		{"claude, bash, codex exec", [][]string{{"claude", "--model", "opus"}, {"bash", "-c", "codex exec x"}, {"codex", "exec", "x"}},
+			Origin{Agent: "codex", Headless: true, Under: "claude"}},
+		{"codex, sh, agy -p", [][]string{{"codex", "--no-daemon"}, {"sh", "-c", "agy -p x"}, {"agy", "-p", "x"}},
+			Origin{Agent: "agy", Headless: true, Under: "codex"}},
+		{"gemini, zsh, claude -p", [][]string{{"gemini"}, {"zsh", "-c", "claude -p x"}, {"claude", "-p", "x"}},
+			Origin{Agent: "claude", Headless: true, Under: "gemini"}},
+		{"claude, zsh, claude (the same agent)", [][]string{{"claude"}, {"zsh", "-c", "claude"}, {"claude"}},
+			Origin{Agent: "claude", Under: "claude"}},
+		{"claude -p in a grok leader's session", [][]string{{"grok", "agent", "leader"}, {"claude", "-p", "review"}},
+			Origin{Agent: "claude", Headless: true, Under: "grok"}},
+		// Not started by another agent: a tab's session, its launcher, a host's chain.
+		{"a tab's claude", [][]string{{"claude", "--resume", "abc"}}, Origin{Agent: "claude"}},
+		{"npm's codex launcher", [][]string{{"node", "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js"}, {"codex"}},
+			Origin{Agent: "codex"}},
+		{"claude background session", [][]string{{versions, "daemon", "run"}, {"claude bg-spare", "--bg-spare", "/tmp/c.sock"}},
+			Origin{Agent: "claude", Host: true}},
+		{"claude -p a script runs", [][]string{{"make", "claude"}, {"sh", "-c", "claude -p x"}, {"claude", "-p", "x"}},
+			Origin{Agent: "claude", Headless: true}},
+	} {
+		pids := chain(c.cmds...)
+		if got := origin(pids[0]); got != c.want {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}
+
+// --- the agent that runs the hook (AhMunGa/simple-term#1590) ---------------------------------
+
+func TestAgentOf(t *testing.T) {
+	for _, c := range []struct {
+		comm, args, name, rest string
+	}{
+		{"claude", "claude --model opus", "claude", "--model opus"},
+		{"2.1.340", "/Users/u/.local/share/claude/versions/2.1.340 --resume x", "claude", "--resume x"},
+		{"2.1.340", "/Users/u/Application Support/claude/versions/2.1.340 daemon run", "claude", "daemon run"},
+		{"codex", "/Users/u/My Tools/codex exec x", "codex", "exec x"},
+		{"codex.exe", "C:\\Users\\Claude Martin\\AppData\\Roaming\\npm\\codex.exe exec x", "codex", "exec x"},
+		{"Code.exe", "C:\\Users\\Claude Martin\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe --type=renderer", "", ""},
+		{"node", "node --no-warnings /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js -p hi", "claude", "-p hi"},
+		{"node", "node /opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js exec x", "codex", "exec x"},
+		{"node", "node /opt/homebrew/lib/node_modules/@google/gemini-cli/dist/index.js -p x", "gemini", "-p x"},
+		{"node", "node /opt/homebrew/bin/gemini", "gemini", ""},
+		{"bun", "bun /x/opencode.js run go", "opencode", "run go"},
+		{"node.exe", "C:\\Program Files\\nodejs\\node.exe C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@github\\copilot\\index.js -p x", "copilot", "-p x"},
+		{"grok-1.0.104-ma", "/Users/u/.grok/downloads/grok-1.0.104-macos-aarch64 -p x", "grok", "-p x"},
+		{"opencode.exe", "/opt/homebrew/lib/node_modules/@opencode/cli/bin/opencode.exe serve --service", "opencode", "serve --service"},
+		{"copilotd", "", "copilotd", ""},
+		// A word after the program is its argument, never a program.
+		{"make", "make claude", "", ""},
+		{"node", "node /opt/homebrew/bin/npm run codex", "", ""},
+		{"bash", "bash -c claude -p x", "", ""},
+		{"tail", "tail -f logs/claude", "", ""},
+		{"vim", "/usr/bin/vim notes/claude", "", ""},
+		// Words are joined only where the command name says so, never because a path is not there.
+		{"vim", "/nonexistent/vim notes/claude", "", ""},
+		{"vim", "vim notes/claude", "", ""},
+		{"vim.exe", "C:\\nonexistent\\vim.exe notes\\claude", "", ""},
+		{"nvim", "/nonexistent/vim notes/claude", "", ""},
+		{"", "/nonexistent/vim notes/claude", "", ""},
+		{"node", "node /nonexistent/dir with space/codex.js exec", "", ""},
+		{"node", "node /nonexistent/vim notes/claude", "", ""},
+		{"copilot-runtime", "/Applications/x/copilot-runtime --headless", "", ""},
+		{"node", "node server.js", "", ""},
+		{"node", "node", "", ""},
+		{"", "", "", ""},
+	} {
+		name, rest := agentOf(c.comm, strings.Fields(c.args))
+		if name != c.name || strings.Join(rest, " ") != c.rest {
+			t.Errorf("%q %q: %q %q, want %q %q", c.comm, c.args, name, rest, c.name, c.rest)
+		}
+	}
+	// A runtime's script in a folder with blanks that is there.
+	dir := filepath.Join(t.TempDir(), "my tools", "codex dir")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "codex.js")
+	if err := os.WriteFile(script, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range []string{"node " + script + " exec x", "node --no-warnings " + script + " exec x"} {
+		if name, rest := agentOf("node", strings.Fields(args)); name != "codex" || strings.Join(rest, " ") != "exec x" {
+			t.Errorf("%q: %q %q, want codex exec x", args, name, rest)
+		}
+	}
+	// The same words with a folder that is not there name nothing.
+	if name, _ := agentOf("node", strings.Fields("node "+filepath.Join(filepath.Dir(dir), "gone dir", "codex.js")+" exec")); name != "" {
+		t.Errorf("a script that is not there: %q", name)
+	}
+}
+
+func TestHeadless(t *testing.T) {
+	for _, c := range []struct {
+		args string
+		want bool
+	}{
+		{"claude -p fix it", true}, {"claude --model opus --print", true}, {"claude --output-format json -p x", true},
+		{"claude", false}, {"claude --model opus --permission-mode auto", false}, {"claude --resume abc", false},
+		{"claude -- -p", false}, {"claude bg-spare --bg-spare /tmp/c.sock", false},
+		{"codex exec fix it", true}, {"codex e fix it", true}, {"codex -C /w exec --json x", true}, {"codex review", true},
+		{"codex mcp-server", true}, {"codex", false}, {"codex resume x", false}, {"codex -a never -- exec the plan", false},
+		{"codex app-server --listen unix:// --managed-daemon", false}, {"codex --frobnicate exec x", false},
+		{"agy -p x", true}, {"agy --print x", true}, {"agy --prompt=x", true}, {"agy --prompt-interactive x", false},
+		{"agy --dangerously-skip-permissions", false}, {"agy remote-control run", false},
+		{"grok -p x", true}, {"grok --single x", true}, {"grok --prompt-file f", true}, {"grok --prompt-json {}", true},
+		{"grok", false}, {"grok agent leader", false},
+		{"copilot -p x", true}, {"copilot --prompt x", true}, {"copilot --ahp", false}, {"copilot --host-ahp", false},
+		{"opencode run go", true}, {"opencode", false}, {"opencode -c", false}, {"opencode serve --service", false},
+		{"opencode --prompt x", false}, {"opencode /w", false},
+		{"gemini -p x", true}, {"gemini --prompt x", true}, {"gemini -i x", false}, {"gemini", false},
+	} {
+		name, rest := agentOf("", strings.Fields(c.args))
+		if got := headless(name, rest); got != c.want {
+			t.Errorf("%q: %v, want %v", c.args, got, c.want)
+		}
+	}
+}
+
+// Which agent runs the hook, by its ancestors: the nearest agent, its own processes right above
+// it, and an agent above those that started it.
+func TestOrigin(t *testing.T) {
+	p := func(pid, ppid int, comm, args string) fake {
+		return fake{sys.Proc{Pid: pid, Ppid: ppid, Comm: comm}, args, "", nil}
+	}
+	// The pane's shell under a multiplexer, a tab's login shell under sshd.
+	herdrPane := table{p(30, 31, "-zsh", "-zsh"), p(31, 32, "herdr", "/opt/homebrew/bin/herdr server"), p(32, 33, "herdr", "herdr"),
+		p(33, 1, "-zsh", "-zsh")}
+	sshTab := table{p(30, 31, "-zsh", "-zsh"), p(31, 1, "sshd", "sshd: u@ttys001")}
+	at := func(top table, procs ...fake) table { return append(append(table{}, procs...), top...) }
+	for _, c := range []struct {
+		name  string
+		procs table
+		want  Origin
+	}{
+		// The incident: a claude -p that agy ran in its herdr pane (AhMunGa/simple-term#1590).
+		{"agy, zsh, claude -p", at(herdrPane, p(100, 90, "sh", "/bin/sh -c hook"), p(90, 80, "2.1.340", "claude -p review this"),
+			p(80, 70, "zsh", "zsh -c claude -p review this"), p(70, 30, "agy", "agy --dangerously-skip-permissions")),
+			Origin{Agent: "claude", Headless: true, Under: "agy"}},
+		{"claude, bash, codex exec", at(sshTab, p(100, 90, "zsh", "zsh -lc hook"), p(90, 80, "codex", "codex exec fix it"),
+			p(80, 70, "bash", "bash -c codex exec fix it"), p(70, 30, "2.1.340", "claude --model opus")),
+			Origin{Agent: "codex", Headless: true, Under: "claude"}},
+		{"codex, sh, agy -p", at(sshTab, p(100, 90, "sh", "sh -c hook"), p(90, 80, "agy", "agy -p go"), p(80, 70, "sh", "sh -c agy -p go"),
+			p(70, 30, "codex", "codex --no-daemon")), Origin{Agent: "agy", Headless: true, Under: "codex"}},
+		{"grok, zsh, copilot -p", at(sshTab, p(100, 90, "sh", "sh -c hook"), p(90, 80, "node", "node /usr/lib/node_modules/@github/copilot/index.js -p x"),
+			p(80, 70, "zsh", "zsh -c copilot -p x"), p(70, 30, "grok", "grok")), Origin{Agent: "copilot", Headless: true, Under: "grok"}},
+		{"copilot, bash, grok -p", at(sshTab, p(100, 90, "sh", "sh -c hook"), p(90, 80, "grok-1.0.104-ma", "/Users/u/.grok/downloads/grok-1.0.104-macos-aarch64 -p x"),
+			p(80, 70, "bash", "bash -c grok -p x"), p(70, 30, "copilot", "copilot")), Origin{Agent: "grok", Headless: true, Under: "copilot"}},
+		{"opencode, sh, claude -p", at(sshTab, p(100, 90, "sh", "sh -c hook"), p(90, 80, "claude", "claude -p x"), p(80, 70, "sh", "sh -c claude -p x"),
+			p(70, 30, "opencode", "opencode")), Origin{Agent: "claude", Headless: true, Under: "opencode"}},
+		{"gemini, zsh, claude -p", at(sshTab, p(100, 90, "sh", "sh -c hook"), p(90, 80, "claude", "claude -p x"), p(80, 70, "zsh", "zsh -c claude -p x"),
+			p(70, 30, "node", "node /opt/homebrew/bin/gemini")), Origin{Agent: "claude", Headless: true, Under: "gemini"}},
+		// Through a test runner and npm: other programs between are passed over.
+		{"claude, make, npm, node, opencode run", at(sshTab, p(100, 90, "opencode", "opencode run go"), p(90, 80, "node", "node /usr/bin/npm run e2e"),
+			p(80, 70, "make", "make e2e"), p(70, 60, "zsh", "zsh -c make e2e"), p(60, 30, "claude", "claude")),
+			Origin{Agent: "opencode", Headless: true, Under: "claude"}},
+		// An MCP server one agent started itself, with no shell between: another agent's still.
+		{"claude, codex mcp-server", at(sshTab, p(100, 90, "sh", "sh -c hook"), p(90, 70, "codex", "codex mcp-server"), p(70, 30, "claude", "claude")),
+			Origin{Agent: "codex", Headless: true, Under: "claude"}},
+		// Copilot CLI's daemon is Copilot's own: a session it started is its own.
+		{"copilotd's session", at(sshTab, p(100, 90, "sh", "sh -c hook"), p(90, 80, "copilot", "copilot --resume x"), p(80, 1, "copilotd", "")),
+			Origin{Agent: "copilot", Host: true}},
+		// Not started by another agent: a pane's or a tab's session, its launcher, a host's chain.
+		{"claude in a herdr pane", at(herdrPane, p(100, 90, "sh", "sh -c hook"), p(90, 30, "2.1.340", "claude --model opus")), Origin{Agent: "claude"}},
+		{"agy in a tab", at(sshTab, p(100, 90, "sh", "sh -c hook"), p(90, 30, "agy", "agy")), Origin{Agent: "agy"}},
+		{"claude -p in a tab", at(sshTab, p(100, 90, "sh", "sh -c hook"), p(90, 30, "claude", "claude -p x")), Origin{Agent: "claude", Headless: true}},
+		{"npm's codex launcher", at(sshTab, p(100, 90, "zsh", "zsh -lc hook"), p(90, 80, "codex", "codex resume x"),
+			p(80, 30, "node", "node /opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js resume x")), Origin{Agent: "codex"}},
+		{"codex's daemon", table{p(100, 90, "sh", "sh -c hook"), p(90, 80, "codex", "/Users/u/.codex/packages/app-server-daemon/releases/0.177.4/bin/codex app-server --listen unix:// --managed-daemon"),
+			p(80, 1, "codex", "/Users/u/.codex/packages/app-server-daemon/releases/0.177.4/bin/codex app-server daemon pid-update-loop")}, Origin{Agent: "codex"}},
+		{"claude background session", table{p(100, 90, "sh", "sh -c hook"), p(90, 80, "2.1.340", "claude bg-spare --bg-spare /tmp/c.sock"),
+			p(80, 70, "2.1.340", "claude bg-pty-host --bg-pty-host /tmp/p.sock 200 50 -- /Users/u/.local/share/claude/versions/2.1.340 --bg-spare /tmp/c.sock"),
+			p(70, 1, "2.1.340", "/Users/u/.local/share/claude/versions/2.1.340 daemon run --origin transient")}, Origin{Agent: "claude", Host: true}},
+		{"grok leader", table{p(100, 60, "sh", "sh -c hook"), p(60, 1, "grok", "grok agent leader")}, Origin{Agent: "grok", Host: true}},
+		// A claude -p that a background session's command ran is that session's.
+		{"claude bg-spare, zsh, claude -p", table{p(100, 95, "sh", "sh -c hook"), p(95, 94, "2.1.340", "claude -p x"), p(94, 90, "zsh", "zsh -c claude -p x"),
+			p(90, 80, "2.1.340", "claude bg-spare --bg-spare /tmp/c.sock"), p(80, 1, "2.1.340", "/Users/u/.local/share/claude/versions/2.1.340 daemon run")},
+			Origin{Agent: "claude", Headless: true, Under: "claude"}},
+		// Words after another program name none: an agent a Makefile or a package script starts.
+		{"make claude", at(sshTab, p(100, 90, "sh", "sh -c hook"), p(90, 80, "claude", "claude"), p(80, 70, "sh", "sh -c claude"), p(70, 30, "make", "make claude")),
+			Origin{Agent: "claude"}},
+		{"npm run codex", at(sshTab, p(100, 90, "sh", "sh -c hook"), p(90, 80, "codex", "codex"), p(80, 70, "sh", "sh -c codex"),
+			p(70, 30, "node", "node /opt/homebrew/bin/npm run codex")), Origin{Agent: "codex"}},
+		// The walk ends at a multiplexer, the way into the machine and what cannot be read.
+		{"an agent beyond the pane's server", table{p(100, 90, "sh", "sh -c hook"), p(90, 80, "claude", "claude"), p(80, 70, "-zsh", "-zsh"),
+			p(70, 60, "tmux", "tmux new -s w"), p(60, 1, "agy", "agy")}, Origin{Agent: "claude"}},
+		{"an agent beyond sshd", table{p(100, 90, "sh", "sh -c hook"), p(90, 80, "claude", "claude"), p(80, 1, "sshd", "sshd: u"), p(1, 0, "agy", "agy")},
+			Origin{Agent: "claude"}},
+		{"a parent that cannot be read", table{p(100, 90, "sh", "sh -c hook"), p(90, 999, "claude", "claude -p x")}, Origin{Agent: "claude", Headless: true}},
+		// Parent ids that come back to a process already read (Windows hands a gone process's id out
+		// again): the walk ends there.
+		{"its own processes in a loop", table{p(100, 90, "sh", "sh -c hook"), p(90, 80, "codex", "codex app-server --managed-daemon"),
+			p(80, 90, "codex", "codex app-server daemon pid-update-loop")}, Origin{Agent: "codex"}},
+		{"a loop above it", table{p(100, 90, "sh", "sh -c hook"), p(90, 80, "claude", "claude -p x"), p(80, 70, "zsh", "zsh -c claude -p x"),
+			p(70, 80, "x", "x")}, Origin{Agent: "claude", Headless: true}},
+		{"a loop back to the hook's agent", table{p(100, 90, "sh", "sh -c hook"), p(90, 80, "claude", "claude"), p(80, 90, "zsh", "zsh")},
+			Origin{Agent: "claude"}},
+		{"its own processes, 7 of them", table{p(100, 90, "sh", ""), p(90, 91, "codex", "codex"), p(91, 92, "codex", "codex"),
+			p(92, 93, "codex", "codex"), p(93, 94, "codex", "codex"), p(94, 95, "codex", "codex"), p(95, 96, "codex", "codex"),
+			p(96, 97, "codex", "codex"), p(97, 1, "claude", "claude")}, Origin{Agent: "codex"}},
+		{"no agent", table{p(100, 80, "sh", "sh -c hook"), p(80, 1, "-zsh", "-zsh")}, Origin{}},
+		// 6 steps at most to the hook's agent, then 8 above its own processes.
+		{"an agent 7 steps up", table{p(100, 101, "sh", ""), p(101, 102, "x1", "x1"), p(102, 103, "x2", "x2"), p(103, 104, "x3", "x3"),
+			p(104, 105, "x4", "x4"), p(105, 106, "x5", "x5"), p(106, 1, "claude", "claude")}, Origin{}},
+		{"another agent 9 steps above", table{p(100, 90, "sh", ""), p(90, 1001, "claude", "claude -p x"), p(1001, 1002, "a1", "a1"),
+			p(1002, 1003, "a2", "a2"), p(1003, 1004, "a3", "a3"), p(1004, 1005, "a4", "a4"), p(1005, 1006, "a5", "a5"), p(1006, 1007, "a6", "a6"),
+			p(1007, 1008, "a7", "a7"), p(1008, 1009, "a8", "a8"), p(1009, 1, "agy", "agy")}, Origin{Agent: "claude", Headless: true}},
+		{"another agent 8 steps above", table{p(100, 90, "sh", ""), p(90, 1001, "claude", "claude -p x"), p(1001, 1002, "a1", "a1"),
+			p(1002, 1003, "a2", "a2"), p(1003, 1004, "a3", "a3"), p(1004, 1005, "a4", "a4"), p(1005, 1006, "a5", "a5"), p(1006, 1007, "a6", "a6"),
+			p(1007, 1009, "a7", "a7"), p(1009, 1, "agy", "agy")}, Origin{Agent: "claude", Headless: true, Under: "agy"}},
+	} {
+		d := &detector{p: newMemo(c.procs), start: 100}
+		if got := d.origin(); got != c.want {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
+	}
+	// Nothing can be read (the tests' none): no origin.
+	if o := (&detector{p: sys.NoProcs{}, off: true, start: 100}).origin(); o != (Origin{}) {
+		t.Errorf("no process read: %+v", o)
+	}
+}
+
+// The variables of a multiplexer are the hook's own only inside that multiplexer's server
+// (AhMunGa/simple-term#1590).
+func TestMuxInherited(t *testing.T) {
+	p := func(pid, ppid int, comm, args string) fake {
+		return fake{sys.Proc{Pid: pid, Ppid: ppid, Comm: comm}, args, "", nil}
+	}
+	agent := table{p(100, 90, "sh", "sh -c hook"), p(90, 80, "claude", "claude"), p(80, 70, "-zsh", "-zsh")}
+	under := func(server ...fake) table {
+		tb := append(table{}, agent...)
+		if len(server) == 0 {
+			tb[2].Ppid = 1
+		}
+		return append(tb, server...)
+	}
+	tmuxEnv := map[string]string{"LC_SIMPLETERM_TAB": mkA, "TMUX": "/tmp/tmux-501/default,9,0", "TMUX_PANE": "%3"}
+	herdrEnv := map[string]string{"LC_SIMPLETERM_TAB": mkA, "HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1", "HERDR_SESSION": "s2"}
+	mux := func(m, pane, msess, msock string) Tab {
+		return Tab{St: "c", Why: "mux", Mux: m, Pane: pane, MSess: msess, MSock: msock, N: -1}
+	}
+	inherited := Tab{St: "c", Why: "daemon", Mux: "unknown", N: -1}
+	for _, c := range []struct {
+		name  string
+		procs table
+		env   map[string]string
+		want  Tab
+	}{
+		{"in tmux", under(p(70, 1, "tmux", "tmux new -s w")), tmuxEnv, mux("tmux", "%3", "", "/tmp/tmux-501/default")},
+		{"in tmux, Linux", under(p(70, 1, "tmux: server", "tmux new -s w")), tmuxEnv, mux("tmux", "%3", "", "/tmp/tmux-501/default")},
+		{"in herdr", under(p(70, 60, "herdr", "/opt/homebrew/bin/herdr server"), p(60, 1, "herdr", "herdr")), herdrEnv,
+			Tab{St: "c", Why: "mux", Mux: "herdr", Pane: "w1:p1", MSess: "s2", N: 0}}, // (no client of the session s2)
+		// Out of the pane: an app or a run that left it keeps its variables.
+		{"tmux variables outside tmux", under(), tmuxEnv, inherited},
+		{"herdr variables outside herdr", under(), herdrEnv, inherited},
+		{"herdr variables under a herdr client only", under(p(70, 1, "herdr", "herdr --session s2")), herdrEnv, inherited},
+		// Inside another multiplexer: that one, without the pane it does not run in.
+		{"tmux variables inside herdr", under(p(70, 1, "herdr", "herdr server")), tmuxEnv, mux("herdr", "", "", "")},
+		{"tmux variables inside dtach", under(p(70, 1, "dtach", "dtach -c /tmp/d bash")), tmuxEnv, mux("", "", "", "")},
+		// What cannot be read leaves them.
+		{"a parent that cannot be read", table{p(100, 90, "sh", "sh -c hook"), p(90, 999, "claude", "claude")}, tmuxEnv, mux("tmux", "%3", "", "/tmp/tmux-501/default")},
+		// No variables: abduco and dtach among the ancestors, else the marker.
+		{"inside abduco", under(p(70, 1, "abduco", "abduco -c w zsh")), map[string]string{"LC_SIMPLETERM_TAB": mkA}, mux("", "", "", "")},
+		{"a tmux server without its variables", under(p(70, 1, "tmux", "tmux new -s w")), map[string]string{"LC_SIMPLETERM_TAB": mkA},
+			Tab{St: "a", Tm: mkA, N: -1}},
+	} {
+		env := c.env
+		d := &detector{in: Input{Agent: "claude"}, p: newMemo(c.procs), start: 100, env: func(k string) string { return env[k] }}
+		d.root, d.proc = t.TempDir(), t.TempDir()
+		if d.run(); !reflect.DeepEqual(d.t, c.want) {
+			t.Errorf("%s: %+v, want %+v", c.name, d.t, c.want)
+		}
+	}
+	// An OpenCode 2.x hook bound to one TUI has that TUI's variables, not its service's.
+	env := herdrEnv
+	d := &detector{in: Input{Agent: "opencode", OC2: true, Claims: "one"}, p: newMemo(under()), start: 100, env: func(k string) string { return env[k] }}
+	d.root, d.proc = t.TempDir(), t.TempDir()
+	if d.run(); d.t.Mux != "herdr" || d.t.Pane != "w1:p1" || d.t.Why != "mux" {
+		t.Errorf("OpenCode 2.x bound to one TUI: %+v", d.t)
 	}
 }

@@ -473,10 +473,33 @@ session id too, but are no sign of the main thread going on, so a `done` that le
 work running is not lost to them. A `done` whose `Stop` carried `stop_hook_active: true` also carries
 `"stop_hook_active":true` in its plaintext.
 
+**An agent that another agent started, and a run of one prompt** (SimpleTerm issue #1590). An agent
+that another agent's session started (a command that session ran, such as `claude -p` from Antigravity
+CLI's terminal or `codex exec` from Claude Code's Bash tool, or its MCP server, `codex mcp-server`) has
+that session's environment: its tab marker, its `TMUX_PANE` or `HERDR_PANE_ID`, often its terminal.
+Nobody sits at a prompt of its own: its alerts would take you to the other agent's pane, and a
+permission request would hold it up for an answer nobody can give there. So the hook sends, records
+and waits for nothing of such an agent (Antigravity CLI still gets its default answer). It tells
+them apart by its ancestors' command names and arguments: the agent that runs the hook is the
+nearest of Claude Code, Codex, Copilot CLI, Antigravity CLI, Grok Build, OpenCode and Gemini CLI
+among 6 ancestors (over shells); the processes of the same agent right above it are its own (a
+launcher such as npm's `codex.js`, a shared host's chain); another agent within 8 more steps, over
+shells and other programs (`make`, `npm`, a test runner), started it. The walk ends at the way into
+the machine (`sshd`, `login`), a multiplexer (tmux, screen, herdr, abduco, dtach: a pane's processes
+are its server's children) and the system's own processes, so an agent in its own pane or tab is
+never another's. A sub-agent of a session (`agent_id`) runs in the session's own process and is
+reported as before, and so are a shared host's sessions (`c` `daemon`, see `tab`). A run of one prompt
+that you or a script start (`claude -p`, `codex exec`, `e`, `review` or `mcp-server`, `agy -p`,
+`copilot -p`, `grok -p`, `opencode run`) is reported (its turn's end, an error), but it has no prompt:
+its permission requests, questions, forms and plans are sent nowhere and wait for nothing, and the
+agent decides as it does without the hook. Where the process table cannot be read, the hook goes on
+as before. A request it skips leaves a line in `agent-hook.log` (`skip nested under=<agent>` or
+`skip headless`).
+
 **The end of a Copilot CLI session.** Copilot CLI writes no OSC 7501 `clear` when it exits
 (1.0.109), so SimpleTerm would keep it as the tab's agent until the next shell prompt. On
-`sessionEnd` the hook writes `ESC ] 7501 ; state=clear BEL` to its terminal, before anything else,
-once: only in a SimpleTerm session (`SIMPLETERM=1`), outside tmux, screen and herdr (`TMUX`, `STY`
+`sessionEnd` the hook writes `ESC ] 7501 ; state=clear BEL` to its terminal, before anything else
+(but for a Copilot CLI that another agent's session ran), once: only in a SimpleTerm session (`SIMPLETERM=1`), outside tmux, screen and herdr (`TMUX`, `STY`
 and `HERDR_ENV` all empty: there the bytes would reach the multiplexer, and a `clear` passed out of
 one pane could end another pane's agent), and when `/dev/tty` opens (`copilot -p` in a pipe has
 none). Otherwise it writes nothing. Copilot runs its hooks in the shell's session, so the write
@@ -545,9 +568,14 @@ fields and skip the rest). The contract is in the SimpleTerm app's specs (`index
   host (`copilot --host-ahp`, `copilotd`) and Antigravity CLI's remote control (`agy
   remote-control`). Such a host has the environment of the tab that started it, for every session
   it runs, so its marker and its `TMUX` or `HERDR_*` would put another tab's alerts on that tab.
-  The hook tells it from the command names and arguments of up to 6 of its ancestors (over shells,
-  and past an agent that is no host: an agent started in a host's session has the host's
-  environment too); the app places such a session by its id.
+  The hook tells it from the command names and arguments of the agent that runs the hook and of that
+  agent's own processes right above it (see [What it sends](#what-it-sends): an agent that another
+  agent's session started sends nothing at all); the app places such a session by its id. Likewise
+  `TMUX`, `STY` and `HERDR_*` count only where that multiplexer's server is the nearest one among the
+  hook's ancestors (SimpleTerm issue #1590): a process outside it (an app started from one of its
+  panes, a run whose pane has closed) is `{"st":"c","why":"daemon"}` with `mux` `unknown` and no
+  `pane`, `msess` or `msock`, and one inside another multiplexer is `c` `mux` with that multiplexer
+  and no pane. Ancestors that cannot be read leave the variables as they are.
 - **What is asked** (`req`): the window's kind (shell, edit, read, web, mcp, question, plan, form,
   login, other), the tool, the request itself (the command and its description, the file and the
   change as a replacement, a whole new file or a patch, the URL, the MCP server, tool and
@@ -983,9 +1011,12 @@ it to go back to the default).
   made) in `tab`. A process it cannot read (gone, another user's, a macOS system binary) is only
   counted, and a Codex screen it cannot read gives "unknown", never "not a SimpleTerm tab". The
   check for a container looks for `/.dockerenv`, `/run/.containerenv` and whether process 1 has a
-  variable named `container`. Windows reads no other process's environment. To tell another
-  agent's shared host (0.13.0) it reads the command names and arguments of up to 6 of the hook's
-  ancestors and keeps nothing of them.
+  variable named `container`. Windows reads no other process's environment. To tell which agent
+  runs the hook (another agent's shared host from 0.13.0; another agent's command or a run of one
+  prompt, SimpleTerm issue #1590) and which multiplexer it runs in, it reads the command names and
+  arguments of the hook's ancestors (up to the way into the machine, a multiplexer's server or the
+  system's own processes), checks with a `stat` whether a JS runtime's script path with blanks names a
+  file, and keeps nothing of them.
 - A permission answer is signed by the device; the hook ignores an answer whose signature does not match.
 - The hook keeps a 200-line log in `~/.simpleterm/agent-hook.log` with event types, the first
   8 characters of link IDs and HTTP results, never message text or host names.
@@ -1152,6 +1183,13 @@ Windows: which tab looks at a tmux or herdr pane, and the watch on the Codex pla
   them, joined by blanks: a `claude` whose whole prompt is `daemon run`, or a `grok` whose
   whole prompt is `agent leader`, reads as a host too; a host started with an option and its value
   before its own arguments is not seen. SimpleTerm `if/hook-tab-identity#shared-host`, issue #1415.
+- **Agents that other agents start, and runs of one prompt** (SimpleTerm issue #1590) are told by the
+  arguments as `ps` shows them too: a prompt given on the command line that holds `-p` (or another
+  such option of the agent) as a word of its own reads as a run of one prompt, whose requests are not
+  sent; an agent that a program which is no agent started (a script, `make`, CI) is reported as
+  usual, and so is one whose starting agent is more than 8 steps above it or cannot be read. An
+  OpenCode 2.x `opencode run` runs in the background service, so it is told only with
+  `--standalone`. An IDE or SDK session of an agent (no terminal) is not a run of one prompt.
 - **The tab of an agent is not always known.** Inside screen, abduco and dtach the hook says only
   that it is inside a multiplexer; a tmux or herdr client that runs inside another multiplexer is
   only counted; OpenCode 2.x is always `c` `daemon`; Zellij is not detected, so an agent there
@@ -1248,6 +1286,8 @@ read of another process (`ps`, `tmux`, `proc/`, `root/`); `none` turns those rea
 suite sets it, so that no case reads the processes of the machine it runs on; only `t_daemon_tabid` reads them, for
 the shared hosts it starts itself). `SIMPLETERM_HOOK_TEST_AGENTRUN` (a JSON list of `{"exe","argv"}`) makes the
 program a stand-in agent with those arguments that runs the next command line as its child, the last one the hook;
+`SIMPLETERM_HOOK_TEST_IDTOP` is the pid of the suite's own process, where those reads end (an agent that runs the
+suite is not the stand-ins' parent);
 `SIMPLETERM_HOOK_TEST_RECONNECT` is the seconds a request waits for the app's next connection (20), `_SETTLE` those
 Copilot CLI's hook waits for its turn's lines (1).
 

@@ -59,7 +59,8 @@ func Run(agent, mode string, args []string, stdin io.Reader) {
 		_, _ = io.Copy(io.Discard, stdin)
 		return
 	}
-	if h.Agent == "copilot" && h.Mode == "sessionEnd" {
+	// Before anything else, but not for a Copilot CLI that another agent's session ran (ours).
+	if h.Agent == "copilot" && h.Mode == "sessionEnd" && h.look().Origin().Under == "" {
 		copilotClear()
 	}
 	if h.Agent == "codex-notify" {
@@ -74,8 +75,11 @@ func Run(agent, mode string, args []string, stdin io.Reader) {
 	if os.Getenv("SIMPLETERM_PROBE") == "1" {
 		return
 	}
-	h.refreshLinks()
 	h.parse()
+	if !h.ours() {
+		return
+	}
+	h.refreshLinks()
 	// Nothing to do without a link or a SimpleTerm session. An OpenCode session that a
 	// SimpleTerm TUI names is recorded with no link either (if/session-record#opencode2).
 	if len(h.Links) == 0 && os.Getenv("SIMPLETERM") != "1" && (h.Agent != "opencode" || !h.OC.St) {
@@ -100,6 +104,46 @@ func Run(agent, mode string, args []string, stdin io.Reader) {
 		ctl.NoteServer(h.RawSid, os.Getppid())
 	}
 	h.handle()
+}
+
+// ours tells whether this run is reported (AhMunGa/simple-term#1590). An agent that another
+// agent's session started (a command it ran, its MCP server) has that session's environment and
+// terminal, and nobody at a prompt of its own: nothing of it is sent, recorded or waited for. A
+// run of one prompt (claude -p, codex exec, ...) is reported, but asks nobody: no one answers at
+// its prompt, and a wait would only hold it up. A sub-agent of a session (agent_id) runs in the
+// session's own process and is the session's. What the process table cannot tell is reported.
+func (h *Hook) ours() bool {
+	o := h.look().Origin()
+	why := ""
+	switch {
+	case o.Under != "":
+		why = "nested under=" + o.Under
+	case o.Headless && h.asks():
+		why = "headless"
+	default:
+		return true
+	}
+	// A request it would have sent (not every tool call of Antigravity CLI's).
+	if h.asks() && (h.Agent != "agy" || h.Tool == "ask_question") {
+		h.log("skip "+why, h.Event)
+	}
+	return false
+}
+
+// asks tells whether the event asks the person at the agent's prompt (a permission, a question,
+// a form, a plan to review, the agent waiting for input) or keeps what a later one asks
+// (Antigravity's plan, Copilot CLI's question).
+func (h *Hook) asks() bool {
+	switch h.Agent + ":" + h.Event {
+	case "claude:PermissionRequest", "codex:PermissionRequest", "opencode:PermissionRequest", "claude:Notification",
+		"grok:Notification", "copilot:notification", "opencode:Notification", "opencode:Form", "agy:PreToolUse", "agy:PostToolUse":
+		return true
+	case "claude:PreToolUse":
+		return h.Tool == "AskUserQuestion"
+	case "copilot:preToolUse":
+		return h.Tool == "exit_plan_mode" || h.Tool == "ask_user"
+	}
+	return false
 }
 
 // finish ends the run: Antigravity's answer, the background work, the log.
