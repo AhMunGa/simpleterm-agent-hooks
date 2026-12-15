@@ -555,9 +555,19 @@ func (d *detector) origin() Origin {
 	}
 	o := &Origin{}
 	d.org = o
+	// A parent id can name a process that came after its child (Windows hands a gone process's
+	// id out again): a walk that comes back to a process it read ends there.
+	seen := map[int]bool{}
+	step := func(pid int) (sys.Proc, bool) {
+		if seen[pid] {
+			return sys.Proc{}, false
+		}
+		seen[pid] = true
+		return d.step(pid)
+	}
 	pid, self, name, rest := d.start, 0, "", []string(nil)
 	for k := 0; name == "" && k < 6; k++ {
-		p, ok := d.step(pid)
+		p, ok := step(pid)
 		if !ok {
 			return *o
 		}
@@ -569,8 +579,12 @@ func (d *detector) origin() Origin {
 	}
 	d.self = self
 	o.Agent, o.Host, o.Headless = family(name), hostCmd(name, rest), headless(name, rest)
-	for {
-		p, ok := d.step(pid)
+	for k := 0; ; k++ {
+		if k == 6 {
+			// (Longer than any launcher or host's chain: what is above is not known.)
+			return *o
+		}
+		p, ok := step(pid)
 		if !ok {
 			return *o
 		}
@@ -581,8 +595,9 @@ func (d *detector) origin() Origin {
 		o.Host = o.Host || hostCmd(name, rest)
 		pid = p.Ppid
 	}
+	delete(seen, pid) // (read again by the walk above them)
 	for k := 0; k < 8; k++ {
-		p, ok := d.step(pid)
+		p, ok := step(pid)
 		if !ok {
 			break
 		}

@@ -628,6 +628,17 @@ func TestOrigin(t *testing.T) {
 		{"an agent beyond sshd", table{p(100, 90, "sh", "sh -c hook"), p(90, 80, "claude", "claude"), p(80, 1, "sshd", "sshd: u"), p(1, 0, "agy", "agy")},
 			Origin{Agent: "claude"}},
 		{"a parent that cannot be read", table{p(100, 90, "sh", "sh -c hook"), p(90, 999, "claude", "claude -p x")}, Origin{Agent: "claude", Headless: true}},
+		// Parent ids that come back to a process already read (Windows hands a gone process's id out
+		// again): the walk ends there.
+		{"its own processes in a loop", table{p(100, 90, "sh", "sh -c hook"), p(90, 80, "codex", "codex app-server --managed-daemon"),
+			p(80, 90, "codex", "codex app-server daemon pid-update-loop")}, Origin{Agent: "codex"}},
+		{"a loop above it", table{p(100, 90, "sh", "sh -c hook"), p(90, 80, "claude", "claude -p x"), p(80, 70, "zsh", "zsh -c claude -p x"),
+			p(70, 80, "x", "x")}, Origin{Agent: "claude", Headless: true}},
+		{"a loop back to the hook's agent", table{p(100, 90, "sh", "sh -c hook"), p(90, 80, "claude", "claude"), p(80, 90, "zsh", "zsh")},
+			Origin{Agent: "claude"}},
+		{"its own processes, 7 of them", table{p(100, 90, "sh", ""), p(90, 91, "codex", "codex"), p(91, 92, "codex", "codex"),
+			p(92, 93, "codex", "codex"), p(93, 94, "codex", "codex"), p(94, 95, "codex", "codex"), p(95, 96, "codex", "codex"),
+			p(96, 97, "codex", "codex"), p(97, 1, "claude", "claude")}, Origin{Agent: "codex"}},
 		{"no agent", table{p(100, 80, "sh", "sh -c hook"), p(80, 1, "-zsh", "-zsh")}, Origin{}},
 		// 6 steps at most to the hook's agent, then 8 above its own processes.
 		{"an agent 7 steps up", table{p(100, 101, "sh", ""), p(101, 102, "x1", "x1"), p(102, 103, "x2", "x2"), p(103, 104, "x3", "x3"),
