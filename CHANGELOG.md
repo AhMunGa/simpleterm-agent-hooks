@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.15.0 - 2026-12-17
+
+- **A relay that fails for a moment is tried again.** The background child (and `simpleterm notify
+  --strict`) sends a relay link's `/v1/ingest` again after no answer or an HTTP 5xx (Cloud Run's 502 and
+  503): 3 tries at most, about 0.5 and 1.5 seconds apart with jitter, within the send's time limit, the
+  same sealed body and `rid` each time, so the relay's idempotency keeps it to one push. Never after a 4xx
+  (400, 401, 403, 410, 413, 429), never to an SSH tunnel, and never in a hook the agent waits for. A
+  `done`, `question`, `error`, `auth`, `notify` or `resolved` is no longer lost to one failed request.
+- **Korean, Japanese and Chinese text fits the relay** (SimpleTerm `if/event-v2-limits#field-limits`). The
+  byte limits of a request's text count a Hangul syllable or a CJK character three times; they are now
+  `req.ask.qs.#.q` 600/360 (tunnel/relay; was 400/160), `req.ask.qs.#.h` 96/64 (64/32),
+  `req.ask.qs.#.opts.#.l` 300/128 (200/64) and `req.scopes.#.label` 300/128 (200/80): a relay keeps a
+  question of 120 syllables (the 120 columns of a quick question, so a 55-syllable one is no longer cut and
+  keeps its Android option buttons), an option or a scope of 42. `req.ask.desc`, `req.ask.msg` and
+  `req.ask.text` stay 1024/200: at 300 bytes the longest Korean request of the fixtures (`budget_stage2`)
+  loses its whole `req.ask` on a relay. The 2048 and 32768 byte budgets and the stages that keep to them
+  are unchanged; a question with 8 options of 42 syllables or more (or a 200-syllable one with 4 options of
+  64) now fills the relay's budget, and stage 1 leaves it out there where 0.14.2 sent it cut.
+- **A cut plan or last message closes its code block.** A plan (`req.ask.text`) or a turn's last message
+  (`turn.last`) cut inside a fenced code block (```` ``` ```` or `~~~`, any length) ends with a matching
+  fence within the field's limit, so the rest of the app's card does not read as code; `cut` still names
+  the size before the cut.
+- **OpenCode: Esc ends the turn.** `session.execution.interrupted` of the session itself (not a child
+  session's, which stays `SubagentStop`) runs the hook with `StopCancelled`: `state` `idle` with
+  `turn.end: interrupt` and no `done`, as Claude Code's Esc. The session stayed `running` until its next
+  turn.
+- **tmux 3.3a-12.el10 to 3.3a-14.el10 is not read.** On RHEL, AlmaLinux and Rocky Linux 10 these builds can
+  abort the whole tmux server on `capture-pane` (`tmux -V` says only 3.3a). On Linux the hook asks `rpm -q
+  tmux` once (2 s at most, nothing without `rpm`) and leaves out the watch on Codex's plan picker there;
+  `simpleterm-hook doctor` warns (`tmux`, `el10_capture_pane_crash`) and says to upgrade.
+- **`simpleterm notify --strict`** sends at once and waits: exit 0 when a link took it, 1 when none did or
+  there is no link. **The body from standard input**: `-` reads it to its end; without a body, piped input
+  (or a file) is read when it begins within a second; a terminal or `/dev/null` is not read; 64 KiB kept.
+  `simpleterm notify --help`.
+- **`simpleterm ask --option <choice>`**, given 2 or 3 times: choices with commas in them. Not together with
+  `--choices`.
+- **A nested agent sends nothing, a one-shot run asks nobody** (PR #45, issue AhMunGa/simple-term#1590). The hook
+  walks up its ancestors once to find the agent that runs it: an agent another agent's session started (a
+  `claude -p` that Antigravity ran in its herdr pane) sends, records and waits for nothing, and a run of one
+  prompt (`-p`, `codex exec`, `opencode run`) is reported but asks nobody. `TMUX`, `STY` and `HERDR_*`
+  count only under that multiplexer's server; a program's path with blanks names its command (Windows).
+- **Another app's `codex app-server` is in no tab** (PR #46, issue AhMunGa/simple-term#1603). Orca's or VS Code's
+  own app-server is `b` with `mux` `unknown` and makes no new session record; Codex's shared daemon
+  (`--managed-daemon`, or the older one on `--listen unix://`) stays `c` `daemon`.
+
 ## 0.14.2 - 2026-12-14
 
 - **Codex hooks run on Windows** (issues AhMunGa/simple-term#1229, AhMunGa/simple-term#1231). Codex runs a hook's
