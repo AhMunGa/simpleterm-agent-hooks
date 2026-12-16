@@ -220,6 +220,13 @@ func (h *Hook) planWatch(rid string) {
 		}
 	}()
 	say := func(what string) { h.log("plan-watch rid="+rid, what) }
+	// No look at the pane where a look can take the user's whole tmux server down with it.
+	if t.Mux == "tmux" {
+		if nvr := tabid.TmuxCaptureRisk(); nvr != "" {
+			say("skipped: " + nvr + " can abort its server on capture-pane (simpleterm-hook doctor)")
+			return
+		}
+	}
 	say("start mux=" + t.Mux)
 	began, seen, miss, fail := time.Now(), false, 0, 0
 	for {

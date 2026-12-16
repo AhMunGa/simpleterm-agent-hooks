@@ -52,8 +52,8 @@ const (
 )
 
 // AskUsage is the short help of simpleterm ask.
-const AskUsage = "usage: simpleterm ask \"<question>\" [--title <title>] [--choices <a,b[,c]>] [--timeout <seconds>]\n" +
-	"                      [--require-remote] [--json]\n"
+const AskUsage = "usage: simpleterm ask \"<question>\" [--title <title>] [--choices <a,b[,c]> | --option <a> --option <b> ...]\n" +
+	"                      [--timeout <seconds>] [--require-remote] [--json]\n"
 
 // AskHelp is its long help.
 const AskHelp = AskUsage + `
@@ -61,6 +61,8 @@ Asks your SimpleTerm devices (and this terminal) and waits for the first answer.
 
   --title <title>      the card's title (default: the name of the script that asks)
   --choices <a,b[,c]>  2 or 3 choices instead of yes or no; the chosen one is printed
+  --option <choice>    one choice, given 2 or 3 times, for choices with commas in
+                       them (not with --choices)
   --timeout <seconds>  how long to wait, 1 to 3600 (default 120)
   --require-remote     only a device may answer: no question on this terminal
   --json               print {"decision","choice","source"} for an answer
@@ -83,7 +85,7 @@ type AskOpts struct {
 // ends the options.
 func ParseAsk(a []string) (o AskOpts, err error) {
 	o.Timeout = askTimeoutDef
-	var pos []string
+	var pos, options []string
 	seen := map[string]bool{}
 	title, choices, titled := "", "", false
 	for k := 0; k < len(a); k++ {
@@ -109,7 +111,7 @@ func ParseAsk(a []string) (o AskOpts, err error) {
 			if has {
 				return o, errors.New("--" + n + " takes no value")
 			}
-		case "title", "timeout", "choices":
+		case "title", "timeout", "choices", "option":
 			if !has {
 				if k+1 >= len(a) {
 					return o, errors.New("--" + n + " needs a value")
@@ -120,7 +122,8 @@ func ParseAsk(a []string) (o AskOpts, err error) {
 		default:
 			return o, errors.New("unknown option --" + n)
 		}
-		if seen[n] {
+		// --option is the one option given again: once per choice.
+		if seen[n] && n != "option" {
 			return o, errors.New("--" + n + " is given twice")
 		}
 		seen[n] = true
@@ -133,6 +136,8 @@ func ParseAsk(a []string) (o AskOpts, err error) {
 			title, titled = v, true
 		case "choices":
 			choices = v
+		case "option":
+			options = append(options, v)
 		case "timeout":
 			t, ok := sys.Uint(v)
 			if !ok || t < 1 || t > askTimeoutMax {
@@ -158,8 +163,15 @@ func ParseAsk(a []string) (o AskOpts, err error) {
 			return o, errors.New("the title is longer than " + strconv.Itoa(askTitleMax) + " characters")
 		}
 	}
-	if seen["choices"] {
-		for _, c := range strings.Split(choices, ",") {
+	list, from := options, "--option is given 2 or 3 times, once per choice"
+	switch {
+	case seen["choices"] && seen["option"]:
+		return o, errors.New("--choices and --option do not go together: give the choices one way")
+	case seen["choices"]:
+		list, from = strings.Split(choices, ","), "--choices takes 2 or 3 choices, separated by commas"
+	}
+	if seen["choices"] || seen["option"] {
+		for _, c := range list {
 			c = askLine(c)
 			switch {
 			case c == "":
@@ -175,7 +187,7 @@ func ParseAsk(a []string) (o AskOpts, err error) {
 			o.Choices = append(o.Choices, c)
 		}
 		if len(o.Choices) < 2 || len(o.Choices) > 3 {
-			return o, errors.New("--choices takes 2 or 3 choices, separated by commas")
+			return o, errors.New(from)
 		}
 	}
 	return o, nil

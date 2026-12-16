@@ -96,6 +96,7 @@ type Hook struct {
 	jobs      []Job
 	askReport usage.Report
 	answered  bool // the agent has its answer (Antigravity always gets one)
+	retry     bool // a relay link's ingest is tried again (post): the background child, notify --strict
 }
 
 // ocTab is what OpenCode's TUIs told its service about the session

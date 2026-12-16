@@ -3593,6 +3593,355 @@
    "conf": {},
    "files": {},
    "note": "a 64-character pane on the relay after stage 2: kept like mux (if/event-v2-limits#shrinking)"
+  },
+  {
+   "name": "cjk_question",
+   "agent": "claude",
+   "src": "synthetic: CJK field limits of 0.15.0 (SimpleTerm if/event-v2-limits#field-limits, if/relay-push-buttons#choices): an 80-syllable question and its options reach a relay uncut",
+   "steps": [
+    {
+     "args": [
+      "claude"
+     ],
+     "input": {
+      "session_id": "872e63d5-f55f-46fa-93db-a0062d1259fb",
+      "transcript_path": "/home/me/.claude/projects/-home-me-work-api/872e63d5.jsonl",
+      "cwd": "/home/me/work/api",
+      "permission_mode": "default",
+      "prompt_id": "1a533fe1-0f09-4d71-838d-6ff2442e77c3",
+      "hook_event_name": "PermissionRequest",
+      "tool_name": "AskUserQuestion",
+      "tool_input": {
+       "questions": [
+        {
+         "question": "데이터베이스를어느쪽으로옮길까요지금바로정해주세요데이터베이스를어느쪽으로옮길까요지금바로정해주세요데이터베이스를어느쪽으로옮길까요지금바로정해주세요데이터베?",
+         "header": "데이터베이스",
+         "multiSelect": false,
+         "options": [
+          {
+           "label": "PostgreSQL로 옮기기",
+           "description": "설명: PostgreSQL로 옮기기"
+          },
+          {
+           "label": "SQLite 그대로 두기",
+           "description": "설명: SQLite 그대로 두기"
+          },
+          {
+           "label": "나중에 다시 묻기",
+           "description": "설명: 나중에 다시 묻기"
+          }
+         ]
+        }
+       ]
+      }
+     },
+     "env": {}
+    }
+   ],
+   "links": [
+    "tunnel",
+    "relay2",
+    "relay1"
+   ],
+   "env": {},
+   "conf": {},
+   "files": {},
+   "note": ""
+  },
+  {
+   "name": "cjk_question_long",
+   "agent": "claude",
+   "src": "synthetic: CJK field limits of 0.15.0 (SimpleTerm if/event-v2-limits#field-limits, if/relay-push-buttons#choices): 110 syllables, 4 options of 42, uncut on a relay",
+   "steps": [
+    {
+     "args": [
+      "claude"
+     ],
+     "input": {
+      "session_id": "872e63d5-f55f-46fa-93db-a0062d1259fb",
+      "transcript_path": "/home/me/.claude/projects/-home-me-work-api/872e63d5.jsonl",
+      "cwd": "/home/me/work/api",
+      "permission_mode": "default",
+      "prompt_id": "1a533fe1-0f09-4d71-838d-6ff2442e77c3",
+      "hook_event_name": "PermissionRequest",
+      "tool_name": "AskUserQuestion",
+      "tool_input": {
+       "questions": [
+        {
+         "question": "데이터베이스를어느쪽으로옮길까요지금바로정해주세요데이터베이스를어느쪽으로옮길까요지금바로정해주세요데이터베이스를어느쪽으로옮길까요지금바로정해주세요데이터베이스를어느쪽으로옮길까요지금바로정해주세요데이터베이스를어느?",
+         "header": "가가가가가가가가가가가가가가가가가가가가가",
+         "multiSelect": false,
+         "options": [
+          {
+           "label": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+           "description": "설명: 가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가"
+          },
+          {
+           "label": "나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나",
+           "description": "설명: 나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나"
+          },
+          {
+           "label": "다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다",
+           "description": "설명: 다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다"
+          },
+          {
+           "label": "라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라",
+           "description": "설명: 라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라"
+          }
+         ]
+        }
+       ]
+      }
+     },
+     "env": {}
+    }
+   ],
+   "links": [
+    "tunnel",
+    "relay2",
+    "relay1"
+   ],
+   "env": {},
+   "conf": {},
+   "files": {},
+   "note": ""
+  },
+  {
+   "name": "cjk_question_stage1",
+   "agent": "claude",
+   "src": "synthetic: CJK field limits of 0.15.0 (SimpleTerm if/event-v2-limits#field-limits, if/relay-push-buttons#choices): two such questions are over 2048 bytes: stage 1 drops the second",
+   "steps": [
+    {
+     "args": [
+      "claude"
+     ],
+     "input": {
+      "session_id": "872e63d5-f55f-46fa-93db-a0062d1259fb",
+      "transcript_path": "/home/me/.claude/projects/-home-me-work-api/872e63d5.jsonl",
+      "cwd": "/home/me/work/api",
+      "permission_mode": "default",
+      "prompt_id": "1a533fe1-0f09-4d71-838d-6ff2442e77c3",
+      "hook_event_name": "PermissionRequest",
+      "tool_name": "AskUserQuestion",
+      "tool_input": {
+       "questions": [
+        {
+         "question": "데이터베이스를어느쪽으로옮길까요지금바로정해주세요데이터베이스를어느쪽으로옮길까요지금바로정해주세요데이터베이스를어느쪽으로옮길까요지금바로정해주세요데이터베이스를어느쪽으로옮길까요지금바로정해주세요데이터베이스를어느?",
+         "header": "가가가가가가가가가가가가가가가가가가가가가",
+         "multiSelect": false,
+         "options": [
+          {
+           "label": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+           "description": "설명: 가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가"
+          },
+          {
+           "label": "나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나",
+           "description": "설명: 나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나"
+          },
+          {
+           "label": "다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다",
+           "description": "설명: 다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다"
+          },
+          {
+           "label": "라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라",
+           "description": "설명: 라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라"
+          }
+         ]
+        },
+        {
+         "question": "데이터베이스를어느쪽으로옮길까요지금바로정해주세요데이터베이스를어느쪽으로옮길까요지금바로정해주세요데이터베이스를어느쪽으로옮길까요지금바로정해주세요데이터베이스를어느쪽으로옮길까요지금바로정해주세요데이터베이스를어느?",
+         "header": "나나나나나나나나나나나나나나나나나나나나나",
+         "multiSelect": false,
+         "options": [
+          {
+           "label": "마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마",
+           "description": "설명: 마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마마"
+          },
+          {
+           "label": "바바바바바바바바바바바바바바바바바바바바바바바바바바바바바바바바바바바바바바바바바바",
+           "description": "설명: 바바바바바바바바바바바바바바바바바바바바바바바바바바바바바바바바바바바바바바바바바바"
+          }
+         ]
+        }
+       ]
+      }
+     },
+     "env": {}
+    }
+   ],
+   "links": [
+    "tunnel",
+    "relay2",
+    "relay1"
+   ],
+   "env": {},
+   "conf": {},
+   "files": {},
+   "note": ""
+  },
+  {
+   "name": "cjk_question_cut",
+   "agent": "claude",
+   "src": "synthetic: CJK field limits of 0.15.0 (SimpleTerm if/event-v2-limits#field-limits, if/relay-push-buttons#choices): 125 syllables, a header of 22 and an option of 43 are cut between syllables",
+   "steps": [
+    {
+     "args": [
+      "claude"
+     ],
+     "input": {
+      "session_id": "872e63d5-f55f-46fa-93db-a0062d1259fb",
+      "transcript_path": "/home/me/.claude/projects/-home-me-work-api/872e63d5.jsonl",
+      "cwd": "/home/me/work/api",
+      "permission_mode": "default",
+      "prompt_id": "1a533fe1-0f09-4d71-838d-6ff2442e77c3",
+      "hook_event_name": "PermissionRequest",
+      "tool_name": "AskUserQuestion",
+      "tool_input": {
+       "questions": [
+        {
+         "question": "데이터베이스를어느쪽으로옮길까요지금바로정해주세요데이터베이스를어느쪽으로옮길까요지금바로정해주세요데이터베이스를어느쪽으로옮길까요지금바로정해주세요데이터베이스를어느쪽으로옮길까요지금바로정해주세요데이터베이스를어느쪽으로옮길까요지금바로정해주세요",
+         "header": "헤헤헤헤헤헤헤헤헤헤헤헤헤헤헤헤헤헤헤헤헤헤",
+         "multiSelect": false,
+         "options": [
+          {
+           "label": "나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나",
+           "description": "설명: 나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나"
+          },
+          {
+           "label": "아니요",
+           "description": "설명: 아니요"
+          }
+         ]
+        }
+       ]
+      }
+     },
+     "env": {}
+    }
+   ],
+   "links": [
+    "tunnel",
+    "relay2",
+    "relay1"
+   ],
+   "env": {},
+   "conf": {},
+   "files": {},
+   "note": ""
+  },
+  {
+   "name": "cjk_scopes",
+   "agent": "claude",
+   "src": "synthetic: CJK field limits of 0.15.0 (SimpleTerm if/event-v2-limits#field-limits, if/relay-push-buttons#choices): a scope's label of 40 syllables reaches a relay uncut",
+   "steps": [
+    {
+     "args": [
+      "claude"
+     ],
+     "input": {
+      "session_id": "872e63d5-f55f-46fa-93db-a0062d1259fb",
+      "transcript_path": "/home/me/.claude/projects/-home-me-work-api/872e63d5.jsonl",
+      "cwd": "/home/me/work/api",
+      "permission_mode": "default",
+      "prompt_id": "1a533fe1-0f09-4d71-838d-6ff2442e77c3",
+      "hook_event_name": "PermissionRequest",
+      "tool_name": "Bash",
+      "tool_input": {
+       "command": "npm run 배포",
+       "description": "배포 스크립트를 실행합니다"
+      },
+      "permission_suggestions": [
+       {
+        "type": "addRules",
+        "rules": [
+         {
+          "toolName": "Bash",
+          "ruleContent": "규규규규규규규규규규규규규규규규규규규규규규규규규규규규규규규규규규규규규규규규"
+         }
+        ],
+        "behavior": "allow",
+        "destination": "localSettings"
+       }
+      ]
+     },
+     "env": {}
+    }
+   ],
+   "links": [
+    "tunnel",
+    "relay2",
+    "relay1"
+   ],
+   "env": {},
+   "conf": {},
+   "files": {},
+   "note": ""
+  },
+  {
+   "name": "plan_fence_cut",
+   "agent": "claude",
+   "src": "synthetic: a plan cut inside a code block is closed within its limit (0.15.0; relay 600 bytes, tunnel 24 KiB)",
+   "steps": [
+    {
+     "args": [
+      "claude"
+     ],
+     "input": {
+      "session_id": "872e63d5-f55f-46fa-93db-a0062d1259fb",
+      "transcript_path": "/home/me/.claude/projects/-home-me-work-api/872e63d5.jsonl",
+      "cwd": "/home/me/work/api",
+      "permission_mode": "default",
+      "prompt_id": "1a533fe1-0f09-4d71-838d-6ff2442e77c3",
+      "hook_event_name": "PermissionRequest",
+      "tool_name": "ExitPlanMode",
+      "tool_input": {
+       "plan": "## 계획\n1. 파서를 나눈다\n```go\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\nx := parse(input) // 한글 주석\n```\n2. 테스트를 더한다\n",
+       "planFilePath": "/home/me/.claude/plans/plan-a.md"
+      }
+     },
+     "env": {}
+    }
+   ],
+   "links": [
+    "tunnel",
+    "relay2",
+    "relay1"
+   ],
+   "env": {},
+   "conf": {},
+   "files": {},
+   "note": ""
+  },
+  {
+   "name": "done_fence_cut",
+   "agent": "claude",
+   "src": "synthetic: a last message cut inside a code block is closed within turn.last's 4000 bytes (0.15.0)",
+   "steps": [
+    {
+     "args": [
+      "claude"
+     ],
+     "input": {
+      "session_id": "872e63d5-f55f-46fa-93db-a0062d1259fb",
+      "transcript_path": "/home/me/.claude/projects/-home-me-work-api/872e63d5.jsonl",
+      "cwd": "/home/me/work/api",
+      "permission_mode": "default",
+      "prompt_id": "1a533fe1-0f09-4d71-838d-6ff2442e77c3",
+      "hook_event_name": "Stop",
+      "stop_hook_active": false,
+      "last_assistant_message": "Done. The new handler:\n~~~~ts\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\nconst x = handle(req) // 처리\n~~~~\nAll tests pass."
+     },
+     "env": {}
+    }
+   ],
+   "links": [
+    "tunnel",
+    "relay2"
+   ],
+   "env": {},
+   "conf": {},
+   "files": {},
+   "note": ""
   }
  ]
 }

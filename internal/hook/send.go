@@ -2,6 +2,7 @@ package hook
 
 import (
 	"context"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -107,10 +108,11 @@ func (h *Hook) seal(l *links.Link, e *Event) (string, wire.Meta) {
 
 // answer is what a link said to an event.
 type answer struct {
-	push string // the push result, http<code> without one, seal
-	code int
-	err  string // the error code of a 400
-	held bool   // the app holds the request back for a wait the user is looking at
+	push  string // the push result, http<code> without one, seal
+	code  int
+	err   string // the error code of a 400
+	held  bool   // the app holds the request back for a wait the user is looking at
+	tries int    // the tries it took (post)
 
 	// A tunnel's routing fields (if/ssh-tunnel-http#routing), each only in its own form.
 	skipAll bool     // skip_all_relays: no relay link gets the event
@@ -222,8 +224,45 @@ func keep(s, set string) string {
 
 const lower = "abcdefghijklmnopqrstuvwxyz-"
 
+// retryWaits are the pauses before the second and the third try of a relay link's ingest
+// (retryOK): about 0.5 and 1.5 seconds, each a random 0.75 to 1.25 of it, so 2.5 seconds at
+// most in all.
+var retryWaits = [...]time.Duration{500 * time.Millisecond, 1500 * time.Millisecond}
+
+// retryJitter is a pause as it is waited: a random 0.75 to 1.25 of d, so that the hooks of
+// many hosts do not come back to a relay in step. A variable: tests wait no random time.
+var retryJitter = func(d time.Duration) time.Duration { return d*3/4 + rand.N(d/2+1) }
+
+// retrySleep waits d; false when ctx ended first. A variable: tests do not wait.
+var retrySleep = func(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// retryOK tells whether an ingest that got code is tried again: no answer (a connection that
+// failed or broke, a time limit) or a 5xx, such as Cloud Run's 502 and 503 while an instance
+// starts or goes. Never another answer: a 4xx (400, 401, 403, 410, 413, 429) says the same
+// again, and a 429 asks for less.
+func retryOK(code int) bool { return code == 0 || code >= 500 }
+
+// retryMin is the least time a retry needs left before the post's limit to be worth trying.
+const retryMin = time.Second
+
 // post sends a sealed body. A tunnel answers at once or not at all (a dead port may
 // belong to something else by now); a relay may hold the request a few seconds.
+//
+// Where h.retry is on (the background child, simpleterm notify --strict), a relay link is
+// tried again after no answer or a 5xx: 3 tries at most, the pauses of retryWaits between
+// them, all within limit and ctx. Each try sends the same body, so the same rid: the relay
+// takes a repeated rid once (if/relay-http#ingest-order step 1), and a try that reached it
+// though its answer was lost pushes nothing twice. A tunnel is never tried again: its port
+// may be another program's by now.
 func (h *Hook) post(ctx context.Context, l *links.Link, ev, body string, limit time.Duration) answer {
 	if limit <= 0 || limit > 20*time.Second {
 		limit = 20 * time.Second
@@ -231,8 +270,22 @@ func (h *Hook) post(ctx context.Context, l *links.Link, ev, body string, limit t
 	if l.Tunnel {
 		limit = min(limit, 5*time.Second)
 	}
+	end := time.Now().Add(limit)
 	code, resp := l.Do(ctx, "POST", "/v1/ingest", body, limit, 4096)
-	a := answer{code: code, push: "http" + code3(code)}
+	tries := 1
+	for h.retry && !l.Tunnel && retryOK(code) && tries <= len(retryWaits) {
+		d := retryJitter(retryWaits[tries-1])
+		if time.Until(end)-d < retryMin || ctx.Err() != nil {
+			break
+		}
+		h.log("ingest ev="+ev, "link="+l.Short(), "http="+code3(code), "retry="+strconv.Itoa(tries), "in="+strconv.FormatInt(d.Milliseconds(), 10)+"ms")
+		if !retrySleep(ctx, d) {
+			break
+		}
+		code, resp = l.Do(ctx, "POST", "/v1/ingest", body, time.Until(end), 4096)
+		tries++
+	}
+	a := answer{code: code, push: "http" + code3(code), tries: tries}
 	push := ""
 	switch code {
 	case 200:
@@ -260,6 +313,9 @@ func (h *Hook) post(ctx context.Context, l *links.Link, ev, body string, limit t
 	words := []string{"ingest ev=" + ev, "link=" + l.Short(), "http=" + code3(code), "push=" + push}
 	if a.routed {
 		words = append(words, "route="+a.routeWords())
+	}
+	if tries > 1 {
+		words = append(words, "tries="+strconv.Itoa(tries))
 	}
 	h.log(words...)
 	return a
@@ -330,17 +386,33 @@ func (h *Hook) send(ev, rid, scope, file, text string) {
 	h.later(Job{Kind: "send", Ev: h.newEvent(ev, rid), Scope: scope, NoRelay: hold, File: file, Text: text})
 }
 
+// sendNow sends event ev to every link while the caller waits (simpleterm notify --strict),
+// and gives the number of links that took it.
+func (h *Hook) sendNow(ev string) int {
+	if len(h.Links) == 0 {
+		return 0
+	}
+	h.RidUsed = true
+	hold := h.hasRelay() && h.holdRelays(ev, h.Rid)
+	return h.deliver(&Job{Kind: "send", Ev: h.newEvent(ev, h.Rid), Scope: "all", NoRelay: hold, Sync: true})
+}
+
 // deliver sends a job's event. Tunnels go first, and their answers say which relay links
 // still get it (if/ssh-tunnel-http#routing): none when the user has it on a device that
 // needs no other, not that device's own, and after a hold only when the tunnel that held it
 // did not see it. A relay link left gets it with fast where nothing would tell the relay it
 // was seen; otherwise the relay holds the push a few seconds to hear the app's seen, so a
 // device that is connected gets no second alert.
-func (h *Hook) deliver(j *Job) {
+//
+// It gives the number of links that took the event (HTTP 200). A job the caller waits for
+// (Sync: simpleterm notify --strict) knows that it arrived once a tunnel took it: a hold that
+// tunnel asks for then goes on in the background child, with the relay links it leaves.
+func (h *Hook) deliver(j *Job) int {
 	tunnels, relays := h.loadLinks()
 	var mu sync.Mutex
 	var held []*links.Link
 	var ts []told
+	took := 0
 	each := func(h *Hook, ls []*links.Link, e *Event) {
 		var wg sync.WaitGroup
 		for _, l := range ls {
@@ -348,6 +420,9 @@ func (h *Hook) deliver(j *Job) {
 				a := h.ingest(context.Background(), l, e, 0)
 				mu.Lock()
 				defer mu.Unlock()
+				if a.ok() {
+					took++
+				}
 				if a.ok() && j.File != "" {
 					_ = sys.Write(j.File, j.Text+"\n")
 				}
@@ -370,11 +445,15 @@ func (h *Hook) deliver(j *Job) {
 	c := *h
 	c.jobs = nil
 	if j.Scope != "tunnel" && !j.NoRelay && len(relays) > 0 {
-		rt := j.route()
+		rt := j.route(h)
 		if j.Scope != "relay" {
 			rt = routeOf(ts)
 		}
-		wg.Go(func() { c.toRelays(j.Ev, relays, rt, each) })
+		if j.Sync && took > 0 && rt.hold > 0 && !rt.skipAll {
+			h.holdLater(j.Ev, rt)
+		} else {
+			wg.Go(func() { c.toRelays(j.Ev, relays, rt, each) })
+		}
 	}
 	// An undecidable request that a tunnel holds back for a wait the user is looking
 	// at is told again while it is open (if/ssh-tunnel-wait#held-undecidable).
@@ -386,6 +465,23 @@ func (h *Hook) deliver(j *Job) {
 	if atomic.LoadInt32(&c.logged) != 0 {
 		atomic.StoreInt32(&h.logged, 1)
 	}
+	mu.Lock()
+	defer mu.Unlock()
+	return took
+}
+
+// holdLater hands the relay links' part of event e, which a tunnel holds (route rt), to the
+// background child: it waits out the hold there and asks the tunnels that held it, as deliver
+// would have.
+func (h *Hook) holdLater(e *Event, rt route) {
+	var files []string
+	for _, l := range rt.holders {
+		files = append(files, l.File)
+	}
+	c := *e
+	c.Fast = rt.fast
+	h.log("route ev="+e.Ev, "hold"+strconv.Itoa(rt.hold)+": in the background")
+	h.later(Job{Kind: "send", Ev: &c, Scope: "relay", Skip: rt.ids(), N: int64(rt.hold), A: files})
 }
 
 // toRelays sends event e to the relay links route rt leaves.

@@ -6691,6 +6691,27 @@ def t_plan_watch(s):
                 and reads(root) == 0, s.log_text()[-300:])
         for k in range(8):
             (run_dir / ("pw.other-%d" % k)).unlink()
+
+        # --- RHEL, AlmaLinux and Rocky Linux 10's tmux 3.3a-12 to 14 can abort its server on capture-pane: no read there
+        # (rpm names the package; tmux -V says only 3.3a). The next hook still ends the question. A fixed build is read.
+        for k, (nvr, skipped) in enumerate((("tmux-3.3a-13.el10_0.x86_64", True), ("tmux-3.3a-15.el10.x86_64", False))):
+            setup()
+            rid = "a0a0a0a0a0a0a0c%d" % k
+            root = fakes("el10-%d" % k, [PW_DIALOG], PW_IDLE)
+            write(root / "rpm", "#!/bin/sh\necho %s\n" % nvr).chmod(0o755)
+            plan_stop("pw-el10-%d" % k, env(root, tm_env, rid, SIMPLETERM_HOOK_TEST_PW_LIFE="2"))
+            s.settle("the plan watch (%s)" % nvr)
+            log = s.log_text()
+            if skipped:
+                s.check("plan watch: %s is not read (it can abort the tmux server)" % nvr, reads(root) == 0
+                        and "plan-watch rid=%s skipped: %s can abort its server on capture-pane" % (rid, nvr) in log, log[-400:])
+                hook("pw-el10-%d" % k, "UserPromptSubmit", env(root, tm_env, "b0b0b0b0b0b0b0c%d" % k), prompt="go on")
+                s.settle("the next hook's sends (el10)")
+                t_end, r_end = ends(rid)
+                s.check("plan watch: %s: the next hook ends the question" % nvr, len(t_end) == 1 and len(r_end) == 1
+                        and res(r_end[0]).get("out") == "terminal", str([res(r) for r in t_end + r_end]))
+            else:
+                s.check("plan watch: %s is read" % nvr, reads(root) > 0 and "plan-watch rid=%s start mux=tmux" % rid in log, log[-400:])
     finally:
         tun.terminate()
         tun.wait(5)
@@ -11101,6 +11122,20 @@ def t_scan_doctor(s):
     s.check("doctor: no test alert unasked", not ingests(s))
     s.cli("doctor", "--send-test")
     s.check("doctor --send-test: one alert", [r["body"]["ev"] for r in ingests(s)] == ["test"], str(ingests(s))[:300])
+    # RHEL, AlmaLinux and Rocky Linux 10's tmux 3.3a-12 to 14 (rpm's stand-in): a warning, and what to do.
+    if not IS_WIN:
+        root = s.tmp / "el10"
+        for nvr, warn in (("tmux-3.3a-14.el10.x86_64", True), ("tmux-3.3a-15.el10.x86_64", False), ("package tmux is not installed", False)):
+            write(root / "rpm", "#!/bin/sh\necho '%s'\n" % nvr).chmod(0o755)
+            rc, out, err = s.cli("doctor", "--json", env={"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_IDBIN": str(root)})
+            c = [x for x in json.loads(out or "{}").get("checks", []) if x["id"] == "tmux"]
+            if warn:
+                s.check("doctor: %s is a warning, with the fix" % nvr, rc == 0 and len(c) == 1 and c[0]["state"] == "warn"
+                        and c[0]["why"] == "el10_capture_pane_crash" and nvr in c[0]["fix"] and "3.3a-14.el10" in c[0]["fix"], str(c) + err[-200:])
+                rc, out, err = s.cli("doctor", env={"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_IDBIN": str(root)})
+                s.check("doctor: the warning in words", "warn  tmux: el10 capture pane crash - " + nvr in out, out[-600:])
+            else:
+                s.check("doctor: %s: no tmux warning" % nvr, rc == 0 and not c, str(c))
     for x in (".claude", ".codex", ".copilot"):
         shutil.rmtree(s.home / x, ignore_errors=True)
 
@@ -12096,6 +12131,186 @@ def t_tunnel_first_waits(s):
         tun.wait(5)
 
 
+# --- 0.15.0: relay retries, notify --strict and standard input, ask --option -------------------------------------------
+
+def t_notify_strict(s):
+    """simpleterm notify --strict: sent while the program waits; a relay that answers 5xx or not at all is tried again, 3 times
+    at most, with the same body (so the same rid: the relay pushes it once), never after a 4xx; exit 1 when no link took it.
+    Without --strict the program ends at once and its background child tries again."""
+    def notify(*args):
+        t0 = time.time()
+        rc, out, err = s.cli("notify", *args)
+        return rc, err, time.time() - t0
+
+    s.setup([(LINK_A, {"push": "sent", "refuse_seq": {"notify": [502, 503]}})])
+    rc, err, el = notify("--strict", "Build", "done")
+    rec = ingests(s, "notify")
+    s.check("notify --strict: 502, then 503, then taken: exit 0", rc == 0 and [r.get("status", 200) for r in rec] == [502, 503, 200],
+            "%s %r %s" % (rc, err[-200:], [r.get("status") for r in rec]))
+    s.check("notify --strict: every try the same body and rid", len(rec) == 3 and len({json.dumps(r["body"], sort_keys=True) for r in rec}) == 1
+            and rec[2]["plain_json"].get("title") == "Build" and rec[2]["plain_json"].get("msg") == "done", str(rec)[:400])
+    s.check("notify --strict: the tries in the log, about 2 s of pauses", "retry=1" in s.log_text() and "retry=2" in s.log_text()
+            and "http=200 push=sent tries=3" in s.log_text() and 1.0 < el < 15, "%.1f s %s" % (el, s.log_text()[-400:]))
+    s.setup([(LINK_A, {"refuse": {"notify": 500}})])
+    rc, err, el = notify("--strict", "Build")
+    s.check("notify --strict: 500 every time: 3 tries, exit 1", rc == 1 and len(ingests(s, "notify")) == 3 and "no linked device took it" in err,
+            "%s %r %d" % (rc, err[-300:], len(ingests(s, "notify"))))
+    for code in (429, 400, 410):
+        s.setup([(LINK_A, {"refuse": {"notify": code}})])
+        rc, err, el = notify("--strict", "Build")
+        s.check("notify --strict: %d is not tried again, exit 1" % code, rc == 1 and len(ingests(s, "notify")) == 1, "%s %r" % (rc, err[-200:]))
+    # A tunnel is asked once; the relay beside it takes it: exit 0.
+    tun, tctl = s.spawn_mock()
+    try:
+        s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url}), (LINK_A, {"push": "sent"})])
+        tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, refuse={"notify": 503})}})
+        rc, err, el = notify("--strict", "Build")
+        s.check("notify --strict: a tunnel's 503 is not tried again; the relay took it", rc == 0 and len(ingests(s, "notify", tctl)) == 1
+                and len(ingests(s, "notify")) == 1, "%s %r" % (rc, err[-200:]))
+    finally:
+        tun.terminate()
+        tun.wait(5)
+    s.setup([])
+    rc, err, el = notify("--strict", "Build")
+    s.check("notify --strict: no link: exit 1, says so", rc == 1 and "no linked device" in err, "%s %r" % (rc, err))
+    # Not strict: exit 0 at once, whatever the relay says; the background child tries 3 times.
+    s.setup([(LINK_A, {"refuse": {"notify": 503}})])
+    rc, err, el = notify("Build", "done")
+    s.settle("simpleterm notify's background tries")
+    s.check("notify: exit 0 at once; the background child tries 3 times", rc == 0 and el < 2.5 and len(ingests(s, "notify")) == 3,
+            "%s %.1f s %d" % (rc, el, len(ingests(s, "notify"))))
+
+
+def t_notify_stdin(s):
+    """simpleterm notify's body from standard input: - reads it to its end (64 KiB kept, 200 characters sent, as for a body
+    argument; - on a terminal is wrong use). Without -, standard input is never read: a title-only notify in a script's
+    loop (while read l; do simpleterm notify "$l"; done) leaves the loop its input, and a pipe that never ends holds
+    nothing up."""
+    s.setup([(LINK_A, {"push": "disabled"})])
+
+    def sent(args, inp=None, stdin=None):
+        s.ctl("/_ctl/reset", {})
+        kw = {"stdin": stdin} if inp is None else {"input": inp}
+        p = s.proc_run([str(BIN), "notify"] + args, env=s.env(), cwd=str(s.tmp), timeout=30, **kw)
+        rec = wait_for(lambda: ingests(s, "notify"), 20)
+        return p.returncode, (rec[0].get("plain_json") or {}) if rec else {}
+
+    for name, args, inp, want in (("-", ["Build", "-"], b"line one\n  line two\n", "line one line two"),
+                                  ("- in Korean", ["Build", "-"], "한글 본문\n".encode(), "한글 본문"),
+                                  ("a body argument, input piped in", ["Build", "argument"], b"piped", "argument"),
+                                  ("no body, input piped in", ["Build"], b"piped", ""),
+                                  ("- and 300 KB", ["Build", "-"], b"x" * 300000, "x" * 200),
+                                  ("- and nothing", ["Build", "-"], b"", "")):
+        rc, p = sent(args, inp)
+        s.check("notify stdin (%s)" % name, rc == 0 and p.get("title") == "Build" and p.get("msg") == want, "%s %r" % (rc, str(p)[:300]))
+    f = write(s.tmp / "body.txt", "from a file\n")
+    for args, want in ((["Build", "-"], "from a file"), (["Build"], "")):
+        with open(str(f), "rb") as fh:
+            rc, p = sent(args, stdin=fh)
+        s.check("notify stdin: a file, %r" % args, rc == 0 and p.get("msg") == want, "%s %r" % (rc, p))
+    # A pipe whose writer never ends: a title-only notify returns at once.
+    s.ctl("/_ctl/reset", {})
+    p = s.popen([str(BIN), "notify", "Quiet"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=s.env(), cwd=str(s.tmp))
+    t0 = time.time()
+    try:
+        rc = p.wait(timeout=15)
+    finally:
+        p.stdin.close()
+    el = time.time() - t0
+    rec = wait_for(lambda: ingests(s, "notify"), 20)
+    s.check("notify stdin: a pipe that never ends holds a title-only notify up not at all", rc == 0 and el < 1.5 and rec
+            and rec[0]["plain_json"].get("msg") == "", "%s %.1f s %s" % (rc, el, str(rec)[:200]))
+    if not IS_WIN:
+        # A script's loop keeps its input: one notify per line, from a pipe and from a file.
+        lines = write(s.tmp / "hosts.txt", "one\ntwo\nthree\n")
+        for how, script in (("a pipe", 'printf "one\\ntwo\\nthree\\n" | while read l; do "$0" notify "$l"; done'),
+                            ("a file", 'while read l; do "$0" notify "$l"; done < "$1"')):
+            s.ctl("/_ctl/reset", {})
+            p = s.proc_run(["/bin/sh", "-c", script, str(BIN), str(lines)], env=s.env(), cwd=str(s.tmp), timeout=60, stdin=subprocess.DEVNULL)
+            wait_for(lambda: len(ingests(s, "notify")) >= 3, 20)
+            s.settle("the loop's notifications (%s)" % how)
+            got = sorted((r.get("plain_json") or {}).get("title") for r in ingests(s, "notify"))
+            s.check("notify in a while-read loop over %s: one per line" % how, p.returncode == 0 and got == ["one", "three", "two"],
+                    "%s %s" % (p.returncode, got))
+        s.ctl("/_ctl/reset", {})
+        rc, tty = notify_pty(s, ["notify", "Build", "-"])
+        s.check("notify stdin: - on a terminal is wrong use", rc == 2 and b"standard input" in tty, "%s %r" % (rc, tty[-300:]))
+        rc, tty = notify_pty(s, ["notify", "Build"])
+        s.check("notify stdin: a terminal is not read", rc == 0 and wait_for(lambda: ingests(s, "notify"), 20), "%s %r" % (rc, tty[-300:]))
+    rc, out, err = s.cli("notify", "--help")
+    s.check("notify --help", rc == 0 and "--strict" in out and "standard input" in out, out[-400:])
+
+
+def t_ask_option(s):
+    """simpleterm ask --option: one choice each, commas and all, 2 or 3 of them; not with --choices."""
+    tun, tctl = s.spawn_mock()
+    try:
+        ask_links(s, tctl, {"decisions": [{"decision": "allow", "after": 1, "dext": {"act": "answer", "answers": [{"q": 0, "pick": [1]}]}}]})
+        rc, out, err, el = ask_finish(ask_start(s, "계속할까요?", "--option", "Yes, proceed", "--option", "No, wait a moment", "--title", "deploy"))
+        s.check("ask --option: the app's pick is printed whole, comma and all", rc == 0 and out == "No, wait a moment\n", "%s %r %r" % (rc, out, err[-300:]))
+        t_req = ingests(s, "question", tctl)
+        q = (((t_req[0].get("plain_json") or {}).get("req") or {}).get("ask") or {}).get("qs") if t_req else None
+        s.check("ask --option: the question's options", q == [{"q": "계속할까요?", "h": "deploy", "multi": False, "free": False,
+                "opts": [{"l": "Yes, proceed"}, {"l": "No, wait a moment"}]}], str(q))
+        s.settle("the ends")
+    finally:
+        tun.terminate()
+        tun.wait(5)
+    s.setup([(LINK_A, {"fmt": 2})])
+    for args, why in ((["x", "--option", "a"], "2 or 3 times"), (["x", "--option", "a", "--option", "b", "--option", "c", "--option", "d"], "2 or 3 times"),
+                      (["x", "--option", "a", "--option", "b", "--choices", "c,d"], "do not go together"),
+                      (["x", "--option", "Yes", "--option", "yes"], "twice"), (["x", "--option"], "needs a value")):
+        rc, out, err = s.cli("ask", *args)
+        s.check("ask --option %r: exit 2, %s" % (args[1:], why), rc == 2 and why in err and "usage: simpleterm ask" in err, "%s %r" % (rc, err[-300:]))
+    s.check("ask --option: nothing sent for wrong use", not ingests(s), str(ingests(s))[:200])
+    rc, out, err = s.cli("ask", "--help")
+    s.check("ask --help names --option", rc == 0 and "--option <choice>" in out, out[-500:])
+
+
+def t_opencode_interrupt(s):
+    """OpenCode's session.execution.interrupted (Esc): for a child session its subagent's end (SubagentStop), for the session's
+    own turn the turn's end as an interrupt (StopCancelled): the state goes idle with turn.end interrupt, and no done goes
+    anywhere. A turn that succeeds still has its done."""
+    if not NODE or IS_WIN:
+        return
+    d = str(s.tmp)
+    ev = lambda n, kind, sid: {"event": {"id": "evi_%d" % n, "type": "session.execution." + kind, "location": {"directory": d}, "data": {"sessionID": sid}}}
+    sess = {"ses_m": {"title": "Main"}, "ses_c": {"title": "Look around", "parentID": "ses_m", "agent": "explore"}}
+    # What the plugin runs the hook with.
+    s.setup([(LINK_A, {"push": "disabled"})])
+    hook, cap, got = oc_capture_hook(s)
+    node_plugin(s, "v2", {"directory": d, "wait": 5000, "env": {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_OC_HOOK": str(hook), "SIMPLETERM_OC_CAPTURE": str(cap)},
+                          "sessions": sess, "steps": [ev(1, "started", "ses_m"), ev(2, "started", "ses_c"), {"sleep": 300}, ev(3, "interrupted", "ses_c"),
+                                                      {"sleep": 300}, ev(4, "interrupted", "ses_m")]})
+    names = [(i.get("hook_event_name"), i.get("session_id"), i.get("agent_id")) for _, i in got()
+             if str(i.get("hook_event_name")).startswith(("UserPrompt", "Subagent", "Stop"))]
+    # (Each session has its own lane: the main session's and the child's hooks may come in either order.)
+    s.check("opencode interrupt: a child's is SubagentStop, the session's own StopCancelled, no Stop",
+            sorted(map(str, names)) == sorted(map(str, [("UserPromptSubmit", "ses_m", None), ("SubagentStart", "ses_m", "ses_c"),
+                                                        ("SubagentStop", "ses_m", "ses_c"), ("StopCancelled", "ses_m", None)])), str(names))
+    # The program itself: running, then idle as an interrupt; no done.
+    tun, tctl = s.spawn_mock()
+    try:
+        for name, end, want_done in (("interrupted", "interrupted", False), ("succeeded", "succeeded", True)):
+            s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url}), (LINK_A, {"push": "disabled"})])
+            tctl("/_ctl/reset", {})
+            tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown")}})
+            node_plugin(s, "v2", {"directory": d, "wait": 5000, "sessions": {"ses_m": {"title": "Main"}},
+                                  "steps": [ev(10, "started", "ses_m"), {"sleep": 1200}, ev(11, end, "ses_m")]})
+            s.settle("the plugin's hooks (%s)" % name)
+            states = [((r.get("plain_json") or {}).get("st"), ((r.get("plain_json") or {}).get("turn") or {}).get("end")) for r in ingests(s, "state", tctl)]
+            done = ingests(s, "done") + ingests(s, "done", tctl)
+            if want_done:
+                s.check("opencode interrupt: a turn that succeeds is done", done, str(states))
+            else:
+                s.check("opencode interrupt: running, then idle as an interrupt", states[:1] == [("running", None)] and states[-1:] == [("idle", "interrupt")],
+                        str(states))
+                s.check("opencode interrupt: no done to a relay or the app", not done, str(done)[:300])
+    finally:
+        tun.terminate()
+        tun.wait(5)
+
+
 def t_hang(s):
     """Not a case of a run: t_watchdog runs it, in a run of its own. It hangs, as does a process it started."""
     p = s.popen([sys.executable, "-I", "-c", "import time\ntime.sleep(600)", str(s.tmp)])
@@ -12132,6 +12347,7 @@ TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t
          t_v2_state, t_v2_state_turns, t_sub_sessions, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
          t_v2_versions, t_v2_claude_question_once, t_alerts_vectors, t_alerts_file, t_alerts_relay,
          t_ask_remote, t_ask_devices, t_ask_choices, t_ask_timeout, t_ask_signal, t_ask_unreachable, t_ask_args, t_ask_tty,
+         t_notify_strict, t_notify_stdin, t_ask_option, t_opencode_interrupt,
          t_replay_reconnect, t_daemon_tabid, t_tunnel_routing, t_tunnel_first_waits, t_watchdog]
 
 # Seconds a settle on Windows waits after the last process and relay request (Suite.settle).

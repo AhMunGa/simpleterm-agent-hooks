@@ -812,9 +812,18 @@ export default {
         case "session.execution.failed":
           return inLane(d.sessionID, (job) => turnEnd(event, d, cwd, running, open, by, job));
         case "session.execution.interrupted":
+          // Esc (or the app's interrupt) stopped an execution: a child session's is its
+          // subagent's end; the session's own is the end of its turn, as an interrupt, which
+          // no succeeded follows: the hook clears running without a done (StopCancelled, as
+          // Grok's; SimpleTerm if/event-v2-turn, turn.end interrupt).
           return inLane(d.sessionID, async (job) => {
             const info = await sessionInfo(ctx, d.sessionID);
-            if (!job.abandoned && info.parentID) await subagent("SubagentStop", d.sessionID, info, cwd, job);
+            sessions.parent.set(d.sessionID, info.parentID || "");
+            if (job.abandoned) return;
+            if (info.parentID) return subagent("SubagentStop", d.sessionID, info, cwd, job);
+            const t = await tabbed(ctx, d.sessionID, { hook_event_name: "StopCancelled", session_id: d.sessionID, cwd, oc: "2" });
+            if (job.abandoned) return;
+            await runHook(t.input, cwd, undefined, undefined, job, t.env);
           });
         case "form.created": {
           // data: { form: { id, sessionID, title, metadata: {kind}, fields, ... } }:

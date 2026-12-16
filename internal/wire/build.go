@@ -142,9 +142,12 @@ var strLim = map[string]lim{
 	"req.ask.url": {2048, 400}, "req.ask.prompt": {1024, -1},
 	"req.ask.server": {128, 128}, "req.ask.tool": {128, 128}, "req.ask.args": {4096, -1},
 	"req.ask.msg": {1024, 200}, "req.ask.schema": {8192, -1}, "req.ask.text": {1024, 200},
-	"req.ask.qs.#.q": {400, 160}, "req.ask.qs.#.h": {64, 32},
-	"req.ask.qs.#.opts.#.l": {200, 64}, "req.ask.qs.#.opts.#.d": {600, -1},
-	"req.scopes.#.label": {200, 80}, "sub.type": {64, 64}, "sub.name": {64, 64},
+	// Bytes count a Hangul syllable or a CJK character three times: the relay's question
+	// holds 120 of them (the 120 columns of a quick question, if/relay-push-buttons#choices),
+	// an option 42.
+	"req.ask.qs.#.q": {600, 360}, "req.ask.qs.#.h": {96, 64},
+	"req.ask.qs.#.opts.#.l": {300, 128}, "req.ask.qs.#.opts.#.d": {600, -1},
+	"req.scopes.#.label": {300, 128}, "sub.type": {64, 64}, "sub.name": {64, 64},
 	"turn.last": {4000, -1}, "turn.bg.#.name": {64, 32}, "turn.bg.#.desc": {200, 80},
 	"turn.bg.#.cmd": {200, 80}, "turn.crons": {0, -1}, "turn.crons.#.sched": {64, -1},
 	"turn.crons.#.prompt": {200, -1}, "turn.tz": {64, -1}, "turn.tzoff": {0, -1},
@@ -404,6 +407,11 @@ func Build(e *Event) (string, Meta) {
 		} else if c > 0 && len(n.v) > c {
 			b.rec(n.path, len(n.v))
 			n.v = jsonx.Cut(n.v, 1<<30, c)
+			// A plan or a last message cut inside a code block: the block is closed, or the
+			// rest of the text would read as code.
+			if (n.gen == "req.ask.text" && win == "plan") || n.gen == "turn.last" {
+				n.v = CloseFence(n.v, c)
+			}
 		}
 	}
 	orig := map[*node]int{}
@@ -501,4 +509,107 @@ func Build(e *Event) (string, Meta) {
 		}
 	}
 	return p, m
+}
+
+// fence is a fenced code block of Markdown: its character (` or ~) and how many of it.
+type fence struct {
+	c byte
+	n int
+}
+
+// fenceLine reads one line of escaped Markdown (CommonMark 0.31, fenced code blocks): at most
+// 3 spaces, then 3 or more of ` or ~. rest is what follows the run.
+func fenceLine(l string) (f fence, rest string) {
+	k := 0
+	for k < len(l) && k < 4 && l[k] == ' ' {
+		k++
+	}
+	if k > 3 || k >= len(l) || (l[k] != '`' && l[k] != '~') {
+		return fence{}, ""
+	}
+	c, n := l[k], 0
+	for k+n < len(l) && l[k+n] == c {
+		n++
+	}
+	if n < 3 {
+		return fence{}, ""
+	}
+	return fence{c, n}, l[k+n:]
+}
+
+// escTab is the long escape of a tab.
+var escTab = "\\" + "u0009"
+
+// blank tells whether escaped text holds nothing but spaces and tabs.
+func blank(s string) bool {
+	return strings.Trim(strings.ReplaceAll(strings.ReplaceAll(s, "\\t", " "), escTab, " "), " ") == ""
+}
+
+// escLines splits escaped JSON string content at its line breaks (\n and its long escape),
+// never inside another escape (\\n is a backslash and an n).
+func escLines(s string) []string {
+	var out []string
+	from := 0
+	for i := 0; i < len(s); {
+		if s[i] != '\\' || i+1 >= len(s) {
+			i++
+			continue
+		}
+		switch {
+		case s[i+1] == 'n':
+			out = append(out, s[from:i])
+			i += 2
+			from = i
+		case s[i+1] == 'u' && i+6 <= len(s) && strings.EqualFold(s[i+2:i+6], "000a"):
+			out = append(out, s[from:i])
+			i += 6
+			from = i
+		case s[i+1] == 'u':
+			i += 6
+		default:
+			i += 2
+		}
+	}
+	return append(out, s[min(from, len(s)):])
+}
+
+// openFence is the fenced code block left open at the end of escaped Markdown, n 0 for none.
+// A block opens at a fence line (one of ` has no ` after its run) and closes at a line of
+// the same character, at least as long, with only blanks after it.
+func openFence(s string) fence {
+	var open fence
+	for _, l := range escLines(s) {
+		f, rest := fenceLine(l)
+		switch {
+		case f.n == 0:
+		case open.n == 0:
+			if f.c != '`' || !strings.ContainsRune(rest, '`') {
+				open = f
+			}
+		case f.c == open.c && f.n >= open.n && blank(rest):
+			open = fence{}
+		}
+	}
+	return open
+}
+
+// CloseFence closes a fenced code block that a cut left open in escaped Markdown v: a line
+// break and a fence that matches the one that opened it, within limit bytes. Where that does
+// not fit, v is cut shorter first (between characters and escapes, as jsonx.Cut), which may
+// leave another block open, or none.
+func CloseFence(v string, limit int) string {
+	for {
+		f := openFence(v)
+		if f.n == 0 {
+			return v
+		}
+		end := "\\n" + strings.Repeat(string(f.c), f.n)
+		if len(v)+len(end) <= limit {
+			return v + end
+		}
+		if len(end) > limit {
+			return v
+		}
+		v = jsonx.Cut(v, 1<<30, limit-len(end))
+	}
 }

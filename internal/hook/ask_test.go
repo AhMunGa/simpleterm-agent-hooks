@@ -53,6 +53,19 @@ func TestParseAsk(t *testing.T) {
 		{[]string{"x", "--json", "--json"}, AskOpts{}, "given twice"},
 		{[]string{"x", "-y"}, AskOpts{}, "unknown option -y"},
 		{[]string{"x", "--yes"}, AskOpts{}, "unknown option --yes"},
+		// --option: one choice each, commas and all.
+		{[]string{"--option", "Yes, proceed", "--option=No, wait", "Continue?"},
+			AskOpts{Question: "Continue?", Timeout: 120, Choices: []string{"Yes, proceed", "No, wait"}}, ""},
+		{[]string{"계속할까요?", "--option", " 네, 진행 ", "--option", "아니요,  잠시만요", "--option", "a,b,c"},
+			AskOpts{Question: "계속할까요?", Timeout: 120, Choices: []string{"네, 진행", "아니요, 잠시만요", "a,b,c"}}, ""},
+		{[]string{"x", "--option", "a"}, AskOpts{}, "--option is given 2 or 3 times"},
+		{[]string{"x", "--option", "a", "--option", "b", "--option", "c", "--option", "d"}, AskOpts{}, "--option is given 2 or 3 times"},
+		{[]string{"x", "--option", "a", "--choices", "b,c"}, AskOpts{}, "--choices and --option do not go together"},
+		{[]string{"x", "--choices", "b,c", "--option", "a", "--option", "d"}, AskOpts{}, "do not go together"},
+		{[]string{"x", "--option", "Yes", "--option", "yes"}, AskOpts{}, "twice"},
+		{[]string{"x", "--option", "a", "--option", " \t"}, AskOpts{}, "empty"},
+		{[]string{"x", "--option", "a", "--option", strings.Repeat("c", 65)}, AskOpts{}, "choice is longer"},
+		{[]string{"x", "--option"}, AskOpts{}, "--option needs a value"},
 	} {
 		got, err := ParseAsk(c.args)
 		if c.err != "" {
