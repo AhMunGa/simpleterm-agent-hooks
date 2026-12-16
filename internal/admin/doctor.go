@@ -8,6 +8,7 @@ import (
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/hook"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/version"
 )
@@ -106,6 +107,12 @@ func Examine(sendTest bool) Doctor {
 		add("links", "fail", "none_answers", "open SimpleTerm and connect to this host")
 	default:
 		add("links", "ok", "", "")
+	}
+	// RHEL, AlmaLinux and Rocky Linux 10's tmux 3.3a-12 to 3.3a-14 can abort its server on
+	// capture-pane, which the plugin skips there (the watch of Codex's plan picker).
+	if nvr := tabid.TmuxCaptureRisk(); nvr != "" {
+		add("tmux", "warn", "el10_capture_pane_crash", nvr+" can abort the tmux server, with every session in it, on capture-pane:"+
+			" upgrade tmux past 3.3a-14.el10 (sudo dnf upgrade tmux); until then the plugin does not read tmux panes")
 	}
 	d.Asks, d.Tab, d.Alerts = hook.AskStates(usage.Agents), hook.Tab(), hook.Alerts()
 	for _, a := range d.Asks {

@@ -685,6 +685,11 @@ func (h *Hook) opencode() {
 		}
 		h.failed(ev, "error", h.In.Err+": "+h.Last)
 		h.sessTurn("idle", "")
+	case "StopCancelled":
+		// The plugin's report of session.execution.interrupted for the session's own turn
+		// (Esc): no succeeded follows. The turn ends as an interrupt, idle with turn.end
+		// interrupt and no alert, as at Claude Code's Esc and Grok's StopCancelled.
+		h.interrupted()
 	}
 }
 
@@ -968,25 +973,52 @@ func (h *Hook) copilot() {
 
 // --- simpleterm notify ------------------------------------------------------------------------------
 
-// Notify is simpleterm notify "title" ["body"]: an OSC 777 notification on this terminal
-// (in a SimpleTerm session) and a notify event to every link.
-func Notify(title, body string) {
+// Notify is simpleterm notify "title" ["body" | -]: an OSC 777 notification on this terminal
+// (in a SimpleTerm session) and a notify event to every link, in the background; with
+// --strict sent here, a relay tried again after a failure (post), and the exit code says
+// whether a link took it.
+func Notify(o NotifyOpts) int {
+	fail := func(s string) int {
+		_, _ = os.Stderr.WriteString("simpleterm notify: " + s + "\n")
+		return NotifyFailed
+	}
+	// Read before anything else: a program that writes into the pipe is never cut off.
+	body, err := notifyBody(o, os.Stdin, stdinKind(os.Stdin, sys.IsTerminal), notifyInWait)
+	if err != nil {
+		_, _ = os.Stderr.WriteString("simpleterm notify: " + err.Error() + "\n" + NotifyUsage)
+		return NotifyMisuse
+	}
 	h := New("notify", "")
 	if h == nil {
-		return
+		if o.Strict {
+			return fail("no home folder; nothing sent")
+		}
+		return NotifyOK
 	}
 	defer h.finish()
 	h.refreshLinks()
 	st := os.Getenv("SIMPLETERM") == "1"
 	if len(h.Links) == 0 && !st {
+		if o.Strict {
+			return fail("not a SimpleTerm session and no linked device (~/.simpleterm/links); nothing sent")
+		}
 		if i, err := os.Stderr.Stat(); err == nil && i.Mode()&os.ModeCharDevice != 0 {
 			_, _ = os.Stderr.WriteString("simpleterm: not a SimpleTerm session and no linked device (~/.simpleterm/links); nothing sent\n")
 		}
-		return
+		return NotifyOK
 	}
-	t, b := jsonx.Notify(title, 64, 256), jsonx.Notify(body, 200, 800)
-	if t+b == "" || sys.MkPrivate(h.StDir, h.runDir()) != nil {
-		return
+	t, b := jsonx.Notify(o.Title, 64, 256), jsonx.Notify(body, 200, 800)
+	if t+b == "" {
+		if o.Strict {
+			return fail("the title and the body are empty; nothing sent")
+		}
+		return NotifyOK
+	}
+	if sys.MkPrivate(h.StDir, h.runDir()) != nil {
+		if o.Strict {
+			return fail("cannot write " + h.runDir() + "; nothing sent")
+		}
+		return NotifyOK
 	}
 	if st {
 		if f, err := sys.Terminal(); err == nil {
@@ -1003,7 +1035,18 @@ func Notify(title, body string) {
 	h.TitleF, h.MsgF = jsonx.Text(t, 64, 512), jsonx.Text(b, 200, 1600)
 	wd, _ := os.Getwd()
 	h.CwdF = jsonx.Text(filepath.Base(wd), 64, 256)
-	h.alert("notify")
+	if !o.Strict {
+		h.alert("notify")
+		return NotifyOK
+	}
+	if len(h.Links) == 0 {
+		return fail("no linked device (~/.simpleterm/links); only this terminal was told")
+	}
+	h.retry = true
+	if n := h.sendNow("notify"); n == 0 {
+		return fail("no linked device took it (" + itoa(int64(len(h.Links))) + " tried; ~/.simpleterm/agent-hook.log says how each answered)")
+	}
+	return NotifyOK
 }
 
 // ensureCLI keeps ~/.simpleterm/bin/simpleterm (simpleterm notify) pointing at the binary.

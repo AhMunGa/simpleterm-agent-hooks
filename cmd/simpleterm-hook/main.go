@@ -20,8 +20,10 @@ import (
 
 const help = `usage: simpleterm-hook <command>
 
-  notify <title> [body]                      tell your SimpleTerm devices
-  ask "<question>" [--title t] [--choices a,b[,c]] [--timeout s] [--require-remote] [--json]
+  notify [--strict] <title> [body | -]       tell your SimpleTerm devices (- : body from standard
+                                             input; --strict: wait, exit 1 when no link took it)
+  ask "<question>" [--title t] [--choices a,b[,c] | --option a --option b ...] [--timeout s]
+      [--require-remote] [--json]
                                              ask them and wait for the answer (exit 0 yes,
                                              1 no, 3 no answer in time, 4 nobody can answer)
   usage read [--json] [--agent <name|all>]   the limits known on this host
@@ -40,7 +42,7 @@ const help = `usage: simpleterm-hook <command>
   hook <agent> [event]                       run by the agents (event JSON on standard input)
 `
 
-const notifyHelp = "usage: simpleterm notify <title> [body]\n       simpleterm ask \"<question>\" [options] (simpleterm ask --help)"
+const notifyHelp = "usage: simpleterm notify [--strict] <title> [<body> | -] (simpleterm notify --help)\n       simpleterm ask \"<question>\" [options] (simpleterm ask --help)"
 
 func fail(v ...any) int {
 	_, _ = fmt.Fprintln(os.Stderr, append([]any{"simpleterm-hook:"}, v...)...)
@@ -157,11 +159,16 @@ func run(a []string) int {
 	}
 	switch a[0] {
 	case "notify":
-		if len(a) < 2 {
+		o, err := hook.ParseNotify(a[1:])
+		if err != nil {
 			_, _ = fmt.Fprintln(os.Stderr, notifyHelp)
-			return 2
+			return hook.NotifyMisuse
 		}
-		hook.Notify(arg(1), arg(2))
+		if o.Help {
+			fmt.Print(hook.NotifyHelp)
+			return 0
+		}
+		return hook.Notify(o)
 	case "usage":
 		return usageCmd(a[1:])
 	case "ctl":

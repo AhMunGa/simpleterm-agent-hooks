@@ -37,6 +37,8 @@ it, and it ends by itself.
 Codex's "Implement this plan?" alert closes on the device when the picker closes: the hook watches its own pane in
 tmux or herdr when it runs in the Codex screen, the session's next hook ends it, and answer 2 ends it through the
 approved plan it reads; in a plain tab and under Codex's shared server, 3 and Esc end it at the session's next prompt.
+Not in tmux 3.3a-12.el10 to 3.3a-14.el10 (RHEL, AlmaLinux and Rocky Linux 10), whose server can abort on the pane
+read: there the session's next hook ends it ([Known limitations](#known-limitations)).
 Which answers a request takes is in the request itself (`req.can`, see [Event format v2](#event-format-v2)):
 the app never shows a button the agent would not take.
 Windows: see [Windows](#windows).
@@ -309,6 +311,7 @@ takes seconds to answer delays no decision made in the app; a `hold_sec` on it i
 | Grok `StopCancelled` (instead of `Stop` when a turn ends without completing: Ctrl+C, a rejected permission) | `state` `idle` (`turn.end: interrupt`), as Claude Code's Esc | none |
 | OpenCode permission request | `permission` (waits up to 540 s) | none |
 | OpenCode turn finished / failed | `done` (none while a subagent of it runs; a background shell is judged as Claude Code's `background_tasks`) / `error` or `auth` | none |
+| OpenCode turn interrupted (Esc: `session.execution.interrupted` of the session itself; the plugin runs the hook with `StopCancelled`) | `state` `idle` (`turn.end: interrupt`), as Claude Code's Esc; no `done` | none |
 | OpenCode child session started / ended | `sub_start`, `sub_stop` (SSH tunnel only) | none |
 | OpenCode 2.x input form | `question` | none |
 | Copilot `notification` (permission prompt, question) | `question` (an alert) | none |
@@ -317,7 +320,16 @@ takes seconds to answer delays no decision made in the app; a `hold_sec` on it i
 | Copilot `errorOccurred` of a model call (every try) | none at once; from the turn's first one the hook reads Copilot's own record (`<COPILOT_HOME or ~/.copilot>/session-state/<sessionId>/events.jsonl`) from the turn's `user.message` for 120 s at most, and the turn's `session.error` (its `originatingMessageId` is that message's id) with `remediation` `sign_in` (or an authentication error with 401) is one `auth`. Nothing when a retry fixed it or for another error | none |
 | Copilot `userPromptSubmitted`, `sessionEnd`, `subagentStart`/`Stop` | `state` (SSH tunnel only); `error` when a session ends on one (`auth` when the turn's record says its sign-in was refused) | none; on `sessionEnd` an OSC 7501 `clear` on the terminal (see below) |
 | `simpleterm notify` | `notify` | OSC 777 notification instead |
-| `simpleterm ask` | `permission` (yes or no) or `question` (`--choices`), which waits; then `resolved` to every link that got it | none |
+| `simpleterm ask` | `permission` (yes or no) or `question` (`--choices` or `--option`), which waits; then `resolved` to every link that got it | none |
+
+**A relay that fails for a moment is tried again.** The background child that sends an event (and
+`simpleterm notify --strict`) sends a relay link the same sealed request again after no answer or an HTTP
+5xx (the relay's 502 and 503 while an instance starts or stops): 3 tries at most, about 0.5 and then 1.5
+seconds apart (each pause a random 0.75 to 1.25 of that), all within the send's own time limit. Every try
+is the same body with the same `rid`, which the relay takes once, so a try whose answer was lost pushes
+nothing twice. A 4xx (400, 401, 403, 410, 413, 429) is never tried again, nor an SSH tunnel (its port may
+be another program's by then), and a hook never waits for a retry: a request it waits on is sent once, as
+before. The log shows each retry (`retry=1 in=512ms`) and the tries a send took (`tries=3`).
 
 **States go to the SSH tunnel when they change.** A session's `state` (`running`, `background`,
 `scheduled`, `idle`, `ended`) goes only when it is not the one sent before, one a second at most: a
@@ -585,7 +597,11 @@ fields and skip the rest). The contract is in the SimpleTerm app's specs (`index
   none).
 - **Per link**: the SSH tunnel gets the whole request (32 KiB), the relay a summary (2048 bytes):
   each field is cut at its limit, then whole items and objects are left out in a fixed order and
-  the event says what was cut (`cut`). A link
+  the event says what was cut (`cut`). Limits are in bytes, and a Hangul syllable or a CJK
+  character takes 3 (0.15.0): a relay keeps 360 bytes of a question (120 of them, the 120 columns
+  a quick question may have), 128 of an option or a scope (42) and 64 of a question's header
+  (the SSH tunnel 600, 300 and 96). A plan or a turn's last message cut inside a fenced code
+  block (```` ``` ```` or `~~~`) gets the block closed within its limit. A link
   whose receiver has not said it takes v2 decisions (`fmt=2` in its link file, written by the app)
   gets only the answers a v1 allow/deny can give, and questions there are alerts.
 - **Answers** (`dext`): the app seals what you chose (a scope, a reason, your answers, a plan mode)
@@ -676,12 +692,27 @@ fields and skip the rest). The contract is in the SimpleTerm app's specs (`index
 
 ```sh
 make test; simpleterm notify "Tests finished" "exit $?"
+make 2>&1 | tail -n 3 | simpleterm notify "Build finished" -
+simpleterm notify --strict "Backup done" || echo "no device took it"
 ```
 
-In a SimpleTerm session it shows an OSC 777 notification on the terminal (inside tmux only with
-`set -g allow-passthrough on`), and it sends a `notify` event to every linked device (the SSH
-tunnel and the relay), so it also reaches you when the app is in the background. It returns at
-once and exits 0.
+`simpleterm notify [--strict] <title> [<body> | -]`. In a SimpleTerm session it shows an OSC 777
+notification on the terminal (inside tmux only with `set -g allow-passthrough on`), and it sends a
+`notify` event to every linked device (the SSH tunnel and the relay), so it also reaches you when
+the app is in the background. It returns at once and exits 0; the event goes out in the background.
+
+- **`--strict`**: send it now and wait (a relay that fails for a moment is tried again, 3 tries at
+  most; see [What it sends](#what-it-sends)), then exit 0 when a linked device took it (HTTP 200
+  from an SSH tunnel or a relay; what the relay did with the push is in the log) and 1 when none
+  did or there is no link, with the reason on standard error. A tunnel that holds the alert for
+  the tab on screen is a device that took it: the relays get it after the hold, in the background.
+- **The body from standard input**: `-` reads standard input to its end (a terminal there is wrong
+  use, exit 2). Without a body, input piped in or a file is read too, when it begins within a second
+  (a pipe the program only inherited, which nobody writes to, holds it up that second at most); a
+  terminal or `/dev/null` is not read. The first 64 KiB are kept (and a pipe is read to its end, so
+  the program writing into it is never cut off) and the body is that text as below: 200 characters.
+- `--strict` is the only option and `--help` alone prints the help; any other word is text, as it
+  always was (`--` ends the options: `simpleterm notify -- --strict`).
 
 The terminal and the event get the same text, so the app can tell the two copies of one
 notification from two notifications: runs of whitespace, line breaks included (tab, LF, VT, FF,
@@ -703,6 +734,7 @@ export PATH="$HOME/.simpleterm/bin:$PATH"
 ```sh
 simpleterm ask "Deploy to staging?" --title deploy.sh || exit 1
 env=$(simpleterm ask "Which environment?" --choices staging,prod,skip) || exit 1
+next=$(simpleterm ask "Tests failed. Go on?" --option "Yes, deploy anyway" --option "No, stop here") || exit 1
 ```
 
 A script asks you and waits for the first answer: on your SimpleTerm devices, as an agent asks for an
@@ -714,6 +746,7 @@ terminal it runs in, when it has one. The answer is the exit code; a choice is a
 |---|---|
 | `--title <title>` | names the asker on the card (`req.tool`) and before the question in the notification, 64 characters at most. Default: the file name of the script that runs `simpleterm ask`, when a shell runs one |
 | `--choices <a,b[,c]>` | 2 or 3 choices instead of yes or no, separated by commas: 64 characters each, no two alike (in any case), no comma inside one. The device shows one question with these options; short ones become notification buttons (Android and the app's own notifications; iOS shows two). The chosen one is printed |
+| `--option <choice>` | one choice, given 2 or 3 times: the same as `--choices` for choices with a comma in them (`--option "Yes, proceed" --option "No, wait"`). Not together with `--choices` |
 | `--timeout <seconds>` | how long to wait, 1 to 3600 (a relay keeps a request an hour); default 120 |
 | `--require-remote` | only a device may answer: nothing is asked on the terminal |
 | `--json` | for an answer, print `{"decision":"allow"\|"deny","choice":<the choice or null>,"source":"remote"\|"tty"}` |
@@ -754,7 +787,7 @@ terminal it runs in, when it has one. The answer is the exit code; a choice is a
 
 | Command | What it does |
 |---|---|
-| `simpleterm-hook doctor [--json] [--send-test]` | says why no alert arrives: the program, every link (it asks each whether it takes this server), the agents' plugins, the usage asks, the terminal tab. `--send-test` also sends a test alert |
+| `simpleterm-hook doctor [--json] [--send-test]` | says why no alert arrives: the program, every link (it asks each whether it takes this server), the agents' plugins, the usage asks, the terminal tab; it warns of a tmux package that can abort its server on a pane read (`tmux`, `el10_capture_pane_crash`, below). `--send-test` also sends a test alert |
 | `simpleterm-hook scan [--json]` | the agents on this host and their plugins |
 | `simpleterm-hook usage read [--json] [--agent <name>]` | the limits known on this host and the context of the open sessions; asks nobody |
 | `simpleterm-hook usage ask --agent <claude\|codex\|agy>` | asks the agent now, under the same conditions as at a turn's end |
@@ -1144,6 +1177,12 @@ Windows: which tab looks at a tmux or herdr pane, and the watch on the Codex pla
 - **OpenCode 2.x questions are alerts** (its input forms are answered over its HTTP server, which a
   plugin cannot reach yet), and OpenCode's last message is not in a turn's end.
 - **Claude Code MCP forms** are alerts without the server's name (the `Notification` has none).
+- **tmux 3.3a-12.el10 to 3.3a-14.el10** (RHEL, AlmaLinux and Rocky Linux 10, `_0` and other updates of
+  those releases too) can abort the whole tmux server, every session in it, on `capture-pane`, and
+  `tmux -V` says only `tmux 3.3a` there. On Linux the plugin asks `rpm -q tmux` (2 seconds at most,
+  once a process; nothing without `rpm`) and reads no tmux pane of such a build: the watch on Codex's
+  plan picker is left out, and the session's next hook ends that alert instead. `simpleterm-hook
+  doctor` warns of it. Upgrade tmux past 3.3a-14.el10 (`sudo dnf upgrade tmux`).
 - **`simpleterm ask` in the SimpleTerm app**: the app titles a card with the host, so the title is
   only at the start of the notification's text, and in its request panel a yes or no says to answer
   in the terminal (the notification and the toast have approve and deny). A question with choices

@@ -24,7 +24,9 @@ response. `req` defaults to the request's own req.id.
 Test control endpoints (no auth, loopback only):
   POST /_ctl/config   {"links":{id:{secret,enc,mac,push,decision,after,decisions,
                         revoked,decision_http,ingest_delay,dext,unknown_error,
-                        shown,qdec,push_seq,route,hold_check}}}
+                        shown,qdec,push_seq,route,hold_check,refuse,refuse_seq}}}
+                      refuse: {ev: HTTP code} for every ingest of that event; refuse_seq:
+                      {ev: [codes]} for its first ingests, one code each
                       route: fields added to every 200 ingest answer (the tunnel's routing:
                       skip_all_relays, skip_relay_links, hold_sec)
   GET  /_ctl/records  every request seen, with decrypted plaintext and checks
@@ -188,8 +190,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(413, {"ok": False, "error": "too-large"})
         body = json.loads(raw)
         rec["body"] = body
-        # Optional refusal of an event: links[id].refuse = {"permission": 400, ...}.
+        # Optional refusal of an event: links[id].refuse = {"permission": 400, ...}; of its first requests only,
+        # one code each: links[id].refuse_seq = {"notify": [502, 503]} (a relay that fails for a moment).
         refuse = (link.get("refuse") or {}).get(body.get("ev"))
+        if not refuse:
+            with LOCK:
+                seq = (link.get("refuse_seq") or {}).get(body.get("ev")) or []
+                refuse = seq.pop(0) if seq else None
         if refuse:
             rec["status"] = int(refuse)
             with LOCK:
