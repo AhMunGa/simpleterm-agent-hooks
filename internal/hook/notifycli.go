@@ -4,8 +4,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"sync"
-	"time"
 )
 
 // simpleterm notify [--strict] <title> [<body> | -]: a script tells the user's devices
@@ -18,14 +16,9 @@ const (
 	NotifyMisuse = 2
 )
 
-const (
-	// notifyInMax is how much of standard input is kept for the body: jsonx.Notify reads no
-	// more, and keeps 200 characters of it.
-	notifyInMax = 65536
-	// notifyInWait is how long a body that is not named waits for piped input to begin: a pipe
-	// the program only inherited, which nobody writes to, does not hold it up.
-	notifyInWait = time.Second
-)
+// notifyInMax is how much of standard input is kept for the body: jsonx.Notify reads no more,
+// and keeps 200 characters of it.
+const notifyInMax = 65536
 
 // NotifyUsage is the short help of simpleterm notify.
 const NotifyUsage = "usage: simpleterm notify [--strict] <title> [<body> | -]\n"
@@ -35,8 +28,8 @@ const NotifyHelp = NotifyUsage + `
 Tells your SimpleTerm devices, and this terminal in a SimpleTerm session.
 
   <body>     the text under the title (200 characters are kept)
-  -          read the body from standard input, to its end; without a body,
-             input piped in is read too when it begins within a second
+  -          read the body from standard input, to its end (only then is
+             standard input read: a script's loop keeps its input)
   --strict   wait until a linked device took it (a relay is tried up to 3
              times) and exit 1 when none did; without it the program ends at
              once and the alert goes out in the background
@@ -108,58 +101,31 @@ func stdinKind(f *os.File, tty func(*os.File) bool) string {
 
 // readBody reads a body from r: at most notifyInMax bytes are kept. With drain the rest is read
 // to the end and dropped, so that a program writing into the pipe is never cut off by it
-// (SIGPIPE), and the notification goes when that program is done. wait > 0: input that has
-// not begun within wait is none (ok false), and r is left alone.
-func readBody(r io.Reader, drain bool, wait time.Duration) (body string, ok bool) {
-	begun := make(chan struct{})
-	done := make(chan string, 1)
-	go func() {
-		var b []byte
-		p := make([]byte, 32*1024)
-		var once sync.Once
-		for {
-			n, err := r.Read(p)
-			if n > 0 || err != nil {
-				once.Do(func() { close(begun) })
-			}
-			if k := min(n, notifyInMax-len(b)); k > 0 {
-				b = append(b, p[:k]...)
-			}
-			if err != nil || (!drain && len(b) >= notifyInMax) {
-				done <- string(b)
-				return
-			}
+// (SIGPIPE), and the notification goes when that program is done.
+func readBody(r io.Reader, drain bool) string {
+	var b []byte
+	p := make([]byte, 32*1024)
+	for {
+		n, err := r.Read(p)
+		if k := min(n, notifyInMax-len(b)); k > 0 {
+			b = append(b, p[:k]...)
 		}
-	}()
-	if wait > 0 {
-		t := time.NewTimer(wait)
-		defer t.Stop()
-		select {
-		case <-begun:
-		case <-t.C:
-			return "", false
+		if err != nil || (!drain && len(b) >= notifyInMax) {
+			return string(b)
 		}
 	}
-	return <-done, true
 }
 
-// notifyBody is the body simpleterm notify sends: the argument, or standard input (in, of kind
-// kind) for - and, without a body argument, for input piped in or a file. err: - on a terminal.
-func notifyBody(o NotifyOpts, in io.Reader, kind string, wait time.Duration) (string, error) {
+// notifyBody is the body simpleterm notify sends: the argument, or standard input (in, of the
+// kind stdinKind tells) for - alone. Without -, standard input is never read: a title-only
+// notify in a script's loop (while read l; do simpleterm notify "$l"; done) would take the
+// loop's input, and wait for a writer that never ends. err: - on a terminal.
+func notifyBody(o NotifyOpts, in io.Reader, kind func() string) (string, error) {
 	switch {
-	case o.HasBody && !o.Stdin:
+	case !o.Stdin:
 		return o.Body, nil
-	case o.Stdin && kind == "tty":
+	case kind() == "tty":
 		return "", errors.New("- reads the body from standard input, which is a terminal here (pipe the text in)")
-	case o.Stdin:
-		b, _ := readBody(in, kind != "file", 0)
-		return b, nil
-	case kind == "file":
-		b, _ := readBody(in, false, 0)
-		return b, nil
-	case kind == "pipe":
-		b, _ := readBody(in, true, wait)
-		return b, nil
 	}
-	return "", nil
+	return readBody(in, kind() != "file"), nil
 }

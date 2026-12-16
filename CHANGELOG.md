@@ -31,9 +31,9 @@
   tmux` once (2 s at most, nothing without `rpm`) and leaves out the watch on Codex's plan picker there;
   `simpleterm-hook doctor` warns (`tmux`, `el10_capture_pane_crash`) and says to upgrade.
 - **`simpleterm notify --strict`** sends at once and waits: exit 0 when a link took it, 1 when none did or
-  there is no link. **The body from standard input**: `-` reads it to its end; without a body, piped input
-  (or a file) is read when it begins within a second; a terminal or `/dev/null` is not read; 64 KiB kept.
-  `simpleterm notify --help`.
+  there is no link. **The body from standard input** with `-`, read to its end (64 KiB kept; a terminal
+  there is wrong use). Without `-` standard input is never read: a title-only notify in a script's
+  `while read` loop keeps the loop's input. `simpleterm notify --help`.
 - **`simpleterm ask --option <choice>`**, given 2 or 3 times: choices with commas in them. Not together with
   `--choices`.
 - **A nested agent sends nothing, a one-shot run asks nobody** (PR #45, issue AhMunGa/simple-term#1590). The hook

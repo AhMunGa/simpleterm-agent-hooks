@@ -983,7 +983,7 @@ func Notify(o NotifyOpts) int {
 		return NotifyFailed
 	}
 	// Read before anything else: a program that writes into the pipe is never cut off.
-	body, err := notifyBody(o, os.Stdin, stdinKind(os.Stdin, sys.IsTerminal), notifyInWait)
+	body, err := notifyBody(o, os.Stdin, func() string { return stdinKind(os.Stdin, sys.IsTerminal) })
 	if err != nil {
 		_, _ = os.Stderr.WriteString("simpleterm notify: " + err.Error() + "\n" + NotifyUsage)
 		return NotifyMisuse

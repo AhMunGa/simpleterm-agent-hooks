@@ -707,10 +707,10 @@ the app is in the background. It returns at once and exits 0; the event goes out
   did or there is no link, with the reason on standard error. A tunnel that holds the alert for
   the tab on screen is a device that took it: the relays get it after the hold, in the background.
 - **The body from standard input**: `-` reads standard input to its end (a terminal there is wrong
-  use, exit 2). Without a body, input piped in or a file is read too, when it begins within a second
-  (a pipe the program only inherited, which nobody writes to, holds it up that second at most); a
-  terminal or `/dev/null` is not read. The first 64 KiB are kept (and a pipe is read to its end, so
-  the program writing into it is never cut off) and the body is that text as below: 200 characters.
+  use, exit 2). The first 64 KiB are kept (and a pipe is read to its end, so the program writing into
+  it is never cut off) and the body is that text as below: 200 characters. Without `-` standard input
+  is never read, so a title-only `simpleterm notify "$l"` inside `while read l; do ...; done` leaves
+  the loop its lines.
 - `--strict` is the only option and `--help` alone prints the help; any other word is text, as it
   always was (`--` ends the options: `simpleterm notify -- --strict`).
 

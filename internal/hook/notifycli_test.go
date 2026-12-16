@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestParseNotify(t *testing.T) {
@@ -42,13 +41,16 @@ func TestParseNotify(t *testing.T) {
 	}
 }
 
-// blocked is standard input that never says anything: a pipe the program only inherited.
-type blocked struct{ ch chan struct{} }
+// untouched is standard input that fails a test when it is read.
+type untouched struct{ t *testing.T }
 
-func (b blocked) Read([]byte) (int, error) { <-b.ch; return 0, io.EOF }
+func (u untouched) Read([]byte) (int, error) { u.t.Error("standard input was read"); return 0, io.EOF }
 
+// Standard input is read for - alone: a title-only notify in a script's loop
+// (while read l; do simpleterm notify "$l"; done) leaves the loop its input.
 func TestNotifyBody(t *testing.T) {
 	in := func(s string) io.Reader { return strings.NewReader(s) }
+	kind := func(k string) func() string { return func() string { return k } }
 	for _, c := range []struct {
 		name string
 		o    NotifyOpts
@@ -57,21 +59,18 @@ func TestNotifyBody(t *testing.T) {
 		want string
 		err  bool
 	}{
-		{"an argument", NotifyOpts{HasBody: true, Body: "b"}, in("piped"), "pipe", "b", false},
+		{"an argument", NotifyOpts{HasBody: true, Body: "b"}, untouched{t}, "pipe", "b", false},
 		{"- from a pipe", NotifyOpts{HasBody: true, Stdin: true}, in("line 1\nline 2\n"), "pipe", "line 1\nline 2\n", false},
 		{"- from a file", NotifyOpts{HasBody: true, Stdin: true}, in("from a file"), "file", "from a file", false},
 		{"- from /dev/null", NotifyOpts{HasBody: true, Stdin: true}, in(""), "other", "", false},
-		{"- on a terminal", NotifyOpts{HasBody: true, Stdin: true}, in("x"), "tty", "", true},
-		{"none, piped", NotifyOpts{}, in("piped in"), "pipe", "piped in", false},
-		{"none, a file", NotifyOpts{}, in("a file"), "file", "a file", false},
-		{"none, a terminal", NotifyOpts{}, in("typed"), "tty", "", false},
-		{"none, /dev/null", NotifyOpts{}, in("x"), "other", "", false},
-		{"none, a pipe nobody writes to", NotifyOpts{}, blocked{make(chan struct{})}, "pipe", "", false},
+		{"- on a terminal", NotifyOpts{HasBody: true, Stdin: true}, untouched{t}, "tty", "", true},
+		{"no body, piped", NotifyOpts{}, untouched{t}, "pipe", "", false},
+		{"no body, a file", NotifyOpts{}, untouched{t}, "file", "", false},
+		{"no body, a terminal", NotifyOpts{}, untouched{t}, "tty", "", false},
 	} {
-		start := time.Now()
-		got, err := notifyBody(c.o, c.in, c.kind, 50*time.Millisecond)
-		if got != c.want || (err != nil) != c.err || time.Since(start) > 2*time.Second {
-			t.Errorf("%s: %q %v after %v", c.name, got, err, time.Since(start))
+		got, err := notifyBody(c.o, c.in, kind(c.kind))
+		if got != c.want || (err != nil) != c.err {
+			t.Errorf("%s: %q %v", c.name, got, err)
 		}
 	}
 }
@@ -95,15 +94,15 @@ func (c *counting) Read(p []byte) (int, error) {
 // At most 64 KiB is kept. A pipe is read to its end (its writer is never cut off), a file not.
 func TestReadBodyCap(t *testing.T) {
 	c := &counting{left: 300000}
-	if b, ok := readBody(c, true, 0); !ok || len(b) != notifyInMax || c.read != 300000 {
+	if b := readBody(c, true); len(b) != notifyInMax || c.read != 300000 {
 		t.Errorf("pipe: %d kept, %d read", len(b), c.read)
 	}
 	c = &counting{left: 300000}
-	if b, ok := readBody(c, false, 0); !ok || len(b) != notifyInMax || c.read >= 300000 {
+	if b := readBody(c, false); len(b) != notifyInMax || c.read >= 300000 {
 		t.Errorf("file: %d kept, %d read", len(b), c.read)
 	}
-	if b, ok := readBody(strings.NewReader(""), true, time.Second); !ok || b != "" {
-		t.Errorf("empty: %q %v", b, ok)
+	if b := readBody(strings.NewReader(""), true); b != "" {
+		t.Errorf("empty: %q", b)
 	}
 }
 
@@ -194,7 +193,7 @@ func TestNotifyStrict(t *testing.T) {
 func TestNotifyHelp(t *testing.T) {
 	var b bytes.Buffer
 	b.WriteString(NotifyHelp)
-	for _, w := range []string{"--strict", " - ", "exit 0", "1 --strict"} {
+	for _, w := range []string{"--strict", " - ", "exit 0", "1 --strict", "a script's loop keeps its input"} {
 		if !strings.Contains(b.String(), w) {
 			t.Errorf("no %q in the help", w)
 		}

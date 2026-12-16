@@ -12182,9 +12182,10 @@ def t_notify_strict(s):
 
 
 def t_notify_stdin(s):
-    """simpleterm notify's body from standard input: - reads it to its end; without a body, input piped in (or a file) is read,
-    a pipe nobody writes to holds it up a second at most, and a terminal or /dev/null is not read. 64 KiB is kept, 200
-    characters are sent, as for a body argument. - on a terminal is wrong use."""
+    """simpleterm notify's body from standard input: - reads it to its end (64 KiB kept, 200 characters sent, as for a body
+    argument; - on a terminal is wrong use). Without -, standard input is never read: a title-only notify in a script's
+    loop (while read l; do simpleterm notify "$l"; done) leaves the loop its input, and a pipe that never ends holds
+    nothing up."""
     s.setup([(LINK_A, {"push": "disabled"})])
 
     def sent(args, inp=None, stdin=None):
@@ -12195,19 +12196,19 @@ def t_notify_stdin(s):
         return p.returncode, (rec[0].get("plain_json") or {}) if rec else {}
 
     for name, args, inp, want in (("-", ["Build", "-"], b"line one\n  line two\n", "line one line two"),
-                                  ("piped, no body", ["Build"], "한글 본문\n".encode(), "한글 본문"),
-                                  ("a body argument wins", ["Build", "argument"], b"piped", "argument"),
+                                  ("- in Korean", ["Build", "-"], "한글 본문\n".encode(), "한글 본문"),
+                                  ("a body argument, input piped in", ["Build", "argument"], b"piped", "argument"),
+                                  ("no body, input piped in", ["Build"], b"piped", ""),
                                   ("- and 300 KB", ["Build", "-"], b"x" * 300000, "x" * 200),
                                   ("- and nothing", ["Build", "-"], b"", "")):
         rc, p = sent(args, inp)
         s.check("notify stdin (%s)" % name, rc == 0 and p.get("title") == "Build" and p.get("msg") == want, "%s %r" % (rc, str(p)[:300]))
     f = write(s.tmp / "body.txt", "from a file\n")
-    with open(str(f), "rb") as fh:
-        rc, p = sent(["Build"], stdin=fh)
-    s.check("notify stdin: a file", rc == 0 and p.get("msg") == "from a file", "%s %r" % (rc, p))
-    rc, p = sent(["Build"], stdin=subprocess.DEVNULL)
-    s.check("notify stdin: /dev/null is not read", rc == 0 and p.get("msg") == "", "%s %r" % (rc, p))
-    # A pipe nobody writes to (an inherited one): a second at most, then the title alone.
+    for args, want in ((["Build", "-"], "from a file"), (["Build"], "")):
+        with open(str(f), "rb") as fh:
+            rc, p = sent(args, stdin=fh)
+        s.check("notify stdin: a file, %r" % args, rc == 0 and p.get("msg") == want, "%s %r" % (rc, p))
+    # A pipe whose writer never ends: a title-only notify returns at once.
     s.ctl("/_ctl/reset", {})
     p = s.popen([str(BIN), "notify", "Quiet"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=s.env(), cwd=str(s.tmp))
     t0 = time.time()
@@ -12217,9 +12218,20 @@ def t_notify_stdin(s):
         p.stdin.close()
     el = time.time() - t0
     rec = wait_for(lambda: ingests(s, "notify"), 20)
-    s.check("notify stdin: a pipe nobody writes to holds it up a second at most", rc == 0 and el < 5 and rec
+    s.check("notify stdin: a pipe that never ends holds a title-only notify up not at all", rc == 0 and el < 1.5 and rec
             and rec[0]["plain_json"].get("msg") == "", "%s %.1f s %s" % (rc, el, str(rec)[:200]))
     if not IS_WIN:
+        # A script's loop keeps its input: one notify per line, from a pipe and from a file.
+        lines = write(s.tmp / "hosts.txt", "one\ntwo\nthree\n")
+        for how, script in (("a pipe", 'printf "one\\ntwo\\nthree\\n" | while read l; do "$0" notify "$l"; done'),
+                            ("a file", 'while read l; do "$0" notify "$l"; done < "$1"')):
+            s.ctl("/_ctl/reset", {})
+            p = s.proc_run(["/bin/sh", "-c", script, str(BIN), str(lines)], env=s.env(), cwd=str(s.tmp), timeout=60, stdin=subprocess.DEVNULL)
+            wait_for(lambda: len(ingests(s, "notify")) >= 3, 20)
+            s.settle("the loop's notifications (%s)" % how)
+            got = sorted((r.get("plain_json") or {}).get("title") for r in ingests(s, "notify"))
+            s.check("notify in a while-read loop over %s: one per line" % how, p.returncode == 0 and got == ["one", "three", "two"],
+                    "%s %s" % (p.returncode, got))
         s.ctl("/_ctl/reset", {})
         rc, tty = notify_pty(s, ["notify", "Build", "-"])
         s.check("notify stdin: - on a terminal is wrong use", rc == 2 and b"standard input" in tty, "%s %r" % (rc, tty[-300:]))
