@@ -12284,9 +12284,10 @@ def t_opencode_interrupt(s):
                                                       {"sleep": 300}, ev(4, "interrupted", "ses_m")]})
     names = [(i.get("hook_event_name"), i.get("session_id"), i.get("agent_id")) for _, i in got()
              if str(i.get("hook_event_name")).startswith(("UserPrompt", "Subagent", "Stop"))]
+    # (Each session has its own lane: the main session's and the child's hooks may come in either order.)
     s.check("opencode interrupt: a child's is SubagentStop, the session's own StopCancelled, no Stop",
-            names == [("UserPromptSubmit", "ses_m", None), ("SubagentStart", "ses_m", "ses_c"), ("SubagentStop", "ses_m", "ses_c"),
-                      ("StopCancelled", "ses_m", None)], str(names))
+            sorted(map(str, names)) == sorted(map(str, [("UserPromptSubmit", "ses_m", None), ("SubagentStart", "ses_m", "ses_c"),
+                                                        ("SubagentStop", "ses_m", "ses_c"), ("StopCancelled", "ses_m", None)])), str(names))
     # The program itself: running, then idle as an interrupt; no done.
     tun, tctl = s.spawn_mock()
     try:
