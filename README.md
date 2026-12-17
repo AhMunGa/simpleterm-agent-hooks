@@ -1302,6 +1302,7 @@ Windows: which tab looks at a tmux or herdr pane, and the watch on the Codex pla
 .claude-plugin/marketplace.json        marketplace (read by both Claude Code and Codex)
 .github/plugin/marketplace.json        Copilot CLI catalog (simpleterm-copilot only)
 .github/workflows/                     tests; a tag's release with the program for every system
+.githooks/pre-push                     opt-in: scripts/pre-pr-check.sh before every push (Development)
 plugins/simpleterm/                    Claude Code, Codex and Grok Build (manifests and hooks files)
 plugins/antigravity/                   Antigravity CLI (plugin.json, hooks.json)
 plugins/copilot/                       GitHub Copilot CLI (plugin.json, hooks.json)
@@ -1312,7 +1313,7 @@ internal/wire/, jsonx/, text/          the event format and its encryption; JSON
 internal/links/, tabid/, usage/        link files and HTTP; the terminal tab; limits and their cache
 internal/ctl/                          ctl: OpenCode's background service for the app
 internal/admin/, sys/, version/        scan, doctor, self-update; the system; the version
-scripts/                               build-release.sh, release-notes.py, install.sh, install.ps1
+scripts/                               build-release.sh, release-notes.py, release-check.py, pre-pr-check.sh, install.*
 tests/                                 tests of the program, the hook commands and the OpenCode plugin
 ```
 
@@ -1330,8 +1331,18 @@ python3 -I tests/run_tests.py --bin <file>     # a program built before (go buil
 python3 -I tests/run_tests.py --case-limit 900 # ends as hung, with every thread's stack, when a case takes longer (CI does)
 scripts/build-release.sh                       # every system, into dist/
 python3 -I scripts/release-notes.py v<version> # that release's notes, from CHANGELOG.md
+python3 -I scripts/release-check.py            # CHANGELOG.md and the versions, in under a second; v<version>: and the tag
+scripts/pre-pr-check.sh                        # before a push: that, go vet, go test -race; --full: and tests/run_tests.py
 tests/win-remote.sh <ssh target>               # the cases on a Windows PC
 ```
+
+**Before a pull request**, run what CI runs, once:
+`go vet ./... && go test -race ./... && python3 -I tests/run_tests.py --jobs 4`. CI runs it on Linux, macOS and
+Windows (7 jobs, about 8 minutes), so a fault found there costs a push and a wait. `tests/run_tests.py` checks
+`CHANGELOG.md` (below) and the versions too, after a build and minutes of cases; `scripts/release-check.py` checks
+them alone in under a second, and `scripts/pre-pr-check.sh` runs it, then `go vet` and `go test -race`.
+`git config core.hooksPath .githooks`, once per clone, has every push run `scripts/pre-pr-check.sh` first
+(`git push --no-verify` skips it). [AGENTS.md](AGENTS.md) says the same for coding agents.
 
 Test-only variables: a program built with `-tags hooktest`, as the tests build it, takes them; a released one has none
 of them. With `SIMPLETERM_HOOK_TEST=1`, `SIMPLETERM_HOOK_TEST_IV`, `_NONCE`, `_RID`, `_TS` and `_NOW`
@@ -1354,7 +1365,11 @@ gets, byte for byte. After a deliberate change, `python3 -I tests/run_tests.py -
 **Releasing.** Work lands on `main`. A release is the tag `v<version>` pushed there, with the version of
 `internal/version/version.go` and a section for it in `CHANGELOG.md`: `release-binaries.yml` tests, builds and
 publishes the program for every system with `SHA256SUMS`, and the section becomes the release's notes
-(`scripts/release-notes.py`; "See CHANGELOG.md." without one). A release is one of two kinds:
+(`scripts/release-notes.py`: links to README.md point at the tag, "Full history" at `CHANGELOG.md` on `main`).
+Its first step is `scripts/release-check.py` on the tag: a tag that does not name the version of `version.go`, a
+manifest ahead of it, or no notes for it in `CHANGELOG.md` fail there, before anything is built, and no release goes
+out. Run `python3 -I scripts/release-check.py v<version>` before pushing the tag; after a failed one, fix `main` and
+move the tag to the fixed commit (`git tag -f v<version>`, `git push -f origin v<version>`). A release is one of two kinds:
 
 - **The program alone**, when only the program changed and the hooks the plugins register stay as they are: raise
   `version.go`, write the `CHANGELOG.md` section, push the tag. The manifests keep their version and the branch
@@ -1369,8 +1384,10 @@ publishes the program for every system with `SHA256SUMS`, and the section become
 **The `CHANGELOG.md` section** is the release's notes, so it is written for the people who use the hooks: one bullet
 per feature or fix, on one line, that alone tells what was added or fixed. Lead with the change in bold and say
 briefly what it does for them; no commit subjects, hashes or internal names: the details go in this README, linked.
-`tests/run_tests.py` fails while the version of `version.go` has no section with such a bullet, and while a section
-from 0.12.0 on has a bullet that wraps, runs over 160 characters or reads as a commit; it names the line and the fix.
+`scripts/release-check.py` (so `tests/run_tests.py`, the pre-push hook and the release too) fails while the version of
+`version.go` has no section with such a bullet, and while a section from 0.12.0 on has a bullet that wraps, runs over
+160 characters, has a `<br>` or reads as a commit; it names the line and the fix. Changes not released yet go under
+`## Unreleased`, at the top.
 
 The manifests always name one version, never above `version.go` (`tests/run_tests.py` fails otherwise, in SemVer
 order). The SimpleTerm app pins a release of the program and recommends a plugin version apart from it; the pin is

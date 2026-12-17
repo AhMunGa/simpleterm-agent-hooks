@@ -1,0 +1,46 @@
+# AGENTS.md
+
+`simpleterm-hook` (Go: `cmd/`, `internal/`) and the plugins (`plugins/`) that send coding agents' events from a host
+to the SimpleTerm app. [README.md](README.md) is the reference: "Development" has the commands, "Releasing" the steps.
+This file is what to do before a push.
+
+## Before you push: check here, not on CI
+
+CI runs 7 jobs on Linux, macOS and Windows for about 8 minutes, so a fault it finds costs a push, a wait and a fix.
+Run what it runs, here, once before the pull request:
+
+```sh
+go vet ./... && go test -race ./... && python3 -I tests/run_tests.py --jobs 4
+```
+
+`tests/run_tests.py` also checks `CHANGELOG.md` and the versions, but only after a build and minutes of cases. The fast
+part comes first:
+
+```sh
+python3 -I scripts/release-check.py   # under a second: CHANGELOG.md and the versions, each fault with its line and fix
+scripts/pre-pr-check.sh               # that, go vet and go test -race; --full adds tests/run_tests.py
+git config core.hooksPath .githooks   # once per clone: every push runs scripts/pre-pr-check.sh (--no-verify skips it)
+```
+
+After the push, `gh pr checks <number> --watch --fail-fast` returns at the first failing job (the build job checks the
+release rules within a minute), and `gh run view <run id> --log-failed` shows only what failed.
+
+## CHANGELOG.md
+
+A change the people who use the hooks will notice gets a bullet under `## Unreleased`:
+
+- one line per feature or fix that alone says what changed for them: the change in bold, then what it does;
+- at most 160 characters as read (bold, code marks and link targets do not count); details go in README.md, linked;
+- no wrapped lines or bullets under bullets, no `<br>`, no commit subjects (`feat(x): …`) or hashes, nothing vague
+  (`Bug fixes.`).
+
+A release renames `## Unreleased` to `## <version> - <YYYY-MM-DD>` for the version of `internal/version/version.go`.
+That section is the release's notes: release-binaries.yml refuses a tag without one (`scripts/release-check.py v<version>`).
+
+## Easy to miss
+
+- Go: the standard library only. Python: the standard library, run with `python3 -I`; what Windows runs keeps to 3.7.
+- Never run a hook, `notify` or `ask` of the program with your own home folder: it reads `~/.simpleterm/links` and
+  sends to your real devices. The tests give every case its own; give a check by hand one too (`HOME=$(mktemp -d)`).
+- `tests/fixtures/v2/expected.json` changes only through `python3 -I tests/run_tests.py --regen-v2`, its diff read.
+- `python3 -I tests/run_tests.py --only t_name` runs one case (repeatable), to check a fix before the whole run.
