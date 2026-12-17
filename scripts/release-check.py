@@ -6,9 +6,9 @@
 
 Each fault is one line that names the file, the line and the fix; any fault exits 1. It takes well under a second.
 release-binaries.yml runs it on a pushed tag before it builds anything, so a tag whose version has no notes in
-CHANGELOG.md is not released; scripts/pre-pr-check.sh runs it before a push; tests/run_tests.py tests the rules
-(t_versions_rule, t_changelog_rule, t_release_check) and keeps the checkout to them. Python 3.7 or later, standard
-library only.
+CHANGELOG.md is not released; test.yml's release-check job runs it on every run, docs-only pull requests
+too, and scripts/pre-pr-check.sh before a push; tests/run_tests.py tests the rules (t_versions_rule,
+t_changelog_rule, t_release_check) and keeps the checkout to them. Python 3.7 or later, standard library only.
 """
 import argparse
 import datetime

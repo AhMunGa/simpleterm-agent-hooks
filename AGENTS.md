@@ -6,8 +6,8 @@ This file is what to do before a push.
 
 ## Before you push: check here, not on CI
 
-CI runs 7 jobs on Linux, macOS and Windows for about 8 minutes, so a fault it finds costs a push, a wait and a fix.
-Run what it runs, here, once before the pull request:
+For a code change CI runs 7 jobs on Linux, macOS and Windows for about 8 minutes, so a fault it finds costs a push, a
+wait and a fix. Run what it runs, here, once before the pull request:
 
 ```sh
 go vet ./... && go test -race ./... && python3 -I tests/run_tests.py --jobs 4
@@ -22,8 +22,12 @@ scripts/pre-pr-check.sh               # that, go vet and go test -race; --full a
 git config core.hooksPath .githooks   # once per clone: every push runs scripts/pre-pr-check.sh (--no-verify skips it)
 ```
 
-After the push, `gh pr checks <number> --watch --fail-fast` returns at the first failing job (the build job checks the
-release rules within a minute), and `gh run view <run id> --log-failed` shows only what failed.
+After the push, `gh pr checks <number> --watch --fail-fast` returns at the first failing job (the release-check job
+checks the release rules within a minute), and `gh run view <run id> --log-failed` shows only what failed.
+
+`ci-ok` is the run's one verdict, the check to require on `main`: it passes when every job passed, or was skipped
+because the pull request changes only `README.md`, `AGENTS.md`, `CLAUDE.md`, `CHANGELOG.md` or `docs/`. Such a
+request runs only the release rules, in under a minute; one other file runs every job (`scripts/ci.py`).
 
 ## CHANGELOG.md
 

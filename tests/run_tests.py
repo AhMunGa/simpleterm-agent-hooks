@@ -10361,6 +10361,221 @@ def t_release_check(s):
             and "See CHANGELOG.md" not in wf and not [l for l in wf.splitlines() if "release-notes.py" in l and "||" in l], wf)
 
 
+# --- CI (test.yml): a docs-only pull request skips the Go, hooks and build jobs; ci-ok is the run's one verdict ---
+
+CI = script_module("ci")
+
+
+def workflow_jobs(text):
+    """{job: [its lines]} of a workflow, read as this repository writes one (a job's name 2 spaces in, its own keys 4):
+    the standard library has no YAML reader."""
+    jobs, job, inside = {}, None, False
+    for line in text.splitlines():
+        if not inside:
+            inside = line.rstrip() == "jobs:"
+            continue
+        if line and not line[0].isspace() and not line.startswith("#"):
+            break
+        m = re.match(r"  ([\w-]+):\s*$", line)
+        if m:
+            job = m.group(1)
+            jobs[job] = []
+        elif job is not None:
+            jobs[job].append(line)
+    return jobs
+
+
+def job_key(lines, key):
+    """The value of a job's own key (4 spaces in), or None."""
+    for line in lines:
+        m = re.match(r"    %s:\s*(.*?)\s*$" % re.escape(key), line)
+        if m:
+            return m.group(1)
+    return None
+
+
+def t_ci_gate(s):
+    """CI (test.yml, scripts/ci.py): a pull request that changes only docs (README.md, AGENTS.md, CLAUDE.md,
+    CHANGELOG.md, docs/) skips the Go, hooks and build jobs and still runs the release rules; anything else runs every
+    job; ci-ok passes only when every job passed or was skipped that way, so it is the one check to require on main."""
+    for files, want, name in [
+        (["README.md"], False, "README.md alone"),
+        (["AGENTS.md", "CLAUDE.md", "docs/ci.md", "docs/img/a.png"], False, "the agents' notes and docs/"),
+        (["CHANGELOG.md", "README.md"], False, "CHANGELOG.md (release-check, on every run, checks it)"),
+        (["README.md", "internal/hook/claude.go"], True, "docs and Go"),
+        (["plugins/simpleterm/README.md"], True, "a plugin's README (the plugin ships it)"),
+        (["tests/README.md"], True, "a README under tests/"),
+        (["readme.md"], True, "a doc's name in another case"),
+        (["docs"], True, "a file named docs"),
+        (["docs-old/a.md"], True, "a folder whose name starts with docs"),
+        ([".github/workflows/test.yml"], True, "the workflow"),
+        (["scripts/ci.py"], True, "this script"),
+        (["go.mod"], True, "go.mod"),
+        ([], True, "no file"),
+        (None, True, "files git did not tell"),
+    ]:
+        got = CI.needs_code("pull_request", files)
+        s.check("ci changes: %s -> code=%s" % (name, str(want).lower()), got[0] is want, str(got))
+    for event in ("push", "workflow_dispatch", "merge_group", ""):
+        got = CI.needs_code(event, ["README.md"])
+        s.check("ci changes: a %s run with docs only -> every job" % (event or "local"), got[0] is True, str(got))
+
+    skip = ["go", "hooks", "build"]
+
+    def needs(code="true", changes="success", **results):
+        n = {"changes": {"result": changes, "outputs": {} if code is None else {"code": code}},
+             "release-check": {"result": results.get("release_check", "success"), "outputs": {}}}
+        for job in skip:
+            n[job] = {"result": results.get(job, "success" if code == "true" else "skipped"), "outputs": {}}
+        return n
+
+    for n, skippable, want, name in [
+        (needs(), skip, [], "every job passed"),
+        (needs("false"), skip, [], "docs only: go, hooks and build skipped"),
+        (needs("false", go="success"), skip, [], "docs only, a job that ran all the same and passed"),
+        (needs("true", go="skipped"), skip, ["go"], "a code change with a job skipped"),
+        (needs("true", hooks="failure"), skip, ["hooks"], "a job failed"),
+        (needs("true", build="cancelled"), skip, ["build"], "a job cancelled"),
+        (needs("false", hooks="failure"), skip, ["hooks"], "docs only, a job that ran and failed"),
+        (needs("false", release_check="failure"), skip, ["release-check"], "docs only, the release rules broken"),
+        (needs("false", release_check="skipped"), skip, ["release-check"], "the release rules skipped"),
+        (needs("false", release_check="cancelled"), skip, ["release-check"], "the release rules cancelled"),
+        (needs(None, changes="failure", go="skipped", hooks="skipped", build="skipped"), skip,
+         ["build", "changes", "go", "hooks"], "changes failed: the jobs it held back fail too"),
+        (needs("", go="skipped", hooks="skipped", build="skipped"), skip, ["build", "changes", "go", "hooks"],
+         "changes said neither true nor false"),
+        (needs("false"), ["go", "hooks"], ["build"], "a skipped job not named as skippable"),
+        (needs("false"), skip + ["lint"], ["lint"], "a job named as skippable that ci-ok does not need"),
+        (dict((k, v) for k, v in needs().items() if k != "changes"), skip, ["changes"], "no changes job"),
+    ]:
+        got = CI.gate_faults(n, skippable)
+        s.check("ci-ok: %s" % name, sorted(f.split(":")[0] for f in got) == sorted(want), "\n".join(got))
+
+    git_bin = shutil.which("git")
+    if not git_bin:
+        s.check("ci changes: git is there", False)
+        return
+    home = s.tmp / "ci-git-home"
+    home.mkdir(exist_ok=True)
+    # git without the user's or the system's settings (a signing key, a hook, another default branch).
+    env = dict((k, v) for k, v in os.environ.items() if not k.startswith(("GITHUB_", "GIT_")) and k not in ("NEEDS", "XDG_CONFIG_HOME"))
+    env.update(HOME=str(home), GIT_CONFIG_NOSYSTEM="1", GIT_MERGE_AUTOEDIT="no", LC_ALL="C")
+    if IS_WIN:
+        env["USERPROFILE"] = str(home)
+    out_file = s.tmp / "ci-github-output"
+
+    def run(args, **extra):
+        if out_file.exists():
+            out_file.unlink()
+        p = s.proc_run([sys.executable, "-I", str(ROOT / "scripts" / "ci.py")] + args, timeout=60, stdin=subprocess.DEVNULL,
+                       env=dict(env, GITHUB_OUTPUT=str(out_file), **extra), cwd=str(s.tmp))
+        written = out_file.read_text(encoding="utf-8") if out_file.exists() else None
+        return p.returncode, (p.stdout + p.stderr).decode("utf-8", "replace"), written
+
+    rc, out, _ = run(["ok"] + skip, NEEDS=json.dumps(needs("false")))
+    s.check("ci-ok: the command passes a docs-only run", rc == 0 and out.splitlines()[-1] == "ci-ok: ok (docs only: build, go, hooks skipped)",
+            "%s %r" % (rc, out))
+    rc, out, _ = run(["ok"] + skip, NEEDS=json.dumps(needs()))
+    s.check("ci-ok: the command passes a run of every job", rc == 0 and out.splitlines()[-1] == "ci-ok: ok", "%s %r" % (rc, out))
+    rc, out, _ = run(["ok"] + skip, NEEDS=json.dumps(needs("true", hooks="failure", go="skipped")))
+    s.check("ci-ok: the command fails, each fault on a line", rc == 1 and out.splitlines()[-3:] ==
+            ["ci-ok: 2 faults", "  go: skipped (and the change is not docs only)", "  hooks: failure"], "%s %r" % (rc, out))
+    for raw, name in [(None, "no NEEDS"), ("[]", "NEEDS not an object"), ("{nope", "NEEDS not JSON"), ('{"go": "success"}', "a job not an object")]:
+        rc, out, _ = run(["ok"] + skip, **({} if raw is None else {"NEEDS": raw}))
+        s.check("ci-ok: the command fails with %s" % name, rc == 1 and "ci-ok: 1 fault" in out, "%s %r" % (rc, out))
+    rc, out, written = run(["changes"], GITHUB_EVENT_NAME="push")
+    s.check("ci changes: the command, a push -> code=true", rc == 0 and written == "code=true\n" and out.startswith("code=true: a push run"),
+            "%s %r %r" % (rc, out, written))
+
+    def git(repo, *args):
+        p = subprocess.run([git_bin, "-c", "user.name=ci", "-c", "user.email=ci@example.invalid", "-c", "commit.gpgsign=false",
+                            "-c", "core.autocrlf=false", "-C", str(repo)] + list(args),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=60)
+        if p.returncode != 0:
+            raise RuntimeError("git %s: %s" % (" ".join(args), (p.stdout + p.stderr).decode("utf-8", "replace")))
+
+    def pull_request(name, change, merged=True):
+        """A repository whose HEAD is a pull request's merge commit, as actions/checkout leaves it: the request does
+        `change`, and its base moved on with a Go change after it branched (no part of what the request changes)."""
+        repo = s.tmp / ("ci-" + name)
+        (repo / "internal").mkdir(parents=True)
+        (repo / "README.md").write_text("# r\n")
+        (repo / "internal" / "a.go").write_text("package a\n")
+        git(repo, "init", "-q")
+        git(repo, "symbolic-ref", "HEAD", "refs/heads/base")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "base")
+        git(repo, "checkout", "-q", "-b", "pr")
+        change(repo)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "pr")
+        if merged:
+            git(repo, "checkout", "-q", "base")
+            (repo / "cmd").mkdir()
+            (repo / "cmd" / "b.go").write_text("package main\n")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-q", "-m", "base moves on")
+            git(repo, "merge", "-q", "--no-ff", "-m", "merge", "pr")
+        return repo
+
+    def docs(repo):
+        (repo / "README.md").write_text("# r\n\nmore\n")
+        (repo / "docs").mkdir()
+        (repo / "docs" / "ci.md").write_text("ci\n")
+
+    def code(repo):
+        (repo / "README.md").write_text("# r\n\nmore\n")
+        (repo / "internal" / "a.go").write_text("package a\n\n// more\n")
+
+    def moved(repo):
+        (repo / "docs").mkdir()
+        git(repo, "mv", "internal/a.go", "docs/a.go")
+
+    for name, change, merged, files, want in [
+        ("docs", docs, True, ["README.md", "docs/ci.md"], "false"),
+        ("code", code, True, ["README.md", "internal/a.go"], "true"),
+        ("moved", moved, True, ["docs/a.go", "internal/a.go"], "true"),
+        ("no-merge", docs, False, None, "true"),
+    ]:
+        repo = pull_request(name, change, merged)
+        got = CI.changed_files(repo)
+        s.check("ci changes: %s: the files the request changes" % name, (sorted(got) if got is not None else None) == files, str(got))
+        rc, out, written = run(["changes", "--root", str(repo)], GITHUB_EVENT_NAME="pull_request")
+        s.check("ci changes: %s: the command -> code=%s" % (name, want), rc == 0 and written == "code=%s\n" % want
+                and out.startswith("code=%s: " % want), "%s %r %r" % (rc, out, written))
+
+    # The workflow: the jobs, what each waits for, and ci-ok's verdict over all of them.
+    wf = (ROOT / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8")
+    jobs = workflow_jobs(wf)
+    on = wf[:wf.find("\njobs:")]
+    s.check("ci workflow: every pull request and push to main, and no path filter (it would leave ci-ok waiting)",
+            re.search(r"(?m)^  pull_request:", on) and re.search(r"(?m)^  push:\n    branches: \[main\]", on)
+            and not re.search(r"(?m)^\s+(paths|paths-ignore|branches-ignore):", on), on)
+    gated = sorted(j for j, lines in jobs.items() if job_key(lines, "if") == "needs.changes.outputs.code == 'true'")
+    keys = dict((j, (job_key(l, "needs"), job_key(l, "if"))) for j, l in jobs.items())
+    s.check("ci workflow: go, hooks and build wait for changes and run only for code",
+            gated == ["build", "go", "hooks"] and all(job_key(jobs[j], "needs") == "changes" for j in gated), str(keys))
+    s.check("ci workflow: changes and release-check run on every run, waiting for nothing",
+            all(j in jobs and keys[j] == (None, None) for j in ("changes", "release-check")), str(keys))
+    s.check("ci workflow: release-check runs the release rules",
+            any(l.strip() == "run: python3 -I scripts/release-check.py" for l in jobs.get("release-check", [])), str(jobs.get("release-check")))
+    changes = "\n".join(jobs.get("changes", []))
+    s.check("ci workflow: changes decides from the merge commit and its parents",
+            "fetch-depth: 2" in changes and "run: python3 -I scripts/ci.py changes" in changes
+            and "code: ${{ steps.changes.outputs.code }}" in changes and "id: changes" in changes, changes)
+    s.check("ci workflow: no job but those and ci-ok", sorted(jobs) == sorted(["changes", "release-check", "ci-ok"] + gated), str(sorted(jobs)))
+    ok = jobs.get("ci-ok", [])
+    s.check("ci workflow: ci-ok needs every other job and always runs (a required check that is skipped counts as passed)",
+            job_key(ok, "if") == "always()" and sorted(re.findall(r"[\w-]+", job_key(ok, "needs") or "")) == sorted(j for j in jobs if j != "ci-ok")
+            and job_key(ok, "strategy") is None and job_key(ok, "name") is None, str(ok))
+    line = next((l for l in ok if "scripts/ci.py ok" in l), "")
+    s.check("ci workflow: ci-ok judges by scripts/ci.py, the jobs it may find skipped those that run only for code",
+            sorted(line.split("scripts/ci.py ok", 1)[-1].split()) == gated and any(l.strip() == "NEEDS: ${{ toJSON(needs) }}" for l in ok), str(ok))
+    dev = (ROOT / "README.md").read_text(encoding="utf-8").split("## Development", 1)[-1]
+    s.check("ci workflow: README.md's Development names the docs a pull request may change and skip the jobs",
+            all("`%s`" % d in dev for d in CI.DOC_FILES + CI.DOC_DIRS) and "`ci-ok`" in dev, dev[:200])
+
+
 # --- session alert levels (SimpleTerm if/session-alerts-file, if/session-alerts-hook, if/event-v2-turn#alerts-skipped) ---
 
 AL_APP = {"claude-code": "claude", "codex": "codex", "opencode": "opencode"}
@@ -12667,7 +12882,7 @@ def t_watchdog(s):
 
 TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t_timeout, t_multi_link,
          t_tunnel, t_revoked, t_simpleterm_gating, t_hook_needs, t_local_answer, t_same_second_prompt, t_notifications, t_background_work, t_background_work_kinds, t_background_screen_values, t_background_screen_clear, t_question_while_background, t_copilot_session_end, t_usage_ask_deadline, t_service_shells, t_user_prompt_old_tasks, t_schedules, t_schedule_end, t_done_delay, t_background_events_and_badges, t_small_audit_fixes, t_codex_goal, t_agent_gone, t_events,
-         t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_versions_rule, t_release_notes, t_changelog_rule, t_release_check, t_cli, t_image_preview, t_usage_read, t_usage_active, t_usage_vendor, t_scan_doctor, t_install, t_opencode_sub,
+         t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_versions_rule, t_release_notes, t_changelog_rule, t_release_check, t_ci_gate, t_cli, t_image_preview, t_usage_read, t_usage_active, t_usage_vendor, t_scan_doctor, t_install, t_opencode_sub,
          t_usage_claude, t_usage_window, t_usage_claude_big, t_usage_claude_huge, t_usage_relay_policy, t_usage_delivery, t_usage_codex, t_notify,
          t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
