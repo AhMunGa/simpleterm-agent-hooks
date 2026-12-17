@@ -1338,7 +1338,7 @@ tests/win-remote.sh <ssh target>               # the cases on a Windows PC
 
 **Before a pull request**, run what CI runs, once:
 `go vet ./... && go test -race ./... && python3 -I tests/run_tests.py --jobs 4`. CI runs it on Linux, macOS and
-Windows (7 jobs, about 8 minutes), so a fault found there costs a push and a wait. `tests/run_tests.py` checks
+Windows (one `test` job each, about 10 minutes), so a fault found there costs a push and a wait. `tests/run_tests.py` checks
 `CHANGELOG.md` (below) and the versions too, after a build and minutes of cases; `scripts/release-check.py` checks
 them alone in under a second, and `scripts/pre-pr-check.sh` runs it, then `go vet` and `go test -race` unless the
 change is docs only, as CI decides it (`scripts/ci.py local`: from where the branch left `origin/main` to the
@@ -1347,9 +1347,12 @@ working tree; `--full` runs everything). `git config core.hooksPath .githooks`, 
 agents.
 
 **CI** (`.github/workflows/test.yml`) runs on every pull request and every push to `main`. A pull request that
-changes only `README.md`, `AGENTS.md`, `CLAUDE.md`, `CHANGELOG.md` or files under `docs/` skips the Go, hooks and
+changes only `README.md`, `AGENTS.md`, `CLAUDE.md`, `CHANGELOG.md` or files under `docs/` skips the test and
 build jobs and runs only the release rules, in under a minute; one other file, a push to `main` or a run by hand
-runs every job (`scripts/ci.py changes` reads the files from the pull request's merge commit). The job `ci-ok`
+runs every job (`scripts/ci.py changes` reads the files from the pull request's merge commit). The job `test` runs
+`go vet`, `go test -race` and `tests/run_tests.py`, one after the other, once on each system, so a run asks for one
+macOS runner at most: GitHub gives an account few at a time, and a second one asked for at once was left waiting past
+its limit and failed `main` with nothing broken (`t_ci_gate` fails a workflow that would ask for two). The job `ci-ok`
 sums the run up: it passes when every job passed or was skipped for a docs-only pull request, and fails on a
 failed or cancelled job or any other skip. Being there and decided on every run, it is the one status check to
 require on `main` (branch protection), docs-only pull requests included. A newer push to a pull request cancels the

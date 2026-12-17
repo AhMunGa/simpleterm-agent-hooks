@@ -10426,7 +10426,7 @@ def t_release_check(s):
             and "See CHANGELOG.md" not in wf and not [l for l in wf.splitlines() if "release-notes.py" in l and "||" in l], wf)
 
 
-# --- CI (test.yml): a docs-only pull request skips the Go, hooks and build jobs; ci-ok is the run's one verdict ---
+# --- CI (test.yml): a docs-only pull request skips the test and build jobs; ci-ok is the run's one verdict ---
 
 CI = script_module("ci")
 
@@ -10459,12 +10459,46 @@ def job_key(lines, key):
     return None
 
 
+def matrix_keys(lines):
+    """The keys of a job's strategy matrix (8 spaces in, under `      matrix:`), [] when it has none written that way."""
+    keys, inside = [], False
+    for line in lines:
+        if not inside:
+            inside = re.match(r"      matrix:\s*$", line) is not None
+            continue
+        if line.strip() and not line.startswith("        "):
+            break
+        m = re.match(r"        ([\w-]+):", line)
+        if m:
+            keys.append(m.group(1))
+    return keys
+
+
+def macos_faults(text):
+    """Why a run of the workflow `text` may ask for more than one macOS runner at once, [] when it asks for one at most:
+    macOS named once in all its jobs (comments aside), by a job with no matrix or one whose only key is os. GitHub gives
+    an account few macOS runners at a time; a job left waiting for one past its limit fails the run with nothing broken
+    (main, twice, when a Go and a hooks job each asked for one)."""
+    jobs = workflow_jobs(text)
+    named = dict((j, n) for j, n in ((j, sum(l.split("#", 1)[0].lower().count("macos") for l in lines)) for j, lines in jobs.items()) if n)
+    faults = []
+    if sum(named.values()) > 1:
+        faults.append("macOS named %d times: %s" % (sum(named.values()), ", ".join("%s %d" % jn for jn in sorted(named.items()))))
+    for job in sorted(named):
+        keys = matrix_keys(jobs[job])
+        if job_key(jobs[job], "strategy") is not None and keys != ["os"]:
+            faults.append("%s: a matrix of %s, which may run macOS more than once" % (job, ", ".join(keys) or "keys not read"))
+    return faults
+
+
 def t_ci_gate(s):
     """CI (test.yml, scripts/ci.py): a pull request that changes only docs (README.md, AGENTS.md, CLAUDE.md,
-    CHANGELOG.md, docs/) skips the Go, hooks and build jobs and still runs the release rules; anything else runs every
-    job; ci-ok passes only when every job passed or was skipped that way, so it is the one check to require on main. A
-    newer push to a pull request cancels its run, and no run on main is cancelled. Before a push, scripts/pre-pr-check.sh
-    decides the same way (ci.py local): the release rules always, go vet and go test unless only docs changed."""
+    CHANGELOG.md, docs/) skips the test and build jobs and still runs the release rules; anything else runs every job;
+    ci-ok passes only when every job passed or was skipped that way, so it is the one check to require on main. A
+    newer push to a pull request cancels its run, and no run on main is cancelled. test runs go vet, go test -race and
+    the hook cases in one job per system, so a run asks for one macOS runner at most. Before a push,
+    scripts/pre-pr-check.sh decides the same way (ci.py local): the release rules always, go vet and go test unless only
+    docs changed."""
     for files, want, name in [
         (["README.md"], False, "README.md alone"),
         (["AGENTS.md", "CLAUDE.md", "docs/ci.md", "docs/img/a.png"], False, "the agents' notes and docs/"),
@@ -10487,7 +10521,7 @@ def t_ci_gate(s):
         got = CI.needs_code(event, ["README.md"])
         s.check("ci changes: a %s run with docs only -> every job" % (event or "local"), got[0] is True, str(got))
 
-    skip = ["go", "hooks", "build"]
+    skip = ["test", "build"]
 
     def needs(code="true", changes="success", **results):
         n = {"changes": {"result": changes, "outputs": {} if code is None else {"code": code}},
@@ -10498,20 +10532,20 @@ def t_ci_gate(s):
 
     for n, skippable, want, name in [
         (needs(), skip, [], "every job passed"),
-        (needs("false"), skip, [], "docs only: go, hooks and build skipped"),
-        (needs("false", go="success"), skip, [], "docs only, a job that ran all the same and passed"),
-        (needs("true", go="skipped"), skip, ["go"], "a code change with a job skipped"),
-        (needs("true", hooks="failure"), skip, ["hooks"], "a job failed"),
+        (needs("false"), skip, [], "docs only: test and build skipped"),
+        (needs("false", test="success"), skip, [], "docs only, a job that ran all the same and passed"),
+        (needs("true", test="skipped"), skip, ["test"], "a code change with a job skipped"),
+        (needs("true", test="failure"), skip, ["test"], "a job failed"),
         (needs("true", build="cancelled"), skip, ["build"], "a job cancelled"),
-        (needs("false", hooks="failure"), skip, ["hooks"], "docs only, a job that ran and failed"),
+        (needs("false", test="failure"), skip, ["test"], "docs only, a job that ran and failed"),
         (needs("false", release_check="failure"), skip, ["release-check"], "docs only, the release rules broken"),
         (needs("false", release_check="skipped"), skip, ["release-check"], "the release rules skipped"),
         (needs("false", release_check="cancelled"), skip, ["release-check"], "the release rules cancelled"),
-        (needs(None, changes="failure", go="skipped", hooks="skipped", build="skipped"), skip,
-         ["build", "changes", "go", "hooks"], "changes failed: the jobs it held back fail too"),
-        (needs("", go="skipped", hooks="skipped", build="skipped"), skip, ["build", "changes", "go", "hooks"],
+        (needs(None, changes="failure", test="skipped", build="skipped"), skip,
+         ["build", "changes", "test"], "changes failed: the jobs it held back fail too"),
+        (needs("", test="skipped", build="skipped"), skip, ["build", "changes", "test"],
          "changes said neither true nor false"),
-        (needs("false"), ["go", "hooks"], ["build"], "a skipped job not named as skippable"),
+        (needs("false"), ["test"], ["build"], "a skipped job not named as skippable"),
         (needs("false"), skip + ["lint"], ["lint"], "a job named as skippable that ci-ok does not need"),
         (dict((k, v) for k, v in needs().items() if k != "changes"), skip, ["changes"], "no changes job"),
     ]:
@@ -10540,14 +10574,14 @@ def t_ci_gate(s):
         return p.returncode, (p.stdout + p.stderr).decode("utf-8", "replace"), written
 
     rc, out, _ = run(["ok"] + skip, NEEDS=json.dumps(needs("false")))
-    s.check("ci-ok: the command passes a docs-only run", rc == 0 and out.splitlines()[-1] == "ci-ok: ok (docs only: build, go, hooks skipped)",
+    s.check("ci-ok: the command passes a docs-only run", rc == 0 and out.splitlines()[-1] == "ci-ok: ok (docs only: build, test skipped)",
             "%s %r" % (rc, out))
     rc, out, _ = run(["ok"] + skip, NEEDS=json.dumps(needs()))
     s.check("ci-ok: the command passes a run of every job", rc == 0 and out.splitlines()[-1] == "ci-ok: ok", "%s %r" % (rc, out))
-    rc, out, _ = run(["ok"] + skip, NEEDS=json.dumps(needs("true", hooks="failure", go="skipped")))
+    rc, out, _ = run(["ok"] + skip, NEEDS=json.dumps(needs("true", test="failure", build="skipped")))
     s.check("ci-ok: the command fails, each fault on a line", rc == 1 and out.splitlines()[-3:] ==
-            ["ci-ok: 2 faults", "  go: skipped (and the change is not docs only)", "  hooks: failure"], "%s %r" % (rc, out))
-    for raw, name in [(None, "no NEEDS"), ("[]", "NEEDS not an object"), ("{nope", "NEEDS not JSON"), ('{"go": "success"}', "a job not an object")]:
+            ["ci-ok: 2 faults", "  build: skipped (and the change is not docs only)", "  test: failure"], "%s %r" % (rc, out))
+    for raw, name in [(None, "no NEEDS"), ("[]", "NEEDS not an object"), ("{nope", "NEEDS not JSON"), ('{"test": "success"}', "a job not an object")]:
         rc, out, _ = run(["ok"] + skip, **({} if raw is None else {"NEEDS": raw}))
         s.check("ci-ok: the command fails with %s" % name, rc == 1 and "ci-ok: 1 fault" in out, "%s %r" % (rc, out))
     rc, out, written = run(["changes"], GITHUB_EVENT_NAME="push")
@@ -10733,8 +10767,31 @@ def t_ci_gate(s):
                       r"  cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}$", on), on)
     gated = sorted(j for j, lines in jobs.items() if job_key(lines, "if") == "needs.changes.outputs.code == 'true'")
     keys = dict((j, (job_key(l, "needs"), job_key(l, "if"))) for j, l in jobs.items())
-    s.check("ci workflow: go, hooks and build wait for changes and run only for code",
-            gated == ["build", "go", "hooks"] and all(job_key(jobs[j], "needs") == "changes" for j in gated), str(keys))
+    s.check("ci workflow: test and build wait for changes and run only for code",
+            gated == ["build", "test"] and all(job_key(jobs[j], "needs") == "changes" for j in gated), str(keys))
+    test = [l.strip() for l in jobs.get("test", [])]
+    at = [test.index(l) if l in test else -1 for l in ("- name: Go vet", "run: go vet ./...", "- name: Go test (-race)",
+                                                        "run: go test -race ./...", "- name: Hook tests")]
+    s.check("ci workflow: test, one job per system: go vet, go test -race, then the hook cases, each a step by its name",
+            "os: [ubuntu-latest, macos-latest, windows-latest]" in test and "fail-fast: false" in test
+            and job_key(jobs.get("test", []), "runs-on") == "${{ matrix.os }}" and -1 not in at and at == sorted(at)
+            and any("tests/run_tests.py --jobs 4" in l for l in test[at[-1]:]), "\n".join(test))
+    s.check("ci workflow: at most one macOS runner per run (a second one, left waiting, failed main with nothing broken)",
+            macos_faults(wf) == [], "\n".join(macos_faults(wf)))
+    two_jobs = ("jobs:\n  go:\n    strategy:\n      matrix:\n        os: [ubuntu-latest, macos-latest, windows-latest]\n"
+                "    runs-on: ${{ matrix.os }}\n  hooks:\n    strategy:\n      matrix:\n        include:\n          - os: ubuntu-latest\n"
+                "          - os: macos-latest\n    runs-on: ${{ matrix.os }}\n")
+    for text, want, name in [
+        (two_jobs, ["macOS named 2 times: go 1, hooks 1", "hooks: a matrix of include, which may run macOS more than once"], "a Go and a hooks job, each on macOS (as before)"),
+        ("jobs:\n  a:\n    runs-on: macos-latest\n  b:\n    runs-on: macos-14\n", ["macOS named 2 times: a 1, b 1"], "two jobs on two macOS"),
+        ("jobs:\n  t:\n    strategy:\n      matrix:\n        os: [ubuntu-latest, macos-latest]\n        go: [stable, oldstable]\n"
+         "    runs-on: ${{ matrix.os }}\n", ["t: a matrix of os, go, which may run macOS more than once"], "macOS in a matrix of two keys"),
+        ("jobs:\n  a:\n    runs-on: macos-latest\n  # not macos-13\n  b:\n    runs-on: ubuntu-latest  # nor macos-14\n", [],
+         "one job on macOS, others in comments"),
+        ("jobs:\n  a:\n    runs-on: ubuntu-latest\n", [], "no macOS"),
+    ]:
+        got = macos_faults(text)
+        s.check("ci workflow: macOS runners: %s" % name, got == want, "\n".join(got))
     s.check("ci workflow: changes and release-check run on every run, waiting for nothing",
             all(j in jobs and keys[j] == (None, None) for j in ("changes", "release-check")), str(keys))
     s.check("ci workflow: release-check runs the release rules",

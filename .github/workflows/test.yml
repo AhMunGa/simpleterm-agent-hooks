@@ -1,7 +1,7 @@
 name: test
 # Every pull request, every push to main, and by hand. A pull request that changes only docs (README.md, AGENTS.md,
-# CLAUDE.md, CHANGELOG.md, docs/) runs changes, release-check and ci-ok, in under a minute, and skips go, hooks and
-# build (about 8 minutes on 3 systems); any other change runs them all. ci-ok is the run's one verdict, the check to
+# CLAUDE.md, CHANGELOG.md, docs/) runs changes, release-check and ci-ok, in under a minute, and skips test and build
+# (about 10 minutes on 3 systems); any other change runs them all. ci-ok is the run's one verdict, the check to
 # require on main (scripts/ci.py; README.md, "Development"). No path filter here: it would leave ci-ok waiting.
 # A newer push to a pull request cancels the run it supersedes. Any other run has a group of its own (in a shared one a
 # run still waiting gives way to the next), so every commit on main is tested to the end and gets its own verdict.
@@ -30,7 +30,7 @@ jobs:
           fetch-depth: 2
       - id: changes
         run: python3 -I scripts/ci.py changes
-  # The release rules (CHANGELOG.md, the versions) in seconds, on every run, docs-only ones too: the hooks jobs check
+  # The release rules (CHANGELOG.md, the versions) in seconds, on every run, docs-only ones too: the test jobs check
   # them as well, minutes later.
   release-check:
     runs-on: ubuntu-latest
@@ -41,7 +41,10 @@ jobs:
           persist-credentials: false
       - name: The release rules
         run: python3 -I scripts/release-check.py
-  go:
+  # go vet, go test -race and the hook cases, one after the other, in one job per system: a run asks for one macOS
+  # runner at most. GitHub gives an account few at a time, and a second one asked for at once (a Go and a hooks job on
+  # macOS, side by side) was left waiting past its limit and failed main with nothing broken. t_ci_gate holds it to one.
+  test:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     strategy:
@@ -49,7 +52,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # go vet and go test -race take about 2 minutes; run_tests.py ends a run that hangs itself, after 30 minutes at
+    # most, and says where it stands.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,37 +63,19 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - run: go vet ./...
-      - run: go test -race ./...
-  hooks:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            python: python3
-          - os: macos-latest
-            python: python3
-          - os: windows-latest
-            python: python
-            args: --openssl "C:/Program Files/Git/usr/bin/openssl.exe"
-    runs-on: ${{ matrix.os }}
-    # run_tests.py ends a run that hangs itself, after 30 minutes at most, and says where it stands.
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false
+      # A fault here ends the job: the steps after it do not run.
+      - name: Go vet
+        run: go vet ./...
+      - name: Go test (-race)
+        run: go test -race ./...
       - name: The shells agents may use
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -qy zsh ksh fish
-      - run: ${{ matrix.python }} -I -u tests/run_tests.py --jobs 4 ${{ matrix.args }}
+      # Windows has python, not python3, and openssl only as Git's.
+      - name: Hook tests
+        run: >-
+          ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I -u tests/run_tests.py --jobs 4
+          ${{ runner.os == 'Windows' && '--openssl "C:/Program Files/Git/usr/bin/openssl.exe"' || '' }}
   build:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -108,7 +95,7 @@ jobs:
   # after ok, which are those with code == 'true' above); a failure, a cancellation or another skip fails it.
   ci-ok:
     if: always()
-    needs: [changes, release-check, go, hooks, build]
+    needs: [changes, release-check, test, build]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -118,4 +105,4 @@ jobs:
       - name: Every job passed, or was skipped for a docs-only change
         env:
           NEEDS: ${{ toJSON(needs) }}
-        run: python3 -I scripts/ci.py ok go hooks build
+        run: python3 -I scripts/ci.py ok test build

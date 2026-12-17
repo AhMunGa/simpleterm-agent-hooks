@@ -1,8 +1,8 @@
 #!/bin/sh
-# What CI checks, here and first: a fault shows in seconds, not after the 3-system CI run (about 8 minutes).
+# What CI checks, here and first: a fault shows in seconds, not after the 3-system CI run (about 10 minutes).
 #   scripts/pre-pr-check.sh          # the release rules (CHANGELOG.md, the versions), go vet, go test -race
-#   scripts/pre-pr-check.sh --full   # and every case of tests/run_tests.py, as CI's hooks jobs (minutes)
-# The release rules always run. Without --full, a change of docs only skips go vet and go test, as CI skips its Go
+#   scripts/pre-pr-check.sh --full   # and every case of tests/run_tests.py, as CI's test jobs (minutes)
+# The release rules always run. Without --full, a change of docs only skips go vet and go test, as CI skips its test
 # jobs for such a pull request: scripts/ci.py local decides, by CI's own list of docs, from where HEAD left origin/main
 # (else its upstream) to the working tree; when git cannot tell, they run.
 # .githooks/pre-push runs it before a push once it is on (git config core.hooksPath .githooks); AGENTS.md.

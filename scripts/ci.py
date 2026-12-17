@@ -2,17 +2,17 @@
 """CI's own two decisions (.github/workflows/test.yml): which jobs a change needs, and whether the run passed.
 
   python3 -I scripts/ci.py changes             # the changes job: code=true|false to $GITHUB_OUTPUT
-  python3 -I scripts/ci.py ok go hooks build   # the ci-ok job: the run's verdict from $NEEDS, exit 1 on a fault
+  python3 -I scripts/ci.py ok test build       # the ci-ok job: the run's verdict from $NEEDS, exit 1 on a fault
   python3 -I scripts/ci.py local               # scripts/pre-pr-check.sh: code=true|false for a push from here
 
-A pull request that changes only docs (DOC_FILES, DOC_DIRS) gets code=false: its run skips the Go, hooks and build
-jobs, whose minutes on 3 systems tell nothing about a text, and still runs the release rules (scripts/release-check.py,
+A pull request that changes only docs (DOC_FILES, DOC_DIRS) gets code=false: its run skips the test and build jobs,
+whose minutes on 3 systems tell nothing about a text, and still runs the release rules (scripts/release-check.py,
 which checks CHANGELOG.md) in seconds. Any other file, a push to main and a run by hand get code=true, and so does a
 pull request whose files git does not tell. ci-ok passes only when every job it needs passed, or was skipped (the jobs
 named after `ok`) in a code=false run; a failed or cancelled job, or one skipped otherwise, fails it. So ci-ok is the
 one check to require on main: it is there and decided on every run, docs-only or not. `local` makes the first decision
 for a push, by the same docs (is_doc): code=false lets scripts/pre-pr-check.sh skip go vet and go test, as CI skips
-its Go jobs. tests/run_tests.py tests them (t_ci_gate). Python 3.7 or later, standard library only.
+its test jobs. tests/run_tests.py tests them (t_ci_gate). Python 3.7 or later, standard library only.
 """
 import argparse
 import json
@@ -23,7 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# What a pull request may change and still skip the Go, hooks and build jobs: files none of them builds or reads.
+# What a pull request may change and still skip the test and build jobs: files neither of them builds or reads.
 # CHANGELOG.md is one: the release-check job, which every run has, checks it.
 DOC_FILES = ("README.md", "AGENTS.md", "CLAUDE.md", "CHANGELOG.md")
 DOC_DIRS = ("docs/",)
@@ -75,13 +75,13 @@ def files_need_code(files, skipped, run):
 
 
 def needs_code(event, files):
-    """(code, why): code is False, and the Go, hooks and build jobs are skipped, only for a pull request whose every
+    """(code, why): code is False, and the test and build jobs are skipped, only for a pull request whose every
     changed file is a doc. `event` is $GITHUB_EVENT_NAME, `files` changed_files() (None: not known)."""
     if event != "pull_request":
         return True, "a %s run: every job runs" % (event or "local")
     if files is None:
         return True, "git did not tell the pull request's files (no merge commit at HEAD): every job runs"
-    return files_need_code(files, "go, hooks and build are skipped", "every job runs")
+    return files_need_code(files, "test and build are skipped", "every job runs")
 
 
 LOCAL_BASES = ("origin/main", "@{upstream}")
