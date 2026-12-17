@@ -1313,7 +1313,7 @@ internal/wire/, jsonx/, text/          the event format and its encryption; JSON
 internal/links/, tabid/, usage/        link files and HTTP; the terminal tab; limits and their cache
 internal/ctl/                          ctl: OpenCode's background service for the app
 internal/admin/, sys/, version/        scan, doctor, self-update; the system; the version
-scripts/                               build-release.sh, release-notes.py, release-check.py, pre-pr-check.sh, install.*
+scripts/                               build-release.sh, release-notes.py, release-check.py, ci.py, pre-pr-check.sh, install.*
 tests/                                 tests of the program, the hook commands and the OpenCode plugin
 ```
 
@@ -1343,6 +1343,14 @@ Windows (7 jobs, about 8 minutes), so a fault found there costs a push and a wai
 them alone in under a second, and `scripts/pre-pr-check.sh` runs it, then `go vet` and `go test -race`.
 `git config core.hooksPath .githooks`, once per clone, has every push run `scripts/pre-pr-check.sh` first
 (`git push --no-verify` skips it). [AGENTS.md](AGENTS.md) says the same for coding agents.
+
+**CI** (`.github/workflows/test.yml`) runs on every pull request and every push to `main`. A pull request that
+changes only `README.md`, `AGENTS.md`, `CLAUDE.md`, `CHANGELOG.md` or files under `docs/` skips the Go, hooks and
+build jobs and runs only the release rules, in under a minute; one other file, a push to `main` or a run by hand
+runs every job (`scripts/ci.py changes` reads the files from the pull request's merge commit). The job `ci-ok`
+sums the run up: it passes when every job passed or was skipped for a docs-only pull request, and fails on a
+failed or cancelled job or any other skip. Being there and decided on every run, it is the one status check to
+require on `main` (branch protection), docs-only pull requests included.
 
 Test-only variables: a program built with `-tags hooktest`, as the tests build it, takes them; a released one has none
 of them. With `SIMPLETERM_HOOK_TEST=1`, `SIMPLETERM_HOOK_TEST_IV`, `_NONCE`, `_RID`, `_TS` and `_NOW`

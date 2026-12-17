@@ -1,15 +1,47 @@
 name: test
+# Every pull request, every push to main, and by hand. A pull request that changes only docs (README.md, AGENTS.md,
+# CLAUDE.md, CHANGELOG.md, docs/) runs changes, release-check and ci-ok, in under a minute, and skips go, hooks and
+# build (about 8 minutes on 3 systems); any other change runs them all. ci-ok is the run's one verdict, the check to
+# require on main (scripts/ci.py; README.md, "Development"). No path filter here: it would leave ci-ok waiting.
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: test-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  # Docs only or not: code=false for a pull request whose every file is a doc; true for anything else.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # A pull request's merge commit and its parents: HEAD^1..HEAD is what merging it changes.
+          fetch-depth: 2
+      - id: changes
+        run: python3 -I scripts/ci.py changes
+  # The release rules (CHANGELOG.md, the versions) in seconds, on every run, docs-only ones too: the hooks jobs check
+  # them as well, minutes later.
+  release-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The release rules
+        run: python3 -I scripts/release-check.py
   go:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -27,6 +59,8 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
   hooks:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -54,17 +88,32 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -qy zsh ksh fish
       - run: ${{ matrix.python }} -I -u tests/run_tests.py --jobs 4 ${{ matrix.args }}
   build:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The release rules (CHANGELOG.md, the versions) in seconds: the hooks jobs check them too, minutes later.
-      - name: The release rules
-        run: python3 -I scripts/release-check.py
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
       - run: scripts/build-release.sh dist
+  # The one check to require on main. always(), not !cancelled(): a required check that is skipped counts as passed,
+  # so ci-ok always runs and decides. It passes when every job passed, or was skipped in a docs-only run (the jobs named
+  # after ok, which are those with code == 'true' above); a failure, a cancellation or another skip fails it.
+  ci-ok:
+    if: always()
+    needs: [changes, release-check, go, hooks, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every job passed, or was skipped for a docs-only change
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 -I scripts/ci.py ok go hooks build
