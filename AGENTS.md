@@ -22,6 +22,9 @@ scripts/pre-pr-check.sh               # that, go vet and go test -race; --full a
 git config core.hooksPath .githooks   # once per clone: every push runs scripts/pre-pr-check.sh (--no-verify skips it)
 ```
 
+After the push, `gh pr checks <number> --watch --fail-fast` returns at the first failing job (the build job checks the
+release rules within a minute), and `gh run view <run id> --log-failed` shows only what failed.
+
 ## CHANGELOG.md
 
 A change the people who use the hooks will notice gets a bullet under `## Unreleased`:
