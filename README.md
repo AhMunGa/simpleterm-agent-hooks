@@ -803,7 +803,8 @@ OpenCode 2.4 and later run every session of a user in one background service on 
 the session's pending input (its inbox) and its permission requests and question forms. The TUI is a view of it.
 `ctl` lets the SimpleTerm app use that service for the session it shows, in a plain tab, tmux or herdr alike:
 send a prompt to steer or to queue, list the queue, drop an item, switch it between steer and queue, stop the
-turn, and answer a permission request or a question form. The TUI shows each change at once.
+turn, answer a permission request or a question form, and switch the session's model. The TUI shows each change
+at once.
 
 - One call does one thing and ends; `watch` prints the session's state as JSON lines and ends when the app closes
   its channel (or after 30 minutes, when the app opens another). There is no service of SimpleTerm's own.
@@ -821,6 +822,10 @@ turn, and answer a permission request or a question form. The TUI shows each cha
   (`~/.simpleterm/run/ocsrv.<session>`), and `ctl` leaves a session to the terminal while another live process has it.
 - Only versions 2.4 to 2.x are driven, and only when the service's API document lists every operation `ctl`
   uses; an answer of another shape also ends in exit 3.
+- `model-list` gives the enabled models of the session's folder with only their id, provider, name, variants and
+  status (never a model's settings, such as its API key, nor its headers or body), and the session's own model;
+  `model-set` switches it. Both need `model.list` and `session.switchModel` in the API document, and `probe` names
+  `model` in its `caps` when they are there.
 
 
 ## Image preview
