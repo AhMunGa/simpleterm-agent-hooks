@@ -25,4 +25,7 @@ jobs:
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --notes "See CHANGELOG.md."
+        # The notes are the version's section of CHANGELOG.md; without one, "See CHANGELOG.md.", and the release goes on.
+        run: |
+          python3 -I scripts/release-notes.py "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >"$RUNNER_TEMP/notes.md" || echo "See CHANGELOG.md." >"$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
