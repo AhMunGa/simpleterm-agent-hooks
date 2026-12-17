@@ -6,8 +6,8 @@ This file is what to do before a push.
 
 ## Before you push: check here, not on CI
 
-For a code change CI runs 7 jobs on Linux, macOS and Windows for about 8 minutes, so a fault it finds costs a push, a
-wait and a fix. Run what it runs, here, once before the pull request:
+For a code change CI runs one `test` job on each of Linux, macOS and Windows for about 10 minutes, so a fault it
+finds costs a push, a wait and a fix. Run what it runs, here, once before the pull request:
 
 ```sh
 go vet ./... && go test -race ./... && python3 -I tests/run_tests.py --jobs 4
@@ -50,3 +50,5 @@ one (`RELEASED`); a correction goes under `## Unreleased`.
   sends to your real devices. The tests give every case its own; give a check by hand one too (`HOME=$(mktemp -d)`).
 - `tests/fixtures/v2/expected.json` changes only through `python3 -I tests/run_tests.py --regen-v2`, its diff read.
 - `python3 -I tests/run_tests.py --only t_name` runs one case (repeatable), to check a fix before the whole run.
+- `test.yml` asks for one macOS runner per run at most (`test` runs Go and the hook cases there, one after the other):
+  GitHub gives an account few, and a second job waiting for one failed `main` with nothing broken. `t_ci_gate` checks it.
