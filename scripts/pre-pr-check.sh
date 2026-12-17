@@ -2,6 +2,9 @@
 # What CI checks, here and first: a fault shows in seconds, not after the 3-system CI run (about 8 minutes).
 #   scripts/pre-pr-check.sh          # the release rules (CHANGELOG.md, the versions), go vet, go test -race
 #   scripts/pre-pr-check.sh --full   # and every case of tests/run_tests.py, as CI's hooks jobs (minutes)
+# The release rules always run. Without --full, a change of docs only skips go vet and go test, as CI skips its Go
+# jobs for such a pull request: scripts/ci.py local decides, by CI's own list of docs, from where HEAD left origin/main
+# (else its upstream) to the working tree; when git cannot tell, they run.
 # .githooks/pre-push runs it before a push once it is on (git config core.hooksPath .githooks); AGENTS.md.
 # go test -race needs a C compiler, as on CI; its results are cached, so a run after no Go change takes seconds.
 set -eu
@@ -18,6 +21,13 @@ step() {
   "$@" || { echo "pre-pr check: FAILED at: $*" >&2; exit 1; }
 }
 step "$py" -I scripts/release-check.py
+if [ -z "$full" ]; then
+  scope=$("$py" -I scripts/ci.py local) || scope=
+  [ -z "$scope" ] || echo "$scope"
+  case "$scope" in
+    code=false:*) echo "pre-pr check: ok (docs only)"; exit 0 ;;
+  esac
+fi
 step go vet ./...
 step go test -race ./...
 [ -z "$full" ] || step "$py" -I -u tests/run_tests.py --jobs 4
