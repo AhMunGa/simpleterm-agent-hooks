@@ -3,14 +3,16 @@
 
   python3 -I scripts/ci.py changes             # the changes job: code=true|false to $GITHUB_OUTPUT
   python3 -I scripts/ci.py ok go hooks build   # the ci-ok job: the run's verdict from $NEEDS, exit 1 on a fault
+  python3 -I scripts/ci.py local               # scripts/pre-pr-check.sh: code=true|false for a push from here
 
 A pull request that changes only docs (DOC_FILES, DOC_DIRS) gets code=false: its run skips the Go, hooks and build
 jobs, whose minutes on 3 systems tell nothing about a text, and still runs the release rules (scripts/release-check.py,
 which checks CHANGELOG.md) in seconds. Any other file, a push to main and a run by hand get code=true, and so does a
 pull request whose files git does not tell. ci-ok passes only when every job it needs passed, or was skipped (the jobs
 named after `ok`) in a code=false run; a failed or cancelled job, or one skipped otherwise, fails it. So ci-ok is the
-one check to require on main: it is there and decided on every run, docs-only or not. tests/run_tests.py tests both
-(t_ci_gate). Python 3.7 or later, standard library only.
+one check to require on main: it is there and decided on every run, docs-only or not. `local` makes the first decision
+for a push, by the same docs (is_doc): code=false lets scripts/pre-pr-check.sh skip go vet and go test, as CI skips
+its Go jobs. tests/run_tests.py tests them (t_ci_gate). Python 3.7 or later, standard library only.
 """
 import argparse
 import json
@@ -32,17 +34,22 @@ def is_doc(path):
     return path in DOC_FILES or path.startswith(DOC_DIRS)
 
 
-def changed_files(root=ROOT):
-    """The files a pull request changes, or None when git does not tell. On a pull request actions/checkout leaves its
-    merge commit, and fetch-depth 2 brings its parents: HEAD^1 is the base branch as it is now, so HEAD^1..HEAD is what
-    merging the request changes (and not what the base did since the request branched). A rename counts as both its
-    paths, so a file moved into docs/ still names where it came from."""
+def git_in(root):
+    """git -C root, its output as text; OSError when it fails or is not there."""
     def git(*args):
         p = subprocess.run(["git", "-C", str(root)] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if p.returncode != 0:
             raise OSError(p.stderr.decode("utf-8", "replace").strip())
         return p.stdout.decode("utf-8", "replace")
+    return git
 
+
+def changed_files(root=ROOT):
+    """The files a pull request changes, or None when git does not tell. On a pull request actions/checkout leaves its
+    merge commit, and fetch-depth 2 brings its parents: HEAD^1 is the base branch as it is now, so HEAD^1..HEAD is what
+    merging the request changes (and not what the base did since the request branched). A rename counts as both its
+    paths, so a file moved into docs/ still names where it came from."""
+    git = git_in(root)
     try:
         if len(git("rev-list", "--parents", "-n", "1", "HEAD").split()) != 3:
             return None
@@ -56,6 +63,17 @@ def some(names, n=5):
     return ", ".join(names[:n]) + (" and %d more" % (len(names) - n) if len(names) > n else "")
 
 
+def files_need_code(files, skipped, run):
+    """(code, why) for changed files git named: code is False only when there is one at least and every one is a doc.
+    `skipped` says what code=False leaves out, `run` what code=True runs."""
+    if not files:
+        return True, "git names no changed file: " + run
+    code = [f for f in files if not is_doc(f)]
+    if code:
+        return True, "%d of %d changed files are not docs (%s): %s" % (len(code), len(files), some(code), run)
+    return False, "only docs changed (%s): %s" % (some(files), skipped)
+
+
 def needs_code(event, files):
     """(code, why): code is False, and the Go, hooks and build jobs are skipped, only for a pull request whose every
     changed file is a doc. `event` is $GITHUB_EVENT_NAME, `files` changed_files() (None: not known)."""
@@ -63,12 +81,34 @@ def needs_code(event, files):
         return True, "a %s run: every job runs" % (event or "local")
     if files is None:
         return True, "git did not tell the pull request's files (no merge commit at HEAD): every job runs"
-    if not files:
-        return True, "git names no changed file: every job runs"
-    code = [f for f in files if not is_doc(f)]
-    if code:
-        return True, "%d of %d changed files are not docs (%s): every job runs" % (len(code), len(files), some(code))
-    return False, "only docs changed (%s): go, hooks and build are skipped" % some(files)
+    return files_need_code(files, "go, hooks and build are skipped", "every job runs")
+
+
+LOCAL_BASES = ("origin/main", "@{upstream}")
+
+
+def pushed_files(root=ROOT, bases=LOCAL_BASES):
+    """The files a push from the checkout at root may change, or None when git does not tell: from where HEAD left the
+    first of `bases` that git knows (origin/main, else the branch's upstream) to the working tree, files not committed
+    or not tracked included, as scripts/pre-pr-check.sh checks the working tree. A rename counts as both its paths."""
+    git = git_in(root)
+    for base in bases:
+        try:
+            fork = git("merge-base", "HEAD", base).strip()
+            names = (git("diff", "--name-only", "--no-renames", "-z", fork) +
+                     git("ls-files", "--others", "--exclude-standard", "--full-name", "-z"))
+        except OSError:
+            continue
+        return sorted(set(n for n in names.split("\0") if n))
+    return None
+
+
+def local_needs_code(files):
+    """(code, why) for a push: code is False, and scripts/pre-pr-check.sh skips go vet and go test, only when every
+    file of pushed_files() is a doc; files None (git did not tell) runs them."""
+    if files is None:
+        return True, "git did not tell what a push changes (no origin/main, no upstream): go vet and go test run"
+    return files_need_code(files, "go vet and go test are skipped", "go vet and go test run")
 
 
 def gate_faults(needs, skippable):
@@ -112,6 +152,12 @@ def cmd_changes(root):
     return 0
 
 
+def cmd_local(root):
+    code, why = local_needs_code(pushed_files(root))
+    print("code=%s: %s" % ("true" if code else "false", why))
+    return 0
+
+
 def cmd_ok(skippable):
     try:
         needs = json.loads(os.environ.get("NEEDS") or "null")
@@ -141,9 +187,13 @@ def main(argv=None):
     c.add_argument("--root", default=str(ROOT), help="the checkout (default: this one)")
     o = sub.add_parser("ok", help="the run's verdict from $NEEDS (toJSON(needs)); exit 1 on a fault")
     o.add_argument("skippable", nargs="*", help="the jobs a docs-only pull request skips")
+    lo = sub.add_parser("local", help="code=true|false for a push from here: false only when it changes docs alone")
+    lo.add_argument("--root", default=str(ROOT), help="the checkout (default: this one)")
     args = ap.parse_args(argv)
     if args.cmd == "changes":
         return cmd_changes(args.root)
+    if args.cmd == "local":
+        return cmd_local(args.root)
     if args.cmd == "ok":
         return cmd_ok(args.skippable)
     ap.print_usage(sys.stderr)

@@ -10185,14 +10185,16 @@ def t_release_notes(s):
     s.check("release notes: no heading inside a code block", rn.section("```\n## 2.0.0\n```\n", "2.0.0") is None)
     s.check("release notes: CRLF lines", rn.notes(NOTES_CHANGELOG.replace("\n", "\r\n"), "v1.2.0", "o/r") == NOTES_WANT)
 
+    # The released sections, as scripts/release-check.py pins them (RELEASED), and as their release pages show them.
     text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     repo = "https://github.com/AhMunGa/simpleterm-agent-hooks/blob/"
-    for tag, items in [("v0.16.0", 2), ("v0.15.0", 9)]:
+    for tag, items in [("v" + v, pin[1]) for v, pin in sorted(RC.RELEASED.items(), key=lambda p: semver_key(p[0]))]:
         got = rn.notes(text, tag, "AhMunGa/simpleterm-agent-hooks") or ""
         lines = got.split("\n")
+        body = lines[:-3]
         s.check("release notes: %s has its %d items, one line each" % (tag, items),
-                lines[:items] == [l for l in lines if l.startswith("- **")] and lines[items:] == ["", rn.FOOTER.replace(
-                    "(CHANGELOG.md)", "(%smain/CHANGELOG.md)" % repo), ""], got[:1500])
+                len([l for l in body if l.startswith("- ")]) == items and all(not l or l.startswith(("- **", "### ")) for l in body)
+                and lines[-3:] == ["", rn.FOOTER.replace("(CHANGELOG.md)", "(%smain/CHANGELOG.md)" % repo), ""], got[:1500])
         s.check("release notes: %s ends before the next version and links at its tag, the full history at main" % tag,
                 "\n## " not in got and "](README.md" not in got and got.count(repo) == got.count("](http")
                 and got.count(repo + tag + "/") == got.count("](http") - 1 and got.count(repo + "main/") == 1, got[:1500])
@@ -10306,10 +10308,20 @@ def t_changelog_rule(s):
             "\n" + "\n".join(got) + "\nThe rule: " + CHANGELOG_RULE)
 
 
+def cl_released(text):
+    """A CHANGELOG.md of tests (CL_GOOD and the like) on the released sections of this checkout's, as
+    scripts/release-check.py pins them: text from its 0.12.0 on gives way to this checkout's history from its newest
+    pinned release on."""
+    real = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    newest = max(RC.RELEASED, key=semver_key)
+    return text[:text.index("## 0.12.0 - ")] + real[real.index("## %s - " % newest):]
+
+
 def t_release_check(s):
     """scripts/release-check.py, which release-binaries.yml runs on a pushed tag before it builds: exit 1, each fault on
     a line, when the tag names another version than version.go, when that version has no notes in CHANGELOG.md or a
-    section breaks the rule, or when a manifest is ahead of the program; exit 0 for this checkout."""
+    section breaks the rule, when a released section is not as its release page shows it (RELEASED: a CHANGELOG.md-only
+    pull request runs no other check), or when a manifest is ahead of the program; exit 0 for this checkout."""
     script = [sys.executable, "-I", str(ROOT / "scripts" / "release-check.py")]
     v = engine_version()
 
@@ -10333,25 +10345,78 @@ def t_release_check(s):
             (root / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
         return str(root)
 
+    real = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+
+    def bullet(version):
+        """The first bullet of version's section in this checkout's CHANGELOG.md."""
+        lines = real.split("\n")
+        at = next(i for i, l in enumerate(lines) if l.startswith("## %s - " % version))
+        return next(l for l in lines[at:] if l.startswith("- "))
+
+    b15, b16 = bullet("0.15.0"), bullet("0.16.0")
+    good = cl_released(CL_GOOD)  # CL_GOOD on the released sections, which the check pins
+
+    def good_with(before, after):
+        return good.replace(before, after, 1)
+
     later = "## 0.18.0 - 2027-02-01\n\n%s\n\n## 0.17.0 - 2027-01-02"
     for name, version, plugins, changelog, tag, want in [
-        ("a release of the plugins", "0.17.0", "0.17.0", CL_GOOD, "v0.17.0", []),
-        ("a release of the program alone", "0.17.0", "0.12.0", CL_GOOD, "v0.17.0", []),
-        ("no tag: the rules alone", "0.17.0", "0.17.0", CL_GOOD, None, []),
-        ("a tag of another version", "0.17.0", "0.17.0", CL_GOOD, "v0.17.1", ["the tag v0.17.1 is not v0.17.0"]),
-        ("no notes for the version", "0.18.0", "0.17.0", CL_GOOD, "v0.18.0", ["no section for 0.18.0"]),
+        ("a release of the plugins", "0.17.0", "0.17.0", good, "v0.17.0", []),
+        ("a release of the program alone", "0.17.0", "0.12.0", good, "v0.17.0", []),
+        ("no tag: the rules alone", "0.17.0", "0.17.0", good, None, []),
+        ("a tag of another version", "0.17.0", "0.17.0", good, "v0.17.1", ["the tag v0.17.1 is not v0.17.0"]),
+        ("no notes for the version", "0.18.0", "0.17.0", good, "v0.18.0", ["no section for 0.18.0"]),
         ("the release notes' fallback as its notes", "0.18.0", "0.17.0",
-         cl_with("## 0.17.0 - 2027-01-02", later % "- See CHANGELOG.md."), "v0.18.0", ["has no bullet that says", "does not say"]),
-        ("an empty section", "0.18.0", "0.17.0", cl_with("## 0.17.0 - 2027-01-02", later % ""), "v0.18.0", ["has no bullet that says"]),
-        ("a wrapped bullet", "0.17.0", "0.17.0", cl_with("in one line ([more]", "in\n  one line ([more]"), "v0.17.0", ["goes on here"]),
-        ("a manifest ahead of the program", "0.17.0", "0.18.0", CL_GOOD, "v0.17.0", ["above the program's"] * len(MANIFESTS)),
+         good_with("## 0.17.0 - 2027-01-02", later % "- See CHANGELOG.md."), "v0.18.0", ["has no bullet that says", "does not say"]),
+        ("an empty section", "0.18.0", "0.17.0", good_with("## 0.17.0 - 2027-01-02", later % ""), "v0.18.0", ["has no bullet that says"]),
+        ("a wrapped bullet", "0.17.0", "0.17.0", good_with("in one line ([more]", "in\n  one line ([more]"), "v0.17.0", ["goes on here"]),
+        ("a manifest ahead of the program", "0.17.0", "0.18.0", good, "v0.17.0", ["above the program's"] * len(MANIFESTS)),
         ("no CHANGELOG.md", "0.17.0", "0.17.0", None, "v0.17.0", ["CHANGELOG.md"]),
+        ("a released section edited", "0.17.0", "0.17.0", good_with(b16, b16 + " Edited."), None,
+         ["the section of 0.16.0 does not read as released"]),
+        ("a released section gone", "0.17.0", "0.17.0", good[:good.index("## 0.15.0 - ")] + good[good.index("## 0.14.2 - "):], None,
+         ["no section for 0.15.0"]),
     ]:
         rc, out = run(*(["--root", tree(re.sub(r"\W+", "-", name), version, plugins, changelog)] + ([tag] if tag else [])))
         lines = [l[2:] for l in out.splitlines() if l.startswith("  ")]
         s.check("release check: %s" % name, (rc == 1 and out.startswith("release check: %d fault" % len(want)) and len(lines) == len(want)
                                              and all(w in l for w, l in zip(want, lines))) if want else
                 (rc == 0 and out.startswith("release check: ok (%s" % version)), "%s %r" % (rc, out[-1500:]))
+
+    # The released sections: their release pages show them, so an edit to one fails the check, which every pull request
+    # runs; one that changes CHANGELOG.md alone runs no other (scripts/ci.py), so the pins are here and not in a case.
+    (d15, n15, _), (d16, n16, _) = RC.RELEASED["0.15.0"], RC.RELEASED["0.16.0"]
+    at15 = 1 + real.split("\n").index("## 0.15.0 - " + d15)
+    wrapped = real.replace(b16, b16.replace(" ", "\n  ", 1), 1)
+    for text, want, name in [
+        (real, [], "this checkout's"),
+        (real.replace("\n", "\r\n"), [], "CRLF lines"),
+        (real.replace(b15, b15[:-1] + ", again.", 1), ["line %d: the section of 0.15.0 does not read as released" % at15],
+         "a word of a released bullet"),
+        (real.replace(b15 + "\n", "", 1), ["the section of 0.15.0 has %d bullets, released with %d" % (n15 - 1, n15)],
+         "a released bullet dropped"),
+        (real.replace(b16, b16 + "\n- **Another change** slipped in later.", 1),
+         ["the section of 0.16.0 has %d bullets, released with %d" % (n16 + 1, n16)], "a bullet added to a release"),
+        (real[:real.index("## 0.15.0 - ")] + real[real.index("## 0.14.2 - "):], ["no section for 0.15.0, released on " + d15],
+         "a released section gone"),
+        (real.replace("## 0.15.0 - " + d15, "## 0.15.0 - 2026-12-16", 1), ["line %d: 0.15.0 was released on %s" % (at15, d15)],
+         "a release's date moved"),
+        (wrapped, [], "a released bullet rewrapped (its page reads the same)"),
+    ]:
+        got = RC.released_faults(text)
+        s.check("released sections: %s" % name, len(got) == len(want) and all(w in g for w, g in zip(want, got)), "\n".join(got)[:1500])
+    s.check("released sections: the rule, not the pin, finds a rewrapped bullet",
+            any("goes on here" in f for f in changelog_faults(wrapped, v)), "\n".join(changelog_faults(wrapped, v)))
+    floor, top = semver_key(RC.CHANGELOG_RULE_FROM), semver_key(v)
+    unpinned = [r for r in re.findall(r"(?m)^## (\S+) - \d{4}-\d{2}-\d{2}$", real)
+                if semver_key(r) is not None and floor <= semver_key(r) < top and r not in RC.RELEASED]
+    s.check("released sections: every release from %s below %s is pinned (release-check.py --pin <version> prints the line)"
+            % (RC.CHANGELOG_RULE_FROM, v), unpinned == [], str(unpinned))
+    rc, out = run("--pin", "v0.16.0")
+    s.check("release check: --pin prints the line of RELEASED", rc == 0 and out.splitlines() == ['    "0.16.0": ("%s", %d, "%s"),' % RC.RELEASED["0.16.0"]],
+            "%s %r" % (rc, out))
+    rc, out = run("--pin", "9.9.9")
+    s.check("release check: --pin of a version with no section fails", rc == 1 and "no section for 9.9.9" in out, "%s %r" % (rc, out))
 
     # The release itself: the check runs on the tag before anything is built, and no release goes out without notes.
     wf = (ROOT / ".github" / "workflows" / "release-binaries.yml").read_text(encoding="utf-8")
@@ -10397,7 +10462,9 @@ def job_key(lines, key):
 def t_ci_gate(s):
     """CI (test.yml, scripts/ci.py): a pull request that changes only docs (README.md, AGENTS.md, CLAUDE.md,
     CHANGELOG.md, docs/) skips the Go, hooks and build jobs and still runs the release rules; anything else runs every
-    job; ci-ok passes only when every job passed or was skipped that way, so it is the one check to require on main."""
+    job; ci-ok passes only when every job passed or was skipped that way, so it is the one check to require on main. A
+    newer push to a pull request cancels its run, and no run on main is cancelled. Before a push, scripts/pre-pr-check.sh
+    decides the same way (ci.py local): the release rules always, go vet and go test unless only docs changed."""
     for files, want, name in [
         (["README.md"], False, "README.md alone"),
         (["AGENTS.md", "CLAUDE.md", "docs/ci.md", "docs/img/a.png"], False, "the agents' notes and docs/"),
@@ -10544,6 +10611,116 @@ def t_ci_gate(s):
         s.check("ci changes: %s: the command -> code=%s" % (name, want), rc == 0 and written == "code=%s\n" % want
                 and out.startswith("code=%s: " % want), "%s %r %r" % (rc, out, written))
 
+    # A push from here (ci.py local, which scripts/pre-pr-check.sh asks): the files from where HEAD left origin/main, else
+    # the upstream, to the working tree, as the script checks the working tree.
+    def pushing(name, change, base="origin/main", tools=None):
+        """A checkout whose origin/main (base="upstream": the branch's upstream; None: neither) is its first commit, with
+        `change` on top; `tools` puts more files in that first commit."""
+        repo = s.tmp / ("ci-push-" + name)
+        (repo / "internal").mkdir(parents=True)
+        (repo / "README.md").write_text("# r\n")
+        (repo / "internal" / "a.go").write_text("package a\n")
+        (repo / ".gitignore").write_text("dist/\n")
+        if tools:
+            tools(repo)
+        git(repo, "init", "-q")
+        git(repo, "symbolic-ref", "HEAD", "refs/heads/main")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "base")
+        if base == "origin/main":
+            git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        git(repo, "checkout", "-q", "-b", "work")
+        if base == "upstream":
+            git(repo, "branch", "-q", "--set-upstream-to", "main")
+        change(repo)
+        return repo
+
+    def committed(*changes):
+        def change(repo):
+            for c in changes:
+                c(repo)
+            git(repo, "add", "-A")
+            git(repo, "commit", "-q", "-m", "work")
+        return change
+
+    def then(first, *more):
+        def change(repo):
+            first(repo)
+            for c in more:
+                c(repo)
+        return change
+
+    def not_committed(repo):
+        (repo / "internal" / "a.go").write_text("package a\n\n// more\n")
+
+    def untracked(repo):
+        (repo / "internal" / "b.go").write_text("package a\n")
+
+    def ignored(repo):
+        (repo / "dist").mkdir()
+        (repo / "dist" / "simpleterm-hook").write_text("built\n")
+
+    doc_files = ["README.md", "docs/ci.md"]
+    for name, change, base, files, want in [
+        ("docs", committed(docs), "origin/main", doc_files, False),
+        ("code", committed(code), "origin/main", ["README.md", "internal/a.go"], True),
+        ("moved", committed(moved), "origin/main", ["docs/a.go", "internal/a.go"], True),
+        ("not-committed", then(committed(docs), not_committed), "origin/main", doc_files + ["internal/a.go"], True),
+        ("untracked", then(committed(docs), untracked), "origin/main", doc_files + ["internal/b.go"], True),
+        ("ignored", then(committed(docs), ignored), "origin/main", doc_files, False),
+        ("upstream", committed(docs), "upstream", doc_files, False),
+        ("no-base", committed(docs), None, None, True),
+        ("nothing", lambda repo: None, "origin/main", [], True),
+    ]:
+        repo = pushing(name, change, base)
+        got = CI.pushed_files(repo)
+        s.check("ci local: %s: the files a push changes" % name, got == files, str(got))
+        rc, out, written = run(["local", "--root", str(repo)])
+        s.check("ci local: %s: the command -> code=%s" % (name, str(want).lower()), rc == 0 and written is None
+                and out.splitlines() == ["code=%s: %s" % (str(want).lower(), CI.local_needs_code(files)[1])], "%s %r" % (rc, out))
+
+    # scripts/pre-pr-check.sh itself, in a checkout with stand-ins for go, the release rules and tests/run_tests.py
+    # that write down what ran (a POSIX sh; Windows runs the decision above).
+    if not IS_WIN and os.path.exists("/bin/sh"):
+        ran, stubs = s.tmp / "pre-pr-ran", s.tmp / "pre-pr-bin"
+        q = lambda p: "'%s'" % str(p).replace("'", "'\\''")
+
+        def stand_in(path, text):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+            path.chmod(0o755)
+
+        stand_in(stubs / "go", '#!/bin/sh\necho "go $*" >>%s\n' % q(ran))
+        stand_in(stubs / "python3", '#!/bin/sh\nexec %s "$@"\n' % q(sys.executable))
+        logs = 'import os, sys\nopen(%r, "a").write("%%s\\n")\n' % str(ran)
+
+        def tools(repo):
+            for f in ("pre-pr-check.sh", "ci.py"):
+                stand_in(repo / "scripts" / f, (ROOT / "scripts" / f).read_text(encoding="utf-8"))
+            stand_in(repo / "scripts" / "release-check.py", logs % "release-check" + 'sys.exit(int(os.environ.get("RULES_FAIL", "0")))\n')
+            stand_in(repo / "tests" / "run_tests.py", logs % "run_tests")
+
+        go = ["release-check", "go vet ./...", "go test -race ./..."]
+        for name, change, base, args, extra, want_rc, want, last in [
+            ("docs", committed(docs), "origin/main", [], {}, 0, ["release-check"], "pre-pr check: ok (docs only)"),
+            ("docs-full", committed(docs), "origin/main", ["--full"], {}, 0, go + ["run_tests"], "pre-pr check: ok"),
+            ("code", committed(code), "origin/main", [], {}, 0, go, "pre-pr check: ok"),
+            ("moved", committed(moved), "origin/main", [], {}, 0, go, "pre-pr check: ok"),
+            ("untracked", then(committed(docs), untracked), "origin/main", [], {}, 0, go, "pre-pr check: ok"),
+            ("no-base", committed(docs), None, [], {}, 0, go, "pre-pr check: ok"),
+            ("rules-fail", committed(docs), "origin/main", [], {"RULES_FAIL": "1"}, 1, ["release-check"],
+             "pre-pr check: FAILED at: python3 -I scripts/release-check.py"),
+        ]:
+            repo = pushing("pre-pr-" + name, change, base, tools)
+            if ran.exists():
+                ran.unlink()
+            p = s.proc_run(["/bin/sh", str(repo / "scripts" / "pre-pr-check.sh")] + args, timeout=60, stdin=subprocess.DEVNULL,
+                           env=dict(env, PATH=str(stubs) + os.pathsep + env.get("PATH", ""), **extra), cwd=str(s.tmp))
+            out = (p.stdout + p.stderr).decode("utf-8", "replace")
+            got = ran.read_text().splitlines() if ran.exists() else []
+            s.check("pre-pr check: %s%s runs %s" % (name, " " + " ".join(args) if args else "", ", ".join(want)),
+                    p.returncode == want_rc and got == want and out.rstrip().splitlines()[-1:] == [last], "%s %r %r" % (p.returncode, got, out[-1500:]))
+
     # The workflow: the jobs, what each waits for, and ci-ok's verdict over all of them.
     wf = (ROOT / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8")
     jobs = workflow_jobs(wf)
@@ -10551,6 +10728,9 @@ def t_ci_gate(s):
     s.check("ci workflow: every pull request and push to main, and no path filter (it would leave ci-ok waiting)",
             re.search(r"(?m)^  pull_request:", on) and re.search(r"(?m)^  push:\n    branches: \[main\]", on)
             and not re.search(r"(?m)^\s+(paths|paths-ignore|branches-ignore):", on), on)
+    s.check("ci workflow: a newer push to a pull request cancels its run; any other run has a group of its own, never cancelled",
+            re.search(r"(?m)^concurrency:\n  group: test-\$\{\{ github\.event_name == 'pull_request' && github\.ref \|\| github\.run_id \}\}\n"
+                      r"  cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}$", on), on)
     gated = sorted(j for j, lines in jobs.items() if job_key(lines, "if") == "needs.changes.outputs.code == 'true'")
     keys = dict((j, (job_key(l, "needs"), job_key(l, "if"))) for j, l in jobs.items())
     s.check("ci workflow: go, hooks and build wait for changes and run only for code",

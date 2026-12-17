@@ -3,6 +3,8 @@ name: test
 # CLAUDE.md, CHANGELOG.md, docs/) runs changes, release-check and ci-ok, in under a minute, and skips go, hooks and
 # build (about 8 minutes on 3 systems); any other change runs them all. ci-ok is the run's one verdict, the check to
 # require on main (scripts/ci.py; README.md, "Development"). No path filter here: it would leave ci-ok waiting.
+# A newer push to a pull request cancels the run it supersedes. Any other run has a group of its own (in a shared one a
+# run still waiting gives way to the next), so every commit on main is tested to the end and gets its own verdict.
 on:
   pull_request:
   push:
@@ -11,8 +13,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: test-${{ github.ref }}
-  cancel-in-progress: true
+  group: test-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   # Docs only or not: code=false for a pull request whose every file is a doc; true for anything else.
   changes:

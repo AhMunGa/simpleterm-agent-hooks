@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """What keeps this checkout from a release: the versions of the program and the manifests, and CHANGELOG.md.
 
-  python3 -I scripts/release-check.py            # the rules, for the version of internal/version/version.go
-  python3 -I scripts/release-check.py v0.17.0    # and the tag to push names that version
+  python3 -I scripts/release-check.py               # the rules, for the version of internal/version/version.go
+  python3 -I scripts/release-check.py v0.17.0       # and the tag to push names that version
+  python3 -I scripts/release-check.py --pin 0.17.0  # the line that pins a released section (RELEASED)
 
+A released section stays as its release page shows it (RELEASED), so an edit to one fails here, on every pull request.
 Each fault is one line that names the file, the line and the fix; any fault exits 1. It takes well under a second.
 release-binaries.yml runs it on a pushed tag before it builds anything, so a tag whose version has no notes in
 CHANGELOG.md is not released; test.yml's release-check job runs it on every run, docs-only pull requests
@@ -12,6 +14,7 @@ t_changelog_rule, t_release_check) and keeps the checkout to them. Python 3.7 or
 """
 import argparse
 import datetime
+import hashlib
 import importlib.util
 import json
 import re
@@ -198,6 +201,70 @@ def changelog_faults(text, version, since=CHANGELOG_RULE_FROM):
     return faults
 
 
+# --- the released sections: a release's page shows its section, so the section stays as released ---
+
+# version: (date, bullets, sha256 of the section as its release page reads it, one line per item). The page of each was
+# made from its section (scripts/release-notes.py), so an edit to one would leave CHANGELOG.md and the page apart, and a
+# pull request that changes CHANGELOG.md alone runs no check but this one. A release's pin comes once its page is out:
+# python3 -I scripts/release-check.py --pin <version> prints the line.
+RELEASED = {
+    "0.16.0": ("2026-12-17", 2, "87c3cce88a163c890bb6f0bec52d8437c17221116bbd6c7e87970068dc852530"),
+    "0.15.0": ("2026-12-17", 9, "7f7a6cdb0b165efffff532b70fe2cd2771b6b060802cfdb3f73854c38502c19f"),
+    "0.14.2": ("2026-12-14", 2, "468030c8376f656c2dff6c0169b050ee26ddbbb85255bc478848676448bdd837"),
+    "0.14.1": ("2026-12-14", 2, "3385ce0471d37a1e48f3312e028657e2dab684f932b57457cc444a24881868b1"),
+    "0.14.0": ("2026-12-14", 4, "7c03ad1870651b718be32fdd3f2e7ce81bd957d97f8a8f5c46bb8dcc27281846"),
+    "0.13.0": ("2026-12-09", 6, "1d1be4997034650cd719ada5146d8ad09be48a600f1dfd06e92a6f5e7b24fbc4"),
+    "0.12.0": ("2026-12-09", 17, "116215aaec5b4ca04efd1dbdab6bac220a9a93d00e0ca6c070e1632156a0a446"),
+}
+
+
+def section_pin(text, version):
+    """(line, date, bullets, sha256) of the section of version in CHANGELOG.md's text, as its release page reads it
+    (release-notes.py: one line per paragraph and list item), or None when no heading names it. date is None for a
+    heading that is not "## <version> - <YYYY-MM-DD>"."""
+    body = RN.section(text, version)
+    if body is None:
+        return None
+    want, fence = re.compile(r"^ {0,3}#{1,6}[ \t]+\[?[vV]?%s\]?(?=[ \t]|$)" % re.escape(version)), None
+    for n, line in enumerate(text.splitlines(), 1):  # the heading RN.section found: the first outside a code block
+        if fence is None and want.match(line):
+            break
+        fence = RN.fenced(line, fence)
+    m = CHANGELOG_RELEASE.match(line.rstrip())
+    page = RN.unwrap(body)
+    return (n, m.group(2) if m and m.group(1) == version else None, len([l for l in page if l.startswith("- ")]),
+            hashlib.sha256("\n".join(page).encode("utf-8")).hexdigest())
+
+
+def pin_line(version, pin):
+    return '"%s": ("%s", %d, "%s"),' % (version, pin[1], pin[2], pin[3])
+
+
+def released_faults(text, released=RELEASED):
+    """What in CHANGELOG.md's text differs from the released sections (RELEASED): a section gone, its date moved, a
+    bullet dropped or added, a word changed. A rewrapped line reads the same on the page (changelog_faults finds it)."""
+    faults = []
+    for version in sorted(released, key=semver_key, reverse=True):
+        date, bullets, digest = released[version]
+        got = section_pin(text, version)
+        if got is None:
+            faults.append('CHANGELOG.md has no section for %s, released on %s: its release page shows it, so it stays; '
+                          'put "## %s - %s" and its %d bullets back as released' % (version, date, version, date, bullets))
+            continue
+        at = "CHANGELOG.md line %d: " % got[0]
+        fix = ('a released section stays as its release page shows it: undo the edit, and say a correction under '
+               '"## Unreleased"; if the page was changed the same way, pin it anew in scripts/release-check.py: ' +
+               pin_line(version, got))
+        if got[1] != date:
+            faults.append(at + "%s was released on %s; put that date back in its heading" % (version, date))
+        if got[2] != bullets:
+            faults.append(at + "the section of %s has %d bullet%s, released with %d; %s"
+                          % (version, got[2], "" if got[2] == 1 else "s", bullets, fix))
+        elif got[3] != digest:
+            faults.append(at + "the section of %s does not read as released; %s" % (version, fix))
+    return faults
+
+
 def faults(root=ROOT, tag=None):
     """Every fault of the checkout at root for its version, and for tag when one is given (the tag to release it)."""
     root = Path(root)
@@ -206,14 +273,29 @@ def faults(root=ROOT, tag=None):
     if tag is not None and tag != "v" + version:
         found.append("the tag %s is not v%s, the version of internal/version/version.go: tag v%s, or raise version.go "
                      "first (README.md, \"Releasing\")" % (tag, version, version))
-    return found + changelog_faults((root / "CHANGELOG.md").read_text(encoding="utf-8"), version)
+    text = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    return found + changelog_faults(text, version) + released_faults(text)
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("tag", nargs="?", help="the tag to release, v<version>: it must name the version of version.go")
     ap.add_argument("--root", default=str(ROOT), help="the checkout to check (default: this script's)")
+    ap.add_argument("--pin", metavar="VERSION", help="print the line of RELEASED that pins VERSION's section; check nothing")
     a = ap.parse_args(argv)
+    if a.pin:
+        version = a.pin.lstrip("vV")
+        try:
+            pin = section_pin((Path(a.root) / "CHANGELOG.md").read_text(encoding="utf-8"), version)
+        except OSError as e:
+            sys.stderr.write("release check: %s\n" % e)
+            return 1
+        if pin is None or pin[1] is None:
+            sys.stderr.write("release check: %s\n" % ("CHANGELOG.md has no section for %s" % version if pin is None else
+                                                      'CHANGELOG.md line %d: no "## %s - <YYYY-MM-DD>" heading' % (pin[0], version)))
+            return 1
+        sys.stdout.write("    %s\n" % pin_line(version, pin))
+        return 0
     try:
         version, found = engine_version(a.root), faults(a.root, a.tag)
     except (OSError, ValueError) as e:  # a file missing or unreadable (json's errors are ValueErrors)

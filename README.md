@@ -1340,9 +1340,11 @@ tests/win-remote.sh <ssh target>               # the cases on a Windows PC
 `go vet ./... && go test -race ./... && python3 -I tests/run_tests.py --jobs 4`. CI runs it on Linux, macOS and
 Windows (7 jobs, about 8 minutes), so a fault found there costs a push and a wait. `tests/run_tests.py` checks
 `CHANGELOG.md` (below) and the versions too, after a build and minutes of cases; `scripts/release-check.py` checks
-them alone in under a second, and `scripts/pre-pr-check.sh` runs it, then `go vet` and `go test -race`.
-`git config core.hooksPath .githooks`, once per clone, has every push run `scripts/pre-pr-check.sh` first
-(`git push --no-verify` skips it). [AGENTS.md](AGENTS.md) says the same for coding agents.
+them alone in under a second, and `scripts/pre-pr-check.sh` runs it, then `go vet` and `go test -race` unless the
+change is docs only, as CI decides it (`scripts/ci.py local`: from where the branch left `origin/main` to the
+working tree; `--full` runs everything). `git config core.hooksPath .githooks`, once per clone, has every push run
+`scripts/pre-pr-check.sh` first (`git push --no-verify` skips it). [AGENTS.md](AGENTS.md) says the same for coding
+agents.
 
 **CI** (`.github/workflows/test.yml`) runs on every pull request and every push to `main`. A pull request that
 changes only `README.md`, `AGENTS.md`, `CLAUDE.md`, `CHANGELOG.md` or files under `docs/` skips the Go, hooks and
@@ -1350,7 +1352,8 @@ build jobs and runs only the release rules, in under a minute; one other file, a
 runs every job (`scripts/ci.py changes` reads the files from the pull request's merge commit). The job `ci-ok`
 sums the run up: it passes when every job passed or was skipped for a docs-only pull request, and fails on a
 failed or cancelled job or any other skip. Being there and decided on every run, it is the one status check to
-require on `main` (branch protection), docs-only pull requests included.
+require on `main` (branch protection), docs-only pull requests included. A newer push to a pull request cancels the
+run it replaces; no run on `main` is cancelled or left waiting, so every commit there gets its own verdict.
 
 Test-only variables: a program built with `-tags hooktest`, as the tests build it, takes them; a released one has none
 of them. With `SIMPLETERM_HOOK_TEST=1`, `SIMPLETERM_HOOK_TEST_IV`, `_NONCE`, `_RID`, `_TS` and `_NOW`
@@ -1394,8 +1397,11 @@ per feature or fix, on one line, that alone tells what was added or fixed. Lead 
 briefly what it does for them; no commit subjects, hashes or internal names: the details go in this README, linked.
 `scripts/release-check.py` (so `tests/run_tests.py`, the pre-push hook and the release too) fails while the version of
 `version.go` has no section with such a bullet, and while a section from 0.12.0 on has a bullet that wraps, runs over
-160 characters, has a `<br>` or reads as a commit; it names the line and the fix. Changes not released yet go under
-`## Unreleased`, at the top.
+160 characters, has a `<br>` or reads as a commit; it names the line and the fix. A released section stays as its
+release page shows it: the check pins each one from 0.12.0 on (`RELEASED`), so an edit to one fails every pull
+request, `CHANGELOG.md`-only ones too; a correction goes under `## Unreleased`. Once a release's page is out,
+`python3 -I scripts/release-check.py --pin <version>` prints the line that pins it (`tests/run_tests.py` fails while a
+release before the version of `version.go` has none). Changes not released yet go under `## Unreleased`, at the top.
 
 The manifests always name one version, never above `version.go` (`tests/run_tests.py` fails otherwise, in SemVer
 order). The SimpleTerm app pins a release of the program and recommends a plugin version apart from it; the pin is

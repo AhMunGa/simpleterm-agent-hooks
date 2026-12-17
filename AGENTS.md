@@ -18,7 +18,7 @@ part comes first:
 
 ```sh
 python3 -I scripts/release-check.py   # under a second: CHANGELOG.md and the versions, each fault with its line and fix
-scripts/pre-pr-check.sh               # that, go vet and go test -race; --full adds tests/run_tests.py
+scripts/pre-pr-check.sh               # that, go vet, go test -race (not for docs only); --full adds tests/run_tests.py
 git config core.hooksPath .githooks   # once per clone: every push runs scripts/pre-pr-check.sh (--no-verify skips it)
 ```
 
@@ -40,6 +40,8 @@ A change the people who use the hooks will notice gets a bullet under `## Unrele
 
 A release renames `## Unreleased` to `## <version> - <YYYY-MM-DD>` for the version of `internal/version/version.go`.
 That section is the release's notes: release-binaries.yml refuses a tag without one (`scripts/release-check.py v<version>`).
+A released section stays as written, since its release page shows it: `scripts/release-check.py` fails on an edit to
+one (`RELEASED`); a correction goes under `## Unreleased`.
 
 ## Easy to miss
 
