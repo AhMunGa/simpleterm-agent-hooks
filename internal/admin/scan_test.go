@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
@@ -45,10 +46,31 @@ func TestScan(t *testing.T) {
 			".codex/config.toml": "[marketplaces.simpleterm-agent-hooks]\nref = \"main\"\n[hooks.state.\"" + key + ":hooks/codex-hooks.json:stop:0:0\"]\ntrusted_hash = \"sha256:1\"\n"},
 			`{"agent":"codex","state":"installed","version":"0.12.0","channel":"other"}`},
 		{"codex without the plugin", "codex", map[string]string{".codex/": ""}, `{"agent":"codex","state":"missing"}`},
+		{"codex, a folder named otherwise: its manifest", "codex", map[string]string{codex + "27352a2/.codex-plugin/plugin.json": `{"version":"0.16.0"}`},
+			`{"agent":"codex","state":"installed","version":"0.16.0","untrusted":true}`},
+		{"claude, a record without a version: the manifest it names", "claude-code", and(claude, ".claude/plugins/installed_plugins.json",
+			`{"plugins":{"`+key+`":[{"version":"unknown","installPath":"$H/.claude/plugins/cache/simpleterm-agent-hooks/simpleterm/x"}]}}`,
+			".claude/plugins/cache/simpleterm-agent-hooks/simpleterm/x/.claude-plugin/plugin.json", `{"version":"0.16.0"}`),
+			`{"agent":"claude-code","state":"installed","version":"0.16.0","channel":"release"}`},
+		{"claude, a record naming a folder elsewhere: not read", "claude-code", and(claude, ".claude/plugins/installed_plugins.json",
+			`{"plugins":{"`+key+`":[{"installPath":"$H/elsewhere"}]}}`, "elsewhere/.claude-plugin/plugin.json", `{"version":"0.16.0"}`),
+			`{"agent":"claude-code","state":"installed","channel":"release"}`},
 		{"agy", "antigravity", map[string]string{".gemini/antigravity-cli/": "", ".gemini/config/plugins/simpleterm-antigravity/plugin.json": `{"version":"0.12.0"}`,
 			".simpleterm/src/.git/HEAD": "ref: refs/heads/release\n"}, `{"agent":"antigravity","state":"installed","version":"0.12.0","channel":"release"}`},
 		{"agy, a detached checkout", "antigravity", map[string]string{".gemini/antigravity-cli/": "", ".gemini/config/plugins/simpleterm-antigravity/plugin.json": `{"version":"0.12.0"}`,
 			".simpleterm/src/.git/HEAD": "27352a2e0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c\n"}, `{"agent":"antigravity","state":"installed","version":"0.12.0","channel":"other"}`},
+		{"grok's own, a marketplace entry without a version: the manifest in its folder", "grok-build", map[string]string{".grok/config.toml": "",
+			".grok/installed-plugins/registry.json":                                   `{"repos":{"x":{"kind":{"type":"Marketplace"},"path":"$H/.grok/installed-plugins/x","plugins":{"simpleterm":{"subdir":"plugins/simpleterm"}}}}}`,
+			".grok/installed-plugins/x/plugins/simpleterm/.claude-plugin/plugin.json": `{"version":"0.16.0"}`},
+			`{"agent":"grok-build","state":"installed","version":"0.16.0"}`},
+		{"grok's own, a subdir that leaves its folder: not read", "grok-build", map[string]string{".grok/config.toml": "",
+			".grok/installed-plugins/registry.json": `{"repos":{"x":{"kind":{"type":"Git"},"path":"$H/.grok/installed-plugins/x","plugins":{"simpleterm":{"subdir":"../../../y"}}}}}`,
+			"y/.claude-plugin/plugin.json":          `{"version":"0.16.0"}`},
+			`{"agent":"grok-build","state":"installed","channel":"other"}`},
+		{"agy, the old folder of the docs: its manifest", "antigravity", map[string]string{".gemini/antigravity-cli/plugins/simpleterm-antigravity/plugin.json": `{"version":"0.12.0"}`},
+			`{"agent":"antigravity","state":"installed","version":"0.12.0"}`},
+		{"opencode, a copy in its plugins folder: its package", "opencode", map[string]string{".config/opencode/plugins/simpleterm/index.js": "",
+			".config/opencode/plugins/simpleterm/package.json": `{"version":"0.16.0"}`}, `{"agent":"opencode","state":"installed","version":"0.16.0"}`},
 		{"grok through Claude Code", "grok-build", and(claude, ".grok/config.toml", ""), `{"agent":"grok-build","state":"installed","via":"claude-code","version":"0.12.0","channel":"release"}`},
 		{"grok's own, turned off", "grok-build", map[string]string{".grok/config.toml": "[plugins]\ndisabled = [\"simpleterm\"]\n",
 			".grok/installed-plugins/registry.json": `{"repos":{"x":{"kind":{"type":"git","git_ref":"release"},"plugins":{"simpleterm":{"version":"0.12.0"}}}}}`},
@@ -81,6 +103,8 @@ func TestScan(t *testing.T) {
 				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 					t.Fatal(err)
 				}
+				// $H: the home folder, as a record names it.
+				s = strings.ReplaceAll(s, "$H", strings.ReplaceAll(h, "\\", "\\\\"))
 				if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
 					t.Fatal(err)
 				}

@@ -39,7 +39,8 @@ const help = `usage: simpleterm-hook <command>
   doctor [--json] [--send-test]              find out why no alert arrives
   self-update [--check|--rollback|--install]
   version [--json]
-  hook <agent> [event]                       run by the agents (event JSON on standard input)
+  hook <agent>[@<version>] [event]           run by the agents (event JSON on standard input; a program
+                                             below <version> reads it and does nothing)
 `
 
 const notifyHelp = "usage: simpleterm notify [--strict] <title> [<body> | -] (simpleterm notify --help)\n       simpleterm ask \"<question>\" [options] (simpleterm ask --help)"
@@ -269,7 +270,15 @@ func main() {
 			if len(a) > 2 {
 				mode = a[2]
 			}
-			hook.Run(a[1], mode, a[2:], os.Stdin)
+			// A plugin whose hooks need a newer program names that version. A program below it
+			// sends, records and decides nothing, as one before this word does: it takes
+			// <agent>@<version> for an agent it does not know (SimpleTerm if/hook-binary#hook-needs).
+			agent, need, named := strings.Cut(a[1], "@")
+			if named && !version.AtLeast(need) {
+				hook.Skip(agent, mode, os.Stdin)
+				return
+			}
+			hook.Run(agent, mode, a[2:], os.Stdin)
 		}
 		return
 	}

@@ -117,6 +117,28 @@ func manifestVersion(p string) string {
 	return cleanVersion(m.Version)
 }
 
+// numbered: a version that starts with a number. An install record can say something else
+// ("unknown"); then the plugin's own manifest is asked.
+func numbered(v string) bool { return v != "" && v[0] >= '0' && v[0] <= '9' }
+
+// manifestIn is the version in the manifest at rel inside the folder dir that an agent's own
+// record names, only when dir is inside root: a record never makes the scan read elsewhere.
+func manifestIn(root, dir string, rel ...string) string {
+	if dir == "" || !filepath.IsAbs(dir) {
+		return ""
+	}
+	r, err := filepath.Rel(root, dir)
+	if err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	for _, p := range rel {
+		if p == "" || filepath.IsAbs(p) || strings.Contains(filepath.ToSlash(p), "..") {
+			return ""
+		}
+	}
+	return manifestVersion(filepath.Join(append([]string{dir}, rel...)...))
+}
+
 func (s *scanner) claude() *Agent {
 	dir := usage.AccountOf("claude").Dir
 	a := &Agent{Agent: "claude-code", State: "missing", Bin: exe(s.in(".local", "bin", "claude"))}
@@ -126,6 +148,7 @@ func (s *scanner) claude() *Agent {
 	var rec struct {
 		Plugins map[string][]struct {
 			Version string `json:"version"`
+			Path    string `json:"installPath"`
 		} `json:"plugins"`
 	}
 	t, ok := read(filepath.Join(dir, "plugins", "installed_plugins.json"))
@@ -147,6 +170,9 @@ func (s *scanner) claude() *Agent {
 	}
 	if set.Enabled[claudeName] == true {
 		a.State, a.Version, a.Channel = "installed", cleanVersion(mine[0].Version), set.Markets.channel()
+		if !numbered(a.Version) {
+			a.Version = manifestIn(filepath.Join(dir, "plugins"), mine[0].Path, ".claude-plugin", "plugin.json")
+		}
 	}
 	return a
 }
@@ -167,6 +193,14 @@ func (s *scanner) codex() *Agent {
 		// Codex can leave the folder of an older version behind.
 		if v := e.Name(); e.IsDir() && reVersion.MatchString(v) && (a.Version == "" || newer(v, a.Version)) {
 			a.Version = cleanVersion(v)
+		}
+	}
+	if a.Version == "" {
+		// No folder named by a version: the manifest in each.
+		for _, e := range es {
+			if v := manifestVersion(filepath.Join(cache, e.Name(), ".codex-plugin", "plugin.json")); e.IsDir() && reVersion.MatchString(v) && (a.Version == "" || newer(v, a.Version)) {
+				a.Version = v
+			}
 		}
 	}
 	t, ok := read(filepath.Join(dir, "config.toml"))
@@ -201,10 +235,14 @@ func (s *scanner) agy() *Agent {
 	}
 	const name = "simpleterm-antigravity"
 	manifest := s.in(".gemini", "config", "plugins", name, "plugin.json")
-	if !sys.IsFile(manifest) && !sys.IsDir(s.in(".gemini", "antigravity-cli", "plugins", name)) {
+	old := s.in(".gemini", "antigravity-cli", "plugins", name)
+	if !sys.IsFile(manifest) && !sys.IsDir(old) {
 		return a
 	}
 	a.State, a.Version = "installed", manifestVersion(manifest)
+	if a.Version == "" {
+		a.Version = manifestVersion(filepath.Join(old, "plugin.json"))
+	}
 	if t, _ := sys.Head(filepath.Join(s.st, "src", ".git", "HEAD"), 4096); t != "" {
 		ref, _ := strings.CutPrefix(strings.TrimSpace(t), "ref: refs/heads/")
 		a.Channel = channel(ref, true)
@@ -230,17 +268,23 @@ func (s *scanner) grok(claude *Agent) *Agent {
 		var r struct {
 			Plugins map[string]struct {
 				Version string `json:"version"`
+				Subdir  string `json:"subdir"`
 			} `json:"plugins"`
 			Kind struct {
 				Type string `json:"type"`
 				Ref  string `json:"git_ref"`
 			} `json:"kind"`
+			Path string `json:"path"`
 		}
 		if json.Unmarshal(raw, &r) != nil {
 			continue
 		}
 		if p, has := r.Plugins["simpleterm"]; has {
 			a.State, a.Version, a.Channel = "installed", cleanVersion(p.Version), channel(r.Kind.Ref, strings.EqualFold(r.Kind.Type, "git"))
+			if !numbered(a.Version) {
+				// The entry names its folder and the plugin's place in it (measured, Grok 1.0.104).
+				a.Version = manifestIn(filepath.Join(dir, "installed-plugins"), r.Path, filepath.FromSlash(p.Subdir), ".claude-plugin", "plugin.json")
+			}
 			break
 		}
 	}
@@ -301,7 +345,7 @@ func (s *scanner) opencode() *Agent {
 	}
 	if spec == "" {
 		if sys.IsFile(filepath.Join(conf, "plugins", "simpleterm", "index.js")) {
-			a.State = "installed"
+			a.State, a.Version = "installed", manifestVersion(filepath.Join(conf, "plugins", "simpleterm", "package.json"))
 		}
 		return a
 	}

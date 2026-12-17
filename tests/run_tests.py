@@ -1201,6 +1201,34 @@ def t_simpleterm_gating(s):
     s.check("gating: no links + no SIMPLETERM is a quick no-op", out6 == "" and el6 < 1.5, "%.2fs" % el6)
 
 
+def t_hook_needs(s):
+    """hook <agent>@<version>: the hooks of a plugin that needs a newer program do nothing on this one
+    (SimpleTerm if/hook-binary#hook-needs): exit 0, nothing on standard output but Antigravity's answer of every
+    run, nothing sent, no wait. A need this program meets runs as the bare agent word."""
+    s.setup([(LINK_A, {"decision": "allow", "after": 1})])
+    above = "99.0.0"
+    stop = json.dumps({"session_id": "s", "hook_event_name": "Stop", "cwd": "/x", "last_assistant_message": "ok"})
+    rc, out, err, el = s.run("claude@" + above, stop, {"SIMPLETERM": "1"})
+    s.check("needs: a newer program -> no sequence, exit 0", rc == 0 and out == "", out + err)
+    rc, out, err, el = s.run("claude@" + above, perm_input(), {"SIMPLETERM": "1"})
+    s.check("needs: a permission request -> no decision and no wait", rc == 0 and out == "" and el < 5, "%s %.2fs" % (out, el))
+    rc, out, err, el = s.run("codex@" + above, perm_input(), {"SIMPLETERM": "1"})
+    s.check("needs: codex too", rc == 0 and out == "", out + err)
+    rc, out, err, el = s.run("agy@" + above, agy_input(), args=("PreToolUse",))
+    s.check("needs: agy PreToolUse -> allow, its policy decides", rc == 0 and out.strip() == '{"decision":"allow"}', out + err)
+    rc, out, err, el = s.run("agy@" + above, agy_stop(), args=("Stop",))
+    s.check("needs: agy Stop -> {}", rc == 0 and out.strip() == "{}", out + err)
+    rc, out, err, el = s.run("claude@latest", stop, {"SIMPLETERM": "1"})
+    s.check("needs: a word that is no version is never met", rc == 0 and out == "", out + err)
+    rc, out, err, el = s.run("claude@" + above, json.dumps({"session_id": "s", "hook_event_name": "PostToolUse", "x": "a" * 400000}))
+    s.check("needs: an event larger than the pipe is read to its end", rc == 0 and out == "", err[:300])
+    s.check("needs: nothing sent", not ingests(s), str(ingests(s))[:300])
+    rc, out, err, el = s.run("claude@" + engine_version(), stop, {"SIMPLETERM": "1"})
+    s.check("needs: met by this program -> runs", rc == 0 and "state=done" in out, out + err)
+    rc, out, err, el = s.run("claude@0.12.0", stop, {"SIMPLETERM": "1"})
+    s.check("needs: an older need is met", rc == 0 and "state=done" in out, out + err)
+
+
 def t_local_answer(s):
     s.setup([(LINK_A, {})], conf={"claude_wait": 60})
     p = s.start("claude", perm_input(command="make deploy", session="loc-1"))
@@ -12716,7 +12744,7 @@ def t_watchdog(s):
 
 
 TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t_timeout, t_multi_link,
-         t_tunnel, t_revoked, t_simpleterm_gating, t_local_answer, t_same_second_prompt, t_notifications, t_background_work, t_background_work_kinds, t_background_screen_values, t_background_screen_clear, t_question_while_background, t_copilot_session_end, t_usage_ask_deadline, t_service_shells, t_user_prompt_old_tasks, t_schedules, t_schedule_end, t_done_delay, t_background_events_and_badges, t_small_audit_fixes, t_codex_goal, t_agent_gone, t_events,
+         t_tunnel, t_revoked, t_simpleterm_gating, t_hook_needs, t_local_answer, t_same_second_prompt, t_notifications, t_background_work, t_background_work_kinds, t_background_screen_values, t_background_screen_clear, t_question_while_background, t_copilot_session_end, t_usage_ask_deadline, t_service_shells, t_user_prompt_old_tasks, t_schedules, t_schedule_end, t_done_delay, t_background_events_and_badges, t_small_audit_fixes, t_codex_goal, t_agent_gone, t_events,
          t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_versions_rule, t_release_notes, t_changelog_rule, t_cli, t_image_preview, t_usage_read, t_usage_active, t_usage_vendor, t_scan_doctor, t_install, t_opencode_sub,
          t_usage_claude, t_usage_window, t_usage_claude_big, t_usage_claude_huge, t_usage_relay_policy, t_usage_delivery, t_usage_codex, t_notify,
          t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,

@@ -9,6 +9,11 @@ How a release's section is written (tests/run_tests.py checks it; README.md, "Re
   the section becomes the release's notes (scripts/release-notes.py).
 -->
 
+## Unreleased
+
+- **A plugin can name the program its hooks need:** an older program then does nothing for those hooks until `self-update`, instead of misreading them ([Update](README.md#update)).
+- **`scan` finds more plugin versions:** where an agent's install record names none, the version comes from the installed plugin's own manifest.
+
 ## 0.16.0 - 2026-12-17
 
 - **The app can switch an OpenCode session's model:** `ctl model-list` lists the models and `ctl model-set` picks one (OpenCode 2.4.5+, [OpenCode control](README.md#opencode-control-ctl)).
