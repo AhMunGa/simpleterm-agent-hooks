@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **The app can switch an OpenCode session's model.** `simpleterm-hook ctl model-list` gives the enabled models of
+  the session's folder (id, provider, name, variants and status only: never a model's settings with its API key,
+  its headers or body) and the session's own; `ctl model-set` switches it (`model`, `provider`, an optional
+  `variant`). Both need `model.list` and `session.switchModel` in OpenCode's API document (2.4.5 has them), and
+  `probe` adds `model` to its `caps` then; a service without them still does everything else. A folder the service
+  has not loaded yet lists no models for a moment, so an empty list is asked again until two answers agree, for 2
+  seconds at most ([OpenCode control](README.md#opencode-control-ctl)).
+
 ## 0.15.0 - 2026-12-17
 
 - **A relay that fails for a moment is tried again.** The background child (and `simpleterm notify

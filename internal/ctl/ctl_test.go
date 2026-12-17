@@ -40,6 +40,14 @@ type fake struct {
 	// it and closes the connection with no answer.
 	promptAnswer any
 	cutPrompt    bool
+	// models is GET /api/model's data; coldModels answers that many calls with none first, as a
+	// folder the service has not loaded yet does. model is the session's Model.Ref, dir its folder.
+	models      []map[string]any
+	coldModels  int
+	model       map[string]any
+	dir         string
+	modelReply  int // the status of a model switch (0: 204)
+	cutModelSet bool
 }
 
 func newFake(t *testing.T) *fake {
@@ -71,7 +79,7 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	body, _ := io.ReadAll(r.Body)
 	f.mu.Lock()
-	f.got = append(f.got, r.Method+" "+r.URL.Path+" "+string(body))
+	f.got = append(f.got, r.Method+" "+r.URL.RequestURI()+" "+string(body))
 	f.mu.Unlock()
 	path := r.URL.Path
 	switch {
@@ -83,18 +91,33 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		paths := map[string]any{}
-		for id, at := range required {
-			if id == f.dropOp {
-				continue
+		for _, ops := range []map[string][2]string{required, modelOps} {
+			for id, at := range ops {
+				if id == f.dropOp {
+					continue
+				}
+				m, _ := paths[at[1]].(map[string]any)
+				if m == nil {
+					m = map[string]any{}
+					paths[at[1]] = m
+				}
+				m[at[0]] = map[string]any{"operationId": id}
 			}
-			m, _ := paths[at[1]].(map[string]any)
-			if m == nil {
-				m = map[string]any{}
-				paths[at[1]] = m
-			}
-			m[at[0]] = map[string]any{"operationId": id}
 		}
 		f.send(w, 200, map[string]any{"openapi": "3.1.0", "paths": paths})
+	case path == "/api/model" && r.Method == "GET":
+		f.mu.Lock()
+		data := f.models
+		if f.coldModels > 0 {
+			f.coldModels--
+			data = []map[string]any{}
+		}
+		if data == nil {
+			data = []map[string]any{}
+		}
+		dir := r.URL.Query().Get("location[directory]")
+		f.mu.Unlock()
+		f.send(w, 200, map[string]any{"location": map[string]any{"directory": dir}, "data": data})
 	case path == "/api/session/active":
 		f.mu.Lock()
 		d := map[string]any{}
@@ -126,7 +149,33 @@ func (f *fake) session(w http.ResponseWriter, r *http.Request, parts []string, b
 	rest := strings.Join(parts[1:], "/")
 	switch {
 	case rest == "" && r.Method == "GET":
-		f.send(w, 200, map[string]any{"data": map[string]any{"id": parts[0], "title": "t"}})
+		d := map[string]any{"id": parts[0], "title": "t", "location": map[string]any{"directory": f.dir}}
+		if f.model != nil {
+			d["model"] = f.model
+		}
+		f.send(w, 200, map[string]any{"data": d})
+	case rest == "model" && r.Method == "POST":
+		// Any id is taken [measured 2.4.5]; only a body without model.id or model.providerID is not.
+		var in struct {
+			Model map[string]any `json:"model"`
+		}
+		_ = json.Unmarshal(body, &in)
+		switch {
+		case f.cutModelSet:
+			if c, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				_ = c.Close()
+			}
+		case in.Model["id"] == nil || in.Model["providerID"] == nil || f.modelReply == 400:
+			f.send(w, 400, map[string]any{"_tag": "InvalidRequestError", "message": "Missing key", "kind": "Payload"})
+		case f.modelReply != 0:
+			f.send(w, f.modelReply, apiErr("InternalError"))
+		default:
+			f.model = in.Model
+			if f.model["variant"] == nil {
+				f.model["variant"] = "default"
+			}
+			w.WriteHeader(204)
+		}
 	case rest == "inbox" && r.Method == "GET":
 		f.send(w, 200, map[string]any{"data": f.inbox})
 	case rest == "prompt" && r.Method == "POST":
@@ -494,6 +543,17 @@ func TestMisuse(t *testing.T) {
 		{"inbox-cancel", map[string]any{"sid": sid, "item": "msg_../x"}},
 		{"permission-reply", map[string]any{"sid": sid, "request": "per_26fee5528001Bu35IsfpeIlUsy", "decision": "yes"}},
 		{"form-reply", map[string]any{"sid": sid, "form": "frm_26fee67af001yjlge6HCQXYI1a", "answer": []string{"a"}}},
+		{"model-list", map[string]any{"sid": "ses_../x"}},
+		{"model-list", map[string]any{}},
+		{"model-set", map[string]any{"sid": sid, "model": "gpt 5", "provider": "openai"}},
+		{"model-set", map[string]any{"sid": sid, "model": "gpt-5\n", "provider": "openai"}},
+		{"model-set", map[string]any{"sid": sid, "model": "gpt-5", "provider": ""}},
+		{"model-set", map[string]any{"sid": sid, "model": "", "provider": "openai"}},
+		{"model-set", map[string]any{"sid": sid, "model": "모델", "provider": "openai"}},
+		{"model-set", map[string]any{"sid": sid, "model": strings.Repeat("m", 257), "provider": "openai"}},
+		{"model-set", map[string]any{"sid": sid, "model": "gpt-5", "provider": "openai", "variant": "high\t"}},
+		{"model-set", map[string]any{"sid": sid, "model": "gpt-5", "provider": "openai", "variant": strings.Repeat("v", 65)}},
+		{"model-set", map[string]any{"sid": sid, "model": map[string]any{"id": "gpt-5"}, "provider": "openai"}},
 		{"nope", map[string]any{"sid": sid}},
 	} {
 		if r := call(t, c.cmd, c.req); r.code != ExitMisuse || r.raw != "" {

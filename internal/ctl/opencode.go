@@ -485,27 +485,34 @@ var required = map[string][2]string{
 	"event.subscribe":          {"get", "/api/event"},
 }
 
-// schemaOK checks the service's OpenAPI document for the operations ctl uses. A service
-// without the document is judged by its version and by its answers alone.
-func (s *service) schemaOK(ctx context.Context) result {
-	var doc struct {
-		Paths map[string]map[string]struct {
-			OperationID string `json:"operationId"`
-		} `json:"paths"`
-	}
-	r := s.call(ctx, "GET", "/openapi.json", nil, &doc)
-	if r.status == http.StatusNotFound {
-		return ok(nil)
-	}
-	if r.code != ExitOK {
-		return r
-	}
-	for id, at := range required {
-		if doc.Paths[at[1]][at[0]].OperationID != id {
-			return unavailable(Schema)
+// apiDoc is the part of the service's OpenAPI document ctl reads.
+type apiDoc struct {
+	Paths map[string]map[string]struct {
+		OperationID string `json:"operationId"`
+	} `json:"paths"`
+}
+
+// lists: the document has each of these operations at its method and path.
+func (d *apiDoc) lists(ops map[string][2]string) bool {
+	for id, at := range ops {
+		if d.Paths[at[1]][at[0]].OperationID != id {
+			return false
 		}
 	}
-	return ok(nil)
+	return true
+}
+
+// document is the service's OpenAPI document; nil, and no failure, when the service has none.
+func (s *service) document(ctx context.Context) (*apiDoc, result) {
+	var doc apiDoc
+	r := s.call(ctx, "GET", "/openapi.json", nil, &doc)
+	if r.status == http.StatusNotFound {
+		return nil, ok(nil)
+	}
+	if r.code != ExitOK {
+		return nil, r
+	}
+	return &doc, ok(nil)
 }
 
 // msgID is a message id the way OpenCode makes one (ascending: time, counter, random).
@@ -548,11 +555,20 @@ func oneShot(cmd string, req Request) result {
 	}
 	switch cmd {
 	case "probe":
-		if r := s.schemaOK(ctx); r.code != ExitOK {
+		// The service's API document must list every operation ctl uses; a service without the
+		// document is judged by its version and by its answers alone.
+		doc, r := s.document(ctx)
+		if r.code != ExitOK {
 			return r
 		}
-		f := map[string]any{"agent": "opencode", "version": s.version,
-			"caps": []string{"send", "inbox", "interrupt", "permission", "form", "watch"}}
+		if doc != nil && !doc.lists(required) {
+			return unavailable(Schema)
+		}
+		caps := []string{"send", "inbox", "interrupt", "permission", "form", "watch"}
+		if doc != nil && doc.lists(modelOps) {
+			caps = append(caps, "model")
+		}
+		f := map[string]any{"agent": "opencode", "version": s.version, "caps": caps}
 		if sid == "" {
 			return ok(f)
 		}
@@ -625,6 +641,10 @@ func oneShot(cmd string, req Request) result {
 			return s.call(ctx, "DELETE", path, nil, nil)
 		}
 		return s.call(ctx, "POST", sessionPath(sid, "form", req.Form, "reply"), map[string]any{"answer": req.Answer}, nil)
+	case "model-list":
+		return s.modelList(ctx, sid)
+	case "model-set":
+		return s.modelSet(ctx, req)
 	}
 	return result{code: ExitMisuse}
 }

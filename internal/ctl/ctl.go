@@ -61,6 +61,9 @@ type Request struct {
 	Form     string          `json:"form"`
 	Answer   json.RawMessage `json:"answer"`
 	Cancel   bool            `json:"cancel"`
+	Model    string          `json:"model"`
+	Provider string          `json:"provider"`
+	Variant  string          `json:"variant"`
 }
 
 // MaxRequest bounds the decoded request; a longer prompt goes through the terminal.
@@ -87,6 +90,8 @@ const Usage = `usage: simpleterm-hook ctl <command> --agent opencode (--b64 <bas
   interrupt          stop the running turn (sid, resume)
   permission-reply   answer a permission request (sid, request, decision once|always|reject, message)
   form-reply         answer a question form (sid, form, answer) or dismiss it (cancel, message)
+  model-list         the models the session may use, and its own (sid)
+  model-set          switch the session's model (sid, model, provider, variant)
   watch              the session's state as JSON lines until standard input ends
                      (--stop-on-eof) or the channel goes
 
@@ -194,7 +199,8 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	o := &Out{W: stdout}
 	switch cmd {
-	case "probe", "send", "inbox-list", "inbox-cancel", "inbox-mode", "interrupt", "permission-reply", "form-reply", "watch":
+	case "probe", "send", "inbox-list", "inbox-cancel", "inbox-mode", "interrupt", "permission-reply", "form-reply",
+		"model-list", "model-set", "watch":
 	default:
 		return misuse(stderr, "unknown command "+cmd)
 	}
@@ -264,9 +270,29 @@ func check(cmd string, r *Request) string {
 				return "answer must be a JSON object of at most 64 fields"
 			}
 		}
+	case "model-set":
+		if !plain(r.Model, maxModelID) || !plain(r.Provider, maxModelID) {
+			return "model and provider must be 1 to 256 printable ASCII characters, no spaces"
+		}
+		if r.Variant != "" && !plain(r.Variant, maxVariant) {
+			return "variant must be at most 64 printable ASCII characters, no spaces"
+		}
 	}
 	if len(r.Message) > 4096 {
 		return "message must be at most 4 KiB"
 	}
 	return ""
+}
+
+// plain: 1 to n bytes of printable ASCII, no space: a model's id, provider or variant.
+func plain(s string, n int) bool {
+	if s == "" || len(s) > n {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] <= ' ' || s[i] > '~' {
+			return false
+		}
+	}
+	return true
 }
