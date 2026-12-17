@@ -1404,3 +1404,5 @@ never below the program the recommended plugin's hooks need (SimpleTerm `if/hook
 ## License
 
 [MIT](LICENSE)
+
+<!-- throwaway: checks the docs-only CI path of #53; never merged -->
