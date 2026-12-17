@@ -1359,6 +1359,12 @@ publishes the program for every system with `SHA256SUMS`, and the section become
   install and update commands above name it. A plugin on `release` without its program would do nothing, so the
   tag comes first.
 
+**The `CHANGELOG.md` section** is the release's notes, so it is written for the people who use the hooks: one bullet
+per feature or fix, on one line, that alone tells what was added or fixed. Lead with the change in bold and say
+briefly what it does for them; no commit subjects, hashes or internal names: the details go in this README, linked.
+`tests/run_tests.py` fails while the version of `version.go` has no section with such a bullet, and while a section
+from 0.12.0 on has a bullet that wraps, runs over 160 characters or reads as a commit; it names the line and the fix.
+
 The manifests always name one version, never above `version.go` (`tests/run_tests.py` fails otherwise, in SemVer
 order). The SimpleTerm app pins a release of the program and recommends a plugin version apart from it; the pin is
 never below the program the recommended plugin's hooks need (SimpleTerm `if/hook-binary#deploy`).
