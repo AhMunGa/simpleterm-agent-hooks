@@ -46,6 +46,16 @@ func New(agent, mode string) *Hook {
 	return h
 }
 
+// Skip is a hook whose plugin needs a newer program (hook <agent>@<version>): it reads the
+// event to its end, so the agent's write does not fail, and prints only the answer Antigravity
+// gets from every run (allow leaves a tool call to its own policy). No alert, record or decision.
+func Skip(agent, mode string, stdin io.Reader) {
+	_ = readInput(stdin)
+	if agent == "agy" {
+		(&Hook{Agent: agent, Mode: mode}).agyDefault()
+	}
+}
+
 // Run is a hook: simpleterm-hook hook <agent> [event]. It prints only what the agent
 // defines and never fails.
 func Run(agent, mode string, args []string, stdin io.Reader) {

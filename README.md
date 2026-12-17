@@ -788,7 +788,7 @@ terminal it runs in, when it has one. The answer is the exit code; a choice is a
 | Command | What it does |
 |---|---|
 | `simpleterm-hook doctor [--json] [--send-test]` | says why no alert arrives: the program, every link (it asks each whether it takes this server), the agents' plugins, the usage asks, the terminal tab; it warns of a tmux package that can abort its server on a pane read (`tmux`, `el10_capture_pane_crash`, below). `--send-test` also sends a test alert |
-| `simpleterm-hook scan [--json]` | the agents on this host and their plugins |
+| `simpleterm-hook scan [--json]` | the agents on this host and their plugins, with each plugin's version: its install record's, else its own manifest's |
 | `simpleterm-hook usage read [--json] [--agent <name>]` | the limits known on this host and the context of the open sessions; asks nobody |
 | `simpleterm-hook usage ask --agent <claude\|codex\|agy>` | asks the agent now, under the same conditions as at a turn's end |
 | `simpleterm-hook usage vendor --agent <claude\|codex\|grok\|agy>` | asks the vendor's usage address with the agent's sign-in on this host (agy: asks agy) |
@@ -1087,6 +1087,13 @@ are waiting keep running the version they started with. The version before stays
 | Antigravity | `git -C ~/.simpleterm/src fetch --depth 1 origin release`, then `git -C ~/.simpleterm/src checkout -B release FETCH_HEAD`, then `agy plugin install ~/.simpleterm/src/plugins/antigravity` (with no copy, the install commands again) |
 | Grok Build | `grok plugin update simpleterm` (nothing to do when it uses the Claude Code plugin) |
 | OpenCode 2.x | `opencode plugin update "github:AhMunGa/simpleterm-agent-hooks#release::path:plugins/opencode"` (right after OpenCode started, `opencode plugin list` may not show the plugin yet: run it until it does) |
+
+A plugin whose hooks need a newer program names that version in its hook commands
+(`simpleterm-hook hook <agent>@<version>`). A program below it reads each event and does nothing (no
+alert, no decision, exit 0; Antigravity gets `allow`) until `self-update` brings it up. A program
+before this form takes the word for an agent it does not know and does nothing as well, but prints
+nothing, also to Antigravity. So a plugin names a version only for a need above 0.16.0, and its
+Antigravity line answers `allow` itself when the program printed nothing.
 
 ## Move an install from `main` to `release`
 

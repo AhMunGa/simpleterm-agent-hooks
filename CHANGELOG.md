@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **A plugin can name the program its hooks need.** A hook command `simpleterm-hook hook <agent>@<version>` runs
+  as `hook <agent>` on a program at or above `<version>`. A program below it reads the event to its end and does
+  nothing: no alert, record, wait or decision, exit 0, nothing on standard output but what Antigravity gets from
+  every run (`{"decision":"allow"}` for `PreToolUse`, else `{}`). A word that is no version is never met. A
+  program before this one takes `<agent>@<version>` for an agent it does not know and also does nothing, but
+  prints nothing, also to Antigravity (measured with 0.15.0): a plugin names a version only for a need above
+  0.16.0, and its Antigravity line answers `allow` itself on an empty answer. The plugins' hooks name none yet.
+- **`scan` reads more plugin versions.** Where an agent's install record names none, or not a number, the
+  version comes from the installed plugin's own manifest: the folder Claude Code's record names, a Codex cache
+  folder not named by a version, a Grok Build entry's `path` and `subdir` (a marketplace install), Antigravity's
+  older folder of the docs, an OpenCode copy in `~/.config/opencode/plugins/simpleterm/`. A folder a record names
+  outside the agent's own is not read.
+
 ## 0.16.0 - 2026-12-17
 
 - **The app can switch an OpenCode session's model.** `simpleterm-hook ctl model-list` gives the enabled models of
