@@ -1,223 +1,90 @@
 # Changelog
 
+<!--
+How a release's section is written (tests/run_tests.py checks it; README.md, "Releasing"):
+- One bullet per feature or fix, on one line, written for the people who use the hooks: that line alone tells
+  what was added or fixed. Lead with the change in bold, then say briefly what it does for them.
+- No commit subjects, hashes or internal names that need the code to understand; details go in README.md, linked.
+- The version of internal/version/version.go has its section, with at least one bullet, before its tag is pushed:
+  the section becomes the release's notes (scripts/release-notes.py).
+-->
+
 ## Unreleased
 
-- **A plugin can name the program its hooks need.** A hook command `simpleterm-hook hook <agent>@<version>` runs
-  as `hook <agent>` on a program at or above `<version>`. A program below it reads the event to its end and does
-  nothing: no alert, record, wait or decision, exit 0, nothing on standard output but what Antigravity gets from
-  every run (`{"decision":"allow"}` for `PreToolUse`, else `{}`). A word that is no version is never met. A
-  program before this one takes `<agent>@<version>` for an agent it does not know and also does nothing, but
-  prints nothing, also to Antigravity (measured with 0.15.0): a plugin names a version only for a need above
-  0.16.0, and its Antigravity line answers `allow` itself on an empty answer. The plugins' hooks name none yet.
-- **`scan` reads more plugin versions.** Where an agent's install record names none, or not a number, the
-  version comes from the installed plugin's own manifest: the folder Claude Code's record names, a Codex cache
-  folder not named by a version, a Grok Build entry's `path` and `subdir` (a marketplace install), Antigravity's
-  older folder of the docs, an OpenCode copy in `~/.config/opencode/plugins/simpleterm/`. A folder a record names
-  outside the agent's own is not read.
+- **A plugin can name the program its hooks need:** an older program then does nothing for those hooks until `self-update`, instead of misreading them ([Update](README.md#update)).
+- **`scan` finds more plugin versions:** where an agent's install record names none, the version comes from the installed plugin's own manifest.
 
 ## 0.16.0 - 2026-12-17
 
-- **The app can switch an OpenCode session's model.** `simpleterm-hook ctl model-list` gives the enabled models of
-  the session's folder (id, provider, name, variants and status only: never a model's settings with its API key,
-  its headers or body) and the session's own; `ctl model-set` switches it (`model`, `provider`, an optional
-  `variant`). Both need `model.list` and `session.switchModel` in OpenCode's API document (2.4.5 has them), and
-  `probe` adds `model` to its `caps` then; a service without them still does everything else. A folder the service
-  has not loaded yet lists no models for a moment, so an empty list is asked again until two answers agree, for 2
-  seconds at most ([OpenCode control](README.md#opencode-control-ctl)).
-- **Only the program changed.** The plugins' hooks are those of 0.15.0 (only their `version` rose):
-  `simpleterm-hook self-update` is the whole update, and a plugin left at 0.15.0 runs as before.
+- **The app can switch an OpenCode session's model:** `ctl model-list` lists the models and `ctl model-set` picks one (OpenCode 2.4.5+, [OpenCode control](README.md#opencode-control-ctl)).
+- **Only the program changed:** the plugins' hooks are 0.15.0's, so `simpleterm-hook self-update` is the whole update and a 0.15.0 plugin keeps working.
 
 ## 0.15.0 - 2026-12-17
 
-- **A relay that fails for a moment is tried again.** The background child (and `simpleterm notify
-  --strict`) sends a relay link's `/v1/ingest` again after no answer or an HTTP 5xx (Cloud Run's 502 and
-  503): 3 tries at most, about 0.5 and 1.5 seconds apart with jitter, within the send's time limit, the
-  same sealed body and `rid` each time, so the relay's idempotency keeps it to one push. Never after a 4xx
-  (400, 401, 403, 410, 413, 429), never to an SSH tunnel, and never in a hook the agent waits for. A
-  `done`, `question`, `error`, `auth`, `notify` or `resolved` is no longer lost to one failed request.
-- **Korean, Japanese and Chinese text fits the relay** (SimpleTerm `if/event-v2-limits#field-limits`). The
-  byte limits of a request's text count a Hangul syllable or a CJK character three times; they are now
-  `req.ask.qs.#.q` 600/360 (tunnel/relay; was 400/160), `req.ask.qs.#.h` 96/64 (64/32),
-  `req.ask.qs.#.opts.#.l` 300/128 (200/64) and `req.scopes.#.label` 300/128 (200/80): a relay keeps a
-  question of 120 syllables (the 120 columns of a quick question, so a 55-syllable one is no longer cut and
-  keeps its Android option buttons), an option or a scope of 42. `req.ask.desc`, `req.ask.msg` and
-  `req.ask.text` stay 1024/200: at 300 bytes the longest Korean request of the fixtures (`budget_stage2`)
-  loses its whole `req.ask` on a relay. The 2048 and 32768 byte budgets and the stages that keep to them
-  are unchanged; a question with 8 options of 42 syllables or more (or a 200-syllable one with 4 options of
-  64) now fills the relay's budget, and stage 1 leaves it out there where 0.14.2 sent it cut.
-- **A cut plan or last message closes its code block.** A plan (`req.ask.text`) or a turn's last message
-  (`turn.last`) cut inside a fenced code block (```` ``` ```` or `~~~`, any length) ends with a matching
-  fence within the field's limit, so the rest of the app's card does not read as code; `cut` still names
-  the size before the cut.
-- **OpenCode: Esc ends the turn.** `session.execution.interrupted` of the session itself (not a child
-  session's, which stays `SubagentStop`) runs the hook with `StopCancelled`: `state` `idle` with
-  `turn.end: interrupt` and no `done`, as Claude Code's Esc. The session stayed `running` until its next
-  turn.
-- **tmux 3.3a-12.el10 to 3.3a-14.el10 is not read.** On RHEL, AlmaLinux and Rocky Linux 10 these builds can
-  abort the whole tmux server on `capture-pane` (`tmux -V` says only 3.3a). On Linux the hook asks `rpm -q
-  tmux` once (2 s at most, nothing without `rpm`) and leaves out the watch on Codex's plan picker there;
-  `simpleterm-hook doctor` warns (`tmux`, `el10_capture_pane_crash`) and says to upgrade.
-- **`simpleterm notify --strict`** sends at once and waits: exit 0 when a link took it, 1 when none did or
-  there is no link. **The body from standard input** with `-`, read to its end (64 KiB kept; a terminal
-  there is wrong use). Without `-` standard input is never read: a title-only notify in a script's
-  `while read` loop keeps the loop's input. `simpleterm notify --help`.
-- **`simpleterm ask --option <choice>`**, given 2 or 3 times: choices with commas in them. Not together with
-  `--choices`.
-- **A nested agent sends nothing, a one-shot run asks nobody** (PR #45, issue AhMunGa/simple-term#1590). The hook
-  walks up its ancestors once to find the agent that runs it: an agent another agent's session started (a
-  `claude -p` that Antigravity ran in its herdr pane) sends, records and waits for nothing, and a run of one
-  prompt (`-p`, `codex exec`, `opencode run`) is reported but asks nobody. `TMUX`, `STY` and `HERDR_*`
-  count only under that multiplexer's server; a program's path with blanks names its command (Windows).
-- **Another app's `codex app-server` is in no tab** (PR #46, issue AhMunGa/simple-term#1603). Orca's or VS Code's
-  own app-server is `b` with `mux` `unknown` and makes no new session record; Codex's shared daemon
-  (`--managed-daemon`, or the older one on `--listen unix://`) stays `c` `daemon`.
+- **A relay hiccup no longer loses an alert:** a send that gets no answer or a 5xx is tried up to 3 times, and the device still gets one push.
+- **Korean, Japanese and Chinese questions fit the relay:** a question keeps 120 syllables and an option 42, where they used to be cut.
+- **A plan or last message cut inside a code block closes the block,** so the rest of the app's card no longer reads as code.
+- **OpenCode: Esc ends the turn in the app,** as in Claude Code; the session used to stay "running" until its next turn.
+- **No tmux crash on RHEL, AlmaLinux and Rocky Linux 10:** the hook does not read the screen of tmux 3.3a-12 to -14.el10, and `doctor` says to upgrade it.
+- **`simpleterm notify --strict`** waits until a device link takes the alert (exit 1 if none does), and `-` reads the body from standard input.
+- **`simpleterm ask --option <choice>`**, given 2 or 3 times, allows choices with commas in them.
+- **An agent started by another agent stays quiet:** it sends nothing, and a one-shot run (`claude -p`, `codex exec`, `opencode run`) asks nobody (#45).
+- **Another app's `codex app-server` (Orca, VS Code) no longer lands in a terminal tab** (#46).
 
 ## 0.14.2 - 2026-12-14
 
-- **Codex hooks run on Windows** (issues AhMunGa/simple-term#1229, AhMunGa/simple-term#1231). Codex runs a hook's
-  `commandWindows` with the shell of its commands, PowerShell (`powershell.exe -NoProfile -Command`, PowerShell 7
-  when installed), not `cmd.exe`: the `cmd` line (`if exist ... & exit /b 0`) stopped at PowerShell's parser
-  with exit 1, and every Codex hook showed **Hook failed** (measured with Codex 0.172.0 on Windows 10). The line is
-  now PowerShell's: it runs the program when it is there and always ends with 0. Trust the changed hooks once in
-  `codex` after the update. The Windows tests run it the way Codex does. Codex's `SessionEnd` hook may take 10
-  seconds instead of 3 (Windows PowerShell alone can take seconds to start), and the Codex and Copilot CLI lines name
-  the program by `%USERPROFILE%`, as the program finds its folder (PowerShell's `$HOME` can be another folder for
-  a domain account with a home drive). Claude Code 2.1.332 (Git Bash) and Antigravity CLI's lines were right and are
-  unchanged.
+- **Codex hooks run on Windows** instead of failing with "Hook failed": they are now written for PowerShell, Codex's shell (AhMunGa/simple-term#1231).
+- **After the update, trust the changed hooks once in `codex`.**
 
 ## 0.14.1 - 2026-12-14
 
-- **A question answered in the terminal leaves the app at once** (issue AhMunGa/simple-term#1541). The end of a wait
-  the app can only show (Antigravity's `ask_question`, Grok Build's and Copilot CLI's questions and plan reviews,
-  Claude Code's forms, a request handed back to the agent's window) now goes to the SSH tunnels too, as
-  `resolved` `terminal` (`gone` at the session's end), not only to the relays. Antigravity tells the answer only
-  by its next model call, which sends the app no state, so its card stayed until the turn ended. A wait whose
-  alert the session's level kept from every relay is kept for the tunnels, and a request that timed out to the
-  window (`window`) hears `terminal` when the window is answered.
-- **Usage heals during a long turn** (issue AhMunGa/simple-term#1541). When what the server knows of a Claude Code or
-  Antigravity account would show nothing (no answer yet, `login_locked` from a usage read over SSH, every window
-  past its reset), the session's other hooks ask too: Claude Code at its start, a prompt or a tool's end,
-  Antigravity before a model call. The turn end's guards all hold (once per 5 minutes, `usage_ask`, the app
-  connected or looked within 24 hours, no sign-in refresh due, stopped versions), and a session the macOS login
-  keychain is shut to asks nothing, looking again at most every 5 minutes. Codex is asked at its turn ends as
-  before.
+- **A question answered in the terminal leaves the app at once,** over SSH tunnels too and not only relays (AhMunGa/simple-term#1541).
+- **Usage limits heal during a long turn:** Claude Code and Antigravity ask again when the server knows nothing current (AhMunGa/simple-term#1541).
 
 ## 0.14.0 - 2026-12-14
 
-- **Image preview: a small copy of a picture, made in memory** (issue AhMunGa/simple-term#1461).
-  `simpleterm-hook image preview [--max <px>] [<file>]` decodes a PNG, a JPEG or a GIF's first frame, turns it upright
-  by its EXIF orientation and encodes a smaller copy (JPEG, or PNG when it has transparent parts: about 20 KB at 512
-  pixels, 150 KB at 1600), so the app shows a picture on this host instead of fetching the file. Nothing is written,
-  nothing keeps running, and no EXIF, GPS, ICC profile or text of the file goes out. Without a file the requests come
-  framed on standard input (no path goes through a shell's words), a file that still has the size and mtime of an
-  earlier answer gets `same` without a decode, and a header naming more than 50 million pixels or 200 MB decoded is
-  not decoded ([Image preview](README.md#image-preview)).
-- **OpenCode control for the app** (issue AhMunGa/simple-term#1514). `simpleterm-hook ctl <command> --agent opencode
-  --b64 <request>` drives OpenCode 2.4+'s background service for one session: send a prompt to steer or to queue
-  (an idempotent id), list, drop or switch the queued items, stop the turn, answer a permission request or a question
-  form, and `watch` the session as JSON lines; no daemon. The service's password is read from its private
-  `service.json` and sent only to its loopback address, never printed or logged. Exit 3 (with a reason) leaves the
-  app on the terminal as before, exit 4 is the service's refusal, and a write the service may have taken answers
-  exit 1, so the app never types the same text too. A `--standalone` TUI's session stays with the terminal
-  ([OpenCode control](README.md#opencode-control-ctl)).
-- **Grok Build's several-choices questions** (issue AhMunGa/simpleterm-agent-hooks#40). Grok's `ask_user_question`
-  names the field `multi_select` (1.0.104); the hook read Claude Code's `multiSelect`, so `req.ask.qs.N.multi` was
-  always `false` and the app sent such a question back to the terminal instead of answering it on the card.
-- A turn's usage report is no longer lost beside its `done`: the app's connection mark (`run/tun.<id>.last`) is
-  written in one step, so a usage ask no longer reads it half written and takes the app for gone.
+- **Image preview:** `simpleterm-hook image preview` makes a small copy of a picture in memory, so the app shows it without fetching the file ([Image preview](README.md#image-preview)).
+- **The app can drive an OpenCode 2.4+ session:** `simpleterm-hook ctl` sends prompts, edits the queue, stops a turn and answers requests ([OpenCode control](README.md#opencode-control-ctl)).
+- **Grok Build multiple-choice questions** are answered on the app's card instead of going back to the terminal (#40).
+- **A turn's usage report is no longer lost** beside its `done` alert.
 
 ## 0.13.0 - 2026-12-09
 
-- **`simpleterm ask`: a script asks you, on your devices and its terminal** (issue AhMunGa/simple-term#934).
-  `simpleterm ask "Deploy?"` (also `simpleterm-hook ask`) sends the agents' own request (event format v2, `app`
-  `script`: a `permission` whose window is `other`, or with `--choices a,b[,c]` a `question` with one question and
-  its options) to every link (the SSH tunnels first), asks on the terminal too when standard input is one, and takes the first
-  answer: exit 0 approved (a choice is printed), 1 denied, 2 wrong use, 3 no answer within `--timeout` (default
-  120 s, at most 3600), 4 nobody can answer (no device takes it and no terminal, or `--require-remote`; it never
-  waits on a standard input that is not a terminal), 130 interrupted. `--title` names the asker (default: the
-  script's file name), `--json` prints the answer. Every link that got the question hears how it ended
-  (`resolved`: `applied` and `other`, `terminal`, `gone`), also when the program is interrupted (Ctrl+C, TERM,
-  HUP), runs out of time, loses its shell or is killed outright: a background child started with the question then
-  sends `gone`. No card stays on a phone, tablet or watch.
-- `~/.simpleterm/bin/simpleterm` takes `ask` as well as `notify`.
-- **A request waiting for an answer reaches the app again when it reconnects** (issue AhMunGa/simple-term#1410). When
-  the app connects again while a hook waits (it was quit and opened again, its tab closed, the network changed), its
-  new SSH tunnel gets the request at once, about 0.25 s after its link file appears: the same `rid` and `req.id`,
-  `"replay":true` (new, optional, after the other v2 fields), the time it is now and a nonce of its own. The hook
-  waits there as on the other links, checks a decision from it the same way, and every link that got the request,
-  the reconnected one too, hears how it ended (`applied`, `other`, `terminal`, `gone`; for `simpleterm ask` also
-  from its guard when the program is killed), so no card stays and no answer is lost. Where the agent's own window
-  shows while the hook waits (Claude Code but a subagent, OpenCode, `simpleterm ask`), a request whose only waiting
-  tunnel lost its connection waits 20 s for the next one instead of ending at once. No daemon: only a hook that waits looks, with one
-  `stat` of `~/.simpleterm/links` every 250 ms (a look into it every 2 s anyway); each link id gets the request
-  once (a tunnel that takes no connection yet is tried twice more, a second apart), 16 tunnels a request at most,
-  and a relay link that appears gets nothing.
-- **Background and shared sessions no longer take the tab that started their host** (issue AhMunGa/simple-term#1415,
-  SimpleTerm `if/hook-tab-identity#shared-host`). Claude Code's background sessions (`claude --bg`, `claude agents`,
-  `/background`), Grok Build's leader (`use_leader = true`), a Copilot CLI AHP host (`copilot --host-ahp`,
-  `copilotd`) and Antigravity CLI's remote control run every session with the environment of the tab that started
-  them, so their alerts went to that tab. The hook now tells such a host from the command names and arguments of up
-  to 6 of its ancestors and sends `tab` `{"st":"c","why":"daemon"}` with `mux` `unknown` and no `pane`, `msess` or
-  `msock`; the app places the session by its id. Sessions in a tab are as before; the look costs well under a
-  millisecond (on macOS one buffer for every process's arguments a run, not one each).
-- **Tunnel first: relay calls only where a device needs the push, and then without the relay's wait** (SimpleTerm
-  `if/ssh-tunnel-http#routing`, `#hold-check`, `if/relay-http#fast`). Every event goes to the SSH tunnels first;
-  the app's answer may leave out every relay link (`skip_all_relays`) or the device's own (`skip_relay_links`), or
-  hold the event the tab on screen shows (`hold_sec`, 1 to 330 s): the background child waits it out, asks the
-  tunnel (`GET /v1/hold-check?rid=`) and sends to the relays only when it was not seen (`seen:false`, 404, 503 or no
-  answer send it, with the time it goes and the same `rid`). A relay link still sent to gets `"fast":true` when the
-  tunnels were asked and none took the event, when every tunnel that took it routes it, and after a hold, so the relay
-  pushes at once instead of waiting 4 s for the app's `seen`; without a tunnel link to ask, or after an app that does
-  not route, every relay link gets it as before, without `fast` (a relay without `fast` ignores the field). Codex's and agy's alert to the relays when the app took
-  a request follows the same route.
-- **An approval in the app is no longer held up by the relay** (about 4.2 s, up to 20 s). Claude Code's and OpenCode's
-  permission requests and `simpleterm ask` went to every link at once and waited for every answer, the relay's
-  `seen` wait too, before waiting on any link; now the tunnels are asked first and waited on at once, and the relays
-  get the request beside that wait (a relay still on its way hears how the request ended). A relay link the tunnel
-  leaves out gets nothing: no request, no poll, no end. `simpleterm ask --require-remote` whose relays all refuse and
-  no tunnel takes it still exits 4 at once.
-- **A revoked link stays revoked.** The run folder's daily cleanup removed the mark of a link its relay had revoked
-  (`run/<id>.revoked`) after 24 hours, so the link was used again and every event got 410 from the relay once more.
-  The mark now stays while the link file is there.
+- **`simpleterm ask` lets a script ask you** yes/no or a choice, on your devices and in its terminal; the answer is its exit code (AhMunGa/simple-term#934).
+- **A waiting request reaches the app again when it reconnects,** so a reopened app or a changed network loses no approval (AhMunGa/simple-term#1410).
+- **Background sessions (`claude --bg`, Grok's leader, Copilot's host) no longer alert the tab that started their host** (AhMunGa/simple-term#1415).
+- **Tunnel first:** events go over the SSH tunnel first; the relay pushes only what a device still needs, and without its 4-second wait.
+- **Approving in the app is no longer held up by the relay** (about 4 seconds, up to 20).
+- **A revoked link stays revoked** instead of coming back after a day and failing every event.
 
 ## 0.12.0 - 2026-12-09
 
-**One program replaces the shell and PowerShell hooks.** `simpleterm-hook` (Go, standard library only, no service) does
-the work for Claude Code, Codex, OpenCode 2.x, Antigravity CLI, Grok Build and GitHub Copilot CLI on macOS, Linux, Windows,
-FreeBSD and OpenBSD. Install it first (README, "The program"): the plugins only call
-`~/.simpleterm/bin/simpleterm-hook`. Every hook command ends with 0 when the program is missing or fails, and
-Antigravity's `PreToolUse` then allows the call. The event format is unchanged but for the new optional fields below.
+- **One program runs every hook:** `simpleterm-hook` (Go, no service) replaces the shell and PowerShell scripts on macOS, Linux, Windows and the BSDs.
+- **Install the program first** ([The program](README.md#the-program)): the plugins only call it, and a missing program never blocks the agent.
+- **From 0.11.0 or earlier:** install the program, update the plugins and trust the changed hooks once in Codex ([how](README.md#from-0110-or-earlier)).
 
-Gone:
+### New
 
-- The Gemini CLI extension and the OpenCode 1.x plugin.
-- The status line tap (`simpleterm statusline`) and OpenCode's session tokens and cost.
-- `agent-hook.sh` (five copies), `agent-hook.ps1` and the need for `curl`, `openssl` and `awk`.
+- **Windows for all six agents,** each through the shell its agent uses (AhMunGa/simple-term#1231).
+- **Usage limits for Antigravity CLI and GitHub Copilot CLI** (from `agy usage --json` and Copilot's quota cache).
+- **A usage cache on the server:** `simpleterm-hook usage read` gives every account's last limits and the open sessions' context in one answer.
+- **`simpleterm-hook scan`, `doctor` and `self-update`:** list the agents and their plugins, explain a missing alert, update the program ([Other commands](README.md#other-commands)).
+- **Codex and OpenCode subagents show in the app** with their name; a schedule shows its next run (SSH tunnel).
 
-New:
+### Fixed
 
-- **Windows for all six agents** (issue AhMunGa/simple-term#1231), each through the shell its agent uses, without `.cmd` files.
-- **Limits of Antigravity CLI** (`agy usage --json`, from 1.5.22) and of Copilot's own quota cache.
-- **A usage cache on the server** (SimpleTerm `if/usage-cache`): the last limits of each account, and asks at turn ends
-  also within 24 hours after SimpleTerm looked at this server's usage. `simpleterm-hook usage read` gives them and the
-  context or cost of the open sessions in one answer; `usage ask` and `usage vendor` ask now.
-- `simpleterm-hook scan`, `doctor` and `self-update`. `ask` is reserved (it ends with 4).
-- Subagents of Codex (`SubagentStart`, `SubagentStop`) and OpenCode (child sessions) as `sub_start` and `sub_stop`; a subagent's
-  name and whether it runs in the background; a schedule's next run and the server's time zone (SSH tunnel only).
+- **A connected device is no longer skipped when many old link files pile up** (AhMunGa/simple-term#327).
+- **The encryption key never shows on a command line** (it was on `openssl enc`'s for a few milliseconds), and answers are compared in constant time.
+- **herdr: a pane of another herdr server** no longer counts the usual server's clients (AhMunGa/simple-term#959).
+- **Grok Build: alert-only waits end on the devices,** and `GROK_HOME` is followed.
+- **Codex limits are asked while its sign-in is valid,** even when `last_refresh` is over 7 days old.
+- **Windows: Codex's own title request** no longer closes an open "Implement this plan?" question on the device.
 
-Fixed:
+### Removed
 
-- **A device that is connected is no longer left out when many old link files have piled up** (AhMunGa/simple-term#327). At
-  most 16 links count. They were the first 16 by name. Now revoked links take no place, every device gets one way to it
-  before any gets a second (a tunnel that answers, else its relay link or its newest tunnel), and silent tunnels are
-  tried again in turn.
-- The AES key was on the command line of `openssl enc` for a few milliseconds. No key leaves the program now, and answers
-  are compared in constant time everywhere.
-- A herdr pane of another server (`HERDR_SOCKET_PATH`) no longer counts the clients of the usual one (AhMunGa/simple-term#959).
-- Grok Build: alert-only waits end on the devices, and `GROK_HOME` is followed.
-- Codex is asked for its limits when its token is valid although `last_refresh` is over 7 days old (SimpleTerm
-  `if/usage-ask-refresh#skip`).
-- Windows: Codex's own title request no longer closes an open "Implement this plan?" question on the device.
+- **Gemini CLI and OpenCode 1.x:** their extension and plugin are gone.
+- **The status line tap (`simpleterm statusline`)** and OpenCode's session tokens and cost are gone.
+- **No more `curl`, `openssl` or `awk` on the server:** the shell and PowerShell hook scripts are gone.
 
 ## 0.11.0 - 2026-12-02
 

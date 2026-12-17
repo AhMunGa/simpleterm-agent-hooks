@@ -19,6 +19,7 @@ random values so the envelope can be compared byte for byte with the relay proto
 
 import argparse
 import base64
+import datetime
 import faulthandler
 import hashlib
 import http.server
@@ -10235,6 +10236,209 @@ def t_release_notes(s):
             "%s %r %r" % (p.returncode, p.stdout, p.stderr))
 
 
+# --- CHANGELOG.md: a release's notes, one line per change, for the people who use the hooks ---
+
+CHANGELOG_RULE_FROM = "0.12.0"  # the sections of this version and later keep the rule; the older ones stay as written
+CHANGELOG_ITEM_MAX = 160  # characters of a bullet as a person reads it (changelog_read)
+CHANGELOG_RULE = ("one bullet per feature or fix, on one line, that alone tells a person what was added or fixed "
+                  "(the top of CHANGELOG.md; README.md, \"Releasing\")")
+CHANGELOG_RELEASE = re.compile(r"^## (?:(\S+) - (\d{4}-\d{2}-\d{2})|Unreleased)$")
+CHANGELOG_VAGUE = (r"(?:(?:minor|small|various|some|misc(?:ellaneous)?|other|general|bug|stability|performance)\s+)*"
+                   r"(?:fix(?:es)?|improvements?|changes?|updates?|tweaks?|clean-?ups?|refactor(?:ing)?|polish)")
+CHANGELOG_EMPTY = re.compile(r"^(?:see changelog(?:\.md)?|tbd|todo|wip|n/?a|none|nothing(?: yet)?|\.\.\.|…|-+|%s"
+                             r"(?:\s*(?:,|and|&)\s*%s)*)$" % (CHANGELOG_VAGUE, CHANGELOG_VAGUE))
+CHANGELOG_COMMIT = re.compile(r"^(?:feat|fix|chore|docs?|tests?|refactor|perf|build|ci|style|revert)(?:\([^)]*\))?!?:\s")
+CHANGELOG_HASH = re.compile(r"\b(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b")
+
+
+def changelog_read(item):
+    """A bullet as a person reads it: no bold or code marks, a link as its text, one space between words."""
+    text = re.sub(r"!?\[((?:[^\]\\]|\\.)*)\]\([^)]*\)", r"\1", item)
+    return " ".join(text.replace("**", "").replace("`", "").split())
+
+
+def changelog_says_nothing(read):
+    return len(read.split()) < 3 or bool(CHANGELOG_EMPTY.match(read.lower().rstrip(".!:; ")))
+
+
+def changelog_faults(text, version, since=CHANGELOG_RULE_FROM):
+    """What keeps CHANGELOG.md from giving the release of version (internal/version/version.go) real notes, and what in
+    it breaks the rule. Every "## " heading is "## <version> - <YYYY-MM-DD>" (or "## Unreleased", first), newest first.
+    version has a section with a bullet that says what changed: release-binaries.yml makes it the release's notes, and
+    "See CHANGELOG.md." without one. A section from since on (and Unreleased) holds only "### " headings and bullets,
+    each on one line, as CHANGELOG_RULE says; the sections before since are history and stay as written."""
+    rn = release_notes_module()
+    faults, releases, fence = [], [], None
+    for n, line in enumerate(text.replace("\r\n", "\n").split("\n"), 1):
+        inside, fence = fence is not None, rn.fenced(line, fence)
+        if not inside and line.startswith("## "):
+            m = CHANGELOG_RELEASE.match(line.rstrip())
+            releases.append({"n": n, "version": m.group(1) if m else None, "date": m.group(2) if m else None,
+                             "unreleased": bool(m) and m.group(1) is None, "body": []})
+            if not m:
+                faults.append('CHANGELOG.md line %d: "%s" is no release heading; write "## <version> - <YYYY-MM-DD>"'
+                              % (n, line.rstrip()))
+        elif releases:
+            releases[-1]["body"].append((n, line))
+
+    above = None  # (SemVer key, version, date) of the release above
+    for i, r in enumerate(releases):
+        if r["unreleased"] and i:
+            faults.append('CHANGELOG.md line %d: "## Unreleased" comes first, above every release' % r["n"])
+        if r["version"] is None:
+            continue
+        key = semver_key(r["version"])
+        if key is None:
+            faults.append("CHANGELOG.md line %d: %r is not a SemVer version" % (r["n"], r["version"]))
+            continue
+        try:
+            day = datetime.date(*map(int, r["date"].split("-")))
+        except ValueError:
+            faults.append("CHANGELOG.md line %d: %s is not a date" % (r["n"], r["date"]))
+            day = None
+        if above and key >= above[0]:
+            faults.append("CHANGELOG.md line %d: %s is not below %s above it; newest first, each version once"
+                          % (r["n"], r["version"], above[1]))
+        elif above and day and above[2] and day > above[2]:
+            faults.append("CHANGELOG.md line %d: %s is dated after %s above it" % (r["n"], r["version"], above[1]))
+        above = (key, r["version"], day)
+
+    def bullets(r):
+        return [(n, changelog_read(line[2:])) for n, line in r["body"] if line.startswith("- ")]
+
+    mine = [r for r in releases if r["version"] == version]
+    if not mine:
+        faults.append('CHANGELOG.md has no section for %s, the version of internal/version/version.go: add "## %s - '
+                      '<YYYY-MM-DD>" before the tag is pushed, with %s. Without it the release says "See CHANGELOG.md."'
+                      % (version, version, CHANGELOG_RULE))
+    elif not [b for b in bullets(mine[0]) if not changelog_says_nothing(b[1])]:
+        faults.append('CHANGELOG.md line %d: the section of %s, the version of internal/version/version.go, has no bullet '
+                      'that says what changed; its release would show nothing new. Write %s' % (mine[0]["n"], version, CHANGELOG_RULE))
+    elif rn.notes(text, "v" + version) is None:
+        faults.append("scripts/release-notes.py finds no notes for v%s in CHANGELOG.md" % version)
+
+    floor = semver_key(since)
+    for r in releases:
+        key = semver_key(r["version"]) if r["version"] else None
+        if not (r["unreleased"] or (key is not None and key >= floor)):
+            continue
+        name = r["version"] or "Unreleased"
+        for n, line in r["body"]:
+            at = "CHANGELOG.md line %d (%s): " % (n, name)
+            if not line.strip() or re.match(r"^### \S", line):
+                continue
+            if not line.startswith("- "):
+                faults.append(at + ("the bullet above goes on here (a wrapped line or a bullet under a bullet); keep each "
+                                    "change on one line" if line[:1] in " \t" else
+                                    'only bullets and "### " headings belong in a release\'s section; make this a bullet'))
+                continue
+            read = changelog_read(line[2:])
+            if changelog_says_nothing(read):
+                faults.append(at + "%r does not say what changed; name the feature or the fix" % read)
+            if len(read) > CHANGELOG_ITEM_MAX:
+                faults.append(at + "%d characters, above %d; say the change in one short line and link the details in "
+                                   "README.md" % (len(read), CHANGELOG_ITEM_MAX))
+            if CHANGELOG_COMMIT.match(read):
+                faults.append(at + "reads as a commit subject; say what changed for the people who use the hooks")
+            if CHANGELOG_HASH.search(read):
+                faults.append(at + "names a commit hash; say what changed instead")
+            if re.search(r"(?i)<br\s*/?>", line):
+                faults.append(at + "has an HTML line break; a bullet is one line")
+        if r["version"] != version and not bullets(r):
+            faults.append("CHANGELOG.md line %d: the section of %s has no bullet" % (r["n"], name))
+    return faults
+
+
+CL_GOOD = """# Changelog
+
+<!--
+- A comment above the first release may say anything,
+  on as many lines as it likes.
+-->
+
+## Unreleased
+
+- **Next:** the app shows the next thing, in one line.
+
+## 0.17.0 - 2027-01-02
+
+- **A feature:** the app shows what it does, in one line ([more](README.md#more)).
+
+### Fixed
+
+- **A fix:** the alert that went missing arrives again (#12).
+
+## 0.12.0 - 2026-12-01
+
+- **The first release under the rule** keeps it too.
+
+## 0.11.0 - 2026-11-01
+
+- **An old feature** that was
+  written on two lines, before the rule.
+  - with a bullet under it
+
+A paragraph of the time, with a <br> and a 5e51b47.
+"""
+
+
+def cl_with(before, after):
+    return CL_GOOD.replace(before, after, 1)
+
+
+def t_changelog_rule(s):
+    """CHANGELOG.md: the program's version always has a section with a real bullet (release-binaries.yml makes it the
+    release's notes, "See CHANGELOG.md." without one), and from 0.12.0 on every change is one line a person reads alone."""
+    new = "## 0.18.0 - 2027-02-01\n\n%s\n\n## 0.17.0 - 2027-01-02"
+    fix = "- **A fix:** the alert that went missing arrives again (#12)."
+    for text, version, want, name in [
+        (CL_GOOD, "0.17.0", [], "a good one"),
+        (CL_GOOD.replace("\n", "\r\n"), "0.17.0", [], "CRLF lines"),
+        (CL_GOOD, "0.12.0", [], "an older version of the program, with its section"),
+        (CL_GOOD, "0.11.0", [], "the program's version in the history, as long as a bullet says something"),
+        (CL_GOOD, "0.18.0", ["no section for 0.18.0"], "the program's version has no section"),
+        (cl_with("## 0.17.0 - 2027-01-02", new % "- See CHANGELOG.md."), "0.18.0",
+         ["has no bullet that says", "does not say what changed"], "the release notes' fallback as the only bullet"),
+        (cl_with("## 0.17.0 - 2027-01-02", new % "See CHANGELOG.md."), "0.18.0",
+         ["has no bullet that says", "only bullets"], "the fallback as a paragraph"),
+        (cl_with("## 0.17.0 - 2027-01-02", new % ""), "0.18.0", ["has no bullet that says"], "an empty section"),
+        (cl_with("## 0.17.0 - 2027-01-02", new % "- TBD"), "0.18.0", ["has no bullet that says", "does not say"], "TBD"),
+        (cl_with("## 0.17.0 - 2027-01-02", new % ""), "0.17.0", ["0.18.0 has no bullet"], "an empty section that is not the program's"),
+        (cl_with("in one line ([more]", "in\n  one line ([more]"), "0.17.0", ["goes on here"], "a wrapped bullet"),
+        (cl_with("in one line ([more](README.md#more)).", "in one line.\n  - and a bullet under it"), "0.17.0", ["goes on here"],
+         "a bullet under a bullet"),
+        (cl_with("- **A fix:**", "* **A fix:**"), "0.17.0", ["only bullets"], "another bullet mark"),
+        (cl_with("### Fixed", "Fixed:"), "0.17.0", ["only bullets"], "a paragraph"),
+        (cl_with("### Fixed", "```sh\nrun it\n```"), "0.17.0", ["only bullets"] * 3, "a code block"),
+        (cl_with("in one line", "in one line, " + "and then some more words " * 6), "0.17.0", ["characters, above 160"], "a long bullet"),
+        (cl_with("(README.md#more)", "(README.md#" + "more-and-" * 20 + "more)"), "0.17.0", [], "a long link target counts for nothing"),
+        (cl_with("- **A fix:** the alert", "- fix(relay): the alert"), "0.17.0", ["commit subject"], "a commit subject"),
+        (cl_with("arrives again (#12)", "arrives again (5e51b47)"), "0.17.0", ["commit hash"], "a commit hash"),
+        (cl_with("arrives again (#12)", "arrives again (a deadline of 2026, faded)"), "0.17.0", [], "words of hex letters are no hash"),
+        (cl_with("in one line ([more]", "in one line<br>([more]"), "0.17.0", ["line break"], "an HTML line break"),
+        (cl_with(fix, "- Bug fixes and performance improvements."), "0.17.0", ["does not say"], "a vague bullet"),
+        (cl_with(fix, "- **Fixes.**"), "0.17.0", ["does not say"], "a bullet of one word"),
+        (cl_with("## 0.17.0 - 2027-01-02", "## v0.17.0 (2027-01-02)"), "0.12.0", ["no release heading"], "a heading of another form"),
+        (cl_with("## 0.17.0 - 2027-01-02", "## 0.17 - 2027-01-02"), "0.12.0", ["not a SemVer"], "no SemVer version"),
+        (cl_with("## 0.17.0 - 2027-01-02", "## 0.17.0 - 2027-02-30"), "0.17.0", ["not a date"], "no date"),
+        (cl_with("## 0.12.0 - 2026-12-01", "## 0.17.0 - 2026-12-01"), "0.12.0", ["not below", "no section for 0.12.0"],
+         "a version twice"),
+        (cl_with("## 0.12.0 - 2026-12-01", "## 0.12.0 - 2027-02-01"), "0.17.0", ["dated after"], "an older release dated later"),
+        (cl_with("## 0.11.0 - 2026-11-01", "## 0.13.0 - 2026-11-01"), "0.17.0",
+         ["not below", "goes on here", "goes on here", "only bullets"], "an older release above a newer one, under the rule"),
+        (cl_with("## Unreleased\n\n- **Next:** the app shows the next thing, in one line.\n\n", "") +
+         "\n## Unreleased\n\n- **Later:** a section in the wrong place.\n", "0.17.0", ["comes first"], "Unreleased not first"),
+    ]:
+        got = changelog_faults(text, version)
+        s.check("changelog rule: %s" % name, len(got) == len(want) and all(w in g for w, g in zip(want, got)),
+                "\n".join(got)[:1500])
+    s.check("changelog rule: the sections before 0.12.0 stay as written",
+            changelog_faults(CL_GOOD, "0.17.0", since="0.11.0") != [] and changelog_faults(CL_GOOD, "0.17.0") == [])
+    got = changelog_faults((ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), engine_version())
+    s.check("changelog rule: this checkout keeps it (%s)" % engine_version(), got == [],
+            "\n" + "\n".join(got) + "\nThe rule: " + CHANGELOG_RULE)
+
+
 # --- session alert levels (SimpleTerm if/session-alerts-file, if/session-alerts-hook, if/event-v2-turn#alerts-skipped) ---
 
 AL_APP = {"claude-code": "claude", "codex": "codex", "opencode": "opencode"}
@@ -12541,7 +12745,7 @@ def t_watchdog(s):
 
 TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t_timeout, t_multi_link,
          t_tunnel, t_revoked, t_simpleterm_gating, t_hook_needs, t_local_answer, t_same_second_prompt, t_notifications, t_background_work, t_background_work_kinds, t_background_screen_values, t_background_screen_clear, t_question_while_background, t_copilot_session_end, t_usage_ask_deadline, t_service_shells, t_user_prompt_old_tasks, t_schedules, t_schedule_end, t_done_delay, t_background_events_and_badges, t_small_audit_fixes, t_codex_goal, t_agent_gone, t_events,
-         t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_versions_rule, t_release_notes, t_cli, t_image_preview, t_usage_read, t_usage_active, t_usage_vendor, t_scan_doctor, t_install, t_opencode_sub,
+         t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_versions_rule, t_release_notes, t_changelog_rule, t_cli, t_image_preview, t_usage_read, t_usage_active, t_usage_vendor, t_scan_doctor, t_install, t_opencode_sub,
          t_usage_claude, t_usage_window, t_usage_claude_big, t_usage_claude_huge, t_usage_relay_policy, t_usage_delivery, t_usage_codex, t_notify,
          t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
