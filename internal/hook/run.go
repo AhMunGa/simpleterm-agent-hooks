@@ -50,7 +50,10 @@ func New(agent, mode string) *Hook {
 // event to its end, so the agent's write does not fail, and prints only the answer Antigravity
 // gets from every run (allow leaves a tool call to its own policy). No alert, record or decision.
 func Skip(agent, mode string, stdin io.Reader) {
-	_ = readInput(stdin)
+	// Codex's notify passes its event as an argument and may leave standard input open.
+	if agent != "codex-notify" {
+		_ = readInput(stdin)
+	}
 	if agent == "agy" {
 		(&Hook{Agent: agent, Mode: mode}).agyDefault()
 	}
