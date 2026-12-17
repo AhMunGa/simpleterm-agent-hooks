@@ -22,6 +22,7 @@ import base64
 import faulthandler
 import hashlib
 import http.server
+import importlib.util
 import json
 import os
 import re
@@ -10023,14 +10024,187 @@ MANIFESTS = ["plugins/simpleterm/.claude-plugin/plugin.json", "plugins/simpleter
 
 
 def engine_version():
-    return re.search(r'Version = "([0-9.]+)"', (ROOT / "internal" / "version" / "version.go").read_text()).group(1)
+    return re.search(r'Version = "([^"]+)"', (ROOT / "internal" / "version" / "version.go").read_text()).group(1)
+
+
+SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+                    r"(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?"
+                    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$")
+
+
+def semver_key(v):
+    """A key that sorts versions as SemVer 2.0 does (build metadata left out), or None for no version: 0.10.0 is above
+    0.9.0, and 1.0.0-rc.10 above 1.0.0-rc.2 and below 1.0.0."""
+    m = SEMVER.match(v) if isinstance(v, str) else None
+    if not m:
+        return None
+    pre = m.group(4)
+    tail = (1,) if pre is None else (0,) + tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in pre.split("."))
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), tail)
+
+
+def version_faults(program, manifests):
+    """What breaks the release rule (SimpleTerm if/hook-binary#deploy) for the program's version and {manifest: version}:
+    the manifests name one plugin version, never above the program's. A release of the program alone raises only
+    version.go; a release of the plugins raises the manifests to the program's version."""
+    faults = []
+    top = semver_key(program)
+    if top is None:
+        faults.append("internal/version/version.go has version %r, not a SemVer version" % (program,))
+    faults += ["%s has version %r, not a SemVer version" % (m, v) for m, v in manifests.items() if semver_key(v) is None]
+    if len(set(manifests.values())) > 1:
+        faults.append("the manifests differ: " + ", ".join("%s %s" % (m, v) for m, v in manifests.items()))
+    if top is not None:
+        faults += ["%s has version %s, above the program's %s" % (m, v, program) for m, v in manifests.items()
+                   if semver_key(v) is not None and semver_key(v) > top]
+    return faults
 
 
 def versions_check():
-    """Every manifest names the program's release: the app installs the program of that name."""
-    want = engine_version()
-    found = {m: json.loads((ROOT / m).read_text()).get("version") for m in MANIFESTS}
-    return ["%s has version %s, the program %s" % (k, v, want) for k, v in found.items() if v != want]
+    """The manifests agree and are at most the program's release: the app pins the program on its own."""
+    return version_faults(engine_version(), {m: json.loads((ROOT / m).read_text()).get("version") for m in MANIFESTS})
+
+
+def t_versions_rule(s):
+    """The release rule of the versions, by SemVer order and not by string order."""
+    one = lambda v: {m: v for m in MANIFESTS}
+    for program, manifests, want, name in [
+        ("0.16.0", one("0.16.0"), [], "a release of the plugins: all equal"),
+        ("0.16.1", one("0.16.0"), [], "a release of the program alone: the program ahead"),
+        ("0.10.0", one("0.9.0"), [], "the program ahead by number (0.10.0 sorts below 0.9.0 as text)"),
+        ("1.0.0", one("1.0.0-rc.1"), [], "the program above a pre-release of its version"),
+        ("1.0.0-rc.10", one("1.0.0-rc.2"), [], "rc.10 above rc.2"),
+        ("0.16.0+build.5", one("0.16.0"), [], "build metadata counts for nothing"),
+        ("0.16.0", one("0.16.1"), ["above"] * len(MANIFESTS), "a manifest ahead of the program"),
+        ("0.9.0", one("0.10.0"), ["above"] * len(MANIFESTS), "a manifest ahead by number"),
+        ("1.0.0-rc.1", one("1.0.0"), ["above"] * len(MANIFESTS), "a release above its pre-release program"),
+        ("0.16.1", {**one("0.16.0"), MANIFESTS[2]: "0.15.0"}, ["differ"], "one manifest left behind"),
+        ("0.16.0", {**one("0.16.0"), MANIFESTS[0]: "0.16.1"}, ["differ", "above"], "one manifest ahead"),
+        ("0.16.0", {**one("0.16.0"), MANIFESTS[4]: None}, ["SemVer", "differ"], "a manifest without a version"),
+        ("0.16", one("0.16"), ["SemVer"] * (1 + len(MANIFESTS)), "no SemVer versions"),
+        ("0.16.0", one("0.016.0"), ["SemVer"] * len(MANIFESTS), "a leading zero"),
+    ]:
+        got = version_faults(program, manifests)
+        s.check("versions rule: %s" % name, len(got) == len(want) and all(w in g for w, g in zip(want, got)), str(got)[:600])
+    s.check("versions rule: this checkout keeps it", versions_check() == [], str(versions_check()))
+
+
+def release_notes_module():
+    spec = importlib.util.spec_from_file_location("release_notes", str(ROOT / "scripts" / "release-notes.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+NOTES_CHANGELOG = """# Changelog
+
+## 1.3.0 - 2027-02-01
+
+- Not this one.
+
+## [v1.2.0] - 2027-01-02
+
+- **Joined.** A first line
+  goes on here ([the doc](README.md#a-part), [ours](#090---2026-11-24), [up](https://example.com/x)) and
+  `[a code span](stays.md)`; an option of
+  64) is no new list.
+- Second item:
+  1. a list that starts at 1
+  2. and its next item
+     goes on.
+
+```sh
+## no heading in a code block
+keep   [this](as-is.md)
+```
+
+A line with a hard break  
+stays. ![a picture](docs/a.png)
+
+| a | b |
+|---|---|
+
+[ref]: ./docs/ref.md
+
+## 1.1.0 - 2026-12-01
+
+## 1.0.0
+
+- The last.
+
+### Fixed
+
+- Below it.
+"""
+
+# (A backslash at a line's end joins the lines here.)
+NOTES_WANT = """- **Joined.** A first line goes on here ([the doc](https://github.com/o/r/blob/v1.2.0/README.md#a-part), \
+[ours](https://github.com/o/r/blob/v1.2.0/CHANGELOG.md#090---2026-11-24), [up](https://example.com/x)) and \
+`[a code span](stays.md)`; an option of 64) is no new list.
+- Second item:
+  1. a list that starts at 1
+  2. and its next item goes on.
+
+```sh
+## no heading in a code block
+keep   [this](as-is.md)
+```
+
+A line with a hard break  
+stays. ![a picture](https://github.com/o/r/raw/v1.2.0/docs/a.png)
+
+| a | b |
+|---|---|
+
+[ref]: https://github.com/o/r/blob/v1.2.0/docs/ref.md
+
+Every file is checked against `SHA256SUMS`; the build is reproducible (`scripts/build-release.sh`). \
+Full history: [CHANGELOG.md](https://github.com/o/r/blob/v1.2.0/CHANGELOG.md).
+"""
+
+
+def t_release_notes(s):
+    """scripts/release-notes.py: the notes of a release are its section of CHANGELOG.md, one line per paragraph and list
+    item (a release page breaks a line wherever the text does), links to the repository's files at the tag."""
+    rn = release_notes_module()
+    got = rn.notes(NOTES_CHANGELOG, "v1.2.0", "o/r")
+    s.check("release notes: the section, joined, links at the tag", got == NOTES_WANT, "\n" + str(got))
+    plain = rn.notes(NOTES_CHANGELOG, "1.2.0")
+    s.check("release notes: the version without v; without --repo the links stay", plain ==
+            "\n".join(rn.unwrap(rn.section(NOTES_CHANGELOG, "1.2.0")) + ["", rn.FOOTER]) + "\n" and "](README.md#a-part)" in plain
+            and "github.com/o/r" not in plain, str(plain))
+    s.check("release notes: a section ends at the next heading of its level, not at ###",
+            rn.notes(NOTES_CHANGELOG, "v1.0.0") == "- The last.\n\n### Fixed\n\n- Below it.\n\n" + rn.FOOTER + "\n",
+            str(rn.notes(NOTES_CHANGELOG, "v1.0.0")))
+    for tag, why in [("v1.1.0", "an empty section"), ("v9.9.9", "no section"), ("v1.2", "a prefix of a version"),
+                     ("v1.2.0.1", "a longer version")]:
+        s.check("release notes: %s gives none" % why, rn.notes(NOTES_CHANGELOG, tag) is None, str(rn.notes(NOTES_CHANGELOG, tag)))
+    s.check("release notes: no heading inside a code block", rn.section("```\n## 2.0.0\n```\n", "2.0.0") is None)
+    s.check("release notes: CRLF lines", rn.notes(NOTES_CHANGELOG.replace("\n", "\r\n"), "v1.2.0", "o/r") == NOTES_WANT)
+
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    repo = "https://github.com/AhMunGa/simpleterm-agent-hooks/blob/"
+    for tag, items in [("v0.16.0", 2), ("v0.15.0", 9)]:
+        got = rn.notes(text, tag, "AhMunGa/simpleterm-agent-hooks") or ""
+        lines = got.split("\n")
+        s.check("release notes: %s has its %d items, one line each" % (tag, items),
+                lines[:items] == [l for l in lines if l.startswith("- **")] and lines[items:] == ["", rn.FOOTER.replace(
+                    "(CHANGELOG.md)", "(%s%s/CHANGELOG.md)" % (repo, tag)), ""], got[:1500])
+        s.check("release notes: %s ends before the next version and links at its tag" % tag,
+                "\n## " not in got and "](README.md" not in got and got.count(repo) == got.count("](http"), got[:1500])
+    s.check("release notes: 0.16.0's link to the README", "(%sv0.16.0/README.md#opencode-control-ctl)" % repo in
+            (rn.notes(text, "v0.16.0", "AhMunGa/simpleterm-agent-hooks") or ""))
+
+    script = [sys.executable, "-I", str(ROOT / "scripts" / "release-notes.py")]
+    p = s.proc_run(script + ["v0.16.0", "--repo", "AhMunGa/simpleterm-agent-hooks"], timeout=60, stdin=subprocess.DEVNULL)
+    s.check("release notes: the command prints them", p.returncode == 0 and p.stdout.decode("utf-8") ==
+            rn.notes(text, "v0.16.0", "AhMunGa/simpleterm-agent-hooks"), "%s %r" % (p.returncode, p.stderr[-300:]))
+    p = s.proc_run(script + ["v0.0.1"], timeout=60, stdin=subprocess.DEVNULL)
+    s.check("release notes: without a section, See CHANGELOG.md. and a note, exit 0",
+            p.returncode == 0 and p.stdout == b"See CHANGELOG.md.\n" and b"no section" in p.stderr, "%s %r %r" % (p.returncode, p.stdout, p.stderr))
+    p = s.proc_run(script + ["v0.16.0", "--changelog", str(s.tmp / "none.md")], timeout=60, stdin=subprocess.DEVNULL)
+    s.check("release notes: no CHANGELOG.md, See CHANGELOG.md.", p.returncode == 0 and p.stdout == b"See CHANGELOG.md.\n",
+            "%s %r %r" % (p.returncode, p.stdout, p.stderr))
 
 
 # --- session alert levels (SimpleTerm if/session-alerts-file, if/session-alerts-hook, if/event-v2-turn#alerts-skipped) ---
@@ -12339,7 +12513,7 @@ def t_watchdog(s):
 
 TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t_timeout, t_multi_link,
          t_tunnel, t_revoked, t_simpleterm_gating, t_local_answer, t_same_second_prompt, t_notifications, t_background_work, t_background_work_kinds, t_background_screen_values, t_background_screen_clear, t_question_while_background, t_copilot_session_end, t_usage_ask_deadline, t_service_shells, t_user_prompt_old_tasks, t_schedules, t_schedule_end, t_done_delay, t_background_events_and_badges, t_small_audit_fixes, t_codex_goal, t_agent_gone, t_events,
-         t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_cli, t_image_preview, t_usage_read, t_usage_active, t_usage_vendor, t_scan_doctor, t_install, t_opencode_sub,
+         t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_versions_rule, t_release_notes, t_cli, t_image_preview, t_usage_read, t_usage_active, t_usage_vendor, t_scan_doctor, t_install, t_opencode_sub,
          t_usage_claude, t_usage_window, t_usage_claude_big, t_usage_claude_huge, t_usage_relay_policy, t_usage_delivery, t_usage_codex, t_notify,
          t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,

@@ -1305,7 +1305,7 @@ internal/wire/, jsonx/, text/          the event format and its encryption; JSON
 internal/links/, tabid/, usage/        link files and HTTP; the terminal tab; limits and their cache
 internal/ctl/                          ctl: OpenCode's background service for the app
 internal/admin/, sys/, version/        scan, doctor, self-update; the system; the version
-scripts/                               build-release.sh, install.sh, install.ps1
+scripts/                               build-release.sh, release-notes.py, install.sh, install.ps1
 tests/                                 tests of the program, the hook commands and the OpenCode plugin
 ```
 
@@ -1322,6 +1322,7 @@ python3 -I tests/run_tests.py                  # every case; --only t_name for o
 python3 -I tests/run_tests.py --bin <file>     # a program built before (go build -tags hooktest)
 python3 -I tests/run_tests.py --case-limit 900 # ends as hung, with every thread's stack, when a case takes longer (CI does)
 scripts/build-release.sh                       # every system, into dist/
+python3 -I scripts/release-notes.py v<version> # that release's notes, from CHANGELOG.md
 tests/win-remote.sh <ssh target>               # the cases on a Windows PC
 ```
 
@@ -1343,11 +1344,24 @@ Copilot CLI's hook waits for its turn's lines (1).
 gets, byte for byte. After a deliberate change, `python3 -I tests/run_tests.py --regen-v2` rewrites
 `expected.json`: read the diff before committing it.
 
-**Releasing.** Raise `internal/version/version.go` and `version` in every manifest together (the tests fail while
-they differ). Work lands on `main`. Push the tag `v<version>` there: `release-binaries.yml` tests, builds and
-publishes the release. Then move the branch `release` forward to that commit (never a forced move, never a
-commit that keeps the version: Claude Code does not receive it); the install and update commands above
-name it. A plugin on `release` without its program would do nothing, so the tag comes first.
+**Releasing.** Work lands on `main`. A release is the tag `v<version>` pushed there, with the version of
+`internal/version/version.go` and a section for it in `CHANGELOG.md`: `release-binaries.yml` tests, builds and
+publishes the program for every system with `SHA256SUMS`, and the section becomes the release's notes
+(`scripts/release-notes.py`; "See CHANGELOG.md." without one). A release is one of two kinds:
+
+- **The program alone**, when only the program changed and the hooks the plugins register stay as they are: raise
+  `version.go`, write the `CHANGELOG.md` section, push the tag. The manifests keep their version and the branch
+  `release` does not move, so no agent's plugin is updated for it and Codex asks for no new trust; `self-update`,
+  the install command and the SimpleTerm app (once it pins the release) bring the new program.
+- **The plugins**, when what they register or ship changed: raise `version.go` and `version` in every manifest to
+  the same version, write the `CHANGELOG.md` section, push the tag, then move the branch `release` forward to that
+  commit (never a forced move, never a commit that keeps the plugin version: Claude Code does not receive it); the
+  install and update commands above name it. A plugin on `release` without its program would do nothing, so the
+  tag comes first.
+
+The manifests always name one version, never above `version.go` (`tests/run_tests.py` fails otherwise, in SemVer
+order). The SimpleTerm app pins a release of the program and recommends a plugin version apart from it; the pin is
+never below the program the recommended plugin's hooks need (SimpleTerm `if/hook-binary#deploy`).
 
 ## License
 
