@@ -6,8 +6,10 @@
 release-binaries.yml hands the output to `gh release create --notes-file`. The section is what follows the heading
 "## 0.16.0" (a "v", brackets and " - <date>" may come with it) up to the next heading of its level or above, outside
 code blocks. A release page breaks a line wherever the text does, so the lines of one paragraph or list item are
-joined; with --repo, links to the repository's files point at the tag. A section that is missing or empty gives
-"See CHANGELOG.md." and a note on standard error: the release goes on either way. Python 3, standard library only.
+joined. With --repo, links to the repository's files point at the tag, so a feature's README.md is the one of its
+release, and the footer's "Full history" at CHANGELOG.md on main, which has every release since and reads as it does
+now. A section that is missing or empty gives "See CHANGELOG.md." and a note on standard error; release-binaries.yml
+never gets there, as scripts/release-check.py refuses such a tag first. Python 3, standard library only.
 """
 import argparse
 import re
@@ -15,6 +17,7 @@ import sys
 from pathlib import Path
 
 FALLBACK = "See CHANGELOG.md."
+HISTORY = "main"  # the branch whose CHANGELOG.md the footer links to: every release, as the notes read today
 FOOTER = ("Every file is checked against `SHA256SUMS`; the build is reproducible (`scripts/build-release.sh`). "
           "Full history: [CHANGELOG.md](CHANGELOG.md).")
 FENCE = re.compile(r"^ *(`{3,}|~{3,})(.*)$")
@@ -134,13 +137,14 @@ def notes(text, tag, repo=None):
     body = unwrap(section(text, tag) or [])
     if not body:
         return None
-    return "\n".join(links(body + ["", FOOTER], repo, tag)) + "\n"
+    return "\n".join(links(body, repo, tag) + ["", links([FOOTER], repo, HISTORY)[0]]) + "\n"
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("tag", help="the release's tag, v<version>")
-    ap.add_argument("--repo", help="OWNER/NAME: links to its files point at the tag (release-binaries.yml: $GITHUB_REPOSITORY)")
+    ap.add_argument("--repo", help="OWNER/NAME: links to its files point at the tag, Full history at main "
+                                   "(release-binaries.yml: $GITHUB_REPOSITORY)")
     ap.add_argument("--changelog", default=str(Path(__file__).resolve().parent.parent / "CHANGELOG.md"))
     a = ap.parse_args(argv)
     if a.repo and not re.match(r"^[\w.-]+/[\w.-]+$", a.repo):

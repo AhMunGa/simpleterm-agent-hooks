@@ -1,0 +1,10 @@
+#!/bin/sh
+# Before a push: scripts/pre-pr-check.sh (the release rules, go vet, go test -race), so CI does not find it later.
+# On once per clone: git config core.hooksPath .githooks. Skipped for a push that only deletes, and by --no-verify.
+zero=0000000000000000000000000000000000000000
+sends=
+while read -r _ local_sha _ _; do
+  [ "$local_sha" = "$zero" ] || sends=1
+done
+[ -n "$sends" ] || exit 0
+exec "$(dirname "$0")/../scripts/pre-pr-check.sh" </dev/null

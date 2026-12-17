@@ -19,7 +19,6 @@ random values so the envelope can be compared byte for byte with the relay proto
 
 import argparse
 import base64
-import datetime
 import faulthandler
 import hashlib
 import http.server
@@ -10048,50 +10047,27 @@ def t_opencode_js(s):
             not replies(calls) and took < 6, "%.0fs %s" % (took, s.log_text()[-300:]))
 
 
-MANIFESTS = ["plugins/simpleterm/.claude-plugin/plugin.json", "plugins/simpleterm/.codex-plugin/plugin.json",
-             "plugins/antigravity/plugin.json", "plugins/opencode/package.json", "plugins/copilot/plugin.json"]
+# The release rules are scripts/release-check.py's, which release-binaries.yml runs on a tag before it builds and
+# scripts/pre-pr-check.sh before a push; the cases below test them and keep this checkout to them.
+def script_module(name):
+    """scripts/<name>.py as a module (a hyphen keeps it from an import statement)."""
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), str(ROOT / "scripts" / (name + ".py")))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+RC = script_module("release-check")
+MANIFESTS, semver_key, version_faults = RC.MANIFESTS, RC.semver_key, RC.version_faults
 
 
 def engine_version():
-    return re.search(r'Version = "([^"]+)"', (ROOT / "internal" / "version" / "version.go").read_text()).group(1)
-
-
-SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
-                    r"(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?"
-                    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$")
-
-
-def semver_key(v):
-    """A key that sorts versions as SemVer 2.0 does (build metadata left out), or None for no version: 0.10.0 is above
-    0.9.0, and 1.0.0-rc.10 above 1.0.0-rc.2 and below 1.0.0."""
-    m = SEMVER.match(v) if isinstance(v, str) else None
-    if not m:
-        return None
-    pre = m.group(4)
-    tail = (1,) if pre is None else (0,) + tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in pre.split("."))
-    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), tail)
-
-
-def version_faults(program, manifests):
-    """What breaks the release rule (SimpleTerm if/hook-binary#deploy) for the program's version and {manifest: version}:
-    the manifests name one plugin version, never above the program's. A release of the program alone raises only
-    version.go; a release of the plugins raises the manifests to the program's version."""
-    faults = []
-    top = semver_key(program)
-    if top is None:
-        faults.append("internal/version/version.go has version %r, not a SemVer version" % (program,))
-    faults += ["%s has version %r, not a SemVer version" % (m, v) for m, v in manifests.items() if semver_key(v) is None]
-    if len(set(manifests.values())) > 1:
-        faults.append("the manifests differ: " + ", ".join("%s %s" % (m, v) for m, v in manifests.items()))
-    if top is not None:
-        faults += ["%s has version %s, above the program's %s" % (m, v, program) for m, v in manifests.items()
-                   if semver_key(v) is not None and semver_key(v) > top]
-    return faults
+    return RC.engine_version(ROOT)
 
 
 def versions_check():
     """The manifests agree and are at most the program's release: the app pins the program on its own."""
-    return version_faults(engine_version(), {m: json.loads((ROOT / m).read_text()).get("version") for m in MANIFESTS})
+    return RC.versions_check(ROOT)
 
 
 def t_versions_rule(s):
@@ -10119,10 +10095,7 @@ def t_versions_rule(s):
 
 
 def release_notes_module():
-    spec = importlib.util.spec_from_file_location("release_notes", str(ROOT / "scripts" / "release-notes.py"))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    return script_module("release-notes")
 
 
 NOTES_CHANGELOG = """# Changelog
@@ -10188,16 +10161,17 @@ stays. ![a picture](https://github.com/o/r/raw/v1.2.0/docs/a.png)
 [ref]: https://github.com/o/r/blob/v1.2.0/docs/ref.md
 
 Every file is checked against `SHA256SUMS`; the build is reproducible (`scripts/build-release.sh`). \
-Full history: [CHANGELOG.md](https://github.com/o/r/blob/v1.2.0/CHANGELOG.md).
+Full history: [CHANGELOG.md](https://github.com/o/r/blob/main/CHANGELOG.md).
 """
 
 
 def t_release_notes(s):
     """scripts/release-notes.py: the notes of a release are its section of CHANGELOG.md, one line per paragraph and list
-    item (a release page breaks a line wherever the text does), links to the repository's files at the tag."""
+    item (a release page breaks a line wherever the text does), links to the repository's files at the tag and the
+    footer's Full history at main's CHANGELOG.md (a release's own copy keeps its notes as they read then)."""
     rn = release_notes_module()
     got = rn.notes(NOTES_CHANGELOG, "v1.2.0", "o/r")
-    s.check("release notes: the section, joined, links at the tag", got == NOTES_WANT, "\n" + str(got))
+    s.check("release notes: the section, joined, links at the tag, the full history at main", got == NOTES_WANT, "\n" + str(got))
     plain = rn.notes(NOTES_CHANGELOG, "1.2.0")
     s.check("release notes: the version without v; without --repo the links stay", plain ==
             "\n".join(rn.unwrap(rn.section(NOTES_CHANGELOG, "1.2.0")) + ["", rn.FOOTER]) + "\n" and "](README.md#a-part)" in plain
@@ -10218,9 +10192,10 @@ def t_release_notes(s):
         lines = got.split("\n")
         s.check("release notes: %s has its %d items, one line each" % (tag, items),
                 lines[:items] == [l for l in lines if l.startswith("- **")] and lines[items:] == ["", rn.FOOTER.replace(
-                    "(CHANGELOG.md)", "(%s%s/CHANGELOG.md)" % (repo, tag)), ""], got[:1500])
-        s.check("release notes: %s ends before the next version and links at its tag" % tag,
-                "\n## " not in got and "](README.md" not in got and got.count(repo) == got.count("](http"), got[:1500])
+                    "(CHANGELOG.md)", "(%smain/CHANGELOG.md)" % repo), ""], got[:1500])
+        s.check("release notes: %s ends before the next version and links at its tag, the full history at main" % tag,
+                "\n## " not in got and "](README.md" not in got and got.count(repo) == got.count("](http")
+                and got.count(repo + tag + "/") == got.count("](http") - 1 and got.count(repo + "main/") == 1, got[:1500])
     s.check("release notes: 0.16.0's link to the README", "(%sv0.16.0/README.md#opencode-control-ctl)" % repo in
             (rn.notes(text, "v0.16.0", "AhMunGa/simpleterm-agent-hooks") or ""))
 
@@ -10238,115 +10213,7 @@ def t_release_notes(s):
 
 # --- CHANGELOG.md: a release's notes, one line per change, for the people who use the hooks ---
 
-CHANGELOG_RULE_FROM = "0.12.0"  # the sections of this version and later keep the rule; the older ones stay as written
-CHANGELOG_ITEM_MAX = 160  # characters of a bullet as a person reads it (changelog_read)
-CHANGELOG_RULE = ("one bullet per feature or fix, on one line, that alone tells a person what was added or fixed "
-                  "(the top of CHANGELOG.md; README.md, \"Releasing\")")
-CHANGELOG_RELEASE = re.compile(r"^## (?:(\S+) - (\d{4}-\d{2}-\d{2})|Unreleased)$")
-CHANGELOG_VAGUE = (r"(?:(?:minor|small|various|some|misc(?:ellaneous)?|other|general|bug|stability|performance)\s+)*"
-                   r"(?:fix(?:es)?|improvements?|changes?|updates?|tweaks?|clean-?ups?|refactor(?:ing)?|polish)")
-CHANGELOG_EMPTY = re.compile(r"^(?:see changelog(?:\.md)?|tbd|todo|wip|n/?a|none|nothing(?: yet)?|\.\.\.|…|-+|%s"
-                             r"(?:\s*(?:,|and|&)\s*%s)*)$" % (CHANGELOG_VAGUE, CHANGELOG_VAGUE))
-CHANGELOG_COMMIT = re.compile(r"^(?:feat|fix|chore|docs?|tests?|refactor|perf|build|ci|style|revert)(?:\([^)]*\))?!?:\s")
-CHANGELOG_HASH = re.compile(r"\b(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b")
-
-
-def changelog_read(item):
-    """A bullet as a person reads it: no bold or code marks, a link as its text, one space between words."""
-    text = re.sub(r"!?\[((?:[^\]\\]|\\.)*)\]\([^)]*\)", r"\1", item)
-    return " ".join(text.replace("**", "").replace("`", "").split())
-
-
-def changelog_says_nothing(read):
-    return len(read.split()) < 3 or bool(CHANGELOG_EMPTY.match(read.lower().rstrip(".!:; ")))
-
-
-def changelog_faults(text, version, since=CHANGELOG_RULE_FROM):
-    """What keeps CHANGELOG.md from giving the release of version (internal/version/version.go) real notes, and what in
-    it breaks the rule. Every "## " heading is "## <version> - <YYYY-MM-DD>" (or "## Unreleased", first), newest first.
-    version has a section with a bullet that says what changed: release-binaries.yml makes it the release's notes, and
-    "See CHANGELOG.md." without one. A section from since on (and Unreleased) holds only "### " headings and bullets,
-    each on one line, as CHANGELOG_RULE says; the sections before since are history and stay as written."""
-    rn = release_notes_module()
-    faults, releases, fence = [], [], None
-    for n, line in enumerate(text.replace("\r\n", "\n").split("\n"), 1):
-        inside, fence = fence is not None, rn.fenced(line, fence)
-        if not inside and line.startswith("## "):
-            m = CHANGELOG_RELEASE.match(line.rstrip())
-            releases.append({"n": n, "version": m.group(1) if m else None, "date": m.group(2) if m else None,
-                             "unreleased": bool(m) and m.group(1) is None, "body": []})
-            if not m:
-                faults.append('CHANGELOG.md line %d: "%s" is no release heading; write "## <version> - <YYYY-MM-DD>"'
-                              % (n, line.rstrip()))
-        elif releases:
-            releases[-1]["body"].append((n, line))
-
-    above = None  # (SemVer key, version, date) of the release above
-    for i, r in enumerate(releases):
-        if r["unreleased"] and i:
-            faults.append('CHANGELOG.md line %d: "## Unreleased" comes first, above every release' % r["n"])
-        if r["version"] is None:
-            continue
-        key = semver_key(r["version"])
-        if key is None:
-            faults.append("CHANGELOG.md line %d: %r is not a SemVer version" % (r["n"], r["version"]))
-            continue
-        try:
-            day = datetime.date(*map(int, r["date"].split("-")))
-        except ValueError:
-            faults.append("CHANGELOG.md line %d: %s is not a date" % (r["n"], r["date"]))
-            day = None
-        if above and key >= above[0]:
-            faults.append("CHANGELOG.md line %d: %s is not below %s above it; newest first, each version once"
-                          % (r["n"], r["version"], above[1]))
-        elif above and day and above[2] and day > above[2]:
-            faults.append("CHANGELOG.md line %d: %s is dated after %s above it" % (r["n"], r["version"], above[1]))
-        above = (key, r["version"], day)
-
-    def bullets(r):
-        return [(n, changelog_read(line[2:])) for n, line in r["body"] if line.startswith("- ")]
-
-    mine = [r for r in releases if r["version"] == version]
-    if not mine:
-        faults.append('CHANGELOG.md has no section for %s, the version of internal/version/version.go: add "## %s - '
-                      '<YYYY-MM-DD>" before the tag is pushed, with %s. Without it the release says "See CHANGELOG.md."'
-                      % (version, version, CHANGELOG_RULE))
-    elif not [b for b in bullets(mine[0]) if not changelog_says_nothing(b[1])]:
-        faults.append('CHANGELOG.md line %d: the section of %s, the version of internal/version/version.go, has no bullet '
-                      'that says what changed; its release would show nothing new. Write %s' % (mine[0]["n"], version, CHANGELOG_RULE))
-    elif rn.notes(text, "v" + version) is None:
-        faults.append("scripts/release-notes.py finds no notes for v%s in CHANGELOG.md" % version)
-
-    floor = semver_key(since)
-    for r in releases:
-        key = semver_key(r["version"]) if r["version"] else None
-        if not (r["unreleased"] or (key is not None and key >= floor)):
-            continue
-        name = r["version"] or "Unreleased"
-        for n, line in r["body"]:
-            at = "CHANGELOG.md line %d (%s): " % (n, name)
-            if not line.strip() or re.match(r"^### \S", line):
-                continue
-            if not line.startswith("- "):
-                faults.append(at + ("the bullet above goes on here (a wrapped line or a bullet under a bullet); keep each "
-                                    "change on one line" if line[:1] in " \t" else
-                                    'only bullets and "### " headings belong in a release\'s section; make this a bullet'))
-                continue
-            read = changelog_read(line[2:])
-            if changelog_says_nothing(read):
-                faults.append(at + "%r does not say what changed; name the feature or the fix" % read)
-            if len(read) > CHANGELOG_ITEM_MAX:
-                faults.append(at + "%d characters, above %d; say the change in one short line and link the details in "
-                                   "README.md" % (len(read), CHANGELOG_ITEM_MAX))
-            if CHANGELOG_COMMIT.match(read):
-                faults.append(at + "reads as a commit subject; say what changed for the people who use the hooks")
-            if CHANGELOG_HASH.search(read):
-                faults.append(at + "names a commit hash; say what changed instead")
-            if re.search(r"(?i)<br\s*/?>", line):
-                faults.append(at + "has an HTML line break; a bullet is one line")
-        if r["version"] != version and not bullets(r):
-            faults.append("CHANGELOG.md line %d: the section of %s has no bullet" % (r["n"], name))
-    return faults
+CHANGELOG_RULE, changelog_faults = RC.CHANGELOG_RULE, RC.changelog_faults
 
 
 CL_GOOD = """# Changelog
@@ -10388,7 +10255,7 @@ def cl_with(before, after):
 
 def t_changelog_rule(s):
     """CHANGELOG.md: the program's version always has a section with a real bullet (release-binaries.yml makes it the
-    release's notes, "See CHANGELOG.md." without one), and from 0.12.0 on every change is one line a person reads alone."""
+    release's notes, and refuses the tag without one), and from 0.12.0 on every change is one line a person reads alone."""
     new = "## 0.18.0 - 2027-02-01\n\n%s\n\n## 0.17.0 - 2027-01-02"
     fix = "- **A fix:** the alert that went missing arrives again (#12)."
     for text, version, want, name in [
@@ -10437,6 +10304,61 @@ def t_changelog_rule(s):
     got = changelog_faults((ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), engine_version())
     s.check("changelog rule: this checkout keeps it (%s)" % engine_version(), got == [],
             "\n" + "\n".join(got) + "\nThe rule: " + CHANGELOG_RULE)
+
+
+def t_release_check(s):
+    """scripts/release-check.py, which release-binaries.yml runs on a pushed tag before it builds: exit 1, each fault on
+    a line, when the tag names another version than version.go, when that version has no notes in CHANGELOG.md or a
+    section breaks the rule, or when a manifest is ahead of the program; exit 0 for this checkout."""
+    script = [sys.executable, "-I", str(ROOT / "scripts" / "release-check.py")]
+    v = engine_version()
+
+    def run(*args):
+        p = s.proc_run(script + list(args), timeout=60, stdin=subprocess.DEVNULL)
+        return p.returncode, (p.stdout + p.stderr).decode("utf-8", "replace")
+
+    rc, out = run()
+    s.check("release check: this checkout passes", rc == 0 and out.splitlines() == ["release check: ok (%s)" % v], "%s %r" % (rc, out[-1500:]))
+    rc, out = run("v" + v)
+    s.check("release check: the tag of its version passes", rc == 0, "%s %r" % (rc, out[-1500:]))
+
+    def tree(name, version, plugins, changelog):
+        root = s.tmp / ("release-check-" + name)
+        (root / "internal" / "version").mkdir(parents=True, exist_ok=True)
+        (root / "internal" / "version" / "version.go").write_text('package version\n\nconst Version = "%s"\n' % version)
+        for m in MANIFESTS:
+            (root / m).parent.mkdir(parents=True, exist_ok=True)
+            (root / m).write_text(json.dumps({"name": "simpleterm", "version": plugins}))
+        if changelog is not None:
+            (root / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
+        return str(root)
+
+    later = "## 0.18.0 - 2027-02-01\n\n%s\n\n## 0.17.0 - 2027-01-02"
+    for name, version, plugins, changelog, tag, want in [
+        ("a release of the plugins", "0.17.0", "0.17.0", CL_GOOD, "v0.17.0", []),
+        ("a release of the program alone", "0.17.0", "0.12.0", CL_GOOD, "v0.17.0", []),
+        ("no tag: the rules alone", "0.17.0", "0.17.0", CL_GOOD, None, []),
+        ("a tag of another version", "0.17.0", "0.17.0", CL_GOOD, "v0.17.1", ["the tag v0.17.1 is not v0.17.0"]),
+        ("no notes for the version", "0.18.0", "0.17.0", CL_GOOD, "v0.18.0", ["no section for 0.18.0"]),
+        ("the release notes' fallback as its notes", "0.18.0", "0.17.0",
+         cl_with("## 0.17.0 - 2027-01-02", later % "- See CHANGELOG.md."), "v0.18.0", ["has no bullet that says", "does not say"]),
+        ("an empty section", "0.18.0", "0.17.0", cl_with("## 0.17.0 - 2027-01-02", later % ""), "v0.18.0", ["has no bullet that says"]),
+        ("a wrapped bullet", "0.17.0", "0.17.0", cl_with("in one line ([more]", "in\n  one line ([more]"), "v0.17.0", ["goes on here"]),
+        ("a manifest ahead of the program", "0.17.0", "0.18.0", CL_GOOD, "v0.17.0", ["above the program's"] * len(MANIFESTS)),
+        ("no CHANGELOG.md", "0.17.0", "0.17.0", None, "v0.17.0", ["CHANGELOG.md"]),
+    ]:
+        rc, out = run(*(["--root", tree(re.sub(r"\W+", "-", name), version, plugins, changelog)] + ([tag] if tag else [])))
+        lines = [l[2:] for l in out.splitlines() if l.startswith("  ")]
+        s.check("release check: %s" % name, (rc == 1 and out.startswith("release check: %d fault" % len(want)) and len(lines) == len(want)
+                                             and all(w in l for w, l in zip(want, lines))) if want else
+                (rc == 0 and out.startswith("release check: ok (%s" % version)), "%s %r" % (rc, out[-1500:]))
+
+    # The release itself: the check runs on the tag before anything is built, and no release goes out without notes.
+    wf = (ROOT / ".github" / "workflows" / "release-binaries.yml").read_text(encoding="utf-8")
+    at = wf.find('scripts/release-check.py "$GITHUB_REF_NAME"')
+    s.check("release check: release-binaries.yml runs it on the tag before it builds, and has no fallback notes",
+            0 <= at < wf.find("go vet") < wf.find("scripts/build-release.sh") < wf.find("gh release create")
+            and "See CHANGELOG.md" not in wf and not [l for l in wf.splitlines() if "release-notes.py" in l and "||" in l], wf)
 
 
 # --- session alert levels (SimpleTerm if/session-alerts-file, if/session-alerts-hook, if/event-v2-turn#alerts-skipped) ---
@@ -12745,7 +12667,7 @@ def t_watchdog(s):
 
 TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t_timeout, t_multi_link,
          t_tunnel, t_revoked, t_simpleterm_gating, t_hook_needs, t_local_answer, t_same_second_prompt, t_notifications, t_background_work, t_background_work_kinds, t_background_screen_values, t_background_screen_clear, t_question_while_background, t_copilot_session_end, t_usage_ask_deadline, t_service_shells, t_user_prompt_old_tasks, t_schedules, t_schedule_end, t_done_delay, t_background_events_and_badges, t_small_audit_fixes, t_codex_goal, t_agent_gone, t_events,
-         t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_versions_rule, t_release_notes, t_changelog_rule, t_cli, t_image_preview, t_usage_read, t_usage_active, t_usage_vendor, t_scan_doctor, t_install, t_opencode_sub,
+         t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_versions_rule, t_release_notes, t_changelog_rule, t_release_check, t_cli, t_image_preview, t_usage_read, t_usage_active, t_usage_vendor, t_scan_doctor, t_install, t_opencode_sub,
          t_usage_claude, t_usage_window, t_usage_claude_big, t_usage_claude_huge, t_usage_relay_policy, t_usage_delivery, t_usage_codex, t_notify,
          t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,

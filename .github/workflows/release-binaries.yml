@@ -14,6 +14,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Before anything is built: the tag names version.go's version, the manifests are not ahead of it, and CHANGELOG.md
+      # has its notes (a section with a bullet that says what changed, every bullet one line). A tag without them fails
+      # here, in seconds, and no release goes out: fix it on main and tag again (README.md, "Releasing").
+      - name: The tag's version has its notes in CHANGELOG.md
+        run: python3 -I scripts/release-check.py "$GITHUB_REF_NAME"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -25,7 +30,7 @@ jobs:
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
-        # The notes are the version's section of CHANGELOG.md; without one, "See CHANGELOG.md.", and the release goes on.
+        # The notes are the version's section of CHANGELOG.md, which the first step made sure of.
         run: |
-          python3 -I scripts/release-notes.py "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >"$RUNNER_TEMP/notes.md" || echo "See CHANGELOG.md." >"$RUNNER_TEMP/notes.md"
+          python3 -I scripts/release-notes.py "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >"$RUNNER_TEMP/notes.md"
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
