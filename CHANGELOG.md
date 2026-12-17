@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.16.0 - 2026-12-17
 
 - **The app can switch an OpenCode session's model.** `simpleterm-hook ctl model-list` gives the enabled models of
   the session's folder (id, provider, name, variants and status only: never a model's settings with its API key,
@@ -9,6 +9,8 @@
   `probe` adds `model` to its `caps` then; a service without them still does everything else. A folder the service
   has not loaded yet lists no models for a moment, so an empty list is asked again until two answers agree, for 2
   seconds at most ([OpenCode control](README.md#opencode-control-ctl)).
+- **Only the program changed.** The plugins' hooks are those of 0.15.0 (only their `version` rose):
+  `simpleterm-hook self-update` is the whole update, and a plugin left at 0.15.0 runs as before.
 
 ## 0.15.0 - 2026-12-17
 
