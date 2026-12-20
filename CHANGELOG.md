@@ -10,7 +10,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
   the section becomes the release's notes (scripts/release-notes.py), and release-binaries.yml refuses a tag without it.
 -->
 
-## Unreleased
+## 0.17.0 - 2026-12-20
 
 - **Sub-agents and worker sessions ask nobody:** their requests are no longer sent or waited for; mark a worker with `SIMPLETERM_SUBAGENT=1` ([What it sends](README.md#what-it-sends)).
 - **A plugin can name the program its hooks need:** an older program then does nothing for those hooks until `self-update`, instead of misreading them ([Update](README.md#update)).
