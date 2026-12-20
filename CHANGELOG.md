@@ -12,6 +12,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 
 ## Unreleased
 
+- **Sub-agents and worker sessions ask nobody:** their requests are no longer sent or waited for; mark a worker with `SIMPLETERM_SUBAGENT=1` ([What it sends](README.md#what-it-sends)).
 - **A plugin can name the program its hooks need:** an older program then does nothing for those hooks until `self-update`, instead of misreading them ([Update](README.md#update)).
 - **`scan` finds more plugin versions:** where an agent's install record names none, the version comes from the installed plugin's own manifest.
 

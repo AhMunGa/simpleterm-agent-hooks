@@ -107,7 +107,7 @@ func lastVersion(s string, cut bool) string {
 }
 
 // cachedVersion is the agent's version from run/ver.<agent>: its executable (links
-// followed) and what its --version said (hist/event-v2#d13). A background child runs
+// followed) and what its --version said. A background child runs
 // it again when the executable moved or is newer than the cache.
 func (h *Hook) cachedVersion(agent string) string {
 	exe := sys.LookPath(agent)

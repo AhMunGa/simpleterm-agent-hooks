@@ -348,7 +348,7 @@ def ps_rows(command=False):
 def observe(command=False):
     """One look at every process (ps_rows): drops the groups none is left of (added before the look
     began) and adds those this run's processes started (an ask leads a group of its own, SimpleTerm
-    if/usage-ask#run-time). Returns the rows, or None."""
+    if/usage-ask#run). Returns the rows, or None."""
     t = time.monotonic()
     rows = ps_rows(command)
     if rows is None:
@@ -878,7 +878,7 @@ class Suite:
         self.results.append((name, bool(cond), detail))
 
 
-# What Claude Code passes on in a hook's terminalSequence (SimpleTerm hist/hook-events#e28, if/terminal-signals-bg#bytes):
+# What Claude Code passes on in a hook's terminalSequence (if/terminal-signals-bg#bytes):
 # only OSC 0, 1, 2, 9, 99 and 777 and BEL, the whole field 4096 bytes at most, and (2.1.295+) no OSC 9 whose body starts
 # with a digit but 9;4 (progress). One sequence outside drops the whole field, the hook's OSC 9 with it.
 ALLOWED_OSC = {"0", "1", "2", "9", "99", "777"}
@@ -1427,7 +1427,7 @@ def screen_values(seq):
 def t_background_screen_values(s):
     """The background pause on the screen (SimpleTerm if/terminal-signals-bg#plugin, #vectors; issue #804). Claude
     Code 2.1.295+ reports `done` for its own turn through OSC 7501 even while a background shell runs, and drops a
-    hook's OSC 7501 from terminalSequence (hist/hook-events#e28). Where it speaks 7501 itself (claude_speaks_7501)
+    hook's OSC 7501 from terminalSequence. Where it speaks 7501 itself (claude_speaks_7501)
     the hook writes the pause as one more OSC 9 value after the old one: bg_working, bg_question when the turn asks,
     bg_clear in the first output of the next turn; elsewhere the old values only."""
     s.setup([(LINK_A, {})])
@@ -1494,8 +1494,8 @@ def t_background_screen_values(s):
     _, out, _, _ = s.run("claude", cc_event("b78", "StopFailure", error="server_error", last_assistant_message="API Error"), st)
     s.check("screen: a StopFailure first -> idle, error, bg_clear",
             seqs(out) == "\x1b]9;simpleterm:state=idle\x07\x1b]9;simpleterm:state=error\x07\x1b]9;simpleterm:state=bg_clear\x07", repr(out))
-    # A pause written by 0.3.1-0.6.0 (`7501` on the note's second line): its record never reached the screen
-    # (hist/hook-events#e28), so there is nothing to clear.
+    # A pause written by 0.3.1-0.6.0 (`7501` on the note's second line): its record never reached the screen,
+    # so there is nothing to clear.
     run = s.home / ".simpleterm" / "run"
     write(run / "b79.bg", "shell: x\n7501\n%s\n\n" % ("a" * 16))
     out = prompt("b79")
@@ -1535,7 +1535,7 @@ def t_background_screen_clear(s):
     turn's first output writes it also after bg_done_after's late done, after the hook's path for a Stop whose last
     message is a session title (it prints nothing; no evidence that Claude Code sends one, the path is there), in the
     new session of /clear, /resume or /branch (a new session id in the same process: SessionEnd reason clear or
-    resume, then SessionStart source clear, resume or fork, Claude Code hooks reference; hist/agent-sessions#e7), and
+    resume, then SessionStart source clear, resume or fork, Claude Code hooks reference), and
     for a pause older than the day the run files are kept."""
     s.setup([(LINK_A, {})], conf={"bg_done_after": 2})
     st = {"SIMPLETERM": "1"}
@@ -2100,7 +2100,7 @@ def t_schedules(s):
     rec = wait_for(lambda: ingests(s, "question"), 20)
     s.check("schedule: a question in a scheduled turn -> question", len(rec) == 1 and "state=waiting" in seqs(out), str(ingests(s))[:300])
     # The Stop that finds the schedule gone is the done, once: to the tunnels only, and the screen says it was a
-    # scheduled turn (SimpleTerm spec/turn-state#scheduled; the tunnel side is t_schedule_end).
+    # scheduled turn (SimpleTerm if/hook-events-scheduled#scheduled-end; the tunnel side is t_schedule_end).
     s.ctl("/_ctl/reset", {})
     s.run("claude", cc_event("sc3", "UserPromptSubmit", prompt="x", source="loop_wakeup"), st)
     out = stop("sc3", [], "The deploy finished; the loop ended.")
@@ -2159,9 +2159,8 @@ def t_schedules(s):
     grok_run(4, mcron, sched=None)
     s.check("schedule: Grok Build task report with a schedule set -> done", wait_for(lambda: ingests(s, "done"), 20))
 
-    # The report of work that a scheduled turn started is the schedule's too (SimpleTerm spec/turn-state#background,
-    # hist/turn-state#d14); the report of work a person's turn started still ends in done. Prompt shapes measured
-    # (hist/hook-events#e15).
+    # The report of work that a scheduled turn started is the schedule's too (SimpleTerm if/hook-events-background#background);
+    # the report of work a person's turn started still ends in done. Prompt shapes measured.
     def cc(sid, name, **kw):
         return s.run("claude", cc_event(sid, name, **kw), st)[1]
 
@@ -2232,9 +2231,9 @@ def t_schedules(s):
     cc("sw7", "UserPromptSubmit", prompt=note)
     s.check("schedule: after a failed turn, a report starts a turn of its own (task)", mark("sw7")[0] == "task", repr(mark("sw7")))
     # Esc while Claude Code writes (or runs a tool) runs no hook at all (measured on 2.1.319 and 2.1.325,
-    # SimpleTerm hist/hook-events#e23, AhMunGa/simple-term#685). Every hook of a turn carries its prompt_id, a report
-    # inside the running turn included; a report after the stopped turn has a prompt_id of its own: a turn of its own
-    # (hist/turn-state#d18). Here a person's turn starts an agent, a loop turn is stopped with Esc, and the agent's
+    # AhMunGa/simple-term#685). Every hook of a turn carries its prompt_id, a report
+    # inside the running turn included; a report after the stopped turn has a prompt_id of its own: a turn of its own.
+    # Here a person's turn starts an agent, a loop turn is stopped with Esc, and the agent's
     # report comes: its done is told although the loop remains.
     pa, pb, pc = ("7381fea8-eab8-4422-8076-855ff02b371a", "0f9589d0-a898-4288-a7f1-59dcea053a80",
                   "d6f4c338-0510-43e5-b216-d47ba50d4979")
@@ -2285,10 +2284,10 @@ def t_schedules(s):
 
 
 def t_schedule_end(s):
-    """The end of a turn a schedule started (SimpleTerm spec/turn-state#scheduled, AhMunGa/simple-term#469): with no
+    """The end of a turn a schedule started (SimpleTerm if/hook-events-scheduled#scheduled-end, AhMunGa/simple-term#469): with no
     schedule left it is a done to the tunnels only, at once, and Claude's screen says done_scheduled; one that ended
     asking is a plain done on the screen, the tunnels and the relay. A turn a task's report started ends in done
-    while a schedule remains (SimpleTerm spec/turn-state#background). A StopFailure writes idle, then error, in one
+    while a schedule remains (SimpleTerm if/hook-events-background#background). A StopFailure writes idle, then error, in one
     output (SimpleTerm if/terminal-signals#structured): no green done, and an app older than error is left with idle;
     a login error too, while its event says auth."""
     tun, tctl = s.spawn_mock()
@@ -2327,7 +2326,7 @@ def t_schedule_end(s):
         s.settle("the Stop hook's background work (the shipped done_delay, 3 s, if a done waits)")
         s.check("schedule end: nothing to the relay", not ingests(s), str(ingests(s))[:300])
 
-        # Decision 9 (SimpleTerm hist/turn-state#d9): a scheduled turn that ended asking is a plain done everywhere.
+        # Decision 9: a scheduled turn that ended asking is a plain done everywhere.
         reset()
         s.run("claude", cc_event("se2", "UserPromptSubmit", prompt="check the deploy", source="loop_wakeup"), st)
         out = stop("se2", [], "The deploy failed. Should I roll back?")
@@ -2362,7 +2361,7 @@ def t_schedule_end(s):
                                        last_assistant_message=""), st)[1]
         s.check("StopFailure: the screen says idle, then error", seqs(out) == failed, repr(out))
         s.check("StopFailure: the error goes", wait_for(lambda: ingests(s, "error"), 20), str(ingests(s))[:300])
-        # A login error is no other screen value (SimpleTerm hist/turn-state#d10): error there, auth as the event.
+        # A login error is no other screen value: error there, auth as the event.
         reset()
         out = s.run("claude", cc_event("se5", "StopFailure", error="authentication_failed",
                                        last_assistant_message=""), st)[1]
@@ -3224,7 +3223,7 @@ TTY_PY = (
 
 def on_tty(s, agent, stdin, extra, args=(), hold=None):
     """Runs the hook with a pty as its controlling terminal, as Copilot CLI runs its hooks (in the shell's
-    session: SimpleTerm hist/hook-events#e27). Returns (stdout, bytes the hook wrote to the terminal). With `hold`,
+    session). Returns (stdout, bytes the hook wrote to the terminal). With `hold`,
     the input is held back until hold(read, process) returns: read() gives the terminal's bytes so far.
     The master is read the whole time the hook lives, and the slave stays open here: a session leader whose terminal
     has unread output does not finish exiting on macOS (it stays `?Es`, measured), and a pty whose slave is closed
@@ -3285,7 +3284,7 @@ def t_copilot_session_end(s):
     """Copilot CLI writes no OSC 7501 `clear` when it ends (1.0.109); on sessionEnd the hook writes exactly
     ESC ] 7501 ; state=clear BEL to /dev/tty, once and before anything else (the record, the relay send), only with
     SIMPLETERM=1, TMUX, STY and HERDR_ENV all empty and a terminal; else nothing and no log line (SimpleTerm
-    if/hook-events#session-end, #vectors, hist/hook-events#d10). No other agent's end writes it."""
+    if/hook-events#session-end, #vectors). No other agent's end writes it."""
     clear = bytes.fromhex("1b5d373530313b73746174653d636c65617207")
     tun, tctl = s.spawn_mock()
     try:
@@ -3473,8 +3472,8 @@ def t_copilot_schedules(s):
                 len(r) == 1 and (r[0]["plain_json"].get("turn") or {}).get("by") == "user", str(ingests(s))[:300])
 
         # The report of a shell or subagent a scheduled run started rests with the schedule (SimpleTerm
-        # spec/turn-state#background, hist/turn-state#d14); a typed prompt's work still ends in done. Shapes measured on
-        # 1.0.105 and 1.0.109 (hist/hook-events#e15): the report turn's prompt is the notification's content, and no
+        # if/hook-events-background#background); a typed prompt's work still ends in done. Shapes measured on
+        # 1.0.105 and 1.0.109: the report turn's prompt is the notification's content, and no
         # user.message is written for that turn; events.jsonl has the turn start hook's hook.end, then the
         # system.notification.
         def opens():
@@ -3653,8 +3652,8 @@ AGY_FIX = HERE / "fixtures" / "agy-schedule"
 
 
 def t_agy_schedule(s):
-    """Antigravity CLI /schedule (SimpleTerm spec/turn-state#scheduled, if/hook-events-turn#turn-end,
-    hist/turn-state#d19): no hook says who opened a turn, so the plugin reads it from the record at Stop. The records are
+    """Antigravity CLI /schedule (SimpleTerm if/hook-events-scheduled#scheduled-end, if/hook-events-turn#turn-end):
+    no hook says who opened a turn, so the plugin reads it from the record at Stop. The records are
     the transcript_full.jsonl of each Stop as agy 1.5.5 wrote it (measured with a model stub, 2026-11-16): a person's turn
     is done though a schedule is set, a turn a schedule woke rests while a schedule is left and its last one is a done
     with by schedule to the tunnels only, a command's report is done (by task) unless a scheduled turn started the
@@ -3809,8 +3808,8 @@ def t_grok(s):
     s.check("grok: StopFailure -> error", rec and rec[0]["body"]["ev"] == "error"
             and rec[0]["plain_json"].get("msg") == "rate_limit: Rate limited", str(rec)[:200])
     # Ctrl+C or a rejected permission ends a Grok turn with StopCancelled instead of Stop (measured on 1.0.77, reason
-    # user_interrupt or permission_rejected): the turn is over, as at Claude Code's Esc (SimpleTerm
-    # hist/turn-state#d16), so the report that comes next starts a turn of its own.
+    # user_interrupt or permission_rejected): the turn is over, as at Claude Code's Esc,
+    # so the report that comes next starts a turn of its own.
     def gmark():
         return (s.home / ".simpleterm" / "run" / "gk-1.turn").read_text().split("\n")
 
@@ -3828,9 +3827,8 @@ def t_grok(s):
         s.run("claude", rep, renv)
         s.check("grok: StopCancelled (%s) closes the turn; the next report is a turn of its own" % reason,
                 m1[3:4] == ["open"] and m2[3:4] in ([], [""]) and gmark()[0] == "task", repr((m1, m2, gmark())))
-    # A report while a Grok turn is open joins that turn (SimpleTerm hist/turn-state#d16): Grok's report ids
-    # (task-completed-, subagent-completed-) are never the running turn's id, so they are not compared with it
-    # (hist/turn-state#d18) ...
+    # A report while a Grok turn is open joins that turn: Grok's report ids
+    # (task-completed-, subagent-completed-) are never the running turn's id, so they are not compared with it.
     ups, uenv = grok_input("UserPromptSubmit", promptId="p95", prompt="Run the long check", timestamp="2026-10-29T10:13:00.000Z")
     s.run("claude", ups, uenv)
     rep, renv = grok_input("UserPromptSubmit", promptId="task-completed-gbash95", prompt="npm test finished",
@@ -3852,7 +3850,7 @@ def t_grok(s):
     s.check("grok: a report inside a scheduled run keeps that run's mark and schedule",
             gmark()[0] == "task" and gmark()[2:5] == ["cron96", "open", "subagent-completed-gsch96"], repr(gmark()))
     # The promptId still tells a cancelled turn's StopCancelled that comes after the next turn started (docs of
-    # 1.0.77, hist/hook-events#e24): it leaves the running turn open (turn_other, AhMunGa/simple-term#685).
+    # 1.0.77): it leaves the running turn open (turn_other, AhMunGa/simple-term#685).
     ups, uenv = grok_input("UserPromptSubmit", promptId="p97", prompt="Run it again", timestamp="2026-10-29T10:14:00.000Z")
     s.run("claude", ups, uenv)
     cancel, cenv = grok_input("StopCancelled", promptId="p95", reason="user_interrupt", cancelledBy="user",
@@ -3955,7 +3953,7 @@ def cx_line(tid, kind="task_complete", info=None, message=None):
 
 def t_auth_end(s):
     """A turn that failed on a refused sign-in is one `auth` (turn.end error, no req) for every agent that tells it,
-    a 401 that a retry fixed is nothing, and other errors stay as they were (SimpleTerm hist/hook-events#d11,
+    a 401 that a retry fixed is nothing, and other errors stay as they were (SimpleTerm
     if/hook-events-turn#turn-end). Copilot CLI and Codex tell it only in their own record as the turn ends: the hook
     watches it from the turn's first failure."""
     s.setup([(LINK_A, {"push": "disabled", "fmt": 2})])
@@ -4127,7 +4125,7 @@ def t_auth_end(s):
     # A 403 is tried once: the turn's session.error comes right after its one errorOccurred (1.0.114: 1-5 ms after the
     # hook ends), and before it when Copilot does not wait for the hook. The watch reads from the turn's last user.message
     # (the record's last MiB); a session.error is the turn's when its originatingMessageId is that message's id, or by
-    # position (the first after it) in a record without the ids (hist/hook-events#d11 2).
+    # position (the first after it) in a record without the ids.
     reply = lambda sid: cop_line("assistant.message", messageId="am-0", originatingMessageId="m-" + sid, content="",
                                  toolRequests=[{"toolCallId": "c1", "name": "bash"}])
     no_ids = cop_line("session.error", errorType="authorization", message="Authorization error. Your credentials may be expired or invalid.",
@@ -4200,8 +4198,8 @@ def t_auth_end(s):
 
 def t_auth_end_state(s):
     """A turn that ends in `auth` starts the state comparison over as every turn end does (SimpleTerm
-    if/event-v2-turn#state, hist/turn-state#d26): the next turn's `running` goes. The `auth` a watch sends late, after
-    the next turn has started, leaves that turn's state record alone (hist/hook-events#d11)."""
+    if/event-v2-turn#state): the next turn's `running` goes. The `auth` a watch sends late, after
+    the next turn has started, leaves that turn's state record alone."""
     tun, tctl = s.spawn_mock()
     try:
         s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url, "fmt": 2})])
@@ -4477,7 +4475,7 @@ def t_v2_dext_vector(s):
 
 
 def t_v2_decisions(s):
-    """SimpleTerm hist/response#e11: each decision the agent's way (Claude Code, Codex), and SimpleTerm if/event-decision#validation: a decision that
+    """Each decision the agent's way (Claude Code, Codex), and SimpleTerm if/event-decision#validation: a decision that
     does not hold (MAC, request, decision list, values) prints nothing and the hook's safe no-decision."""
     def run(dext, decision="allow", inp=None, agent="claude", fmt=2, extra_conf=None):
         s.setup([(LINK_A, {"fmt": fmt, "decision": decision, "after": 1, "dext": dext})], conf=dict({"claude_wait": 20, "codex_wait": 20}, **(extra_conf or {})))
@@ -4724,7 +4722,7 @@ def t_usage_ask_deadline(s):
 
 
 def t_v2_usage_ask_gate(s):
-    """SimpleTerm if/usage-ask#conditions, hist/usage-ask#d21, hist/usage-ask#d22: every version is asked, by the version of the executable that the ask runs (a native
+    """SimpleTerm if/usage-ask#conditions: every version is asked, by the version of the executable that the ask runs (a native
     install links it to versions/<v> and the ask runs that file; else the file's --version, cached, `unknown` if it
     gives none, measured again in the background when the file is newer or another, no ask that turn); that version
     stops for good after an answer showing spend or a hook, or 3 failed asks in a row (an answer resets the count;
@@ -4826,7 +4824,7 @@ def t_v2_usage_ask_gate(s):
                     s.check("ask gate: ask %d of %d, its event" % (k + 1, len(replies_)), False,
                             "%d asks, %s; %s" % (asks(), [x.get("uq") for x in events()], s.log_text()[-800:]))
                 s.settle("ask %d of %d" % (k + 1, len(replies_)))
-        # Any version is asked (SimpleTerm hist/usage-ask#d22): executables and a session outside the measured ones.
+        # Any version is asked: executables and a session outside the measured ones.
         for v in ("2.2.0", "2.1.315"):
             setup(seed=v)
             tr.write_text(trl("2.3.0"))
@@ -5024,7 +5022,7 @@ def t_v2_usage_ask(s):
     """SimpleTerm if/usage-ask#conditions: the usage ask — only while the app is connected (a tunnel's last event an HTTP 200 within 10
     minutes), after a turn, every 5 minutes at most, SIMPLETERM_PROBE=1 and ~/.simpleterm/probe, the answer to the
     tunnel as src ask with uq, no ask again after a failed sign-in until the credentials change, usage_ask=off, any
-    session version (SimpleTerm hist/usage-ask#d22), Codex on by default and usage_ask_codex=off."""
+    session version, Codex on by default and usage_ask_codex=off."""
     tun, tctl = s.spawn_mock()
     try:
         tr = write(s.tmp / "tr.jsonl", json.dumps({"type": "user", "version": "2.1.316", "message": {"role": "user", "content": "x"}}) + "\n")
@@ -5099,7 +5097,7 @@ def t_v2_usage_ask(s):
             s.run("claude", stop, {"SIMPLETERM": "1"})
             s.settle("the Stop hook's ask, if any")
             s.check("ask: usage_ask=%s" % v, asks() == 0, str(asks()))
-        # Any session version is asked (SimpleTerm hist/usage-ask#d22).
+        # Any session version is asked.
         for v in ("2.2.0", "1.0.0"):
             tr.write_text(json.dumps({"type": "user", "version": v, "message": {"role": "user", "content": "x"}}) + "\n")
             setup(ok)
@@ -5174,7 +5172,7 @@ def t_v2_usage_ask(s):
         # API key login: SimpleTerm if/usage-ask-refresh#fields).
         xp = base64.urlsafe_b64encode(json.dumps({"exp": int(time.time()) + 7200}).encode()).decode().rstrip("=")
         write(s.home / ".codex" / "auth.json", json.dumps({"OPENAI_API_KEY": None, "tokens": {"access_token": "eyJhbGciOiJub25lIn0.%s.c2ln" % xp}}))
-        # On by default (SimpleTerm hist/usage-ask#d22); usage_ask_codex=off turns off Codex's asks only.
+        # On by default; usage_ask_codex=off turns off Codex's asks only.
         for v in ("off", "No", "OFF   # not Codex", '"false"', "0"):
             setup({"id": 1, "result": {"userAgent": "x"}}, conf={"usage_ask_codex": v})
             cseed()
@@ -5237,7 +5235,7 @@ def t_v2_usage_ask(s):
 
 
 def t_v2_usage_ask_refresh(s):
-    """SimpleTerm if/usage-ask-refresh#skip, #fields, #no-cut, if/usage-ask#run, hist/usage-ask#d23, #d24: no ask in a turn where the agent is
+    """SimpleTerm if/usage-ask-refresh#skip, #fields, #no-cut, if/usage-ask#run: no ask in a turn where the agent is
     about to refresh its sign-in token (Claude Code: claudeAiOauth.expiresAt less than 10 minutes away or past; Codex: the
     exp of the JWT tokens.access_token so, or last_refresh more than 7 days ago), and then nothing is counted and the
     5-minute slot is not taken. Claude Code: a credentials file that is not there, cannot be read or is broken, or a
@@ -5540,7 +5538,7 @@ def t_v2_param_keys(s):
 
 
 def t_v2_n10(s):
-    """SimpleTerm if/event-decision#validation (hist/event-decision#n10): a request the user did not see. OpenCode's reject also settles the session's other
+    """SimpleTerm if/event-decision#validation: a request the user did not see. OpenCode's reject also settles the session's other
     open requests: applied only if every one open now was seen; a v1 deny never while others are open;
     a request answered in the terminal first is not decided again."""
     oc = json.dumps({"hook_event_name": "PermissionRequest", "session_id": "ses_n", "cwd": "/w", "tool_name": "bash",
@@ -5865,8 +5863,7 @@ def t_wait_ends_alert(s):
     and a request handed back to the agent window are kept per agent and raw session id (and agent_id), before the alert
     goes out; the session's first ending hook sends resolved terminal to each link with that link's rid, the tunnels too
     (gone at the session end; AhMunGa/simple-term#1541), notifications, tool starts, view events and other sessions' or
-    sub-agents' hooks end nothing, a kept wait older than an hour is dropped. Inputs follow the measured hooks
-    (hist/relay-resolved#e3)."""
+    sub-agents' hooks end nothing, a kept wait older than an hour is dropped. Inputs follow the measured hooks."""
     def res(r):
         return ((r.get("plain_json") or {}).get("res")) or {}
 
@@ -6033,7 +6030,7 @@ def t_wait_ends_alert(s):
 
     # A request handed back to the window: Codex (hidden, no device waits) and a Claude Code timeout. The window's own
     # notification ends nothing; the tool end does.
-    # Codex 0.172.0 as measured (hist/relay-resolved#e4, par-accept): PermissionRequest {command, description}, a
+    # Codex 0.172.0 as measured (par-accept): PermissionRequest {command, description}, a
     # parallel read's PostToolUse first, then the waiting call's PostToolUse {command}.
     s.setup([relay], conf={"codex_wait": 20})
     cx = {"session_id": "01a230d6-cdaf-7033-b4dd-9a5cb5008d74", "turn_id": "01a230d6-d5ab-7713-928d-b77b5078ca02",
@@ -6071,30 +6068,18 @@ def t_wait_ends_alert(s):
     settle("PostToolUse")
     end_ok("claude question past its limit -> PostToolUse of the same tool and input", rid[0] if rid else None)
 
-    # A sub-agent's request (agent_id): the main session's tool end ends nothing; its own tool end does.
+    # A sub-agent's request (agent_id) is not sent (AhMunGa/simple-term#1718, if/event-v2-turn#sub): nothing is kept
+    # for it, so neither its own tool end nor its SubagentStop has anything to end.
     s.setup([relay], conf={"claude_wait": 20})
     run("claude", dict(cl, hook_event_name="PermissionRequest", permission_mode="default", tool_name="Bash", agent_id="sub-7",
                        agent_type="general-purpose", tool_input={"command": "npm test", "description": "Run tests"}, permission_suggestions=[]))
     settle("sub-agent permission")
-    rid = alert_rids("permission")
+    s.check("wait end: a sub-agent's request is not sent", not ingests(s), str(ingests(s))[:300])
     sub_post = dict(post, tool_name="Bash", tool_input={"command": "npm test"}, tool_response={"stdout": "ok"})
-    run("claude", sub_post)
-    run("claude", stop)
-    run("claude", dict(sub_post, agent_id="sub-8", agent_type="general-purpose"))
-    run("claude", dict(cl, hook_event_name="SubagentStop", agent_id="sub-8", agent_type="general-purpose", stop_hook_active=False))
-    settle("main session's and another sub-agent's hooks")
-    none_yet("sub-agent's request: the main session's PostToolUse and Stop, another sub-agent's")
     run("claude", dict(sub_post, agent_id="sub-7", agent_type="general-purpose"))
-    settle("sub-agent's PostToolUse")
-    end_ok("sub-agent's request -> its own PostToolUse of the same tool and input", rid[0] if rid else None)
-    s.setup([relay], conf={"claude_wait": 20})
-    run("claude", dict(cl, hook_event_name="PermissionRequest", permission_mode="default", tool_name="Bash", agent_id="sub-7",
-                       agent_type="general-purpose", tool_input={"command": "npm test", "description": "Run tests"}, permission_suggestions=[]))
-    settle("sub-agent permission")
-    rid = alert_rids("permission")
     run("claude", dict(cl, hook_event_name="SubagentStop", agent_id="sub-7", agent_type="general-purpose", stop_hook_active=False))
-    settle("SubagentStop")
-    end_ok("sub-agent's request -> SubagentStop with its agent_id", rid[0] if rid else None)
+    settle("sub-agent's PostToolUse and SubagentStop")
+    none_yet("sub-agent's request: its own PostToolUse and SubagentStop")
 
     # Long tool inputs (PR #29 review B1, B2). Codex cuts its tool hooks' input to 4096 chars unless the session
     # has a kept wait: a handed-back apply_patch with a 10 KB command ends at its PostToolUse.
@@ -6245,9 +6230,9 @@ def t_wait_ends_alert(s):
     settle("copilot postToolUse")
     end_ok("copilot exit_plan_mode -> postToolUse", rid[0] if rid else None)
 
-    # Sub-agents under their own session id (PR #29 review H1): the id names the sub-agent, so its waits are kept and
-    # ended under it, before the sub-agent branches end its hooks. Antigravity (own conversationId, record starting
-    # with sender=<parent>): ask_question, then its next model call and its Stop.
+    # Sub-agents under their own session id ask nobody (AhMunGa/simple-term#1718, if/event-v2-turn#sub): no request of
+    # theirs is sent or kept, so nothing is left to end. Antigravity (own conversationId, record starting with
+    # sender=<parent>): ask_question, then its next model call and its Stop.
     AP, AS = "f41d4660-7c54-484e-8d2b-51aa2eac1f33", "3013f634-dd4f-45cc-9e16-998a5b47e2b4"
     atx = s.tmp / "asub2" / AS / "transcript_full.jsonl"
     atx.parent.mkdir(parents=True, exist_ok=True)
@@ -6259,49 +6244,46 @@ def t_wait_ends_alert(s):
                               (dict(asub, hookEventName="Stop", executionNum=0, terminationReason="NO_TOOL_CALL", fullyIdle=True,
                                     lastUserInput="", continuationActive=False, error=""), ("Stop",))):
         s.setup([relay])
-        run("agy", dict(asub, hookEventName="PreToolUse", stepIdx=1, toolCall={"args": {"questions": [{"options": ["A", "B"], "question": "Which?"}]},
-                                                                                "id": "5bd2d4e0", "name": "ask_question"}), args=("PreToolUse",))
+        out = run("agy", dict(asub, hookEventName="PreToolUse", stepIdx=1, toolCall={"args": {"questions": [{"options": ["A", "B"], "question": "Which?"}]},
+                                                                                      "id": "5bd2d4e0", "name": "ask_question"}), args=("PreToolUse",))
         settle("agy sub-agent ask_question")
-        rid = alert_rids()
+        s.check("wait end agy sub-agent under its own id: ask_question is not sent, the call left to its own policy (%s)" % agy_args[0],
+                not ingests(s) and out.strip() == '{"decision":"allow"}', "%r %s" % (out, str(ingests(s))[:300]))
         run("agy", agy_end, args=agy_args)
         settle("agy sub-agent " + agy_args[0])
-        end_ok("agy sub-agent under its own id: ask_question -> its " + agy_args[0], rid[0] if rid else None)
-    # Grok: a sub-agent's own permission prompt (its session id, subagentType, no subagentId), then its SessionEnd.
+        none_yet("agy sub-agent under its own id: its " + agy_args[0])
+    # Grok: a sub-agent's own permission prompt (its session id, subagentType; with subagentId too) is not sent either.
     GS = "01a2308a-5555-7bf1-a82d-ce9fadd561c7"
     gsub = {"sessionId": GS, "session_id": GS, "cwd": "/w/grokproj", "workspaceRoot": "/w/grokproj", "subagentType": "general-purpose",
             "agentType": "general-purpose"}
-    s.setup([relay])
-    run("claude", dict(gsub, hookEventName="notification", hook_event_name="Notification", notificationType="permission_prompt",
-                       message="Permission needed", level="info", timestamp="2026-12-01T08:00:00.0Z"), dict(genv, GROK_HOOK_EVENT="notification"))
-    settle("grok sub-agent permission_prompt")
-    rid = alert_rids()
-    run("claude", dict(gsub, hookEventName="session_end", hook_event_name="SessionEnd", reason="other", timestamp="2026-12-01T08:00:09.0Z"),
-        dict(genv, GROK_HOOK_EVENT="session_end"))
-    settle("grok sub-agent SessionEnd")
-    end_ok("grok sub-agent under its own id: permission_prompt -> its SessionEnd", rid[0] if rid else None, "gone")
-    # Its own SubagentStop (session id = subagentId), with no SessionEnd after it (round 2, L4).
     for gnote in (gsub, dict(gsub, subagentId=GS)):
         s.setup([relay])
         run("claude", dict(gnote, hookEventName="notification", hook_event_name="Notification", notificationType="permission_prompt",
                            message="Permission needed", level="info", timestamp="2026-12-01T08:01:00.0Z"), dict(genv, GROK_HOOK_EVENT="notification"))
         settle("grok sub-agent permission_prompt")
-        rid = alert_rids()
+        s.check("wait end grok sub-agent under its own id: permission_prompt%s is not sent" % (" with subagentId" if "subagentId" in gnote else ""),
+                not ingests(s), str(ingests(s))[:300])
         run("claude", dict(gsub, subagentId=GS, hookEventName="subagent_stop", hook_event_name="SubagentStop", timestamp="2026-12-01T08:01:09.0Z"),
             dict(genv, GROK_HOOK_EVENT="subagent_stop"))
         settle("grok sub-agent SubagentStop")
-        end_ok("grok sub-agent under its own id: permission_prompt%s -> its SubagentStop" % (" with subagentId" if "subagentId" in gnote else ""),
-               rid[0] if rid else None)
-    # Copilot: a sub-agent's permission prompt under its own sessionId, then its agentStop (sessionId = agentId, parentAgentId).
+        none_yet("grok sub-agent under its own id: its SubagentStop")
+    # Copilot: a sub-agent's permission prompt comes under its own sessionId without agentId. Its start (subagentStart
+    # under the parent, with agentId) names it, so it is not sent either; its agentStop forgets it.
     CS = "2b8bb664-8b88-426d-a079-519b4e6c0cf0"
+    cnote = dict(cp, sessionId=CS, message="Run command: touch x", title="Permission needed", hook_event_name="Notification",
+                 notification_type="permission_prompt")
     s.setup([relay])
-    run("copilot", dict(cp, sessionId=CS, timestamp=1796112948386, message="Run command: touch x", title="Permission needed",
-                        hook_event_name="Notification", notification_type="permission_prompt"), cenv, args=("notification",))
+    run("copilot", dict(cp, timestamp=1796112940000, agentId=CS, agentName="explore"), cenv, args=("subagentStart",))
+    run("copilot", dict(cnote, timestamp=1796112948386), cenv, args=("notification",))
     settle("copilot sub-agent permission_prompt")
-    rid = alert_rids()
+    s.check("wait end copilot sub-agent under its own id: permission_prompt is not sent", not ingests(s), str(ingests(s))[:300])
     run("copilot", dict(cp, sessionId=CS, agentId=CS, parentAgentId=cp["sessionId"], agentName="explore", timestamp=1796112970000,
                         stopReason="end_turn"), cenv, args=("agentStop",))
     settle("copilot sub-agent agentStop")
-    end_ok("copilot sub-agent under its own id: permission_prompt -> its agentStop", rid[0] if rid else None)
+    none_yet("copilot sub-agent under its own id: its agentStop")
+    run("copilot", dict(cnote, timestamp=1796112980000), cenv, args=("notification",))
+    settle("copilot permission_prompt once the id is no sub-agent's")
+    s.check("wait end copilot: an id that is no sub-agent's any more asks as a session", bool(ingests(s)), s.log_text()[-300:])
 
     # Grok: a cancel report that comes after the next prompt (PR #29 review L1) ends nothing of the new turn.
     s.setup([relay])
@@ -6944,41 +6926,32 @@ def t_v2_link_waits(s):
         # allow would be printed: the cut ingest and the empty output show it, whatever the machine's load.
         s.check("waits: hidden: the cap counts from the hook's start (relay ingest cut to the time left)",
                 out.strip() == "" and el < 30 and "http=000" in s.log_text(), "%.2fs %s" % (el, s.log_text()[-300:]))
-        # A Claude Code subagent's request (agent_id in the hook input): its window opens after its hook ends
-        # [measured 2.1.331], so it goes as wait hidden, as Codex's (SimpleTerm spec/request-wait#hook-wait,
-        # hist/request-wait#d2). The app's tunnel answers suppressed: the hook does not wait and prints
-        # nothing, and the relay gets a question without buttons.
+        # A Claude Code subagent's request (agent_id in the hook input) is not sent (AhMunGa/simple-term#1718, SimpleTerm
+        # if/event-v2-turn#sub): its window opens on the session's screen after its hook ends [measured 2.1.331], and
+        # nobody answers a sub-agent at a prompt of its own. Nothing goes to a tunnel or a relay, and the hook ends at
+        # once and prints nothing. Until 0.16.0 it went as wait hidden, as Codex's.
         sub = v2_perm(session="sub", agent_id="a42a3936ffcdae563", agent_type="general-purpose")
 
         def tun_of(sid):  # (by session: a tunnel that answers late records after the next case's reset)
             return [r for r in tun_ingests("permission") if (r.get("plain_json") or {}).get("sid") == sid]
-        setup({"push": "suppressed"}, {"push": "sent"})
+        setup({"push": "sent"}, {"push": "sent"})
         rc, out, err, el = s.run("claude", sub)
-        rel = wait_for(lambda: s.records("/v1/ingest"), 15) or []
-        tp = tun_of("sub")
-        s.check("waits: a Claude Code subagent's request goes as wait hidden",
-                tp and ((tp[0].get("plain_json") or {}).get("req") or {}).get("wait") == "hidden", str(tp)[:300])
-        s.check("waits: a subagent's request: the tunnel's suppressed ends it at once, nothing printed",
-                out.strip() == "" and el < 15 and not s.records("/v1/decision")
-                and not [r for r in tctl("/_ctl/records")["records"] if r["path"] == "/v1/decision"],
-                "%r %.2fs %s" % (out, el, s.log_text()[-300:]))
-        s.check("waits: a subagent's request: the relay gets a question without nonce, same rid",
-                rel and rel[0]["body"]["ev"] == "question" and "nh" not in rel[0]["body"]
-                and (rel[0].get("plain_json") or {}).get("req", {}).get("wait") == "none"
-                and tp and rel[0]["body"]["rid"] == tp[0]["body"]["rid"], str(rel)[:400])
-        # Its wait on the relay alone (no tunnel answered) is at most 60 seconds, or claude_wait when that is
-        # shorter, counted from the hook's start (SimpleTerm spec/request-wait-link#send-order). As for Codex
-        # above: after the tunnel's 5 s, a cap the relay's ingest (4 s) does not fit in leaves the output
-        # empty. The 60 is stood in for by 6 (SIMPLETERM_HOOK_TEST_SUB_CAP): a test of 60 s otherwise.
-        short = {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_SUB_CAP": "6"}
-        setup({"ingest_delay": 7}, {"ingest_delay": 4, "decision": "allow"})
-        rc, out, err, el = s.run("claude", sub, short)
-        s.check("waits: a subagent's request, relay only: its cap (60 s; 6 here) when claude_wait (15) is longer",
-                out.strip() == "" and el < 30 and "http=000" in s.log_text(), "%r %.2fs %s" % (out, el, s.log_text()[-300:]))
-        setup({"ingest_delay": 7}, {"ingest_delay": 4, "decision": "allow"}, conf={"claude_wait": 6})
-        rc, out, err, el = s.run("claude", sub)
-        s.check("waits: a subagent's request, relay only: claude_wait (6) when it is shorter than 60",
-                out.strip() == "" and el < 30 and "http=000" in s.log_text(), "%r %.2fs %s" % (out, el, s.log_text()[-300:]))
+        s.settle("a subagent's request")
+        s.check("waits: a Claude Code subagent's request is not sent: nothing to a tunnel or a relay, nothing printed",
+                out.strip() == "" and el < 5 and not tun_of("sub") and not s.records("/v1/ingest")
+                and "skip subagent PermissionRequest" in s.log_text(), "%r %.2fs %s" % (out, el, s.log_text()[-300:]))
+        # OpenCode's subagent asks from a child session of its own: the plugin names its parent (parent_session_id).
+        oc_sub = {"session_id": "ses_child1", "cwd": "/w/ocproj", "oc": "2", "parent_session_id": "ses_root1"}
+        for name, more in (("PermissionRequest", {"tool_name": "bash", "tool_input": {"command": "make"}, "request_id": "per_c1"}),
+                           ("Form", {"request_id": "frm_c1", "message": "Which colour?",
+                                     "form": {"fields": [{"key": "colour", "type": "string", "description": "Which colour?"}]}})):
+            setup({"push": "sent"}, {"push": "sent"})
+            rc, out, err, el = s.run("opencode", json.dumps(dict(oc_sub, hook_event_name=name, **more)))
+            s.settle("an OpenCode subagent's " + name)
+            s.check("waits: an OpenCode subagent's %s (a child session's) is not sent" % name,
+                    out.strip() == "" and el < 5 and not tun_ingests() and not s.records("/v1/ingest")
+                    and "skip subagent " + name in s.log_text(), "%r %.2fs %s %s" % (out, el, tun_ingests(), s.log_text()[-300:]))
+        short = {"SIMPLETERM_HOOK_TEST": "1"}
         # The main thread's request (shared) keeps claude_wait: the relay's allow after its 4 s is applied.
         setup({"ingest_delay": 7}, {"ingest_delay": 4, "decision": "allow"})
         rc, out, err, el = s.run("claude", v2_perm(session="main"), short)
@@ -6987,7 +6960,7 @@ def t_v2_link_waits(s):
                 behavior(out).get("behavior") == "allow"
                 and tp and ((tp[0].get("plain_json") or {}).get("req") or {}).get("wait") == "shared",
                 "%r %s %s" % (out, [(r.get("plain_json") or {}).get("req") for r in tp] or str(tp)[:300], s.log_text()[-300:]))
-        # A relay that lost R1 (SimpleTerm hist/relay-http#r-changes): the question again, same rid, without nonce, not waited.
+        # A relay that lost R1: the question again, same rid, without nonce, not waited.
         q = json.dumps({"session_id": "sq", "cwd": "/w", "hook_event_name": "PermissionRequest", "tool_name": "AskUserQuestion",
                         "tool_input": {"questions": [{"question": "Which DB?", "options": [{"label": "A"}]}]}})
         setup({"push": "suppressed"}, {"qdec": False}, conf={"claude_wait": 40})
@@ -7051,7 +7024,7 @@ def t_v2_held(s):
         def start(session="held-1", env=None, proc=None, file_session=None, perm=None, **st):
             """The stand-in agent (its pid names the session file) and the hook under it. Claude Code
             records the prompt in that file 5 to 45 ms before the hook starts (3 ms after it at the
-            latest; SimpleTerm hist/event-v2-request#m31), and the hook gives a file it cannot read 5 seconds.
+            latest), and the hook gives a file it cannot read 5 seconds.
             The agent starts the hook only once the file is there, so a loaded test machine cannot
             turn those milliseconds into seconds."""
             cmd = [sys.executable, "-I", "-c", AGENT_GATED_PY, v2_perm(session=session, **(perm or {}))] + list(s.argv) + ["claude"]
@@ -7160,7 +7133,7 @@ def t_v2_held(s):
         done, out = finished(agent, 20)
         s.check("held: a window recorded after the hook's start + 2 s is not its own: not told again",
                 done and len(perms()) == 1, "%d %s" % (len(perms()), s.log_text()[-200:]))
-        # The value of the window kind (SimpleTerm if/ssh-tunnel-wait#open-window, hist/request-wait-link#d7, issue
+        # The value of the window kind (SimpleTerm if/ssh-tunnel-wait#open-window, issue
         # AhMunGa/simple-term#446): Claude Code 2.1.322 writes `input needed` for a question window, 2.1.316 and 2.1.317
         # wrote `permission prompt`; every other permission request takes only `permission prompt`. A value that is
         # not one of the tool's is not the open window: nothing again, and one line in the hook's log.
@@ -7269,7 +7242,7 @@ def t_v2_held(s):
         # only once every item is answered [measured 2.1.331]: the hook then ends as answered at the
         # terminal, whether the other hooks were on the window at its first look, joined after it, or joined
         # unseen (between two looks, with the answer). Until then it goes on (SimpleTerm
-        # if/ssh-tunnel-wait#window-closed, hist/ssh-tunnel-http#d8). Until 0.9.0 a shared window ended nothing.
+        # if/ssh-tunnel-wait#window-closed). Until 0.9.0 a shared window ended nothing.
         def mark(pid, at="1793232000123"):  # a live hook of the session that first saw the window at `at`
             (run / ("perm.held-1.%d" % pid)).write_text(at + "\n")
 
@@ -7319,51 +7292,25 @@ def t_v2_held(s):
                 m.unlink()
             s.settle("the hook's end")
 
-        # A Claude Code subagent's request (agent_id in the hook input): its window opens after its hook ends
-        # [measured 2.1.331], so the window its hook sees is another's, here the main thread's with that
-        # hook's mark. It goes as wait hidden; its hook writes no mark, and the main window closing ends
-        # nothing: the wait goes on (here on an older app's tunnel that answered sent) until the decision
-        # (SimpleTerm if/ssh-tunnel-wait#open-window, hist/ssh-tunnel-http#d8). Until 0.9.0 it took the main
-        # window for one it shared and ended with it.
+        # A Claude Code subagent's request (agent_id in the hook input) is not sent (SimpleTerm if/event-v2-turn#sub): its
+        # hook ends at once, writes no mark and looks at no window. The main thread's request in the same session is
+        # its own hook's alone and told again while its window is open (held). Until 0.16.0 the subagent's request went
+        # as wait hidden.
         sub = {"agent_id": "a42a3936ffcdae563", "agent_type": "general-purpose"}
-        setup(["sent"], decision="allow", after=12)
+        setup(["held", "held", "held"])
         run.mkdir(parents=True, exist_ok=True)
         for old in run.glob("perm.*"):
             old.unlink()
-        mark(os.getpid())
-        n0 = answered()
-        agent, hook = start(perm=sub)
-        s.check("subagent: the hook waits on the tunnel", wait_for(lambda: polls(), 20), s.log_text()[-300:])
-        sent = perms()
-        s.check("subagent: the request goes as wait hidden",
-                sent and ((sent[0].get("plain_json") or {}).get("req") or {}).get("wait") == "hidden", str(sent)[:300])
-        time.sleep(1.5)  # (a look at the main window)
-        s.check("subagent: its hook writes no mark", not list(run.glob("perm.held-1.%d" % hook)),
-                str(sorted(p.name for p in run.glob("perm.*"))))
-        state(agent.pid, status="busy", waiting_for=None, at=1793232009000)
-        time.sleep(4.5)  # (four looks at a file that says the main window closed)
-        s.check("subagent: the main window closing ends nothing", agent.poll() is None and answered() == n0, s.log_text()[-300:])
-        done, out = finished(agent, 30)
-        s.check("subagent: the decision from the device applies", done and behavior(out).get("behavior") == "allow",
-                "%r %s" % (out, s.log_text()[-300:]))
-        (run / ("perm.held-1.%d" % os.getpid())).unlink()
-        s.settle("the hook's end")
-        # The main thread's request while a subagent's hook waits in the same session (the same window
-        # value in its stand-in's file): that hook has no mark, so the main window is its own hook's alone
-        # and told again (held). Until 0.9.0 the subagent's hook marked the window and the main one was
-        # taken for shared: not told again.
-        setup(["sent", "held", "held"])
-        for old in run.glob("perm.*"):
-            old.unlink()
         sub_agent, sub_hook = start(perm=sub)
-        s.check("subagent and main: the subagent's hook waits on the tunnel", wait_for(lambda: polls(), 20), s.log_text()[-300:])
+        done, out = finished(sub_agent, 20)
+        s.check("subagent: its request is not sent, its hook ends at once and writes no mark",
+                done and out.strip() == "" and not perms() and not polls() and not list(run.glob("perm.held-1.%d" % sub_hook)),
+                "%r %d %s %s" % (out, len(perms()), sorted(p.name for p in run.glob("perm.*")), s.log_text()[-300:]))
         agent, hook = start()
         s.check("subagent and main: the main request is told again", wait_for(lambda: len(perms()) >= 3, 30),
                 "%d %s" % (len(perms()), s.log_text()[-300:]))
         state(agent.pid, status="busy", waiting_for=None, at=1793232009000)
         finished(agent, 15)
-        sub_agent.kill()
-        finished(sub_agent, 10)
         s.settle("the hook's end")
         # Answered while the request is on its way to a slow link (the relay answers a request it will
         # wait on about 4 seconds later): the hook looked at the window before it sent anything, so it
@@ -7444,14 +7391,14 @@ def t_v2_held(s):
                             "tool_name": "Bash", "tool_input": {"command": "make"}})
         rc, out, err, el = s.run("codex", codex)
         s.check("held: a Codex (hidden) request is not told again", len(perms()) == 1 and el < 15, "%d %.1fs" % (len(perms()), el))
-        # Nor a Claude Code subagent's (hidden): a held answer to a hidden request is not kept.
+        # A Claude Code subagent's request is not sent at all (SimpleTerm if/event-v2-turn#sub).
         setup(["held"])
         t0 = time.time()
         agent, hook = start(perm={"agent_id": "a42a3936ffcdae563", "agent_type": "general-purpose"})
         done, out = finished(agent, 20)
         el = time.time() - t0
-        s.check("held: a Claude Code subagent's (hidden) request is not told again",
-                done and out.strip() == "" and len(perms()) == 1 and el < 15, "%d %r %.1fs %s" % (len(perms()), out, el, s.log_text()[-300:]))
+        s.check("held: a Claude Code subagent's request is not sent",
+                done and out.strip() == "" and len(perms()) == 0 and el < 15, "%d %r %.1fs %s" % (len(perms()), out, el, s.log_text()[-300:]))
             # No ps (some containers): the agent's pid from /proc instead (Linux).
     finally:
         tun.terminate()
@@ -7762,7 +7709,7 @@ def t_v2_held_bg(s):
 
 
 def t_v2_not_sent(s):
-    """SimpleTerm spec/request-wait-link#no-send: requests that may never show a prompt are not sent. Copilot permissionRequest: nothing
+    """SimpleTerm if/hook-events#request-source: requests that may never show a prompt are not sent. Copilot permissionRequest: nothing
     and an empty output; Antigravity run_command: only with agy_wait > 0 and when no tunnel answers the
     probe (404 unknown, not shown:false)."""
     if IS_WIN:
@@ -8092,7 +8039,7 @@ def t_v2_state_turns(s):
 def t_sub_sessions(s):
     """SimpleTerm if/event-v2-turn#sub, if/hook-events-background#background (issue #805): a sub-agent's own hooks
     are not a session. Grok Build 1.0.93, Copilot CLI 1.0.115 and Antigravity CLI 1.5.16 run a sub-agent's hooks under
-    the sub-agent's own id (the shapes measured, SimpleTerm hist/hook-events#e34). The plugin sends nothing under that
+    the sub-agent's own id (the shapes measured). The plugin sends nothing under that
     id (no state, no done, no relay event, no session record), only sub_start and sub_stop under the parent's sid with
     the sub-agent's id (Grok's subagentId too), and sub.parent only for a sub-agent's sub-agent. Antigravity's main Stop
     names the sub-agents its record created that have not gone idle (turn.bg, kind subagent) and sets no
@@ -8183,7 +8130,7 @@ def t_sub_sessions(s):
         s.check("sub sessions: grok, no session record of the sub-agent", not records(S), str(records(S)))
 
         # A sub-agent's sub-agent (GROK_SUBAGENTS_MAX_DEPTH 2). 1.0.93 runs its SubagentStart under the main session
-        # with no parent field and its SubagentStop under its own id (measured, SimpleTerm hist/hook-events#e35): N.
+        # with no parent field and its SubagentStop under its own id (measured): N.
         # A SubagentStart under a sub-agent's id (not seen) goes up the kept parents to the main session, with
         # sub.parent the sub-agent that started it: M under S. A chain of kept parents that loops ends.
         P, S, N, M = "gnest-main", "gnest-agent-1", "gnest-agent-2", "gnest-agent-3"
@@ -8469,7 +8416,7 @@ def t_v2_sessions(s):
     os.utime(beat, (fut, fut))
     s.run("claude", ev("SessionEnd", reason="exit"), env)
     s.check("session: a late SessionEnd (newer .beat) does not mark it ended", not (sd / (sid + ".ended")).exists())
-    # Codex 0.165's SessionEnd (SimpleTerm hist/event-v2#r7): session_id, transcript_path, cwd, hook_event_name and reason
+    # Codex 0.165's SessionEnd: session_id, transcript_path, cwd, hook_event_name and reason
     # ("other", the only value) [measured]; nothing printed.
     cd = s.home / ".simpleterm" / "sessions" / "codex"
     cx = "019a5c3e-0000-7000-8000-00000000c0de"
@@ -8491,7 +8438,7 @@ def t_v2_sessions(s):
     if not IS_WIN:
         s.run("opencode", json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "ses_oc2", "cwd": "/w", "oc": "2"}), env)
         s.check("session: none for OpenCode 2.x (D14)", not (s.home / ".simpleterm" / "sessions" / "opencode").exists())
-    # Retention (SimpleTerm hist/session-record#d11): 30 days by the later of .beat and the record, 200 at most.
+    # Retention: 30 days by the later of .beat and the record, 200 at most.
     for f in sd.iterdir():
         f.unlink()
     now = time.time()
@@ -8520,7 +8467,7 @@ def t_v2_mux(s):
     """SimpleTerm if/event-v2#common-fields, if/hook-events-identification#identification: `mux` and `pane` from the hook
     environment (herdr: HERDR_ENV=1 with HERDR_PANE_ID; tmux and screen first, as the nearer multiplexer),
     `pane` right after `mux`, the same on the relay and the tunnel and in the tunnel's states; the session
-    record names the multiplexer but never the pane (SimpleTerm if/session-record#fields, hist/session-record#d25)."""
+    record names the multiplexer but never the pane (SimpleTerm if/session-record#fields)."""
     tun, tctl = s.spawn_mock()
     try:
         s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url, "fmt": 2}), (LINK_A, {"fmt": 2, "push": "disabled"})],
@@ -8915,7 +8862,7 @@ def t_v2_tab(s):
              procs=merged({80: {"ppid": 84, "comm": "-zsh"}, 84: {"ppid": 1, "comm": "tmux", "args": "tmux"}, 500: {"ppid": 510, "comm": "sh"},
                            510: tui({}, "codex --no-daemon"), 201: {"comm": "tmux", "tty": "ttys001", "env": {"LC_SIMPLETERM_TAB": MK_A}}}),
              tmux=("%9", "$1", [(201, "$1")]), **cx)
-        # A Codex screen runs the hook itself (if/hook-events-identification#identification, hist/hook-events#d12):
+        # A Codex screen runs the hook itself (if/hook-events-identification#identification):
         # the first argument of the nearest codex that is not an option is absent, resume, fork or a prompt with
         # a blank, options skipped with their values as codex --help 0.172.0 lists them. Then the hook's own
         # pane and scope fields go, as for any agent. Any other host (a command, one word, an option not in the
@@ -9068,7 +9015,7 @@ def t_v2_tab(s):
                 "and sends none of the daemon's pane and scope fields",
                 jn.get("tab") == {"st": "c", "why": "daemon", "n": 1, "cl": [MK_A]} and "msock" not in jn and "pane" not in jn
                 and jn.get("mux") == "tmux", str(probe)[:400])
-        # In a screen that runs it itself it is the screen's: its pane and socket (hist/hook-events#d12).
+        # In a screen that runs it itself it is the screen's: its pane and socket.
         root = tab_bin(base / "cx-notify-screen", procs=on_screen("codex --no-daemon"), tmux=cx_cl)
         s.run("codex-notify", "", dict(cx_tm, SIMPLETERM_HOOK_TEST="1", SIMPLETERM_HOOK_TEST_IDBIN=str(root), SIMPLETERM_HOOK_TEST_IDPPID="500"),
               args=(json.dumps({"type": "agent-turn-complete", "cwd": "/w/cxscreen", "last-assistant-message": "screen-notify done"}),))
@@ -9175,7 +9122,7 @@ def t_v2_tab(s):
 
 def t_v2_versions(s):
     """SimpleTerm if/hook-events-identification#version-cache: the agent's version where the agent gives none: `--version`, run in the background
-    when the executable is new or newer than the cache (SimpleTerm hist/event-v2#d13); the first dotted number is taken."""
+    when the executable is new or newer than the cache; the first dotted number is taken."""
     if IS_WIN:
         return
     s.setup([(LINK_A, {"push": "disabled"})])
@@ -9251,8 +9198,8 @@ def t_v2_opencode_js(s):
 
 
 def t_opencode_schedule(s):
-    """OpenCode 2.2.3+ schedules (flag `schedules`; SimpleTerm spec/turn-state#scheduled, if/hook-events-turn#turn-end,
-    hist/turn-state#d20). The events are those 2.2.7 sent with a model stub (2026-11-16): a schedule's prompt is a user
+    """OpenCode 2.2.3+ schedules (flag `schedules`; SimpleTerm if/hook-events-scheduled#scheduled-end, if/hook-events-turn#turn-end).
+    The events are those 2.2.7 sent with a model stub (2026-11-16): a schedule's prompt is a user
     inbox item with payload.metadata.schedule, a person's one without it, a background shell's report a synthetic item
     naming the shell. A scheduled turn rests while schedule_list has an active schedule, its last one is a done with by
     schedule to the tunnels only; a schedule's prompt inside a person's turn leaves it the person's; the report of a shell
@@ -9732,7 +9679,7 @@ def t_opencode_tab_events(s):
 
 
 def t_opencode_automation(s):
-    """OpenCode 2.4 automations (SimpleTerm if/hook-events-scheduled#by-schedule, hist/turn-state#d27; the events and
+    """OpenCode 2.4 automations (SimpleTerm if/hook-events-scheduled#by-schedule; the events and
     automation_list output of 2.4.1, 2026-11-24): an automation's prompt (payload.metadata.automation, or the inbox id
     msg_aut_<id>_<run> with or without _send) opens a scheduled turn; what is left is read with the automation tool of
     the namespace automation (not the browser's list), counting only active prompt automations to this session; a
@@ -11305,19 +11252,23 @@ def t_alerts_relay(s):
         s.settle("S7")
         s.check("alerts S7: %s -> %s" % (vec["S7"][0], vec["S7"][1]), relay("sa7") == [] and behavior(out).get("behavior") == "allow"
                 and any(e == "resolved" for e, _ in tunnel("sa7")), str((relay("sa7"), out[-200:])))
-        # S8: a hidden request (a subagent's) at none and no tunnel: nothing sent or waited for; the window shows.
+        # S8: a hidden request (Codex's) at none and no tunnel: nothing sent or waited for; the window shows.
+        def cx(sid):
+            return json.dumps({"session_id": sid, "turn_id": "t1", "transcript_path": None, "cwd": "/w/repo", "hook_event_name": "PermissionRequest",
+                               "tool_name": "Bash", "tool_input": {"command": "make"}})
+
+        def cx_line(sid, lvl):
+            return "v=1\n" + AL_AGENTS + "codex\t%s\t-\t%s\t100\n" % (sid, lvl)
         setup(tunnel=False)
-        level(line("sa8", "none"))
-        rc, out, err, el = s.run("claude", v2_perm(session="sa8", agent_id="a42a3936ffcdae563", agent_type="general-purpose"),
-                                 {"SIMPLETERM_HOOK_TEST": "1"})
+        level(cx_line("sa8", "none"))
+        rc, out, err, el = s.run("codex", cx("sa8"), {"SIMPLETERM_HOOK_TEST": "1"})
         s.settle("S8")
         s.check("alerts S8: %s -> %s" % (vec["S8"][0], vec["S8"][1]), relay("sa8") == [] and out.strip() == "" and el < 5,
                 "relay %s out %r %.1fs" % (relay("sa8"), out[-200:], el))
         # The same at needs-reply with a tunnel that takes it: the notify-only question still goes to the relay.
         setup(decide="allow")
-        level(line("sa9", "needs-reply"))
-        rc, out, err, el = s.run("claude", v2_perm(session="sa9", agent_id="a42a3936ffcdae563", agent_type="general-purpose"),
-                                 {"SIMPLETERM_HOOK_TEST": "1"})
+        level(cx_line("sa9", "needs-reply"))
+        rc, out, err, el = s.run("codex", cx("sa9"), {"SIMPLETERM_HOOK_TEST": "1"})
         wait_for(lambda: "question" in relay("sa9"), 10)
         s.settle("hidden at needs-reply")
         s.check("alerts: hidden at needs-reply: the relay gets the notify-only question", "question" in relay("sa9"), str(relay("sa9")))
@@ -12693,11 +12644,11 @@ def t_daemon_tabid(s):
         # shell (a stand-in too: this program, a shell only by its arguments). It has that session's environment and
         # terminal and nobody at its prompt: nothing of it is sent, and a request does not wait (claude_wait is 5 s
         # here); Antigravity CLI gets its own default answer. A run of one prompt in a tab of its own asks nobody either,
-        # but its turn's end is told; a sub-agent of a tab's session (agent_id, the same process) asks as before.
-        def agent_run(chain, hook, stdin):
+        # but its turn's end is told.
+        def agent_run(chain, hook, stdin, extra=None):
             run = [{"exe": str(BIN), "argv": argv} for argv in chain[1:]] + [{"exe": str(BIN), "argv": [str(BIN), "hook"] + hook}]
-            e = s.env(dict(LC_SIMPLETERM_TAB=MK_B, SIMPLETERM="1", SIMPLETERM_HOOK_TEST="1", SIMPLETERM_HOOK_TEST_IDBIN="",
-                           SIMPLETERM_HOOK_TEST_IDTOP=str(os.getpid()), SIMPLETERM_HOOK_TEST_AGENTRUN=json.dumps(run)))
+            e = s.env(dict(dict(LC_SIMPLETERM_TAB=MK_B, SIMPLETERM="1", SIMPLETERM_HOOK_TEST="1", SIMPLETERM_HOOK_TEST_IDBIN="",
+                                SIMPLETERM_HOOK_TEST_IDTOP=str(os.getpid()), SIMPLETERM_HOOK_TEST_AGENTRUN=json.dumps(run)), **(extra or {})))
             t0 = time.time()
             p = s.popen(chain[0], executable=str(BIN), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                         env=e, cwd=str(s.tmp))
@@ -12725,22 +12676,48 @@ def t_daemon_tabid(s):
             want = '{"decision":"allow"}' if hook[0] == "agy" else ""
             s.check("nested %s: the hook ends at once and prints %s" % (sid, want or "nothing"), code == 0 and out == want and took < 4,
                     "%s %r %.1f s" % (code, out[-200:], took))
-        agent_run([["claude", "--model", "opus"]], ["claude"], v2_perm(session="sa-claude-sub", agent_id="a1b2c3", agent_type="Explore"))
+        # A session started as another's worker in a pane or tab of its own (SIMPLETERM_SUBAGENT=1, or a team's name in
+        # SIMPLETERM_TEAM): no agent stands above it in the process table, and it is as a nested one all the same.
+        workers = [
+            ("wk-sub-claude", {"SIMPLETERM_SUBAGENT": "1"}, [["claude", "--model", "opus"]], ["claude"], v2_perm(session="wk-sub-claude")),
+            ("wk-team-codex", {"SIMPLETERM_TEAM": "lead-a"}, [["codex", "--no-daemon"]], ["codex"], cx_perm("wk-team-codex")),
+            ("wk-sub-agy", {"SIMPLETERM_SUBAGENT": "1"}, [["agy"]], ["agy", "PreToolUse"],
+             agy_input(tool="ask_question", args={"questions": [{"question": "Which one?"}]}, extra={"conversationId": "wk-sub-agy"})),
+        ]
+        for sid, extra, chain, hook, stdin in workers:
+            code, out, took = agent_run(chain, hook, stdin, extra)
+            want = '{"decision":"allow"}' if hook[0] == "agy" else ""
+            s.check("subordinate %s: the hook ends at once and prints %s" % (sid, want or "nothing"), code == 0 and out == want and took < 4,
+                    "%s %r %.1f s" % (code, out[-200:], took))
+        agent_run([["claude", "--model", "opus"]], ["claude"], cc_event("wk-sub-claude", "Stop", last_assistant_message="done", transcript_path="/nonexistent/t.jsonl"),
+                  {"SIMPLETERM_SUBAGENT": "1"})
+        # A sub-agent of a tab's session (agent_id, the same process) asks nobody either (if/event-v2-turn#sub); its
+        # start is still told.
+        code, out, took = agent_run([["claude", "--model", "opus"]], ["claude"], v2_perm(session="sa-claude-sub", agent_id="a1b2c3", agent_type="Explore"))
+        s.check("nested: a sub-agent's request ends at once and prints nothing", code == 0 and out == "" and took < 4, "%s %r %.1f s" % (code, out[-200:], took))
+        agent_run([["claude", "--model", "opus"]], ["claude"], json.dumps({"session_id": "sa-claude-sub", "cwd": "/w", "hook_event_name": "SubagentStart",
+                                                                            "agent_id": "a1b2c3", "agent_type": "Explore"}))
         agent_run([["claude", "-p", "fix it"]], ["claude"], cc_event("hl-claude-p", "Stop", last_assistant_message="fixed it", transcript_path="/nonexistent/t.jsonl"))
-        wait_for(lambda: "sa-claude-sub" in plains() and [r for r in ingests(s, "done", tctl) if (r.get("plain_json") or {}).get("sid") == "hl-claude-p"], 30)
+
+        def states(sid):
+            return [(r.get("plain_json") or {}).get("st") for r in ingests(s, "state", tctl) if (r.get("plain_json") or {}).get("sid") == sid]
+        wait_for(lambda: "sub_start" in states("sa-claude-sub") and [r for r in ingests(s, "done", tctl) if (r.get("plain_json") or {}).get("sid") == "hl-claude-p"], 30)
         s.settle("the nested runs")
         got = plains()
         s.check("nested: no request of a nested agent or of a run of one prompt is sent",
                 not [sid for sid, *_ in quiet if sid in got] and not [r for r in ingests(s, None, tctl) if (r.get("plain_json") or {}).get("sid") in
                                                                        {q[0] for q in quiet[:-1]}], str(sorted(got)))
-        s.check("nested: a sub-agent of a tab's session asks as before", (got.get("sa-claude-sub") or {}).get("tab", {}).get("st") == "a",
-                str(got.get("sa-claude-sub"))[:300])
+        s.check("subordinate: nothing of a worker session is sent, its turn's end neither",
+                not [r for r in ingests(s, None, tctl) if (r.get("plain_json") or {}).get("sid") in {w[0] for w in workers}], str(sorted(got)))
+        s.check("nested: a sub-agent of a tab's session sends no request, and its start is told",
+                "sa-claude-sub" not in got and "sub_start" in states("sa-claude-sub"), "%s %s" % (str(got.get("sa-claude-sub"))[:200], states("sa-claude-sub")))
         s.check("nested: a run of one prompt tells its turn's end",
                 bool([r for r in ingests(s, "done", tctl) if (r.get("plain_json") or {}).get("sid") == "hl-claude-p"]), s.log_text()[-300:])
         log = s.log_text()
         s.check("nested: the log names why a request was not sent",
                 "skip nested under=agy PermissionRequest" in log and "skip nested under=claude PermissionRequest" in log
-                and "skip headless PermissionRequest" in log, log[-600:])
+                and "skip headless PermissionRequest" in log and "skip subordinate PermissionRequest" in log
+                and "skip subagent PermissionRequest" in log, log[-800:])
     finally:
         tun.terminate()
         tun.wait(5)
@@ -13229,7 +13206,7 @@ def run_suite(suite, cases, lock):
         if os.environ.get("CI"):
             print("   %s done in %.0f s (%s)" % (t.__name__, TIMES[t.__name__], suite.name), file=sys.stderr, flush=True)
     # Every hook output of every case, not one case's: Claude Code drops a whole terminalSequence for one sequence
-    # outside its allowlist, and an output check alone never sees that (SimpleTerm hist/hook-events#e28).
+    # outside its allowlist, and an output check alone never sees that.
     if suite.seq_n:
         suite.check("terminalSequence allowlist: %d hook outputs checked" % suite.seq_n, True)
 

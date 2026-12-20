@@ -499,14 +499,25 @@ launcher such as npm's `codex.js`, a shared host's chain); another agent within 
 shells and other programs (`make`, `npm`, a test runner), started it. The walk ends at the way into
 the machine (`sshd`, `login`), a multiplexer (tmux, screen, herdr, abduco, dtach: a pane's processes
 are its server's children) and the system's own processes, so an agent in its own pane or tab is
-never another's. A sub-agent of a session (`agent_id`) runs in the session's own process and is
-reported as before, and so are a shared host's sessions (`c` `daemon`, see `tab`). A run of one prompt
+never another's. A shared host's sessions (`c` `daemon`, see `tab`) are reported as before. A run of one prompt
 that you or a script start (`claude -p`, `codex exec`, `e`, `review` or `mcp-server`, `agy -p`,
 `copilot -p`, `grok -p`, `opencode run`) is reported (its turn's end, an error), but it has no prompt:
 its permission requests, questions, forms and plans are sent nowhere and wait for nothing, and the
 agent decides as it does without the hook. Where the process table cannot be read, the hook goes on
-as before. A request it skips leaves a line in `agent-hook.log` (`skip nested under=<agent>` or
-`skip headless`).
+as before. A request it skips leaves a line in `agent-hook.log` (`skip nested under=<agent>`,
+`skip headless`, `skip subordinate` or `skip subagent`).
+
+**Workers and sub-agents ask nobody.** A session that another session started as its worker in a pane
+or tab of its own (a team lead's worker) has no agent above it in the process table, so whoever starts
+it says so in its environment: `SIMPLETERM_SUBAGENT=1`, or a team's name in `SIMPLETERM_TEAM`. The hook
+then sends, records and waits for nothing of it, as for an agent another agent started (Antigravity CLI
+still gets its default answer). A sub-agent of a session runs in the session's own process: its start
+and stop are reported as before, but its permission requests, questions and plans are sent nowhere and
+wait for nothing. Its window opens on the session's screen, where the session's own report says that
+it waits. A sub-agent is told by the agent id in its hook input (`agent_id`, `agentId` or `subagentId`),
+OpenCode's by its child session, Grok Build's own hooks by `subagentType`, Copilot CLI's by the id its
+`subagentStart` named, and Antigravity CLI's by a conversation that another one started. Codex's hooks
+name no sub-agent, so its request stays its session's.
 
 **The end of a Copilot CLI session.** Copilot CLI writes no OSC 7501 `clear` when it exits
 (1.0.109), so SimpleTerm would keep it as the tab's agent until the next shell prompt. On
@@ -539,7 +550,7 @@ From 0.4.0 the plugin adds fields to every event (the numeric `v` stays 1: older
 fields and skip the rest). The contract is in the SimpleTerm app's specs (`index/if-agent-events`:
 `if/event-v2`, `if/event-v2-request`, `if/event-v2-limits`, `if/event-decision`); in short:
 
-> **Spec IDs.** Names like `if/event-v2#fields` or `hist/event-v2-request#r16` here, in the code
+> **Spec IDs.** Names like `if/event-v2#fields` here, in the code
 > and in the tests are IDs of the SimpleTerm app's specs, in the SimpleTerm repository
 > (`AhMunGa/simple-term`): the `id:` at the head of a file under `docs/spec/`, `docs/interfaces/`,
 > `docs/data/` or `docs/ops/` (`spec/` feature specs, `if/` interfaces, `data/` data, `hist/` the
@@ -629,7 +640,7 @@ fields and skip the rest). The contract is in the SimpleTerm app's specs (`index
   got it, so no card stays. Each link id gets it once (a link file written again gets nothing more;
   a relay link that appears gets nothing; a tunnel that takes no connection yet is tried twice
   more, a second apart), 16 tunnels a request at most. Where the agent's own window shows while
-  the hook waits (Claude Code but a subagent, OpenCode, `simpleterm ask`), a request whose
+  the hook waits (Claude Code, OpenCode, `simpleterm ask`), a request whose
   tunnel's connection ended and that no other link waits on waits 20 seconds more for the app's
   next connection. There is no daemon: only a hook that waits looks, with one `stat` of
   `~/.simpleterm/links` every 250 ms, a look into it when its time changes, and one every 2 seconds
@@ -650,7 +661,7 @@ fields and skip the rest). The contract is in the SimpleTerm app's specs (`index
   after that wait ended; once the prompt closes (answered in the terminal, or another one comes)
   nothing more is sent and the hook ends as before. Older apps never say `held` and older hooks
   ignore it. Other agents' requests are not sent again: their hooks do not wait, and no record of
-  theirs tells an open prompt (SimpleTerm `if/ssh-tunnel-wait#held`, `hist/event-v2-request#r16`, issue #446).
+  theirs tells an open prompt (SimpleTerm `if/ssh-tunnel-wait#held`, issue #446).
 - **Answered in the terminal**: Claude Code keeps its permission hook until the tool it allowed has
   ended, so a hook waiting on the app would go on waiting, and the app go on showing the request,
   while that tool runs. A waiting hook reads the same session record once a second: once it has
@@ -1250,7 +1261,7 @@ Windows: which tab looks at a tmux or herdr pane, and the watch on the Codex pla
   only counted; OpenCode 2.x is always `c` `daemon`; Zellij is not detected, so an agent there
   reports the tab that started its server; and after `su -`, `env -i` or in a shell the app's
   line could not reach, the marker is gone and the app falls back to its older rules. The clients
-  of a tmux session group's other sessions are not counted. SimpleTerm `if/hook-tab-identity#cut-env`, `spec/event-binding#limitations`.
+  of a tmux session group's other sessions are not counted. SimpleTerm `if/hook-tab-identity#cut-env`.
 - **Some held requests are not told again.** A request held back for a wait you are looking at is
   told again while the agent's own record shows its window open (Claude Code questions and forms,
   Antigravity CLI and Grok Build questions, Grok Build permission windows and plan reviews). Where no

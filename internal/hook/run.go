@@ -121,19 +121,23 @@ func Run(agent, mode string, args []string, stdin io.Reader) {
 
 // ours tells whether this run is reported (AhMunGa/simple-term#1590). An agent that another
 // agent's session started (a command it ran, its MCP server) has that session's environment and
-// terminal, and nobody at a prompt of its own: nothing of it is sent, recorded or waited for. A
-// run of one prompt (claude -p, codex exec, ...) is reported, but asks nobody: no one answers at
-// its prompt, and a wait would only hold it up. A sub-agent of a session (agent_id) runs in the
-// session's own process and is the session's. What the process table cannot tell is reported.
+// terminal, and nobody at a prompt of its own: nothing of it is sent, recorded or waited for. So
+// for a session started as another's worker in a pane or tab of its own (subordinate), where the
+// process table shows no agent above it. A run of one prompt (claude -p, codex exec, ...) is
+// reported, but asks nobody: no one answers at its prompt, and a wait would only hold it up. A
+// sub-agent of a session (agent_id) runs in the session's own process and is the session's, but
+// asks nobody either (subAsks). What the process table cannot tell is reported.
 func (h *Hook) ours() bool {
-	o := h.look().Origin()
 	why := ""
-	switch {
-	case o.Under != "":
+	if subordinate() {
+		why = "subordinate"
+	} else if o := h.look().Origin(); o.Under != "" {
 		why = "nested under=" + o.Under
-	case o.Headless && h.asks():
+	} else if o.Headless && h.asks() {
 		why = "headless"
-	default:
+	} else if h.subAsks() {
+		why = "subagent"
+	} else {
 		return true
 	}
 	// A request it would have sent (not every tool call of Antigravity CLI's).
@@ -141,6 +145,37 @@ func (h *Hook) ours() bool {
 		h.log("skip "+why, h.Event)
 	}
 	return false
+}
+
+// subordinate tells whether whoever started this session marked it as another session's worker:
+// SIMPLETERM_SUBAGENT=1, or a team's name in SIMPLETERM_TEAM. It runs in a pane or tab of its
+// own and reports to the one that started it, not to a person.
+func subordinate() bool {
+	return os.Getenv("SIMPLETERM_SUBAGENT") == "1" || os.Getenv("SIMPLETERM_TEAM") != ""
+}
+
+// ofSubAgent tells whether the hook is a sub-agent's (if/hook-events-turn#sub-agents): agent_id
+// in its input, OpenCode's child session (parent_session_id), Grok's own hooks by subagentType
+// alone, Copilot CLI's by the id kept at its start (its request comes under its own sessionId
+// without agentId). Codex's hooks name no sub-agent: its request is its session's.
+func (h *Hook) ofSubAgent() bool {
+	switch {
+	case h.AgentID != "" || h.SubID != "" || h.SubParSession != "":
+		return true
+	case h.Agent == "grok":
+		return h.SubType != ""
+	case h.Agent == "copilot":
+		return wire.IsID(sys.Line(h.run(h.Sid+".subof"), 1))
+	}
+	return false
+}
+
+// subAsks tells whether a sub-agent asks (if/event-v2-turn#sub): nobody sits at a sub-agent's
+// prompt, and its window opens on its session's screen, whose own report says that the session
+// waits. Nothing of the request is sent, recorded or waited for; its start and stop are told as
+// before (sub_start, sub_stop). The window's screen signal (signal) is the session's and stays.
+func (h *Hook) subAsks() bool {
+	return h.Mode != "signal" && h.asks() && h.ofSubAgent()
 }
 
 // asks tells whether the event asks the person at the agent's prompt (a permission, a question,
@@ -458,10 +493,10 @@ func (h *Hook) permission() {
 	first(&d, in.Desc)
 	h.MsgF = "approve " + h.Tool + ": " + d
 	h.ask(kind)
-	// Codex hides its prompt while the hook waits, and so does Claude Code for a subagent's
-	// request: its window opens after the hook ends [measured 2.1.331].
+	// Codex hides its prompt while the hook waits. (A subagent's request never comes here:
+	// subAsks.)
 	mode := "shared"
-	if h.Agent == "codex" || (h.Agent == "claude" && h.AgentID != "") {
+	if h.Agent == "codex" {
 		mode = "hidden"
 	}
 	if len(h.Links) > 0 {
@@ -766,7 +801,7 @@ func (h *Hook) agyStop() {
 	}
 	if f := h.run(h.Sid + ".agyplan"); sys.IsFile(f) && in.FullyIdle != "false" && in.Err == "" {
 		// The turn ended on a plan for review: a question, decidable only on a v2 relay while
-		// no tunnel answers (spec/request-wait-link#agy-plan).
+		// no tunnel answers (if/hook-events#request-source).
 		h.addFacts(h.keptFacts("agyplan", time.Hour))
 		_ = os.Remove(f)
 		h.MsgF = "approve plan"
@@ -781,7 +816,7 @@ func (h *Hook) agyStop() {
 	}
 	h.Last = ""
 	if in.Err != "" {
-		// The text is Google's API error, and no field tells the kind (hist/hook-events#d11).
+		// The text is Google's API error, and no field tells the kind.
 		ev := "error"
 		if strings.Contains(in.Err, "Error 401") || strings.Contains(in.Err, "UNAUTHENTICATED") || strings.Contains(in.Err, "API_KEY_INVALID") {
 			ev = "auth"
@@ -790,7 +825,7 @@ func (h *Hook) agyStop() {
 		h.failed(ev, "error", in.Ended+": "+in.Err)
 	} else if in.FullyIdle == "true" || in.FullyIdle == "false" {
 		// A turn a schedule woke rests while a schedule is left, and its last one is the quiet
-		// done of spec/turn-state#scheduled; any other turn with only schedules left is done.
+		// done of if/hook-events-scheduled#scheduled-end; any other turn with only schedules left is done.
 		t, _ := readAgyTurn(inputFile(h.TPath))
 		h.TurnBy = t.by
 		h.addFacts(append(t.crons, t.subs...))
@@ -910,7 +945,7 @@ func (h *Hook) copilot() {
 	in := &h.In
 	switch h.Event {
 	// permissionRequest comes for calls whose prompt never shows too: until that can be told
-	// from the hook (hist/event-v2-request#m9) it sends and prints nothing (Copilot's "no
+	// from the hook it sends and prints nothing (Copilot's "no
 	// decision").
 	case "preToolUse":
 		switch h.Tool {

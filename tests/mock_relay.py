@@ -203,7 +203,7 @@ class Handler(BaseHTTPRequestHandler):
                 STATE["records"].append(rec)
             return self._send(int(refuse), {"ok": False, "error": "refused"})
         if body.get("ev") == "question" and body.get("nh") is not None and link.get("qdec") is False:
-            # A relay before R1 (SimpleTerm hist/relay-http#r-changes; or rolled back): no nh on a question.
+            # A relay before R1 (or rolled back): no nh on a question.
             rec["status"] = 400
             with LOCK:
                 STATE["records"].append(rec)

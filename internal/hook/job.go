@@ -186,7 +186,7 @@ func (j *Job) do() {
 }
 
 // runVersion asks an executable for its version (15 seconds at most): the first
-// dotted number, as the output's form is not measured (hist/event-v2#m16).
+// dotted number, as the output's form is not measured.
 func (h *Hook) runVersion(agent, exe string) {
 	c := h.run("ver." + agent)
 	defer os.Remove(c + ".lock")

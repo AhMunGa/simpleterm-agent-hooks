@@ -60,7 +60,7 @@ const sessions = (globalThis.__simpletermSessions ??= { running: new Set(), pare
 const shells = (globalThis.__simpletermShells ??= new Map());
 
 // Who started a turn (SimpleTerm if/hook-events-scheduled#by-schedule,
-// hist/turn-state#d20; measured on 2.2.7). What starts or joins a turn comes
+// measured on 2.2.7). What starts or joins a turn comes
 // through the session's inbox: `session.inbox.enqueued` names an item, and
 // `session.inbox.delivered` hands it to the execution that runs then. A
 // schedule's prompt is a user item with payload.metadata.schedule (inbox id
@@ -828,9 +828,11 @@ export default {
         case "form.created": {
           // data: { form: { id, sessionID, title, metadata: {kind}, fields, ... } }:
           // a question (kind question) is answered in the terminal until the
-          // plugin can reply to a form (SimpleTerm hist/event-decision#m8); the alert carries its fields.
+          // plugin can reply to a form; the alert carries its fields.
           const form = d.form || d;
           const fields = Array.isArray(form.fields) ? form.fields : [];
+          // A subagent's (child session's) question, as its request, names its parent: the hook asks nobody for it.
+          const parent = form.sessionID ? await parentOf(ctx, form.sessionID) : "";
           const t = await tabbed(ctx, form.sessionID, {
             hook_event_name: "Form",
             session_id: form.sessionID,
@@ -839,6 +841,7 @@ export default {
             request_id: String(form.id || ""),
             message: String((fields[0] && fields[0].description) || form.title || form.message || ""),
             form: { fields },
+            ...(parent ? { parent_session_id: parent } : {}),
           });
           await runHook(t.input, cwd, undefined, undefined, undefined, t.env);
           return;
@@ -889,7 +892,7 @@ export default {
       const background = failed ? [] : await openShellsOf(ctx, d.sessionID, open);
       // A scheduled turn (turn_by) rests while a schedule is left
       // (session_crons) and its last one is a quiet done (SimpleTerm
-      // spec/turn-state#scheduled).
+      // if/hook-events-scheduled#scheduled-end).
       const crons = !failed && by === "schedule" ? await activeSchedules(ctx, d.sessionID) : [];
       const err = d.error || {};
       if (job.abandoned) return;

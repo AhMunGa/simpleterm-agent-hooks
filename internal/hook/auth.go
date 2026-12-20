@@ -12,8 +12,8 @@ import (
 )
 
 // Copilot CLI and Codex tell a refused sign-in only in their own record, as the turn
-// ends; their failure hooks come for every try, a 401 that a retry fixes too
-// (hist/hook-events#d11). From the turn's first failure the record is read every half
+// ends; their failure hooks come for every try, a 401 that a retry fixes too.
+// From the turn's first failure the record is read every half
 // second, 120 seconds at most: a turn that ended on a refused sign-in is one auth
 // event. A retry that worked, another error, another turn, or a record of another shape
 // ends the watch with nothing sent. One watch a turn: run/<session>.aw holds its rid,

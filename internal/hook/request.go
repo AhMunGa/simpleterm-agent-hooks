@@ -34,7 +34,7 @@ type gotVerdict struct {
 	v verdict
 }
 
-// request is a request that waits for a device (spec/request-wait#hook-wait).
+// request is a request that waits for a device (if/ssh-tunnel-wait#link-wait).
 type request struct {
 	h        *Hook
 	ev, mode string
@@ -124,8 +124,7 @@ func has(list []string, v string) bool {
 //	shared   every link, decidable (Claude Code, OpenCode): the tunnels first, then the
 //	         relays their answers leave, beside the wait on the tunnels
 //	hidden   tunnels first; if one answered, the relays it leaves only get an alert
-//	         without a nonce; otherwise the relay is decidable (Codex, agy, a Claude
-//	         subagent)
+//	         without a nonce; otherwise the relay is decidable (Codex, agy)
 //	relay    the relay only, decidable (agy after an unanswered probe)
 //	agyplan  tunnels an alert (wait none); the fmt=2 relay decidable, the others an
 //	         alert, only when no tunnel answered and agy_wait > 0
@@ -133,11 +132,6 @@ func has(list []string, v string) bool {
 // Which relay links get it, and with fast, the tunnels' answers say (route).
 func (h *Hook) wait(ev, mode string) {
 	limit := h.waitCap(h.Agent)
-	// A Claude Code subagent's request has no window in the terminal while it waits,
-	// as for Codex, so at most 60 seconds (spec/request-wait-link#send-order).
-	if h.Agent == "claude" && mode == "hidden" {
-		limit = min(limit, testInt("SUB_CAP", 60))
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	r := &request{h: h, ev: ev, mode: mode, id: h.Spec.S("req.id"), win: h.Spec.S("req.win"), base: h.resNotes(),
@@ -147,9 +141,7 @@ func (h *Hook) wait(ev, mode string) {
 	r.w.pid, r.shells = agentPid()
 	h.RidUsed = true
 	r.pending = h.Agent == "opencode" && has(h.openOthers(""), r.id)
-	// A subagent's request has no mark: its window opens after its hook ends [measured
-	// 2.1.331], so a window the hook sees is another's.
-	if h.Agent == "claude" && h.AgentID == "" {
+	if h.Agent == "claude" {
 		r.w.setMark()
 	}
 	// The agent may end the wait (Claude Code when a turn is interrupted, the OpenCode
@@ -168,10 +160,9 @@ func (h *Hook) wait(ev, mode string) {
 	}
 	// A tunnel that opens while the request waits gets it too, where the hook waits on the
 	// tunnels (agy's relay and plan modes do not). Waited for after a lost connection only where
-	// the agent's own window shows meanwhile (not a subagent's: its windows may open only after
-	// the hook ends).
+	// the agent's own window shows meanwhile.
 	if r.mode == "shared" || r.mode == "hidden" {
-		r.relink(r.mode == "shared" && h.AgentID == "")
+		r.relink(r.mode == "shared")
 	}
 	r.sendAll()
 	for _, k := range r.links {
@@ -399,7 +390,7 @@ func (r *request) sealPost(h *Hook, l *links.Link, e *Event, dec bool, limit tim
 	}
 	a := h.post(r.ctx, l, r.ev, body, limit)
 	if a.code == 400 && a.err == "invalid-nh" && dec && !l.Tunnel {
-		// The relay was rolled back (hist/relay-http#r-changes): the same rid once more,
+		// The relay was rolled back: the same rid once more,
 		// not decidable, and no wait there.
 		h.log("ingest invalid-nh link="+l.Short()+":", "again without a nonce")
 		dec, e.Nonce = false, ""
@@ -571,7 +562,7 @@ func (r *request) judge(k *reqLink, v verdict) (choice, string) {
 	if x["v"].V != "1" || x["rid"].V != k.rid || x["nonce"].V != k.nonce || x["decision"].V != v.r {
 		return choice{}, "bad"
 	}
-	// hist/event-decision#n10: the request the user saw.
+	// The request the user saw.
 	if id == "" || x["req"].V != id {
 		return choice{}, "changed"
 	}
@@ -621,7 +612,7 @@ func (r *request) judge(k *reqLink, v verdict) (choice, string) {
 			return choice{}, "bad"
 		}
 	}
-	// hist/event-decision#n10: the other requests that this decision also settles were
+	// The other requests that this decision also settles were
 	// all seen.
 	if has(aff, c.act) {
 		var seen []string

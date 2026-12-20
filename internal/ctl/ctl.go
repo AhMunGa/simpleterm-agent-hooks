@@ -1,5 +1,5 @@
 // Package ctl lets the app drive an agent's own control server (SimpleTerm
-// if/ext-opencode-service#ctl). It is no daemon either: every call does one
+// if/ext-opencode-service). It is no daemon either: every call does one
 // thing and ends, and watch ends when the app closes its channel. Only
 // OpenCode's background service is known. Its password is read here and sent
 // to the service on this host only: it is never printed.

@@ -364,7 +364,7 @@ func (x *specer) req(rk string) []int {
 			can = append(can, "deny", "deny_reason")
 		}
 		// A subagent's approval request: its window opens after the hook ends
-		// (SimpleTerm spec/request-wait#hook-wait).
+		// (SimpleTerm if/ssh-tunnel-wait#link-wait).
 		if rk == "claude_perm" && win != "question" && x.fs("agent_id") != "" {
 			wait = "hidden"
 		}
