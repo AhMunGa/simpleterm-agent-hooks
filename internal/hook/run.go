@@ -155,11 +155,12 @@ func subordinate() bool {
 }
 
 // ofSubAgent tells whether the hook is a sub-agent's (if/hook-events-turn#sub-agents): agent_id
-// in its input, Grok's own hooks by subagentType alone, Copilot CLI's by the id kept at its
-// start (its request comes under its own sessionId without agentId).
+// in its input, OpenCode's child session (parent_session_id), Grok's own hooks by subagentType
+// alone, Copilot CLI's by the id kept at its start (its request comes under its own sessionId
+// without agentId). Codex's hooks name no sub-agent: its request is its session's.
 func (h *Hook) ofSubAgent() bool {
 	switch {
-	case h.AgentID != "" || h.SubID != "":
+	case h.AgentID != "" || h.SubID != "" || h.SubParSession != "":
 		return true
 	case h.Agent == "grok":
 		return h.SubType != ""

@@ -831,6 +831,8 @@ export default {
           // plugin can reply to a form; the alert carries its fields.
           const form = d.form || d;
           const fields = Array.isArray(form.fields) ? form.fields : [];
+          // A subagent's (child session's) question, as its request, names its parent: the hook asks nobody for it.
+          const parent = form.sessionID ? await parentOf(ctx, form.sessionID) : "";
           const t = await tabbed(ctx, form.sessionID, {
             hook_event_name: "Form",
             session_id: form.sessionID,
@@ -839,6 +841,7 @@ export default {
             request_id: String(form.id || ""),
             message: String((fields[0] && fields[0].description) || form.title || form.message || ""),
             form: { fields },
+            ...(parent ? { parent_session_id: parent } : {}),
           });
           await runHook(t.input, cwd, undefined, undefined, undefined, t.env);
           return;

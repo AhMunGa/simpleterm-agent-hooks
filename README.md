@@ -515,8 +515,9 @@ still gets its default answer). A sub-agent of a session runs in the session's o
 and stop are reported as before, but its permission requests, questions and plans are sent nowhere and
 wait for nothing. Its window opens on the session's screen, where the session's own report says that
 it waits. A sub-agent is told by the agent id in its hook input (`agent_id`, `agentId` or `subagentId`),
-Grok Build's own hooks by `subagentType`, Copilot CLI's by the id its `subagentStart` named, and
-Antigravity CLI's by a conversation that another one started.
+OpenCode's by its child session, Grok Build's own hooks by `subagentType`, Copilot CLI's by the id its
+`subagentStart` named, and Antigravity CLI's by a conversation that another one started. Codex's hooks
+name no sub-agent, so its request stays its session's.
 
 **The end of a Copilot CLI session.** Copilot CLI writes no OSC 7501 `clear` when it exits
 (1.0.109), so SimpleTerm would keep it as the tab's agent until the next shell prompt. On

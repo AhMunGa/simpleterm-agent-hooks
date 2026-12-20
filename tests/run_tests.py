@@ -6940,6 +6940,17 @@ def t_v2_link_waits(s):
         s.check("waits: a Claude Code subagent's request is not sent: nothing to a tunnel or a relay, nothing printed",
                 out.strip() == "" and el < 5 and not tun_of("sub") and not s.records("/v1/ingest")
                 and "skip subagent PermissionRequest" in s.log_text(), "%r %.2fs %s" % (out, el, s.log_text()[-300:]))
+        # OpenCode's subagent asks from a child session of its own: the plugin names its parent (parent_session_id).
+        oc_sub = {"session_id": "ses_child1", "cwd": "/w/ocproj", "oc": "2", "parent_session_id": "ses_root1"}
+        for name, more in (("PermissionRequest", {"tool_name": "bash", "tool_input": {"command": "make"}, "request_id": "per_c1"}),
+                           ("Form", {"request_id": "frm_c1", "message": "Which colour?",
+                                     "form": {"fields": [{"key": "colour", "type": "string", "description": "Which colour?"}]}})):
+            setup({"push": "sent"}, {"push": "sent"})
+            rc, out, err, el = s.run("opencode", json.dumps(dict(oc_sub, hook_event_name=name, **more)))
+            s.settle("an OpenCode subagent's " + name)
+            s.check("waits: an OpenCode subagent's %s (a child session's) is not sent" % name,
+                    out.strip() == "" and el < 5 and not tun_ingests() and not s.records("/v1/ingest")
+                    and "skip subagent " + name in s.log_text(), "%r %.2fs %s %s" % (out, el, tun_ingests(), s.log_text()[-300:]))
         short = {"SIMPLETERM_HOOK_TEST": "1"}
         # The main thread's request (shared) keeps claude_wait: the relay's allow after its 4 s is applied.
         setup({"ingest_delay": 7}, {"ingest_delay": 4, "decision": "allow"})
