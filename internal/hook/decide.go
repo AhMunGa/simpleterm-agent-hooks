@@ -259,7 +259,7 @@ type askFields struct {
 
 // answers puts an answer decision (ext: its extension) in the agent's form: a choice
 // by its label, several as an array, typed text as it is, both joined with ", ". ""
-// when it does not fit: every question must be answered (hist/event-decision#m11),
+// when it does not fit: every question must be answered,
 // choices index the original list, typed text only where the question takes it.
 func answers(facts, ext []jsonx.Line, f askFields, nq int) string {
 	e, x := jsonx.Map(facts), jsonx.Map(ext)

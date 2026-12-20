@@ -47,7 +47,7 @@ func (h *Hook) adopt(c *Hook) { h.jobs = append(h.jobs, c.jobs...) }
 
 // printState writes the session's state for the terminal. Claude Code passes
 // terminalSequence on only when every sequence in it is OSC 0, 1, 2, 9, 99, 777 or BEL
-// and the whole is 4096 bytes at most (hist/hook-events#e28): OSC 9 alone is written
+// and the whole is 4096 bytes at most: OSC 9 alone is written
 // here. BgVal is a background pause's value, written after the state; a written
 // bg_clear takes the screen's mark away. first: a value written just before the state,
 // for an app that does not know the state.
@@ -264,7 +264,7 @@ func (h *Hook) promptOrigin() {
 		}
 	}
 	// A report on work a scheduled turn started is the schedule's turn too
-	// (spec/turn-state#background).
+	// (if/hook-events-background#background).
 	if (h.PromptBy == "task" || h.PromptBy == "agent") && wire.IsID(report) && h.listed(".schedtasks", report) {
 		h.PromptBy = "schedule"
 	}
@@ -273,7 +273,7 @@ func (h *Hook) promptOrigin() {
 // turnMark writes <session>.turn: line 1 who started this turn, 2 the ids of the
 // background tasks that already ran, 3 the schedule the prompt names, 4 open until the
 // turn ends, 5 the id of the prompt that started it. A report prompt that comes while
-// the turn is open does not start one (hist/turn-state#d16). Claude Code only: a report
+// the turn is open does not start one. Claude Code only: a report
 // with another prompt_id does, because the open turn ended without a hook (Esc runs
 // none [measured]).
 func (h *Hook) turnMark() {
@@ -610,7 +610,7 @@ func (h *Hook) stopDone(what string) {
 	st := "done"
 	if h.turnBy() == "schedule" && h.Asks != "true" {
 		// The last turn a schedule started, not one that ended asking: no alert anywhere
-		// (spec/turn-state#scheduled). The tunnels only, at once, and the screen says it was
+		// (if/hook-events-scheduled#scheduled-end). The tunnels only, at once, and the screen says it was
 		// a scheduled turn so that the agent's own 7501 done stays quiet too.
 		st = "done_scheduled"
 		h.send("done", h.Rid, "tunnel", "", "")
@@ -665,7 +665,7 @@ func writeOrRemove(f, s string) {
 // for work it started or for a schedule, unless a person typed this turn and only work
 // that ran before it is left, only services are left, or the last message asks the user
 // something. A turn a schedule started while a schedule is still set stays quiet; the
-// Stop that finds the schedule gone is the done (spec/turn-state#background).
+// Stop that finds the schedule gone is the done (if/hook-events-background#background).
 func (h *Hook) stopFlow() {
 	mark, _ := sys.Head(h.run(h.Sid+".turn"), 65536)
 	h.TurnBy, h.PrevIDs = sys.LineOf(mark, 1), strings.Fields(sys.LineOf(mark, 2))

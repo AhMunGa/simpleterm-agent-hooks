@@ -903,8 +903,8 @@ func (d *detector) codex() bool {
 		return true
 	}
 	// Any other host than a screen (a run without one, another command): its
-	// environment is what started it, often another agent's pane
-	// (hist/hook-events#d12). The tab rules go on as before.
+	// environment is what started it, often another agent's pane.
+	// The tab rules go on as before.
 	if sys.Windows || !codexScreen(host.Comm, args) {
 		d.noScope()
 	}

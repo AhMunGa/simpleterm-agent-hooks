@@ -219,7 +219,7 @@ func (h *Hook) sessWrite(state, prompt string) {
 		b.WriteString(",\"cfg\":{\"var\":\"" + v + "\",\"path\":\"" + jsonx.Text(p, 100000, 1024) + "\"}")
 	}
 	str("state", state)
-	// No pane: a resumed session runs in another one (hist/session-record#d25).
+	// No pane: a resumed session runs in another one.
 	t := h.tab()
 	mux := t.Mux
 	if t.Daemon {
@@ -275,8 +275,8 @@ func (h *Hook) sessEnd() {
 	}
 }
 
-// sessKeep keeps records whose last activity is within 30 days, 200 at most
-// (hist/session-record#d11); once in ten minutes at most.
+// sessKeep keeps records whose last activity is within 30 days, 200 at most;
+// once in ten minutes at most.
 func (h *Hook) sessKeep() {
 	mark := h.run("sessions.keep")
 	if t, ok := sys.Uint(sys.Line(mark, 1)); ok && t <= h.Now && h.Now-t < 600 {

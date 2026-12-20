@@ -339,8 +339,16 @@ func (h *Hook) subAgent() bool {
 	case "grok:UserPromptSubmit", "grok:SessionEnd", "grok:Stop", "grok:StopFailure", "grok:StopCancelled":
 		// The sub-agent's own (subagentType, no subagentId).
 		return h.AgentID != "" || h.SubType == ""
+	case "copilot:subagentStart":
+		// Its own hooks come under its id, a request without agentId: known from here (ofSubAgent).
+		if wire.IsID(h.AgentID) && wire.IsID(h.RawSid) && h.AgentID != h.RawSid {
+			_ = sys.Write(h.run(sidKey(h.AgentID)+".subof"), h.RawSid+"\n")
+		}
 	case "copilot:userPromptSubmitted", "copilot:agentStop":
 		if h.AgentID != "" && h.RawSid == h.AgentID {
+			if h.Event == "agentStop" {
+				_ = os.Remove(h.run(h.Sid + ".subof"))
+			}
 			return h.Event == "agentStop" && h.liftTo(h.SubPar)
 		}
 	case "agy:PreInvocation", "agy:Stop":
@@ -363,6 +371,12 @@ func (h *Hook) subAgent() bool {
 		// A sub-agent's first model call may come before its record has a line: no steps and
 		// no input (a person's first call has 1 and the prompt).
 		return h.Event != "PreInvocation" || h.In.Steps != "0" || h.In.LastInput != ""
+	case "agy:PreToolUse", "agy:PostToolUse":
+		// A sub-agent's conversation (invoke_subagent) asks nobody: no question, plan or tool
+		// request of it is sent or kept, and its tool calls go to its own permission policy.
+		if p := agyParent(inputFile(h.TPath)); p != "" && p != h.RawSid {
+			return false
+		}
 	case "claude:SubagentStart", "claude:SubagentStop":
 		h.claudeAgent()
 	}

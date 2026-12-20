@@ -11,7 +11,7 @@ import (
 // An OpenCode session runs in the server process that took its prompt: the background
 // service, or the private server of a --standalone TUI. Both keep their sessions in the same
 // database, so the service also finds a standalone TUI's session and would run it a second
-// time beside that TUI (if/ext-opencode-service#owner). The plugin starts the hook from its
+// time beside that TUI (if/ext-opencode-service). The plugin starts the hook from its
 // server process, so each hook run notes that process for its session, and ctl drives a
 // session only when no other live process has it.
 

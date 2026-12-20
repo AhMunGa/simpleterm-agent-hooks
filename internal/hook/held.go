@@ -33,8 +33,7 @@ type heldInfo struct {
 
 func (h *Hook) heldPrep(kind string) {
 	h.Hb = heldInfo{Kind: kind}
-	// A Claude Code subagent's request is never told from the session file.
-	if kind == "" || !h.hasTunnel() || (strings.HasPrefix(kind, "claude_") && h.AgentID != "") {
+	if kind == "" || !h.hasTunnel() {
 		return
 	}
 	h.Hb.Pid, _ = agentPid()
