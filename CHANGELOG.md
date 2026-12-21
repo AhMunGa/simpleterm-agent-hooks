@@ -13,12 +13,14 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 ## Unreleased
 
 - **The app can set up alerts on a server without SFTP:** `state`, `setup`, `link`, `conf`, `alerts` and `reinstall` work as JSON over SSH ([Admin commands](README.md#admin-commands)).
+- **The app changes a setting by its key:** `conf set` takes `{"set":{...}}` and rewrites only those lines, keeping comments, CRLF and other keys ([Admin commands](README.md#admin-commands)).
+- **Every link takes answers and decisions on questions:** a link file's `fmt` line is no longer read, and `link set` changes only `tunnel_routing`.
 - **Held requests are sent once:** a tunnel's `held` answer counts as `suppressed`; the hook no longer sends the request again every 5 seconds.
 - **A relay with status pushes off gets none for a minute:** after `status-disabled` no done, error or notify goes there, while approvals and questions do.
 - **A relay that refuses a decision poll is not asked again,** and repeated 429s back off from 2 to 16 seconds ([Retries](README.md#what-it-sends)).
 - **Long Korean questions keep their choice buttons on a phone:** the alert's text is cut to 100 characters before a question would be dropped.
 - **Script alerts open where they ran:** `simpleterm notify`, `simpleterm ask` and `doctor --send-test` tell the app their tab and tmux or herdr pane.
-- **Done and error pushes start at "needs reply":** until the app has turned on alert levels for an agent, a `fmt=2` link gets only questions, approvals and sign-ins.
+- **Done and error pushes start at "needs reply":** until the app has turned on alert levels for an agent, a relay link gets only questions, approvals and sign-ins.
 - **Idle reminders stay in the app:** Claude Code's and Grok Build's `idle_prompt` reaches the app over SSH and no longer pushes to the phone.
 - **Pushes arrive about 4 seconds sooner while the app is closed,** for a device whose link file says `tunnel_routing=1` ([Tunnel first](README.md#through-the-ssh-connection-inside-tmux-too)).
 - **A relay switched off is left alone:** on `service_disabled` the hook stops retrying and waiting there, and skips that relay for a minute.

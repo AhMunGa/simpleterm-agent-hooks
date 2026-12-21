@@ -183,9 +183,9 @@ func placeEnv(t *testing.T, kv ...string) {
 	}
 }
 
-func askLink(tunnel, fmt2 bool) *links.Link {
+func askLink(tunnel bool) *links.Link {
 	return &links.Link{File: "x", URL: "http://127.0.0.1:1", ID: strings.Repeat("a1", 16), Secret: strings.Repeat("b2", 32),
-		Enc: strings.Repeat("c3", 32), Mac: strings.Repeat("d4", 32), Label: "dev-box", Tunnel: tunnel, Fmt2: fmt2}
+		Enc: strings.Repeat("c3", 32), Mac: strings.Repeat("d4", 32), Label: "dev-box", Tunnel: tunnel}
 }
 
 // askPlain is the request's plaintext for a link, and what a decision through it is judged by.
@@ -195,9 +195,6 @@ func askPlain(t *testing.T, o AskOpts, l *links.Link) (*asker, string, map[strin
 	ev := a.prep()
 	e := a.h.newEvent(ev, a.h.Rid)
 	e.Nonce = newNonce()
-	if ev == "question" && !l.Fmt2 {
-		e.Nonce = ""
-	}
 	p, m := a.h.plain(l, e)
 	var j map[string]any
 	if err := json.Unmarshal([]byte(p), &j); err != nil {
@@ -211,36 +208,36 @@ func TestAskRequest(t *testing.T) {
 	// Asked in a tmux pane: the request says where (if/event-v2#script), each field on its own paths.
 	placeEnv(t, "TMUX", "/tmp/tmux-501/default,4242,0", "TMUX_PANE", "%7")
 	wd, _ := os.Getwd()
-	tunnel, relay, old := askLink(true, true), askLink(false, true), askLink(false, false)
+	tunnel, relay := askLink(true), askLink(false)
 	// A yes or no: a permission whose window is other, approve and deny everywhere.
-	for _, l := range []*links.Link{tunnel, relay, old} {
+	for _, l := range []*links.Link{tunnel, relay} {
 		a, ev, j, m := askPlain(t, AskOpts{Question: "Deploy to \"staging\"?", Title: "deploy.sh", Timeout: 120}, l)
 		req, _ := j["req"].(map[string]any)
 		if ev != "permission" || j["ev"] != "permission" || j["app"] != "script" || j["msg"] != "deploy.sh: Deploy to \"staging\"?" ||
 			j["nonce"] != "ffeeddccbbaa99887766554433221100" || j["fmt"] != float64(2) || j["host"] != "dev-box" {
-			t.Errorf("tunnel %v fmt2 %v: %v", l.Tunnel, l.Fmt2, j)
+			t.Errorf("tunnel %v: %v", l.Tunnel, j)
 		}
 		// No field of an agent session: it is no agent's.
 		for _, k := range []string{"sid", "tid", "sub", "turn", "st", "alerts", "alerts_skipped", "title", "cut", "av", "msess"} {
 			if _, has := j[k]; has {
-				t.Errorf("tunnel %v fmt2 %v: %s is sent: %v", l.Tunnel, l.Fmt2, k, j)
+				t.Errorf("tunnel %v: %s is sent: %v", l.Tunnel, k, j)
 			}
 		}
 		tab, _ := json.Marshal(j["tab"])
 		if j["mux"] != "tmux" || j["pane"] != "%7" || j["cwd"] != filepath.Base(wd) {
-			t.Errorf("tunnel %v fmt2 %v: no place: %v", l.Tunnel, l.Fmt2, j)
+			t.Errorf("tunnel %v: no place: %v", l.Tunnel, j)
 		}
 		if l.Tunnel && (j["dir"] != wd || j["msock"] != "/tmp/tmux-501/default" || string(tab) != "{\"st\":\"c\",\"why\":\"mux\"}" || j["tms"] == nil) {
 			t.Errorf("tunnel: %v", j)
 		}
 		if !l.Tunnel && (j["dir"] != nil || j["msock"] != nil || j["tab"] != nil || j["tms"] != nil) {
-			t.Errorf("relay fmt2 %v: a tunnel's field: %v", l.Fmt2, j)
+			t.Errorf("relay: a tunnel's field: %v", j)
 		}
 		ask, _ := req["ask"].(map[string]any)
 		can, _ := json.Marshal(req["can"])
 		if req["id"] != "st-0123456789abcdef" || req["win"] != "other" || req["tool"] != "deploy.sh" || req["wait"] != "shared" ||
 			ask["text"] != "Deploy to \"staging\"?" || string(can) != "[\"allow\",\"deny\"]" {
-			t.Errorf("tunnel %v fmt2 %v: req %v", l.Tunnel, l.Fmt2, req)
+			t.Errorf("tunnel %v: req %v", l.Tunnel, req)
 		}
 		if m.Req != "st-0123456789abcdef" || strings.Join(m.Can, ",") != "allow,deny" || m.Win != "other" {
 			t.Errorf("meta %+v", m)
@@ -249,7 +246,7 @@ func TestAskRequest(t *testing.T) {
 			t.Errorf("title %q", a.title)
 		}
 	}
-	// Choices: one question, decidable where a link takes decisions on questions.
+	// Choices: one question, decidable on every link.
 	o := AskOpts{Question: "Which environment?", Title: "deploy.sh", Timeout: 120, Choices: []string{"staging", "prod", "skip"}}
 	for _, l := range []*links.Link{tunnel, relay} {
 		_, ev, j, m := askPlain(t, o, l)
@@ -269,10 +266,6 @@ func TestAskRequest(t *testing.T) {
 		if m.Qs != 1 || strings.Join(m.Can, ",") != "answer,deny" || m.Win != "question" {
 			t.Errorf("meta %+v", m)
 		}
-	}
-	// A link that takes no decision on a question: an alert, no buttons.
-	if _, _, j, m := askPlain(t, o, old); j["nonce"] != nil || j["req"].(map[string]any)["can"] != nil || len(m.Can) != 0 {
-		t.Errorf("no fmt=2: %v %+v", j, m)
 	}
 	// The longest request fits a relay's budget with every choice left, with the longest place a
 	// relay carries too (a herdr pane and session of 64 characters each): the session goes first
@@ -336,7 +329,7 @@ func TestAskDecisions(t *testing.T) {
 		return ans, res
 	}
 	yn, ch := AskOpts{Question: "Deploy?", Timeout: 120}, AskOpts{Question: "Which?", Timeout: 120, Choices: []string{"a", "b \"q\"", "c"}}
-	tunnel, relay, old := askLink(true, true), askLink(false, true), askLink(false, false)
+	tunnel, relay := askLink(true), askLink(false)
 	pick := func(n string) string { return ",\"answers\":[{\"q\":0,\"pick\":[" + n + "]}]" }
 	for _, c := range []struct {
 		name string
@@ -347,7 +340,7 @@ func TestAskDecisions(t *testing.T) {
 		res  string
 	}{
 		{"approve (a notification's button: no extension)", yn, relay, verdict{r: "allow", x: "none"}, askAnswer{yes: true, pick: -1}, "apply"},
-		{"deny", yn, old, verdict{r: "deny", x: "none"}, askAnswer{pick: -1}, "apply"},
+		{"deny", yn, relay, verdict{r: "deny", x: "none"}, askAnswer{pick: -1}, "apply"},
 		{"approve with its extension", yn, tunnel, verdict{r: "allow", x: "ok", p: dext(rid, nonce, "allow", id, "allow", "")}, askAnswer{yes: true, pick: -1}, "apply"},
 		{"deny with its extension", yn, tunnel, verdict{r: "deny", x: "ok", p: dext(rid, nonce, "deny", id, "deny", "")}, askAnswer{pick: -1}, "apply"},
 		{"a scope this request has not", yn, tunnel, verdict{r: "allow", x: "ok", p: dext(rid, nonce, "allow", id, "allow_scope", ",\"scope\":0")}, askAnswer{}, "bad"},
@@ -425,7 +418,7 @@ func TestAskGuard(t *testing.T) {
 	}
 	id := strings.Repeat("e7", 16)
 	conf := "v=1\nrelay=" + srv.URL + "\nlink=" + id + "\nsecret=" + strings.Repeat("f8", 32) + "\nenc=" + strings.Repeat("a9", 32) +
-		"\nmac=" + strings.Repeat("ba", 32) + "\nlabel=dev-box\nkind=tunnel\nfmt=2\n"
+		"\nmac=" + strings.Repeat("ba", 32) + "\nlabel=dev-box\nkind=tunnel\n"
 	if err := os.WriteFile(filepath.Join(ld, id+".conf"), []byte(conf), 0o600); err != nil {
 		t.Fatal(err)
 	}

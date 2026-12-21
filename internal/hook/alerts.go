@@ -16,10 +16,9 @@ import (
 // level decides only what goes to relay links; tunnels get every event, and every
 // state carries the level and what it kept back. A failed read or write never fails
 // the hook: it goes on with what it read, else as with no line. Where the levels do
-// not apply (no file in use, or no line of the agent's own), a relay link of a
-// receiver that takes format v2 (fmt=2) gets needs-reply, the app's own default: every
-// such app reads the file, and a session's first events would otherwise push every
-// done and error before the app wrote the agent's line. A link without fmt gets all.
+// not apply (no file in use, or no line of the agent's own), a relay link gets
+// needs-reply, the app's own default: a session's first events would otherwise push
+// every done and error before the app wrote the agent's line.
 
 const alertsMax = 65536
 
@@ -483,112 +482,89 @@ func (h *Hook) alertCounts() (c [3]int64, ok bool) {
 func (h *Hook) alertParams() []wire.Param {
 	h.common()
 	h.alertLevel(false, false, false)
-	// The level of the links a state's receiver has: it takes format v2.
-	ps := at(nil, "alerts", h.levelV2())
+	ps := at(nil, "alerts", h.relayLevel())
 	if c, ok := h.alertCounts(); ok {
 		ps = at(ps, "askip", itoa(c[0])+" "+itoa(c[1])+" "+itoa(c[2]))
 	}
 	return ps
 }
 
-// levelV2 is the level that applies to a relay link of a receiver that takes format v2 (fmt=2;
-// every tunnel does): where the levels do not apply, needs-reply (if/session-alerts-file#default).
-func (h *Hook) levelV2() string {
+// relayLevel is the level that applies to the relay links: where the levels do not apply,
+// needs-reply (if/session-alerts-file#default). A test build (-tags hooktest) takes another one
+// from SIMPLETERM_HOOK_TEST_RELAY_LEVEL, also in a run without SIMPLETERM_HOOK_TEST=1:
+// tests/run_tests.py runs every case at all, so that its relay sees every event, but the cases of
+// the levels themselves. A released program never reads it (t_release_build).
+func (h *Hook) relayLevel() string {
 	if h.Al.Applies {
 		return h.Al.Lvl
+	}
+	if l := os.Getenv("SIMPLETERM_HOOK_TEST_RELAY_LEVEL"); sys.Testing && alertLevelName(l) {
+		return l
 	}
 	return "needs-reply"
 }
 
-// relayHold is what a session's level (or the relay cooldown) keeps an event from: V2 the relay
-// links with fmt=2, V1 those without (holdRelays).
-type relayHold struct{ V1, V2 bool }
-
-// of tells whether the event is kept from relay link l.
-func (k relayHold) of(l *links.Link) bool {
-	if l.Fmt2 {
-		return k.V2
-	}
-	return k.V1
-}
-
-// relayKinds tells which relay links there are: without fmt=2 (v1), with it (v2).
-func (h *Hook) relayKinds() (v1, v2 bool) {
+// hasRelay tells whether a relay link is there.
+func (h *Hook) hasRelay() bool {
 	for _, f := range h.Links {
 		if l, _ := links.Load(f, h.runDir()); l != nil && !l.Tunnel {
-			v1, v2 = v1 || !l.Fmt2, v2 || l.Fmt2
+			return true
 		}
 	}
-	return v1, v2
+	return false
 }
 
-// holdRelays tells which relay links the level now keeps an event from
-// (if/session-alerts-hook#levels); when it keeps it from one there is, the event is logged and
+// holdRelays tells whether the level now keeps an event from the relay links
+// (if/session-alerts-hook#levels); when it does and there is one, the event is logged and
 // counted. A done that asks nothing and an error also wait out the session's relay cooldown
 // (cooling). One answer per event (its request and its notify-only copy ask again):
-// run/alh.<rid>.
-func (h *Hook) holdRelays(ev, rid string) (k relayHold) {
+// run/alh.<rid>, 1 kept, 0 not.
+func (h *Hook) holdRelays(ev, rid string) bool {
 	switch ev {
 	case "resolved", "notify", "test", "usage":
-		return k
+		return false
 	}
 	// A script's request (simpleterm ask) is of no agent session: no level applies to it.
-	if h.App == "script" {
-		return k
-	}
-	v1, v2 := h.relayKinds()
-	if !v1 && !v2 {
-		return k
+	if h.App == "script" || !h.hasRelay() {
+		return false
 	}
 	f := ""
 	if wire.IsHex(rid, 16) {
 		f = h.run("alh." + rid)
 		s, _ := sys.Head(f, 64)
-		if w := strings.Fields(s); len(w) == 2 {
-			switch w[1] {
-			case "1":
-				return relayHold{true, true}
-			case "2":
-				return relayHold{V2: true}
-			case "0":
-				return k
-			}
+		if w := strings.Fields(s); len(w) == 2 && (w[1] == "1" || w[1] == "0") {
+			return w[1] == "1"
 		}
 	}
 	h.common()
 	h.alertLevel(false, false, false)
 	wants := ev == "permission" || ev == "question" || ev == "auth" ||
 		(ev == "done" && h.Spec != nil && h.Spec.Has("turn.asks", "true"))
-	lvl := h.levelV2()
-	k.V2 = lvl == "none" || (lvl == "needs-reply" && !wants)
-	// A link without fmt=2 keeps all where the levels do not apply.
-	k.V1 = h.Al.Applies && k.V2
-	kept := (k.V1 && v1) || (k.V2 && v2)
-	if !wants && ((v1 && !k.V1) || (v2 && !k.V2)) && h.cooling(ev) {
+	lvl := h.relayLevel()
+	kept := lvl == "none" || (lvl == "needs-reply" && !wants)
+	hold := kept
+	if !wants && !kept && h.cooling(ev) {
 		h.log("route ev="+ev, "cooldown")
-		k = relayHold{true, true}
+		hold = true
 	}
 	if f != "" {
 		v := " 0\n"
-		switch {
-		case k.V1 && k.V2:
+		if hold {
 			v = " 1\n"
-		case k.V2:
-			v = " 2\n"
 		}
 		_ = sys.Write(f, ev+v)
 	}
 	if kept {
 		h.skipped(ev)
 	}
-	return k
+	return hold
 }
 
 // relayCool is how many seconds a session's done that asks nothing, or its error, is kept from
 // the relay links after one of its kind went to them (relay_cooldown; 0: none): an agent in a
 // loop of short turns pushes once, not at every turn. It is dropped there, not sent later; the
 // tunnels get every one, at once. A turn a person started is never held: they may have left.
-func (h *Hook) relayCool() int64 { return h.confInt("relay_cooldown", 45) }
+func (h *Hook) relayCool() int64 { return h.confSecs("relay_cooldown") }
 
 // coolable tells whether event e takes part in the relay cooldown: a done that asks nothing, an
 // error.
@@ -634,7 +610,7 @@ func (h *Hook) skipped(ev string) {
 	dir := filepath.Join(h.skipDir(), h.App)
 	_ = sys.MkPrivate(h.skipDir())
 	lg := filepath.Join(h.skipDir(), "log")
-	if sys.Append(lg, "relay-skip "+itoa(h.Now)+" "+h.App+" "+ev+" "+h.levelV2()+"\n") != nil {
+	if sys.Append(lg, "relay-skip "+itoa(h.Now)+" "+h.App+" "+ev+" "+h.relayLevel()+"\n") != nil {
 		h.log("alerts skip-log-failed")
 	}
 	// A line is 30 bytes at least: no need to read a small log.

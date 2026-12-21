@@ -504,7 +504,7 @@ func (h *Hook) bgPause(ask bool) {
 // bgLater: only work that may run for good is left: it may never wake the agent. After
 // bg_done_after seconds of the same pause, done goes once, saying what still runs.
 func (h *Hook) bgLater(token, what string) {
-	w := h.confInt("bg_done_after", 600)
+	w := h.confSecs("bg_done_after")
 	if len(h.Links) == 0 || w <= 0 {
 		return
 	}
@@ -593,7 +593,7 @@ func (h *Hook) goalLater(rollout string) {
 	c.MsgF, c.TGoal = c.Last, ""
 	c.prep(c.turnParams("done", "", false))
 	_ = sys.Write(h.run(h.Sid+".goal"), h.Rid+"\n")
-	c.later(Job{Kind: "goal", N: h.confInt("codex_goal_check", 5), A: []string{h.Rid, rollout, itoa(off)}})
+	c.later(Job{Kind: "goal", N: h.confSecs("codex_goal_check"), A: []string{h.Rid, rollout, itoa(off)}})
 	h.adopt(c)
 }
 

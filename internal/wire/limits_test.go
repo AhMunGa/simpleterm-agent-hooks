@@ -47,7 +47,7 @@ func claudeQuestion(q, h string, opts ...string) Spec {
 func build(t *testing.T, sp Spec, ev, msg string, tunnel bool) (string, map[string]any) {
 	t.Helper()
 	p, _ := Build(&Event{Rid: "0123456789abcdef", Ev: ev, App: "claude-code", Host: "dev-box", Cwd: "my-project", HasMsg: true,
-		Msg: msg, TS: "1793232000", Spec: &sp, Tunnel: tunnel, Fmt2: true, Decide: true, Nonce: "ffeeddccbbaa99887766554433221100"})
+		Msg: msg, TS: "1793232000", Spec: &sp, Tunnel: tunnel, Decide: true, Nonce: "ffeeddccbbaa99887766554433221100"})
 	var j map[string]any
 	if err := json.Unmarshal([]byte(p), &j); err != nil || !utf8.ValidString(p) {
 		t.Fatalf("not JSON: %v: %s", err, p)
@@ -202,7 +202,7 @@ func TestWorstCaseBudgets(t *testing.T) {
 			for _, decide := range []bool{true, false} {
 				sp := worstSpec(text)
 				e := &Event{Rid: "0123456789abcdef", Ev: "question", App: "claude-code", Host: big, Cwd: big, HasMsg: true, Msg: big,
-					HasTitle: true, Title: big, TS: "1793232000", Spec: &sp, Tunnel: tunnel, Fmt2: true, Decide: decide,
+					HasTitle: true, Title: big, TS: "1793232000", Spec: &sp, Tunnel: tunnel, Decide: decide,
 					Nonce: "ffeeddccbbaa99887766554433221100"}
 				p, _ := Build(e)
 				q, _ := Build(e)
@@ -281,7 +281,7 @@ func TestBuildClosesFence(t *testing.T) {
 				jsonx.Line{P: "req.win", T: 's', V: c.win}, jsonx.Line{P: "req.ask", T: 'o'}, jsonx.Line{P: "req.ask.text", T: 's', V: body})
 		}
 		p, _ := Build(&Event{Rid: "0123456789abcdef", Ev: "permission", App: "claude-code", Host: "h", Cwd: "c", HasMsg: true, Msg: "m",
-			TS: "1793232000", Spec: &sp, Tunnel: c.tunnel, Decide: true, Fmt2: true, Nonce: "n"})
+			TS: "1793232000", Spec: &sp, Tunnel: c.tunnel, Decide: true, Nonce: "n"})
 		var j map[string]any
 		if err := json.Unmarshal([]byte(p), &j); err != nil {
 			t.Fatalf("%s: %v", c.path, err)
@@ -305,7 +305,7 @@ func TestBuildClosesFence(t *testing.T) {
 	sp := Spec{Lines: []jsonx.Line{{P: "fmt", T: 'r', V: "2"}, {P: "req", T: 'o'}, {P: "req.id", T: 's', V: "st-ab"},
 		{P: "req.win", T: 's', V: "plan"}, {P: "req.ask", T: 'o'}, {P: "req.ask.text", T: 's', V: short}}}
 	p, _ := Build(&Event{Rid: "0123456789abcdef", Ev: "permission", App: "claude-code", Host: "h", Cwd: "c", HasMsg: true, Msg: "m",
-		TS: "1793232000", Spec: &sp, Decide: true, Fmt2: true, Nonce: "n"})
+		TS: "1793232000", Spec: &sp, Decide: true, Nonce: "n"})
 	if !strings.Contains(p, "\"text\":\""+short+"\"}") || strings.Contains(p, "\"cut\"") {
 		t.Errorf("not cut: %s", p)
 	}
@@ -334,7 +334,7 @@ func TestLongCJKQuestionKeepsItsChoices(t *testing.T) {
 			sp := MakeSpec(jsonx.Facts(in), append([]Param{{K: "rkind", V: "claude_perm"}, {K: "rid", V: "0123456789abcdef"},
 				{K: "sid", V: "872e63d5-f55f-46fa-93db-a0062d1259fb"}, {K: "pv", V: "0.15.0"}}, mux...))
 			p, _ := Build(&Event{Rid: "0123456789abcdef", Ev: "question", App: "claude-code", Host: "dev-box", Cwd: cwd, HasMsg: true,
-				Msg: q, TS: "1793232000", Spec: &sp, Fmt2: true, Decide: true, Nonce: "ffeeddccbbaa99887766554433221100"})
+				Msg: q, TS: "1793232000", Spec: &sp, Decide: true, Nonce: "ffeeddccbbaa99887766554433221100"})
 			var j map[string]any
 			if err := json.Unmarshal([]byte(p), &j); err != nil {
 				t.Fatal(err)

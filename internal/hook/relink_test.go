@@ -24,7 +24,7 @@ import (
 func linkFile(t *testing.T, dir, id, url string, tunnel bool) string {
 	t.Helper()
 	s := "v=1\nrelay=" + url + "\nlink=" + id + "\nsecret=" + strings.Repeat("f8", 32) + "\nenc=" + strings.Repeat("a9", 32) +
-		"\nmac=" + strings.Repeat("ba", 32) + "\nlabel=dev-box\nfmt=2\n"
+		"\nmac=" + strings.Repeat("ba", 32) + "\nlabel=dev-box\n"
 	if tunnel {
 		s += "kind=tunnel\n"
 	}
@@ -116,7 +116,7 @@ func TestReplayRetry(t *testing.T) {
 	t.Setenv("SIMPLETERM_HOOK_TEST_NONCE", "")
 	plain := t.TempDir()
 	t.Setenv("SIMPLETERM_HOOK_TEST_PLAIN", plain)
-	l := askLink(true, true)
+	l := askLink(true)
 	l.ID, l.File = strings.Repeat("9a", 16), "t9a"
 	l.URL = "http://127.0.0.1:1" // nobody listens there
 	r, cancel := askRequest(t)
@@ -245,7 +245,7 @@ func TestReplay(t *testing.T) {
 	plain := t.TempDir()
 	t.Setenv("SIMPLETERM_HOOK_TEST_PLAIN", plain)
 	srv := newTunnel(t, plain, true)
-	relay := &reqLink{l: askLink(false, true), waiting: true, took: true, ans: answer{code: 200, push: "sent"}, dec: true, marked: true}
+	relay := &reqLink{l: askLink(false), waiting: true, took: true, ans: answer{code: 200, push: "sent"}, dec: true, marked: true}
 	r, cancel := askRequest(t, relay)
 	defer cancel()
 	r.relink(true)
@@ -314,7 +314,7 @@ func TestReplay(t *testing.T) {
 func TestReplayOnce(t *testing.T) {
 	askHome(t)
 	srv := newTunnel(t, t.TempDir(), false)
-	mine := &reqLink{l: askLink(true, true), took: true, ans: answer{code: 200, push: "sent"}}
+	mine := &reqLink{l: askLink(true), took: true, ans: answer{code: 200, push: "sent"}}
 	r, cancel := askRequest(t, mine)
 	defer cancel()
 	r.replays = make(chan replayed, links.Max)
@@ -353,8 +353,8 @@ func TestReplayOnce(t *testing.T) {
 // A replay on its way when the request ends hears the end: the app may show it.
 func TestEndsInflight(t *testing.T) {
 	askHome(t)
-	relay := &reqLink{l: askLink(false, true), took: true, ans: answer{code: 200, push: "sent"}, marked: true}
-	tl := askLink(true, true)
+	relay := &reqLink{l: askLink(false), took: true, ans: answer{code: 200, push: "sent"}, marked: true}
+	tl := askLink(true)
 	tl.ID, tl.File = strings.Repeat("9", 32), "t9"
 	gone := &reqLink{l: tl, inflight: true}
 	refused := &reqLink{l: &links.Link{ID: strings.Repeat("8", 32), File: "t8", Tunnel: true}, took: true, ans: answer{code: 0, push: "http000"}}

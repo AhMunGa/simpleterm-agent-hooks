@@ -33,7 +33,7 @@ func firstQ(j map[string]any) map[string]any {
 // phone may show it as a quick question (if/relay-push-buttons#choices), within the 2048 bytes.
 func TestAskKoreanOnARelay(t *testing.T) {
 	askHome(t)
-	relay := askLink(false, true)
+	relay := askLink(false)
 	syllables := []rune(strings.Repeat("배포를계속할까요지금바로", 12))
 	for _, n := range []int{60, 80, 100, 110} {
 		q := string(syllables[:n])
@@ -77,7 +77,7 @@ func TestAskKoreanOptionCut(t *testing.T) {
 	for _, c := range []struct {
 		l    *links.Link
 		want string
-	}{{askLink(false, true), strings.Repeat("다", 42)}, {askLink(true, true), strings.Repeat("다", 43)}} {
+	}{{askLink(false), strings.Repeat("다", 42)}, {askLink(true), strings.Repeat("다", 43)}} {
 		_, j := relayPlain(t, o, c.l)
 		if got := firstQ(j)["opts"].([]any)[0].(map[string]any)["l"]; got != c.want {
 			t.Errorf("tunnel %v: %q", c.l.Tunnel, got)

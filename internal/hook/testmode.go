@@ -61,23 +61,14 @@ func TestMode(mode, agent string, a []string) {
 	}
 	switch mode {
 	case "conf":
-		switch k := arg(0); k {
-		case "usage":
+		switch k := keyOf(arg(0)); {
+		case k == nil:
+		case k.kind == kSecs:
+			h.print(itoa(h.confSecs(k.name)))
+		case k.kind == kFlag:
 			h.print(word(h.usageOn()))
-		case "usage_ask", "usage_ask_codex":
-			h.print(word(h.confOn(k)))
-		case "claude_wait", "codex_wait", "agy_wait", "opencode_wait":
-			h.print(itoa(h.waitCap(k[:len(k)-len("_wait")])))
-		case "poll_wait":
-			h.print(itoa(h.pollWait()))
-		case "done_delay":
-			h.print(itoa(h.doneDelay()))
-		case "bg_done_after":
-			h.print(itoa(h.confInt(k, 600)))
-		case "codex_goal_check":
-			h.print(itoa(h.confInt(k, 5)))
-		case "ask_delay":
-			h.print(itoa(h.confInt(k, 2)))
+		case k.kind == kWord:
+			h.print(word(h.confOn(k.name)))
 		}
 	case "home":
 		// The folders the program works in: the suite checks that they are its own.

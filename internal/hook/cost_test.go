@@ -17,8 +17,8 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
-// The relay cost defenses: the level where the session-alerts file does not apply, by the
-// link's fmt; an idle_prompt's reach; fast to a link with tunnel_routing=1 when there is no
+// The relay cost defenses: the level where the session-alerts file does not apply; an
+// idle_prompt's reach; fast to a link with tunnel_routing=1 when there is no
 // tunnel; a relay's 503 service_disabled; a session's relay cooldown for a done or an error;
 // a subagent's Stop.
 
@@ -34,16 +34,12 @@ func costRun(t *testing.T) *Hook {
 	return h
 }
 
-// costLink adds a link file to url: fmt=2 unless v1, tunnel_routing=1 with routing, a tunnel
-// with tunnel.
-func costLink(t *testing.T, h *Hook, id, url string, v1, routing, tunnel bool) *links.Link {
+// costLink adds a link file to url: tunnel_routing=1 with routing, a tunnel with tunnel.
+func costLink(t *testing.T, h *Hook, id, url string, routing, tunnel bool) *links.Link {
 	t.Helper()
 	f := linkFile(t, h.linkDir(), id, url, tunnel)
 	b, _ := os.ReadFile(f)
 	s := string(b)
-	if v1 {
-		s = strings.Replace(s, "fmt=2\n", "", 1)
-	}
 	if routing {
 		s += "tunnel_routing=1\n"
 	}
@@ -66,8 +62,8 @@ func costAlerts(t *testing.T, h *Hook, text string) {
 }
 
 var (
-	idV2 = strings.Repeat("a1", 16)
-	idV1 = strings.Repeat("b2", 16)
+	idR  = strings.Repeat("a1", 16)
+	idR2 = strings.Repeat("b2", 16)
 	idT  = strings.Repeat("c3", 16)
 )
 
@@ -81,48 +77,48 @@ func asEvent(h *Hook, ev string, asks bool) {
 	h.prep(nil)
 }
 
-// Where the levels do not apply (no file, a later format, no line of the agent's own), a link
-// with fmt=2 is at needs-reply and one without at all; where they apply, every link is at the
-// session's level. Explicit all and none lines are as before.
+// Where the levels do not apply (no file, a later format, no line of the agent's own), the relay
+// links are at needs-reply; where they apply, at the session's level. Explicit all and none lines
+// are as before.
 func TestLevelWithoutFile(t *testing.T) {
 	type c struct {
 		ev   string
 		asks bool
-		want relayHold
+		want bool
 	}
-	all, v2only, none := relayHold{true, true}, relayHold{V2: true}, relayHold{}
+	const held, none = true, false
 	for _, f := range []struct {
 		name, text, alerts string
 		cases              []c
 	}{
-		{"no file", "", "needs-reply", []c{{"done", false, v2only}, {"error", false, v2only}, {"done", true, none},
+		{"no file", "", "needs-reply", []c{{"done", false, held}, {"error", false, held}, {"done", true, none},
 			{"question", false, none}, {"permission", false, none}, {"auth", false, none}, {"notify", false, none}, {"resolved", false, none}}},
 		{"a later format", "v=2\nagent\tclaude-code\tv=1\nclaude-code\ts1\t-\tall\t100\n", "needs-reply",
-			[]c{{"done", false, v2only}, {"question", false, none}}},
+			[]c{{"done", false, held}, {"question", false, none}}},
 		{"another agent's line only", "v=1\nagent\tcodex\tv=1\nclaude-code\ts1\t-\tall\t100\n", "needs-reply",
-			[]c{{"done", false, v2only}}},
+			[]c{{"done", false, held}}},
 		{"the agent's line, no session line", "v=1\nagent\tclaude-code\tv=1\n", "needs-reply",
-			[]c{{"done", false, all}, {"error", false, all}, {"done", true, none}, {"question", false, none}}},
+			[]c{{"done", false, held}, {"error", false, held}, {"done", true, none}, {"question", false, none}}},
 		{"all", "v=1\nagent\tclaude-code\tv=1\nclaude-code\ts1\t-\tall\t100\n", "all",
 			[]c{{"done", false, none}, {"error", false, none}, {"question", false, none}}},
 		{"none", "v=1\nagent\tclaude-code\tv=1\nclaude-code\ts1\t-\tnone\t100\n", "none",
-			[]c{{"done", true, all}, {"question", false, all}, {"permission", false, all}, {"resolved", false, none}}},
+			[]c{{"done", true, held}, {"question", false, held}, {"permission", false, held}, {"resolved", false, none}}},
 	} {
 		t.Run(f.name, func(t *testing.T) {
 			h := costRun(t)
-			costLink(t, h, idV2, "http://127.0.0.1:1", false, false, false)
-			costLink(t, h, idV1, "http://127.0.0.1:1", true, false, false)
+			costLink(t, h, idR, "http://127.0.0.1:1", false, false)
+			costLink(t, h, idR2, "http://127.0.0.1:1", false, false)
 			if f.text != "" {
 				costAlerts(t, h, f.text)
 			}
 			for _, x := range f.cases {
 				asEvent(h, x.ev, x.asks)
 				if got := h.holdRelays(x.ev, h.Rid); got != x.want {
-					t.Errorf("%s (asks %v): %+v, want %+v", x.ev, x.asks, got, x.want)
+					t.Errorf("%s (asks %v): held %v, want %v", x.ev, x.asks, got, x.want)
 				}
 				// One answer per event: asked again, the same.
 				if got := h.holdRelays(x.ev, h.Rid); got != x.want {
-					t.Errorf("%s asked again: %+v, want %+v", x.ev, got, x.want)
+					t.Errorf("%s asked again: held %v, want %v", x.ev, got, x.want)
 				}
 			}
 			ps := h.alertParams()
@@ -133,21 +129,23 @@ func TestLevelWithoutFile(t *testing.T) {
 	}
 }
 
-// What the needs-reply of a fmt=2 link keeps back is counted and logged; nothing is where only
-// links without fmt=2 are there (they get it).
+// What needs-reply keeps from the relay links is counted and logged; nothing is where only
+// tunnels are there (they get every event).
 func TestLevelWithoutFileCounts(t *testing.T) {
 	h := costRun(t)
-	costLink(t, h, idV1, "http://127.0.0.1:1", true, false, false)
+	costLink(t, h, idT, "http://127.0.0.1:1", false, true)
 	asEvent(h, "done", false)
-	if k := h.holdRelays("done", h.Rid); k.of(&links.Link{}) {
-		t.Errorf("a link without fmt=2 kept from a done: %+v", k)
+	if h.holdRelays("done", h.Rid) {
+		t.Error("held with no relay link there")
 	}
 	if sys.IsFile(filepath.Join(h.skipDir(), "log")) {
-		t.Error("counted with no fmt=2 link there")
+		t.Error("counted with no relay link there")
 	}
-	costLink(t, h, idV2, "http://127.0.0.1:1", false, false, false)
+	costLink(t, h, idR, "http://127.0.0.1:1", false, false)
 	asEvent(h, "done", false)
-	h.holdRelays("done", h.Rid)
+	if !h.holdRelays("done", h.Rid) {
+		t.Error("a done that asks nothing went to a relay at needs-reply")
+	}
 	b, _ := os.ReadFile(filepath.Join(h.skipDir(), "log"))
 	c, _ := os.ReadFile(filepath.Join(h.skipDir(), "claude-code", "s1"))
 	if !strings.HasSuffix(string(b), " claude-code done needs-reply\n") || string(c) != "1 0 0\n" {
@@ -155,16 +153,21 @@ func TestLevelWithoutFileCounts(t *testing.T) {
 	}
 }
 
-// deliver leaves out the relay links the level keeps the event from, by their fmt.
-func TestDeliverHoldByFmt(t *testing.T) {
-	r2, r1 := newFake(t), newFake(t)
+// deliver leaves out the relay links the level keeps the event from; the tunnels get it.
+func TestDeliverHold(t *testing.T) {
+	r, tu := newFake(t), newFake(t)
 	h := costRun(t)
-	costLink(t, h, idV2, r2.URL, false, false, false)
-	costLink(t, h, idV1, r1.URL, true, false, false)
+	costLink(t, h, idR, r.URL, false, false)
+	costLink(t, h, idT, tu.URL, false, true)
 	asEvent(h, "done", false)
-	h.deliver(&Job{Kind: "send", Ev: h.newEvent("done", h.Rid), Scope: "all", Hold: relayHold{V2: true}})
-	if a, b := len(r2.got("/v1/ingest")), len(r1.got("/v1/ingest")); a != 0 || b != 1 {
-		t.Errorf("fmt=2 link %d, link without fmt %d; want 0 and 1", a, b)
+	h.deliver(&Job{Kind: "send", Ev: h.newEvent("done", h.Rid), Scope: "all", Hold: true})
+	if a, b := len(r.got("/v1/ingest")), len(tu.got("/v1/ingest")); a != 0 || b != 1 {
+		t.Errorf("held: relay %d, tunnel %d; want 0 and 1", a, b)
+	}
+	asEvent(h, "done", false)
+	h.deliver(&Job{Kind: "send", Ev: h.newEvent("done", h.Rid), Scope: "all"})
+	if a := len(r.got("/v1/ingest")); a != 1 {
+		t.Errorf("not held: relay %d, want 1", a)
 	}
 }
 
@@ -177,7 +180,7 @@ func TestIdlePrompt(t *testing.T) {
 			t.Setenv("PATH", t.TempDir())
 			h := costRun(t)
 			h.Agent = agent
-			costLink(t, h, idV2, "http://127.0.0.1:1", false, false, false)
+			costLink(t, h, idR, "http://127.0.0.1:1", false, false)
 			h.Event, h.NType, h.Last = "Notification", "idle_prompt", "Should I use A or B?"
 			if agent == "claude" {
 				h.claude()
@@ -190,7 +193,7 @@ func TestIdlePrompt(t *testing.T) {
 					sends = append(sends, j)
 				}
 			}
-			if len(sends) != 1 || sends[0].Ev.Ev != "question" || sends[0].Scope != "tunnel" || (sends[0].Hold != relayHold{}) {
+			if len(sends) != 1 || sends[0].Ev.Ev != "question" || sends[0].Scope != "tunnel" || sends[0].Hold {
 				t.Fatalf("jobs %+v", h.jobs)
 			}
 		})
@@ -204,8 +207,8 @@ func TestTunnelRoutingFast(t *testing.T) {
 	t.Run("no tunnel", func(t *testing.T) {
 		ra, rb := newFake(t), newFake(t)
 		h := costRun(t)
-		costLink(t, h, idV2, ra.URL, false, true, false)
-		costLink(t, h, idV1, rb.URL, false, false, false)
+		costLink(t, h, idR, ra.URL, true, false)
+		costLink(t, h, idR2, rb.URL, false, false)
 		h.deliver(&Job{Kind: "send", Ev: h.newEvent("question", h.Rid), Scope: "all"})
 		ga, gb := ra.got("/v1/ingest"), rb.got("/v1/ingest")
 		if len(ga) != 1 || !fast(ga[0].body) || len(gb) != 1 || fast(gb[0].body) {
@@ -215,8 +218,8 @@ func TestTunnelRoutingFast(t *testing.T) {
 	t.Run("a tunnel that does not route", func(t *testing.T) {
 		ra, tu := newFake(t), newFake(t)
 		h := costRun(t)
-		costLink(t, h, idV2, ra.URL, false, true, false)
-		costLink(t, h, idT, tu.URL, false, false, true)
+		costLink(t, h, idR, ra.URL, true, false)
+		costLink(t, h, idT, tu.URL, false, true)
 		h.deliver(&Job{Kind: "send", Ev: h.newEvent("question", h.Rid), Scope: "all"})
 		if ga := ra.got("/v1/ingest"); len(ga) != 1 || fast(ga[0].body) {
 			t.Errorf("%+v", ga)
@@ -225,7 +228,7 @@ func TestTunnelRoutingFast(t *testing.T) {
 	t.Run("a relay-only job", func(t *testing.T) {
 		ra := newFake(t)
 		h := costRun(t)
-		costLink(t, h, idV2, ra.URL, false, true, false)
+		costLink(t, h, idR, ra.URL, true, false)
 		e := h.newEvent("question", h.Rid)
 		e.NoTunnel = true
 		h.deliver(&Job{Kind: "send", Ev: e, Scope: "relay"})
@@ -235,7 +238,7 @@ func TestTunnelRoutingFast(t *testing.T) {
 	})
 	t.Run("seal", func(t *testing.T) {
 		h := costRun(t)
-		l := askLink(false, true)
+		l := askLink(false)
 		l.TunnelRouting = true
 		for _, c := range []struct {
 			ev       string
@@ -345,8 +348,8 @@ func TestRelayCooldown(t *testing.T) {
 			relayURL = ra.URL
 		}
 		h := costRun(t)
-		costLink(t, h, idV2, relayURL, false, false, false)
-		costLink(t, h, idT, tu.URL, false, false, true)
+		costLink(t, h, idR, relayURL, false, false)
+		costLink(t, h, idT, tu.URL, false, true)
 		costAlerts(t, h, "v=1\nagent\tclaude-code\tv=1\nclaude-code\ts1\t-\tall\t100\n")
 		if conf != "" {
 			if err := os.WriteFile(filepath.Join(h.StDir, "agent-hook.conf"), []byte(conf), 0o600); err != nil {
@@ -450,7 +453,7 @@ func TestRelayCooldown(t *testing.T) {
 // A Stop with agent_id is a subagent's: no done, no turn end, nothing written for the session.
 func TestSubagentStop(t *testing.T) {
 	h := costRun(t)
-	costLink(t, h, idV2, "http://127.0.0.1:1", false, false, false)
+	costLink(t, h, idR, "http://127.0.0.1:1", false, false)
 	h.Event, h.AgentID, h.Last = "Stop", "agent-1", "All tests pass."
 	h.claude()
 	if len(h.jobs) != 0 || sys.IsFile(h.run(h.Sid+".res")) || sys.IsFile(h.run(h.Sid+".done")) {

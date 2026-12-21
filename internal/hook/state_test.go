@@ -23,7 +23,7 @@ func TestSendTestPlace(t *testing.T) {
 	if err := sys.MkPrivate(h.StDir, h.runDir(), h.linkDir()); err != nil {
 		t.Fatal(err)
 	}
-	ids := []string{idV2, idV1, idT, strings.Repeat("d4", 16)}
+	ids := []string{idR, idR2, idT, strings.Repeat("d4", 16)}
 	for k, id := range ids {
 		linkFile(t, h.linkDir(), id, s.URL, k >= 2)
 	}
@@ -78,7 +78,7 @@ func TestResultEventCommon(t *testing.T) {
 // (if/session-alerts-hook#levels), and a level holds none of its requests back.
 func TestScriptNoLevel(t *testing.T) {
 	h := costRun(t)
-	costLink(t, h, idV2, "http://127.0.0.1:1", false, false, false)
+	costLink(t, h, idR, "http://127.0.0.1:1", false, false)
 	costAlerts(t, h, "v=1\nagent\tclaude-code\tv=1\nclaude-code\ts1\t-\tnone\t1793232000\n")
 	before, _ := os.ReadFile(h.alertFile())
 	for _, agent := range []string{"notify", "ask"} {
@@ -88,10 +88,10 @@ func TestScriptNoLevel(t *testing.T) {
 		if s.Al.Synced {
 			t.Errorf("%s: the alert lines were read", agent)
 		}
-		// (No script sends a done: the level would hold it from a fmt=2 relay, with no file line.)
+		// (No script sends a done: the level would hold it from a relay, with no file line.)
 		for _, ev := range []string{"permission", "question", "done"} {
-			if k := s.holdRelays(ev, "0123456789abcdef"); k != (relayHold{}) {
-				t.Errorf("%s %s: %+v", agent, ev, k)
+			if s.holdRelays(ev, "0123456789abcdef") {
+				t.Errorf("%s %s: held", agent, ev)
 			}
 		}
 	}

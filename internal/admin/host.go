@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -253,7 +254,6 @@ type LinkState struct {
 	State         string `json:"state"`          // ok, revoked or invalid
 	Why           string `json:"why,omitempty"`  // invalid: version, fields, relay, too-large, symlink-target, unreadable
 	Kind          string `json:"kind,omitempty"` // relay or tunnel
-	Fmt           int    `json:"fmt,omitempty"`  // 2, else 1
 	TunnelRouting bool   `json:"tunnelRouting,omitempty"`
 	Relay         string `json:"relay,omitempty"`
 	Symlink       bool   `json:"symlink,omitempty"`
@@ -262,29 +262,30 @@ type LinkState struct {
 
 // State is the answer of state: what the app reads of this host at connect, in one call.
 type State struct {
-	V         int            `json:"v"`
-	OK        bool           `json:"ok"`
-	Version   string         `json:"version"`
-	Caps      []string       `json:"caps"`
-	OS        string         `json:"os"`
-	Binary    string         `json:"binary"` // the version that ~/.simpleterm/bin/simpleterm-hook runs, "" none
-	Dir       bool           `json:"dir"`    // ~/.simpleterm is there
-	Private   bool           `json:"private"`
-	Source    bool           `json:"source"`
-	Agents    []Agent        `json:"agents"`
-	Group     Group          `json:"group"`
-	Reinstall File           `json:"reinstall"`
-	Conf      File           `json:"conf"`
-	Settings  map[string]any `json:"settings"` // agent-hook.conf as the hooks read it
-	Alerts    File           `json:"alerts"`
-	Links     []LinkState    `json:"links"`
+	V         int               `json:"v"`
+	OK        bool              `json:"ok"`
+	Version   string            `json:"version"`
+	Caps      []string          `json:"caps"`
+	OS        string            `json:"os"`
+	Binary    string            `json:"binary"` // the version that ~/.simpleterm/bin/simpleterm-hook runs, "" none
+	Dir       bool              `json:"dir"`    // ~/.simpleterm is there
+	Private   bool              `json:"private"`
+	Source    bool              `json:"source"`
+	Agents    []Agent           `json:"agents"`
+	Group     Group             `json:"group"`
+	Reinstall File              `json:"reinstall"`
+	Conf      File              `json:"conf"`
+	Values    map[string]string `json:"values"`   // agent-hook.conf's keys that have a line, the value as read
+	Settings  map[string]any    `json:"settings"` // agent-hook.conf as the hooks take it
+	Alerts    File              `json:"alerts"`
+	Links     []LinkState       `json:"links"`
 }
 
 // HostState reads what the app needs at connect: what scan says, and the app's files.
 func HostState() State {
 	s := ScanHost()
 	out := State{V: 1, OK: true, Version: version.Version, Caps: Caps, OS: platform(), Source: s.Source, Agents: s.Agents,
-		Settings: s.Conf, Links: []LinkState{}}
+		Settings: s.Conf, Values: map[string]string{}, Links: []LinkState{}}
 	out.Binary, _ = current(installDir())
 	d := stDir()
 	if d == "" {
@@ -295,7 +296,9 @@ func HostState() State {
 	}
 	out.Group = readGroup(filepath.Join(d, "group"))
 	out.Reinstall, _ = readFile(filepath.Join(d, "reinstall"), maxMarks)
-	out.Conf, _ = readFile(filepath.Join(d, "agent-hook.conf"), maxConf)
+	var conf []byte
+	out.Conf, conf = readFile(filepath.Join(d, "agent-hook.conf"), maxConf)
+	out.Values = hook.ConfValues(string(conf))
 	out.Alerts, _ = readFile(filepath.Join(d, "session-alerts"), maxConf)
 	out.Links = linkStates(filepath.Join(d, "links"), filepath.Join(d, "run"))
 	return out
@@ -355,12 +358,9 @@ func linkStates(dir, runDir string) []LinkState {
 			out = append(out, s)
 			continue
 		}
-		s.State, s.Kind, s.Fmt, s.TunnelRouting, s.Relay = "ok", "relay", 1, l.TunnelRouting, l.URL
+		s.State, s.Kind, s.TunnelRouting, s.Relay = "ok", "relay", l.TunnelRouting, l.URL
 		if l.Tunnel {
 			s.Kind = "tunnel"
-		}
-		if l.Fmt2 {
-			s.Fmt = 2
 		}
 		if l.ID != id {
 			s.State, s.Why = "invalid", "fields"
@@ -506,16 +506,14 @@ func LinkPut(in io.Reader) Reply {
 	return done(map[string]any{"linkId": id})
 }
 
-// LinkSet changes the fmt and tunnel_routing lines of a link file that is there, the only lines
-// the app changes after writing one (if/link-files#fmt): {"linkId", "fmt": 1 or 2,
-// "tunnelRouting": true or false}, each optional. A line set is dropped wherever it is and
-// added last (fmt=2, tunnel_routing=1); fmt 1 and tunnelRouting false only drop it. The file
-// is mode 600, as every link file: it holds the link's keys. It must be the link file of linkId
-// (v=1, link=<linkId>), at most 4096 bytes.
+// LinkSet changes the tunnel_routing line of a link file that is there, the only line the app
+// changes after writing one: {"linkId", "tunnelRouting": true or false}. The line is dropped
+// wherever it is and, for true, added last (tunnel_routing=1). The file is mode 600, as every
+// link file: it holds the link's keys. It must be the link file of linkId (v=1, link=<linkId>),
+// at most 4096 bytes.
 func LinkSet(in io.Reader) Reply {
 	var req struct {
 		LinkID        *string `json:"linkId"`
-		Fmt           *int    `json:"fmt"`
 		TunnelRouting *bool   `json:"tunnelRouting"`
 	}
 	if r, ok := request(in, &req); !ok {
@@ -524,10 +522,8 @@ func LinkSet(in io.Reader) Reply {
 	switch {
 	case req.LinkID == nil || !wire.IsHex(*req.LinkID, 32):
 		return refuse("invalid-linkId")
-	case req.Fmt != nil && *req.Fmt != 1 && *req.Fmt != 2:
-		return refuse("bad-request", "field", "fmt")
-	case req.Fmt == nil && req.TunnelRouting == nil:
-		return refuse("bad-request", "field", "fmt")
+	case req.TunnelRouting == nil:
+		return refuse("bad-request", "field", "tunnelRouting")
 	}
 	id := *req.LinkID
 	d, r, ok := setUp()
@@ -559,7 +555,7 @@ func LinkSet(in io.Reader) Reply {
 	isV, isLink := false, false
 	for _, l := range lines {
 		switch k := key(l); {
-		case k == "fmt" && req.Fmt != nil, k == "tunnel_routing" && req.TunnelRouting != nil:
+		case k == "tunnel_routing":
 			continue
 		case strings.TrimSuffix(l, "\r") == "v=1":
 			isV = true
@@ -571,11 +567,8 @@ func LinkSet(in io.Reader) Reply {
 	if !isV || !isLink {
 		return refuse("not-a-link", "linkId", id)
 	}
-	if req.TunnelRouting != nil && *req.TunnelRouting {
+	if *req.TunnelRouting {
 		keep = append(keep, "tunnel_routing=1")
-	}
-	if req.Fmt != nil && *req.Fmt == 2 {
-		keep = append(keep, "fmt=2")
 	}
 	text := strings.Join(keep, "\n") + "\n"
 	if len(text) > maxLink {
@@ -654,15 +647,94 @@ func LinkRm(in io.Reader) Reply {
 	return done(map[string]any{"removed": removed, "absent": absent})
 }
 
-// --- agent-hook.conf and reinstall: the app's bytes, compared and replaced ---------------------
+// --- agent-hook.conf: the app's changes of keys ---------------------------------------------
 
-// setFile replaces one of the app's files with the bytes it sends, base64 in "data", when the
-// file holds what it read: "expect" is the sha256 of the file as state gave it, "" for none
-// (if/hook-conf-file#writing: each change edits the bytes re-read right before it). Otherwise
-// nothing is written and the answer is conflict, with the file as it is now. A symbolic link is
-// followed and stays; a file that is there keeps its mode, a new one is 600. empty: what no data
-// does, delete the file (reinstall) or write it empty.
-func setFile(in io.Reader, name string, limit int64, deleteEmpty bool) Reply {
+// ConfSet changes keys of agent-hook.conf (if/hook-conf-file#writing): {"set": {"<key>": "<value>",
+// ...}}, a value as the app writes it, null or "" back to the key's default. Under the writers'
+// lock it edits the file as it is now: each key's line, in the order of the keys of the file,
+// every other byte kept (comments in another code page, CRLF, keys it does not know). All or
+// nothing: a key it cannot change (invalid-key, invalid-value, window) leaves the file as it was.
+// A symbolic link is followed and stays; a file that is there keeps its mode, a new one is 600.
+func ConfSet(in io.Reader) Reply {
+	var req struct {
+		Set map[string]json.RawMessage `json:"set"`
+	}
+	if r, ok := request(in, &req); !ok {
+		return r
+	}
+	if len(req.Set) == 0 {
+		return refuse("bad-request", "field", "set")
+	}
+	// A key the file does not have before a value of another form (a number), each in the order of
+	// the keys' names: one request, one answer.
+	set, other := map[string]*string{}, ""
+	for _, k := range slices.Sorted(maps.Keys(req.Set)) {
+		var v *string
+		if json.Unmarshal(req.Set[k], &v) != nil && other == "" {
+			other = k
+		}
+		if v != nil && *v == "" {
+			v = nil
+		}
+		set[k] = v
+	}
+	if e := hook.CheckConf(set); e != nil {
+		return refuse(e.Code, "key", e.Key)
+	}
+	if other != "" {
+		return refuse("invalid-value", "key", other)
+	}
+	d, r, ok := setUp()
+	if !ok {
+		return r
+	}
+	unlock, r, ok := lock(d)
+	defer unlock()
+	if !ok {
+		return r
+	}
+	p := filepath.Join(d, "agent-hook.conf")
+	target, st, err := sys.Target(p, true)
+	if err != nil {
+		return fileError(err, p)
+	}
+	var cur []byte
+	if st != nil {
+		if cur, err = readAll(target, maxConf); err != nil {
+			return fileError(err, p)
+		}
+		if len(cur) > maxConf {
+			return refuse("too-large", "path", tilde(p))
+		}
+	}
+	text, e := hook.EditConf(string(cur), set)
+	switch {
+	case e != nil:
+		return refuse(e.Code, "key", e.Key)
+	case len(text) > maxConf:
+		return refuse("too-large", "path", tilde(p))
+	}
+	changed := text != string(cur)
+	if changed {
+		if _, err := sys.Save(p, []byte(text), sys.SaveOpts{Mode: 0o600, Keep: true, Follow: true}); err != nil {
+			return fileError(err, p)
+		}
+	}
+	f, b := readFile(p, maxConf)
+	if changed && (f.Cut || f.Error != "" || string(b) != text) {
+		return refuse("verify-failed", "path", tilde(p))
+	}
+	return done(map[string]any{"changed": changed, "file": f, "values": hook.ConfValues(string(b)), "settings": hook.Settings()})
+}
+
+// --- reinstall: the app's bytes, compared and replaced ------------------------------------------
+
+// ReinstallSet replaces the reinstall mark (if/link-files#reinstall-mark) with the bytes the app
+// sends, base64 in "data", when the file holds what it read: "expect" is the sha256 of the file
+// as state gave it, "" for none. Otherwise nothing is written and the answer is conflict, with
+// the file as it is now. No data deletes the file (a symbolic link there goes itself). A symbolic
+// link is followed and stays; a file that is there keeps its mode, a new one is 600.
+func ReinstallSet(in io.Reader) Reply {
 	var req struct {
 		Data   *string `json:"data"`
 		Expect *string `json:"expect"`
@@ -680,7 +752,7 @@ func setFile(in io.Reader, name string, limit int64, deleteEmpty bool) Reply {
 	if err != nil {
 		return refuse("bad-request", "field", "data")
 	}
-	if int64(len(data)) > limit {
+	if len(data) > maxMarks {
 		return refuse("too-large", "field", "data")
 	}
 	d, r, ok := setUp()
@@ -692,17 +764,17 @@ func setFile(in io.Reader, name string, limit int64, deleteEmpty bool) Reply {
 	if !ok {
 		return r
 	}
-	p := filepath.Join(d, name)
+	p := filepath.Join(d, "reinstall")
 	target, st, err := sys.Target(p, true)
 	if err != nil {
 		return fileError(err, p)
 	}
 	var cur []byte
 	if st != nil {
-		if cur, err = readAll(target, limit); err != nil {
+		if cur, err = readAll(target, maxMarks); err != nil {
 			return fileError(err, p)
 		}
-		if int64(len(cur)) > limit {
+		if len(cur) > maxMarks {
 			return refuse("too-large", "path", tilde(p))
 		}
 	}
@@ -711,42 +783,30 @@ func setFile(in io.Reader, name string, limit int64, deleteEmpty bool) Reply {
 		now = digest(cur)
 	}
 	if now != *req.Expect {
-		f, _ := readFile(p, limit)
+		f, _ := readFile(p, maxMarks)
 		return refuse("conflict", "file", f)
 	}
 	switch {
-	case deleteEmpty && len(data) == 0 && st == nil:
+	case len(data) == 0 && st == nil:
 		return done(map[string]any{"changed": false})
-	case deleteEmpty && len(data) == 0:
+	case len(data) == 0:
 		if err := sys.Remove(p); err != nil {
 			return fileError(err, p)
 		}
 		return done(map[string]any{"changed": true, "file": File{}})
 	case st != nil && bytes.Equal(cur, data):
-		f, _ := readFile(p, limit)
+		f, _ := readFile(p, maxMarks)
 		return done(map[string]any{"changed": false, "file": f})
 	}
 	if _, err := sys.Save(p, data, sys.SaveOpts{Mode: 0o600, Keep: true, Follow: true}); err != nil {
 		return fileError(err, p)
 	}
-	f, b := readFile(p, limit)
+	f, b := readFile(p, maxMarks)
 	if f.Cut || !bytes.Equal(b, data) {
 		return refuse("verify-failed", "path", tilde(p))
 	}
 	return done(map[string]any{"changed": true, "file": f})
 }
-
-// ConfSet replaces agent-hook.conf (if/hook-conf-file): the app edits the bytes and sends them.
-func ConfSet(in io.Reader) Reply {
-	r := setFile(in, "agent-hook.conf", maxConf, false)
-	if r.OK() {
-		r.Body["settings"] = hook.Settings()
-	}
-	return r
-}
-
-// ReinstallSet replaces the reinstall mark (if/link-files#reinstall-mark); no data deletes it.
-func ReinstallSet(in io.Reader) Reply { return setFile(in, "reinstall", maxMarks, true) }
 
 // --- session-alerts ---------------------------------------------------------------------------
 

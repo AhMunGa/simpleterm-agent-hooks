@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -142,7 +143,7 @@ func TestSetup(t *testing.T) {
 
 func TestLinkPut(t *testing.T) {
 	d := adminHome(t)
-	conf := linkConf(idA, "fmt=2\n")
+	conf := linkConf(idA, "")
 	r := LinkPut(in(map[string]any{"v": 1, "linkId": idA, "conf": conf}))
 	if !r.OK() {
 		t.Fatalf("%s", r.JSON())
@@ -190,7 +191,7 @@ func TestLinkPut(t *testing.T) {
 		other := filepath.Join(t.TempDir(), "elsewhere")
 		_ = os.WriteFile(other, []byte("mine\n"), 0o644)
 		symlinkOrSkip(t, other, filepath.Join(d, "links", idT+".conf"))
-		m := answer(t, LinkPut(in(map[string]any{"linkId": idT, "conf": linkConf(idT, "kind=tunnel\nfmt=2\n")})))
+		m := answer(t, LinkPut(in(map[string]any{"linkId": idT, "conf": linkConf(idT, "kind=tunnel\n")})))
 		if m["error"] != "symlink" {
 			t.Errorf("%v", m)
 		}
@@ -213,7 +214,8 @@ func TestLinkSetRm(t *testing.T) {
 	ld := filepath.Join(d, "links")
 	_ = os.MkdirAll(ld, 0o700)
 	p := filepath.Join(ld, idA+".conf")
-	_ = os.WriteFile(p, []byte(linkConf(idA, "fmt=2\n")), 0o644)
+	// A fmt line of an earlier app is no line link set changes.
+	_ = os.WriteFile(p, []byte(linkConf(idA, "tunnel_routing=1\nfmt=2\n")), 0o644)
 	_ = os.Chmod(p, 0o644)
 	check := func(req map[string]any, code string, changed any, file string) {
 		t.Helper()
@@ -226,19 +228,19 @@ func TestLinkSetRm(t *testing.T) {
 		}
 	}
 	check(map[string]any{"linkId": idA, "tunnelRouting": true}, "", true, linkConf(idA, "fmt=2\ntunnel_routing=1\n"))
-	check(map[string]any{"linkId": idA, "fmt": 2}, "", true, linkConf(idA, "tunnel_routing=1\nfmt=2\n"))
-	check(map[string]any{"linkId": idA, "fmt": 2, "tunnelRouting": true}, "", false, linkConf(idA, "tunnel_routing=1\nfmt=2\n"))
-	check(map[string]any{"linkId": idA, "fmt": 1, "tunnelRouting": false}, "", true, linkConf(idA, ""))
-	check(map[string]any{"linkId": idA, "fmt": 1}, "", false, linkConf(idA, ""))
+	check(map[string]any{"linkId": idA, "tunnelRouting": true}, "", false, linkConf(idA, "fmt=2\ntunnel_routing=1\n"))
+	check(map[string]any{"linkId": idA, "tunnelRouting": false}, "", true, linkConf(idA, "fmt=2\n"))
+	check(map[string]any{"linkId": idA, "tunnelRouting": false}, "", false, linkConf(idA, "fmt=2\n"))
 	if !sys.Windows && perm(t, p) != 0o600 {
 		t.Errorf("a link file open to others stays so: %o", perm(t, p))
 	}
-	check(map[string]any{"linkId": idT, "fmt": 2}, "absent", nil, "")
+	check(map[string]any{"linkId": idT, "tunnelRouting": true}, "absent", nil, "")
 	check(map[string]any{"linkId": idA}, "bad-request", nil, "")
-	check(map[string]any{"linkId": idA, "fmt": 3}, "bad-request", nil, "")
-	check(map[string]any{"linkId": "../" + idA[3:], "fmt": 2}, "invalid-linkId", nil, "")
+	// Every link is of one format: fmt is no field of link set.
+	check(map[string]any{"linkId": idA, "fmt": 2}, "bad-request", nil, linkConf(idA, "fmt=2\n"))
+	check(map[string]any{"linkId": "../" + idA[3:], "tunnelRouting": true}, "invalid-linkId", nil, "")
 	_ = os.WriteFile(filepath.Join(ld, idT+".conf"), []byte(linkConf(idA, "")), 0o600)
-	check(map[string]any{"linkId": idT, "fmt": 2}, "not-a-link", nil, "")
+	check(map[string]any{"linkId": idT, "tunnelRouting": true}, "not-a-link", nil, "")
 
 	// rm: every id is checked first; a symbolic link goes, not what it names.
 	other := filepath.Join(t.TempDir(), "kept")
@@ -272,96 +274,238 @@ func TestLinkSetRm(t *testing.T) {
 
 func TestConfSet(t *testing.T) {
 	d := adminHome(t)
-	data := []byte("claude_wait=60\r\n# \xc7\xd1\xb1\xdb \xbc\xb3\xc1\xa4\r\ncodex_wait=30")
-	req := func(b []byte, expect string) io.Reader {
-		return in(map[string]any{"v": 1, "data": base64.StdEncoding.EncodeToString(b), "expect": expect})
+	set := func(kv ...any) io.Reader {
+		m := map[string]any{}
+		for k := 0; k+1 < len(kv); k += 2 {
+			m[kv[k].(string)] = kv[k+1]
+		}
+		return in(map[string]any{"v": 1, "set": m})
 	}
-	if m := answer(t, ConfSet(req(data, ""))); m["error"] != "not-set-up" {
+	if m := answer(t, ConfSet(set("claude_wait", "90"))); m["error"] != "not-set-up" {
 		t.Fatalf("%v", m)
 	}
 	_ = os.MkdirAll(d, 0o700)
 	p := filepath.Join(d, "agent-hook.conf")
-	m := answer(t, ConfSet(req(data, "")))
-	if m["ok"] != true || m["changed"] != true {
-		t.Fatalf("%v", m)
+	read := func() string { b, _ := os.ReadFile(p); return string(b) }
+
+	// A new file: mode 600, a line per key, in the order of the file's keys.
+	m := answer(t, ConfSet(set("claude_wait", "90", "usage_ask", "off")))
+	if m["ok"] != true || m["changed"] != true || read() != "usage_ask=off\nclaude_wait=90\n" {
+		t.Fatalf("%v %q", m, read())
 	}
-	if b, _ := os.ReadFile(p); string(b) != string(data) {
-		t.Errorf("bytes %q", b)
-	}
-	if s, _ := m["settings"].(map[string]any); s["claude_wait"] != 60.0 || s["codex_wait"] != 30.0 {
+	if s, _ := m["settings"].(map[string]any); s["claude_wait"] != 90.0 || s["usage_ask"] != false || s["codex_wait"] != 60.0 {
 		t.Errorf("settings %v", m["settings"])
+	}
+	if v, _ := m["values"].(map[string]any); len(v) != 2 || v["claude_wait"] != "90" || v["usage_ask"] != "off" {
+		t.Errorf("values %v", m["values"])
+	}
+	if f, _ := m["file"].(map[string]any); f["sha256"] != digest([]byte(read())) {
+		t.Errorf("file %v", f)
 	}
 	if !sys.Windows && perm(t, p) != 0o600 {
 		t.Errorf("mode %o", perm(t, p))
 	}
-	sum := m["file"].(map[string]any)["sha256"].(string)
-	// Not the bytes the app edited: nothing written, the file as it is.
-	m = answer(t, ConfSet(req([]byte("claude_wait=1\n"), "")))
-	if m["error"] != "conflict" || m["file"].(map[string]any)["sha256"] != sum {
-		t.Errorf("a stale edit: %v", m)
+	if sys.IsFile(filepath.Join(d, "run", "write.lock")) {
+		t.Error("the lock was left")
 	}
-	if b, _ := os.ReadFile(p); string(b) != string(data) {
-		t.Errorf("written anyway: %q", b)
-	}
-	if !sys.Windows {
-		_ = os.Chmod(p, 0o640)
-	}
-	if m = answer(t, ConfSet(req([]byte("claude_wait=1\n"), sum))); m["changed"] != true {
-		t.Errorf("%v", m)
+
+	// Every other byte stays: a CP949 comment, CRLF, a key the program does not know, no final
+	// line end; the mode too. "" and null are the default.
+	data := "# \xc7\xd1\xb1\xdb \xbc\xb3\xc1\xa4\r\nclaude_wait = 60  # 1 min\r\nfoo=bar\r\nusage=0\r\ncodex_wait=30"
+	_ = os.WriteFile(p, []byte(data), 0o640)
+	_ = os.Chmod(p, 0o640)
+	m = answer(t, ConfSet(set("claude_wait", "120", "codex_wait", "", "usage", nil)))
+	want := "# \xc7\xd1\xb1\xdb \xbc\xb3\xc1\xa4\r\n# 1 min\r\nclaude_wait=120\nfoo=bar\r\n"
+	if m["changed"] != true || read() != want {
+		t.Errorf("%v\n got %q\nwant %q", m, read(), want)
 	}
 	if !sys.Windows && perm(t, p) != 0o640 {
 		t.Errorf("the mode was not kept: %o", perm(t, p))
 	}
+
+	// Nothing to change: nothing written.
+	before, _ := os.Stat(p)
+	if m = answer(t, ConfSet(set("claude_wait", "120", "usage_ask", nil))); m["changed"] != false || m["file"] == nil {
+		t.Errorf("%v", m)
+	}
+	if after, _ := os.Stat(p); !os.SameFile(before, after) {
+		t.Error("a change of nothing replaced the file")
+	}
+
+	// Refused: the file as it was.
 	for _, c := range []struct {
-		name string
-		body string
-		code string
+		name, body, code, key string
 	}{
-		{"no expect", "{\"data\":\"\"}", "bad-request"},
-		{"no data", "{\"expect\":\"\"}", "bad-request"},
-		{"not base64", "{\"data\":\"!!\",\"expect\":\"\"}", "bad-request"},
-		{"too large", "{\"data\":\"" + base64.StdEncoding.EncodeToString(make([]byte, 65537)) + "\",\"expect\":\"\"}", "too-large"},
+		{"no set", "{\"v\":1}", "bad-request", ""},
+		{"an empty set", "{\"set\":{}}", "bad-request", ""},
+		{"set of another form", "{\"set\":[\"claude_wait\"]}", "bad-request", ""},
+		{"the bytes of the file", "{\"data\":\"\",\"expect\":\"\"}", "bad-request", ""},
+		{"a key the file does not have", "{\"set\":{\"claude\":\"1\"}}", "invalid-key", "claude"},
+		{"a key of another case", "{\"set\":{\"CLAUDE_WAIT\":\"1\"}}", "invalid-key", "CLAUDE_WAIT"},
+		{"a number", "{\"set\":{\"claude_wait\":90}}", "invalid-value", "claude_wait"},
+		{"leading zeros", "{\"set\":{\"claude_wait\":\"090\"}}", "invalid-value", "claude_wait"},
+		{"above the range", "{\"set\":{\"claude_wait\":\"541\"}}", "invalid-value", "claude_wait"},
+		{"a word of another case", "{\"set\":{\"usage_ask\":\"OFF\"}}", "invalid-value", "usage_ask"},
+		{"a line end in a value", "{\"set\":{\"auto_update\":\"on\\nusage=0\"}}", "invalid-value", "auto_update"},
+		{"all or nothing", "{\"set\":{\"claude_wait\":\"1\",\"poll_wait\":\"0\"}}", "invalid-value", "poll_wait"},
+		{"a number for a key the file does not have", "{\"set\":{\"nope\":5}}", "invalid-key", "nope"},
+		{"two values of another form: the first by name", "{\"set\":{\"poll_wait\":true,\"claude_wait\":1}}", "invalid-value", "claude_wait"},
+		{"auto_update back to not asked", "{\"set\":{\"auto_update\":null}}", "invalid-value", "auto_update"},
 	} {
-		if m := answer(t, ConfSet(strings.NewReader(c.body))); m["error"] != c.code {
+		m := answer(t, ConfSet(strings.NewReader(c.body)))
+		if m["error"] != c.code || (c.key != "" && m["key"] != c.key) {
 			t.Errorf("%s: %v", c.name, m)
 		}
+		if read() != want {
+			t.Errorf("%s: written: %q", c.name, read())
+		}
 	}
+
+	// A change that would move another key out of the window the hooks read: refused.
+	edge := strings.Repeat("#", 4079) + "\nask_delay=5\n"
+	_ = os.WriteFile(p, []byte(edge), 0o600)
+	if m := answer(t, ConfSet(set("usage_ask", "off"))); m["error"] != "window" || m["key"] != "usage_ask" || read() != edge {
+		t.Errorf("window: %v", m)
+	}
+	// All or nothing: usage=0 fits at the end, then claude_wait only at the start, which would push it out.
+	edge = strings.Repeat("#", 4080) + "\n"
+	_ = os.WriteFile(p, []byte(edge), 0o600)
+	if m := answer(t, ConfSet(set("usage", "0", "claude_wait", "90"))); m["error"] != "window" || m["key"] != "claude_wait" || read() != edge {
+		t.Errorf("a later key that does not fit: %v %q", m, read())
+	}
+	// What the window check lets through but the app's limit does not.
+	big := strings.Repeat("#", maxConf-1) + "\n"
+	_ = os.WriteFile(p, []byte(big), 0o600)
+	if m := answer(t, ConfSet(set("usage_ask", "off"))); m["error"] != "too-large" || read() != big {
+		t.Errorf("too large after the change: %v", m)
+	}
+	_ = os.WriteFile(p, []byte(big+"x"), 0o600)
+	if m := answer(t, ConfSet(set("usage_ask", "off"))); m["error"] != "too-large" {
+		t.Errorf("too large: %v", m)
+	}
+
+	// The writers' lock (a hook rewriting session-alerts, another set): busy after lockWait.
+	_ = os.WriteFile(p, []byte(want), 0o600)
+	lk := filepath.Join(d, "run", "write.lock")
+	_ = os.MkdirAll(filepath.Dir(lk), 0o700)
+	_ = os.WriteFile(lk, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600)
+	if m := answer(t, ConfSet(set("claude_wait", "1"))); m["error"] != "busy" || read() != want {
+		t.Errorf("a held lock: %v", m)
+	}
+	_ = os.Remove(lk)
+
 	t.Run("a symbolic link stays one", func(t *testing.T) {
 		dot := filepath.Join(t.TempDir(), "dotfiles", "agent-hook.conf")
 		_ = os.MkdirAll(filepath.Dir(dot), 0o700)
-		_ = os.WriteFile(dot, []byte("claude_wait=5\n"), 0o644)
+		_ = os.WriteFile(dot, []byte("claude_wait=5\r\n"), 0o644)
 		_ = os.Chmod(dot, 0o644)
 		_ = os.Remove(p)
 		symlinkOrSkip(t, dot, p)
-		f, _ := readFile(p, maxConf)
-		if !f.Symlink || f.SHA256 == "" {
-			t.Fatalf("%+v", f)
-		}
-		m := answer(t, ConfSet(req(data, f.SHA256)))
-		if m["changed"] != true {
+		m := answer(t, ConfSet(set("claude_wait", "6")))
+		if m["changed"] != true || !m["file"].(map[string]any)["symlink"].(bool) {
 			t.Fatalf("%v", m)
 		}
 		if st, _ := os.Lstat(p); st.Mode()&os.ModeSymlink == 0 {
 			t.Error("the link became a file")
 		}
-		if b, _ := os.ReadFile(dot); string(b) != string(data) {
+		if b, _ := os.ReadFile(dot); string(b) != "claude_wait=6\n" {
 			t.Errorf("target %q", b)
 		}
 		if !sys.Windows && perm(t, dot) != 0o644 {
 			t.Errorf("target mode %o", perm(t, dot))
 		}
 		_ = os.Remove(dot)
-		if m := answer(t, ConfSet(req(data, ""))); m["error"] != "dangling" {
+		if m := answer(t, ConfSet(set("claude_wait", "7"))); m["error"] != "dangling" {
 			t.Errorf("dangling: %v", m)
 		}
 	})
 	t.Run("a folder", func(t *testing.T) {
 		_ = os.Remove(p)
 		_ = os.Mkdir(p, 0o700)
-		if m := answer(t, ConfSet(req(data, ""))); m["error"] != "not-a-file" {
+		if m := answer(t, ConfSet(set("claude_wait", "7"))); m["error"] != "not-a-file" {
 			t.Errorf("%v", m)
 		}
 	})
+}
+
+// conf set writes what the app wrote, byte for byte: the write vectors W1-W29 through the
+// command, on a file (SimpleTerm if/hook-conf-vectors#write-vectors).
+func TestConfSetVectors(t *testing.T) {
+	b, err := os.ReadFile("../../tests/fixtures/conf/write-vectors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		Vectors []struct {
+			ID, File, Key, Op, Result, Want string
+			Value                           *string
+		}
+	}
+	if err := json.Unmarshal(b, &f); err != nil || len(f.Vectors) != 29 {
+		t.Fatal(err, len(f.Vectors))
+	}
+	unq := func(s string) []byte {
+		// The spec's notation (tests/fixtures/conf/write-vectors.json, "notation").
+		var out []byte
+		for i := 0; i < len(s); i++ {
+			switch {
+			case s[i] == '\\':
+				i++
+				switch s[i] {
+				case 'n':
+					out = append(out, '\n')
+				case 'r':
+					out = append(out, '\r')
+				case 't':
+					out = append(out, '\t')
+				case 'x':
+					n, _ := strconv.ParseUint(s[i+1:i+3], 16, 8)
+					out = append(out, byte(n))
+					i += 2
+				default:
+					out = append(out, s[i])
+				}
+			case s[i] == '{':
+				end := strings.IndexByte(s[i:], '}') + i
+				ch, count, _ := strings.Cut(s[i+1:end], "×")
+				n, _ := strconv.Atoi(count)
+				out = append(out, strings.Repeat(ch, n)...)
+				i = end
+			default:
+				out = append(out, s[i])
+			}
+		}
+		return out
+	}
+	d := adminHome(t)
+	_ = os.MkdirAll(d, 0o700)
+	p := filepath.Join(d, "agent-hook.conf")
+	for _, v := range f.Vectors {
+		file := unq(v.File)
+		if err := os.WriteFile(p, file, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var val any = v.Value
+		if v.Op != "set" {
+			val = nil // remove and reset: conf set's null
+		}
+		m := answer(t, ConfSet(in(map[string]any{"set": map[string]any{v.Key: val}})))
+		got, _ := os.ReadFile(p)
+		switch v.Result {
+		case "refused":
+			if m["error"] != "window" || string(got) != string(file) {
+				t.Errorf("%s: %v %q", v.ID, m, got)
+			}
+		case "unchanged":
+			if m["changed"] != false || string(got) != string(file) {
+				t.Errorf("%s: %v %q", v.ID, m, got)
+			}
+		default:
+			if m["changed"] != true || string(got) != string(unq(v.Want)) {
+				t.Errorf("%s: %v\n got %q\nwant %q", v.ID, m, got, unq(v.Want))
+			}
+		}
+	}
 }
 
 func TestReinstallSet(t *testing.T) {
@@ -468,7 +612,7 @@ func TestStateNoSecrets(t *testing.T) {
 	if r := Setup(); !r.OK() {
 		t.Fatal(r.JSON())
 	}
-	for id, extra := range map[string]string{idA: "fmt=2\ntunnel_routing=1\n", idT: "kind=tunnel\nfmt=2\n"} {
+	for id, extra := range map[string]string{idA: "tunnel_routing=1\n", idT: "kind=tunnel\n"} {
 		c := linkConf(id, extra)
 		if id == idT {
 			c = strings.Replace(c, "https://relay.example/relay", "http://127.0.0.1:41234", 1)
@@ -486,14 +630,14 @@ func TestStateNoSecrets(t *testing.T) {
 	s := HostState()
 	out := usageJSON(s)
 	noSecret(t, "state", out)
-	if !s.OK || !s.Dir || s.Group.State != "ok" || len(s.Group.ID) != 32 || !s.Conf.Exists || s.Settings["claude_wait"] != int64(9) ||
+	if !s.OK || !s.Dir || s.Group.State != "ok" || len(s.Group.ID) != 32 || !s.Conf.Exists || s.Settings["claude_wait"] != int64(9) || len(s.Values) != 1 || s.Values["claude_wait"] != "9" ||
 		!s.Alerts.Exists || s.Reinstall.Exists || !slices.Contains(s.Caps, "state") {
 		t.Errorf("%s", out)
 	}
 	got := map[string]string{}
 	for _, l := range s.Links {
 		got[l.ID] = l.State + " " + l.Kind + " " + l.Why
-		if l.ID == idA && (l.Fmt != 2 || !l.TunnelRouting || l.Relay != "https://relay.example/relay" || (!sys.Windows && !l.Private)) {
+		if l.ID == idA && (!l.TunnelRouting || l.Relay != "https://relay.example/relay" || (!sys.Windows && !l.Private)) {
 			t.Errorf("%+v", l)
 		}
 	}

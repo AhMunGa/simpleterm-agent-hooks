@@ -566,7 +566,7 @@ func (h *Hook) claude() {
 		// the safety net for a question without one.
 		h.ask("claude_askpre")
 		if len(h.Links) > 0 {
-			h.later(Job{Kind: "askpre", N: h.confInt("ask_delay", 2)})
+			h.later(Job{Kind: "askpre", N: h.confSecs("ask_delay")})
 		}
 	case "Notification":
 		// permission_prompt is ignored: PermissionRequest already reported that wait.
@@ -1112,7 +1112,7 @@ func Notify(o NotifyOpts) int {
 }
 
 // ensureCLI keeps ~/.simpleterm/bin/simpleterm (simpleterm notify) pointing at the binary.
-// A file there that is not ours is left alone.
+// A plain file there (the user's own) is left alone.
 func (h *Hook) ensureCLI() {
 	ext := ""
 	if sys.Windows {
@@ -1132,7 +1132,7 @@ func (h *Hook) ensureCLI() {
 			if p, err := os.Stat(filepath.Join(bin, target)); err != nil || os.SameFile(p, st) {
 				return
 			}
-		} else if s, _ := sys.Head(cli, 4096); st.Mode().IsRegular() && !strings.Contains(s, "written by the SimpleTerm agent hooks plugin") {
+		} else if st.Mode().IsRegular() {
 			return
 		}
 	}

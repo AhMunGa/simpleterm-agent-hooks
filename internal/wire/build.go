@@ -16,16 +16,16 @@ const (
 // Event is one event as a link's plaintext is made from it. Host, Cwd, Title
 // and Msg are JSON-escaped and whole: Build cuts them and records the cut.
 type Event struct {
-	Rid, Ev, App, Nonce  string
-	Host, Cwd            string
-	Title, Msg           string
-	HasTitle, HasMsg     bool
-	UsageV1, UsageV2     string // raw members of a usage event: after cwd, before ts
-	XFlags               string // raw members after msg
-	TS                   string
-	Spec                 *Spec
-	Tunnel, Fmt2, Decide bool   // the link, and whether the event carries a nonce
-	WaitOv               string // another req.wait for this link
+	Rid, Ev, App, Nonce string
+	Host, Cwd           string
+	Title, Msg          string
+	HasTitle, HasMsg    bool
+	UsageV1, UsageV2    string // raw members of a usage event: after cwd, before ts
+	XFlags              string // raw members after msg
+	TS                  string
+	Spec                *Spec
+	Tunnel, Decide      bool   // the link, and whether the event carries a nonce
+	WaitOv              string // another req.wait for this link
 	// Replay: a request sent again, under its rid, to a connection that opened while it
 	// waits ("replay":true after the other v2 fields, before cut; AhMunGa/simple-term#1410).
 	Replay bool
@@ -297,16 +297,6 @@ func (b *builder) noCan(ds ...string) {
 		return true
 	})
 }
-func (b *builder) onlyCan(ds ...string) {
-	b.cans(func(v string) bool {
-		for _, d := range ds {
-			if v == d {
-				return true
-			}
-		}
-		return false
-	})
-}
 
 func (b *builder) v1(key, v string, maxU, maxB int) string {
 	v = jsonx.Norm(v, false)
@@ -364,18 +354,6 @@ func Build(e *Event) (string, Meta) {
 	}
 	if !e.Decide {
 		b.drop("req.can", "req.scopes", "req.modes", "req.affects", "req.others")
-	} else if !e.Fmt2 {
-		if win == "plan" {
-			b.onlyCan("plan_approve", "deny")
-			b.drop("req.modes")
-		} else {
-			b.onlyCan("allow", "deny")
-		}
-		b.drop("req.scopes")
-		if n := b.node("req.others"); n != nil && n.live() > 0 {
-			b.onlyCan("allow")
-		}
-		b.drop("req.affects", "req.others")
 	}
 	// Step 0: the field limits, in the order the fields are written.
 	b.host = b.v1("host", e.Host, 64, 256)
