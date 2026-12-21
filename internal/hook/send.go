@@ -101,7 +101,6 @@ type answer struct {
 	push  string // the push result, http<code> without one, seal
 	code  int
 	err   string // the error code of a 400
-	held  bool   // the app holds the request back for a wait the user is looking at
 	tries int    // the tries it took (post)
 
 	// A tunnel's routing fields (if/ssh-tunnel-http#routing), each only in its own form.
@@ -281,11 +280,12 @@ func (h *Hook) post(ctx context.Context, l *links.Link, ev, body string, limit t
 	push := ""
 	switch code {
 	case 200:
-		g := jsonx.GetMap(resp, "push", "held")
-		if push = keep(g["push"], lower); push != "" {
+		// An older app's "held": true (it holds the request back for a wait the user is looking at)
+		// counts as suppressed: nothing more is sent there. A tunnel that opens later still gets the
+		// request as a replay (relink.go).
+		if push = keep(jsonx.GetMap(resp, "push")["push"], lower); push != "" {
 			a.push = push
 		}
-		a.held = g["held"] == "true"
 		if l.Tunnel {
 			a.readRoute(resp)
 		}
@@ -442,7 +442,6 @@ func (h *Hook) sendNow(ev string) int {
 func (h *Hook) deliver(j *Job) int {
 	tunnels, relays := h.loadLinks()
 	var mu sync.Mutex
-	var held []*links.Link
 	var ts []told
 	took := 0
 	each := func(h *Hook, ls []*links.Link, e *Event) (n int) {
@@ -461,9 +460,6 @@ func (h *Hook) deliver(j *Job) int {
 				}
 				if l.Tunnel {
 					ts = append(ts, told{l, a})
-					if a.held && l.Fmt2 {
-						held = append(held, l)
-					}
 				}
 			})
 		}
@@ -473,8 +469,7 @@ func (h *Hook) deliver(j *Job) int {
 	if j.Scope != "relay" {
 		each(h, tunnels, j.Ev)
 	}
-	// Beside a held request's wait below (a hold may last minutes), with a copy of the run:
-	// that wait sets the run's time.
+	// Beside the other sends of the child (a hold may last minutes), with a copy of the run.
 	var wg sync.WaitGroup
 	c := *h
 	c.jobs = nil
@@ -490,11 +485,6 @@ func (h *Hook) deliver(j *Job) int {
 		} else {
 			wg.Go(func() { c.toRelays(j.Ev, relays, rt, each) })
 		}
-	}
-	// An undecidable request that a tunnel holds back for a wait the user is looking
-	// at is told again while it is open (if/ssh-tunnel-wait#held-undecidable).
-	if len(held) > 0 && j.Ev.Spec != nil && (j.Ev.Spec.Has("req.wait", "none") || h.Hb.Kind == "claude_ask") {
-		h.heldWait(j.Ev, held)
 	}
 	wg.Wait()
 	// The log is trimmed for a run that wrote to it.
@@ -613,6 +603,37 @@ func (h *Hook) holdSeen(e *Event, rt route) bool {
 	}
 	wg.Wait()
 	return seen.Load()
+}
+
+// testInt is test-only number SIMPLETERM_HOOK_TEST_<name>, def outside tests.
+func testInt(name string, def int64) int64 {
+	if n, ok := sys.Uint(sys.TestEnv(name)); ok {
+		return n
+	}
+	return def
+}
+
+// tunnelProbe is true if a tunnel answered (if/ssh-tunnel-http#probe): HTTP 404 with
+// error unknown, and not shown:false, to a decision poll of an unknown rid.
+func (h *Hook) tunnelProbe() bool {
+	tunnels, _ := h.loadLinks()
+	got := make([]bool, len(tunnels))
+	var wg sync.WaitGroup
+	for k, l := range tunnels {
+		wg.Go(func() {
+			code, resp := l.Do(context.Background(), "GET", "/v1/decision?rid="+wire.RandHex(8)+"&wait=0", "", 5*time.Second, 4096)
+			h.log("probe link="+l.Short(), "http="+code3(code))
+			g := jsonx.GetMap(resp, "error", "shown")
+			got[k] = code == 404 && g["error"] == "unknown" && g["shown"] != "false"
+		})
+	}
+	wg.Wait()
+	for _, g := range got {
+		if g {
+			return true
+		}
+	}
+	return false
 }
 
 // --- states ---------------------------------------------------------------------

@@ -12,6 +12,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 
 ## Unreleased
 
+- **Held requests are sent once:** a tunnel's `held` answer counts as `suppressed`; the hook no longer sends the request again every 5 seconds.
 - **Script alerts open where they ran:** `simpleterm notify`, `simpleterm ask` and `doctor --send-test` tell the app their tab and tmux or herdr pane.
 - **Done and error pushes start at "needs reply":** until the app has turned on alert levels for an agent, a `fmt=2` link gets only questions, approvals and sign-ins.
 - **Idle reminders stay in the app:** Claude Code's and Grok Build's `idle_prompt` reaches the app over SSH and no longer pushes to the phone.

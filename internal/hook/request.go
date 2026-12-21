@@ -23,7 +23,6 @@ type reqLink struct {
 	rid      string
 	dec      bool
 	meta     wire.Meta
-	held     bool // a tunnel that holds it back for a wait the user is looking at
 	waiting  bool
 	rejects  int
 	inflight bool // a replay on its way to a tunnel that opened while the request waits
@@ -45,8 +44,6 @@ type request struct {
 	ctx      context.Context
 	got      chan gotVerdict
 	w        *claudeWindow
-	miss     int
-	again    time.Time
 	pending  bool // OpenCode's bridge listed the request when the wait began
 	parent   int
 	shells   []int
@@ -137,7 +134,7 @@ func (h *Hook) wait(ev, mode string) {
 	r := &request{h: h, ev: ev, mode: mode, id: h.Spec.S("req.id"), win: h.Spec.S("req.win"), base: h.resNotes(),
 		// The limit counts from the hook's start.
 		deadline: time.Unix(h.Start+limit, 0), ctx: ctx, got: make(chan gotVerdict, 4*links.Max),
-		w: &claudeWindow{h: h}, again: h.T0.Add(5 * time.Second), parent: os.Getppid()}
+		w: &claudeWindow{h: h}, parent: os.Getppid()}
 	r.w.pid, r.shells = agentPid()
 	h.RidUsed = true
 	r.pending = h.Agent == "opencode" && has(h.openOthers(""), r.id)
@@ -397,7 +394,6 @@ func (r *request) sealPost(h *Hook, l *links.Link, e *Event, dec bool, limit tim
 // note keeps what a link answered.
 func (r *request) note(k *reqLink, a answer, nonce string, dec bool) {
 	k.ans, k.took, k.nonce, k.dec = a, true, nonce, dec
-	k.held = a.ok() && a.held && a.push == "suppressed" && dec && k.l.Tunnel && k.l.Fmt2 && r.mode == "shared"
 }
 
 // tunnels tells whether the request has a tunnel link.
@@ -463,7 +459,7 @@ func (r *request) loop() (c choice, from *reqLink, out string) {
 		if r.ctx.Err() != nil {
 			return r.ended()
 		}
-		waiting := r.heldAgain()
+		waiting := false
 		for _, k := range r.links {
 			waiting = waiting || k.waiting || k.inflight
 		}
@@ -744,94 +740,4 @@ func (r *request) reject(k *reqLink, why string) {
 	}
 	r.send(k, wire.RandHex(8), true, "", false, 5*time.Second)
 	r.poll(k)
-}
-
-// heldAgain: tunnels that hold the request back for a wait the user is looking at
-// (if/ssh-tunnel-wait#held) hear it again every 5 seconds while the agent's own window
-// for it is open: one new rid for them all (the app shows a rid once), a new nonce
-// each. True while one is kept.
-func (r *request) heldAgain() bool {
-	h := r.h
-	var held []*reqLink
-	for _, k := range r.links {
-		if k.held {
-			held = append(held, k)
-		}
-	}
-	if len(held) == 0 {
-		return false
-	}
-	drop := func(why string) bool {
-		h.log("held: " + why + " (stop)")
-		for _, k := range held {
-			k.held = false
-		}
-		return false
-	}
-	if h.Agent != "claude" {
-		return drop("no record of " + h.Agent + "'s window to tell it by")
-	}
-	// check is true while the window is open; keep while it is not known yet: a few
-	// seconds for the agent to record it, then a few reads that fail in a row.
-	st := r.w.look()
-	switch st {
-	case winOpen:
-		r.miss = 0
-	case winOther:
-		return drop("unknown waitingFor \"" + r.w.unk + "\" for " + h.Tool)
-	case winUnknown:
-		r.miss++
-		if (r.w.wat == "" && time.Now().Unix()-h.Start < 5) || (r.w.wat != "" && r.miss < 3) {
-			return true
-		}
-		fallthrough
-	default:
-		return drop("the window is not open")
-	}
-	if time.Now().Before(r.again) {
-		return true
-	}
-	r.again = time.Now().Add(5 * time.Second)
-	// A fresh time: the tunnel takes events within 5 minutes of now.
-	h.Now = time.Now().Unix()
-	h.TS = h.Now
-	h.respec()
-	rid := wire.RandHex(8)
-	type round struct {
-		k           *reqLink
-		body, nonce string
-		meta        wire.Meta
-	}
-	var ready []round
-	for _, k := range held {
-		if l, _ := links.Load(k.l.File, h.runDir()); l == nil {
-			k.held = false
-			continue
-		}
-		e := h.newEvent(r.ev, rid)
-		e.Nonce, e.WaitOv = newNonce(), ""
-		if b, m := h.seal(k.l, e); b != "" {
-			ready = append(ready, round{k, b, e.Nonce, m})
-		}
-	}
-	// Answered at the terminal, or the agent gone: not sent; the loop ends the request
-	// with what it finds.
-	if len(ready) == 0 || h.answeredLocally(r.base, h.Start, h.FP) || (r.w.pid > 0 && !sys.Alive(r.w.pid)) {
-		return true
-	}
-	var wg sync.WaitGroup
-	for _, o := range ready {
-		wg.Go(func() {
-			h.log("held link="+o.k.l.Short(), "again")
-			// Not ended by a signal: the results must name the rids the tunnels got.
-			a := h.post(context.Background(), o.k.l, r.ev, o.body, 5*time.Second)
-			o.k.rid, o.k.meta = rid, o.meta
-			r.note(o.k, a, o.nonce, true)
-		})
-	}
-	wg.Wait()
-	for _, o := range ready {
-		r.poll(o.k)
-	}
-	return true
 }

@@ -659,22 +659,13 @@ fields and skip the rest). The contract is in the SimpleTerm app's specs (`index
   `~/.simpleterm/links` every 250 ms, a look into it when its time changes, and one every 2 seconds
   anyway (a file written within the same time stamp). A reconnected app gets the request about
   0.25 s after its link file appears [measured macOS].
-- **A request held back for a wait** (0.5.1, SimpleTerm issue #414): while you look at an agent's
-  own prompt in SimpleTerm, the app shows no second card for a request that asks the same; its
-  tunnel answers `suppressed` with `"held":true`. If that request was in fact another session's
-  (another SSH client in the same folder), it would stay off the device after you answer the tab's
-  prompt. So for a Claude Code permission request (the hook and Claude's prompt wait together) the
-  hook stays while Claude's own session record (`sessions/<pid>.json` under `CLAUDE_CONFIG_DIR` or
-  `~/.claude`) says that very prompt is still open (this session, `waiting` on a `permission
-  prompt`, its `statusUpdatedAt` unchanged) and no other permission hook of the session waits on
-  that same prompt (parallel tool calls share one prompt, "1 of 2", and the record does not change
-  between them), and sends the request to every tunnel that held it, at once and under one new rid,
-  about every 5 seconds: a new rid and nonce, the same request id. The app holds it again while the
-  wait it was held for is open and shows it, with its buttons, only when it comes more than 1.5 s
-  after that wait ended; once the prompt closes (answered in the terminal, or another one comes)
-  nothing more is sent and the hook ends as before. Older apps never say `held` and older hooks
-  ignore it. Other agents' requests are not sent again: their hooks do not wait, and no record of
-  theirs tells an open prompt (SimpleTerm `if/ssh-tunnel-wait#held`, issue #446).
+- **A request held back for a wait** (SimpleTerm issue #414): while you look at an agent's own
+  prompt in SimpleTerm, the app shows no second card for a request that asks the same; its tunnel
+  answers `suppressed`. An app from before SimpleTerm's alert overhaul adds `"held":true`; the hook
+  takes that as any `suppressed`: it sends that tunnel nothing more and does not wait on it (a
+  connection that opens later still gets the request as a replay, above). From 0.5.1 to 0.18.0 the
+  hook sent a held request again about every 5 seconds while the agent's own record showed the
+  prompt open; that resend, and its reading of the agents' records for it, are gone.
 - **Answered in the terminal**: Claude Code keeps its permission hook until the tool it allowed has
   ended, so a hook waiting on the app would go on waiting, and the app go on showing the request,
   while that tool runs. A waiting hook reads the same session record once a second: once it has
@@ -1295,12 +1286,6 @@ Windows: which tab looks at a tmux or herdr pane, and the watch on the Codex pla
   reports the tab that started its server; and after `su -`, `env -i` or in a shell the app's
   line could not reach, the marker is gone and the app falls back to its older rules. The clients
   of a tmux session group's other sessions are not counted. SimpleTerm `if/hook-tab-identity#cut-env`.
-- **Some held requests are not told again.** A request held back for a wait you are looking at is
-  told again while the agent's own record shows its window open (Claude Code questions and forms,
-  Antigravity CLI and Grok Build questions, Grok Build permission windows and plan reviews). Where no
-  record tells an open window (Claude Code `agent_needs_input`, Antigravity CLI's plan confirmation,
-  Codex, OpenCode, Copilot CLI) it stays off the device once you answer that wait; other devices
-  get the relay's push (SimpleTerm issue #446).
 - **Background work that never ends.** A dev server the table of services does not know, or
   another endless job left in the background, never wakes the agent: `done` comes only after
   `bg_done_after` (default 10 minutes), and the badge stays `background` until the next turn

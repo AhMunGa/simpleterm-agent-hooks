@@ -565,7 +565,6 @@ func (h *Hook) claude() {
 		// PermissionRequest reports the same question, decidable: it goes first. This one is
 		// the safety net for a question without one.
 		h.ask("claude_askpre")
-		h.heldPrep("claude_ask")
 		if len(h.Links) > 0 {
 			h.later(Job{Kind: "askpre", N: h.confInt("ask_delay", 2)})
 		}
@@ -589,10 +588,7 @@ func (h *Hook) claude() {
 			}
 			h.MsgF = h.Last
 			h.ask("claude_notif", wire.Param{K: "ntype", V: h.NType})
-			if other {
-				h.heldPrep("")
-			} else {
-				h.heldPrep("claude_form")
+			if !other {
 				h.keepAlert(h.Rid, "n")
 			}
 			h.alert("question")
@@ -772,7 +768,6 @@ func (h *Hook) agy() {
 		case "ask_question":
 			h.MsgF = in.Question
 			h.ask("agy_ask")
-			h.heldPrep("agy_ask")
 			h.keepAlert(h.Rid, "n")
 			h.alert("question")
 		case "run_command", "write_file", "edit_file", "read_file", "call_mcp_tool":
@@ -894,14 +889,14 @@ func (h *Hook) grok() {
 		}
 	case "Notification":
 		// Grok asks in its own prompt and takes no answer from a hook: alerts only.
-		nt, held, call := h.NType, "grok_perm", ""
+		nt, call := h.NType, ""
 		switch nt {
 		case "permission_prompt":
 			if hasAny(h.Last, "Plan approval requested") {
-				nt, held, call = "plan", "grok_call", "exit_plan_mode"
+				nt, call = "plan", "exit_plan_mode"
 			}
 		case "elicitation_dialog":
-			held, call = "grok_call", "ask_user_question"
+			call = "ask_user_question"
 		case "idle_prompt":
 			if h.paused() || sys.IsFile(h.run(h.Sid+".done")) {
 				return
@@ -920,7 +915,6 @@ func (h *Hook) grok() {
 		}
 		h.addFacts(h.keptFacts("grokpre", 10*time.Minute))
 		h.ask("grok_notif", wire.Param{K: "ntype", V: nt})
-		h.heldPrep(held)
 		// The plan's review and the question end with their tool's call; a permission prompt
 		// names no call.
 		match := "n"

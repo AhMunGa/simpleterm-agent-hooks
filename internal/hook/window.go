@@ -3,7 +3,6 @@ package hook
 import (
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -29,7 +28,6 @@ type claudeWindow struct {
 	pid  int    // the agent, 0: not known
 	mark string // run/perm.<session>.<pid>, "": none (a subagent's request: never told from the file)
 	wat  string // statusUpdatedAt of the window first seen
-	unk  string // the unknown waitingFor, for the log
 
 	closed, shared bool // of the last look: the session waits on nothing; its window has other hooks on it
 	seen           bool
@@ -71,19 +69,6 @@ func (w *claudeWindow) dropMark() {
 	}
 }
 
-// unknown keeps a waitingFor value for the log: 40 plain characters at most.
-func (w *claudeWindow) unknown(v string) windowState {
-	b := make([]byte, 0, 40)
-	for i := 0; i < len(v) && len(b) < 40; i++ {
-		c := v[i]
-		if (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || strings.IndexByte(" ._-", c) >= 0 {
-			b = append(b, c)
-		}
-	}
-	w.unk = string(b)
-	return winOther
-}
-
 // look is the state of a decidable request's window. "permission prompt" is the
 // value of every permission request; a question has "input needed" too (Claude Code
 // 2.1.322; 2.1.316 and 2.1.317 wrote "permission prompt" [measured]). Only a measured
@@ -114,7 +99,7 @@ func (w *claudeWindow) look() windowState {
 			return winShut
 		}
 		if st == winOther {
-			return w.unknown(s.waitingFor)
+			return winOther
 		}
 		w.wat = s.wat
 		_ = sys.Write(w.mark, s.wat+"\n")
@@ -127,7 +112,7 @@ func (w *claudeWindow) look() windowState {
 		return winShut
 	}
 	if st == winOther {
-		return w.unknown(s.waitingFor)
+		return winOther
 	}
 	if st != winOpen {
 		w.closed = gone
@@ -187,160 +172,4 @@ func (w *claudeWindow) answered() bool {
 	}
 	w.shut++
 	return w.shut >= 2
-}
-
-// --- the windows of undecidable requests ------------------------------------------------
-
-// lookHeld is the state of the window of an undecidable request, by its kind.
-func (w *claudeWindow) lookHeld(id, nid string) windowState {
-	switch w.h.Hb.Kind {
-	case "claude_ask", "claude_form":
-		return w.lookAsk()
-	case "agy_ask":
-		return w.h.agyAskOpen(nid)
-	case "grok_call", "grok_perm":
-		return w.h.grokOpen(id)
-	}
-	return winShut
-}
-
-// lookAsk: a question from PreToolUse counts "input needed" or "permission prompt",
-// not written before the hook started (the hook runs before the window); the MCP form
-// counts "input needed", written at most 2 s after the hook started (the window comes
-// first).
-func (w *claudeWindow) lookAsk() windowState {
-	s, ok := w.h.claudeStatus(w.pid)
-	if !ok {
-		return winUnknown
-	}
-	ask, st := w.h.Hb.Kind == "claude_ask", winShut
-	if s.mine && s.waiting {
-		st = winOther
-		if s.waitingFor == "input needed" || (ask && s.waitingFor == "permission prompt") {
-			st = winOpen
-		}
-	}
-	if w.wat == "" {
-		if st == winShut {
-			return winUnknown
-		}
-		t0 := w.h.Start
-		if (ask && s.at < t0*1000) || (!ask && s.at > (t0+2)*1000) {
-			return winShut
-		}
-		if st == winOther {
-			return w.unknown(s.waitingFor)
-		}
-		w.wat = s.wat
-		w.setMark()
-		if w.mark != "" {
-			_ = sys.Write(w.mark, s.wat+"\n")
-		}
-	}
-	if s.wat != w.wat {
-		return winShut
-	}
-	if st == winOther {
-		return w.unknown(s.waitingFor)
-	}
-	if st != winOpen || w.mark == "" {
-		return winShut
-	}
-	return w.alone()
-}
-
-var (
-	reStep     = regexp.MustCompile("\"step_index\" *: *([0-9]+)")
-	reType     = regexp.MustCompile("\"type\" *: *\"([A-Za-z_]+)\"")
-	reCalls    = regexp.MustCompile("\"tool_calls\" *:")
-	reAskQ     = regexp.MustCompile("\"name\" *: *\"ask_question\"")
-	rePermWait = regexp.MustCompile("\"type\": ?\"permission_requested\"")
-)
-
-// tailLines are the lines that are not empty in the last 64 KiB of a file; ok is
-// false when it cannot be read or has none.
-func tailLines(file string) (ls []string, ok bool) {
-	s, cut, err := sys.Tail(file, 65536)
-	if err != nil {
-		return nil, false
-	}
-	if cut {
-		_, s, _ = strings.Cut(s, "\n")
-	}
-	for _, l := range strings.Split(s, "\n") {
-		if strings.TrimSpace(l) != "" {
-			ls = append(ls, l)
-		}
-	}
-	return ls, len(ls) > 0
-}
-
-func lineType(l string) string {
-	if m := reType.FindStringSubmatch(l); m != nil {
-		return m[1]
-	}
-	return ""
-}
-
-// agyAskOpen: open while the transcript's last line is step nid - 1, a
-// PLANNER_RESPONSE with an ask_question call. A step nid or later (the answer) closes
-// it.
-func (h *Hook) agyAskOpen(nid string) windowState {
-	n, err := strconv.Atoi(nid)
-	ls, ok := tailLines(inputFile(h.TPath))
-	if !ok || err != nil {
-		return winUnknown
-	}
-	step := -1
-	for _, l := range ls {
-		step = -1
-		if m := reStep.FindStringSubmatch(l); m != nil {
-			step, _ = strconv.Atoi(m[1])
-		}
-		if step >= n {
-			return winShut
-		}
-	}
-	last := ls[len(ls)-1]
-	k := reCalls.FindStringIndex(last)
-	if step != n-1 || lineType(last) != "PLANNER_RESPONSE" || k == nil || !reAskQ.MatchString(last[k[0]:]) {
-		return winShut
-	}
-	return winOpen
-}
-
-// grokOpen: open while the last line of chat_history.jsonl is the assistant's call
-// with the request's id and has no result. A permission window also needs the last
-// line of events.jsonl to be permission_requested: after an allow the call stays
-// without a result while the tool runs.
-func (h *Hook) grokOpen(id string) windowState {
-	f := inputFile(h.TPath)
-	if f == "" {
-		return winUnknown
-	}
-	ls, ok := tailLines(filepath.Join(filepath.Dir(f), "chat_history.jsonl"))
-	if !ok {
-		return winUnknown
-	}
-	has := func(l, key string) bool {
-		return strings.Contains(l, "\""+key+"\":\""+id+"\"") || strings.Contains(l, "\""+key+"\": \""+id+"\"")
-	}
-	for _, l := range ls {
-		if has(l, "tool_call_id") {
-			return winShut
-		}
-	}
-	if last := ls[len(ls)-1]; lineType(last) != "assistant" || !has(last, "id") {
-		return winShut
-	}
-	if h.Hb.Kind != "grok_perm" {
-		return winOpen
-	}
-	if ls, ok = tailLines(filepath.Join(filepath.Dir(f), "events.jsonl")); !ok {
-		return winUnknown
-	}
-	if rePermWait.MatchString(ls[len(ls)-1]) {
-		return winOpen
-	}
-	return winShut
 }

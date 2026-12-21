@@ -7032,14 +7032,12 @@ def t_v2_link_waits(s):
         tun.wait(5)
 
 
-def t_v2_held(s):
-    """SimpleTerm if/ssh-tunnel-wait#held "보류한 요청 다시 알리기" (#414): a v2 app's tunnel that holds a request back for
-    a wait the user is looking at answers suppressed with held:true. While Claude Code's session file
-    (sessions/<agent pid>.json) says this session still waits on a permission prompt, the same one
-    (statusUpdatedAt unchanged), the hook sends the request to that tunnel again every 5 seconds:
-    a new rid and nonce, the same req.id. A tunnel that then answers sent is waited on and decides.
-    The prompt closed or replaced, another session's file, no file, plain suppressed or a tunnel
-    without fmt=2: nothing again, and the hook ends as 0.5.0 did."""
+def t_v2_window(s):
+    """SimpleTerm if/ssh-tunnel-wait#window-closed: a Claude Code permission hook that waits on the app reads Claude Code's
+    session file (sessions/<agent pid>.json) once a second, and ends as answered at the terminal once the window it saw
+    open is closed. And a v2 app's tunnel that answers held (it holds the request back for a wait the user is looking at)
+    gets nothing more: the hook ends as for any suppressed answer (until 0.18.0 it sent the request again every 5 s while
+    the window was open; the app now shows it again itself when that wait ends)."""
     tun, tctl = s.spawn_mock()
     sessions = s.home / ".claude" / "sessions"
     try:
@@ -7104,121 +7102,30 @@ def t_v2_held(s):
             except subprocess.TimeoutExpired:
                 return False, ""
 
-        # Open: told again (held, held), then the app shows it (sent) and the user approves there.
-        setup(["held", "held", "sent"], decision="allow")
-        t0 = time.time()
-        agent, hook = start()
-        done, out = finished(agent)
-        el = time.time() - t0
-        got = perms()
-        plains = [r.get("plain_json") or {} for r in got]
-        s.check("held: told again every 5 s while the prompt is open, then decided there",
-                done and behavior(out).get("behavior") == "allow" and len(got) == 3 and 8 <= el < 30,
-                "%s %.1fs n=%d %s" % (out, el, len(got), s.log_text()[-400:]))
-        s.check("held: a new rid and nonce each time, the same req.id",
-                len({r["body"]["rid"] for r in got}) == 3 and len({p.get("nonce") for p in plains}) == 3
-                and len({(p.get("req") or {}).get("id") for p in plains}) == 1 and all(r["body"].get("nh") for r in got),
-                str(plains)[:400])
-        res = results()
-        s.check("held: the request's result names the last rid", wait_for(lambda: results(), 30)
-                and results()[-1].get("out") == "applied" and results()[-1].get("rrid") == got[-1]["body"]["rid"], str(res)[:300])
-
-        # Answered at the terminal (the prompt closes: busy): nothing again; the hook ends at once.
-        setup(["held"])
-        agent, hook = start()
-        # (Waits end when the posts come; 30 s only bounds a machine too loaded to keep the hook's 5 s.)
-        s.check("held: told again once", wait_for(lambda: len(perms()) >= 2, 30), "%d %s" % (len(perms()), s.log_text()[-300:]))
-        n0 = len(perms())
-        state(agent.pid, status="busy", waiting_for=None, at=1793232009000)
-        done, out = finished(agent, 15)
-        n = len(perms())
-        s.settle("the hook's sends")
-        s.check("held: the prompt closed: no more, the hook ends with no decision",
-                done and out.strip() == "" and n == n0 and len(perms()) == n0 and "held: the window is not open" in s.log_text(),
-                "%r n=%d of %d %s" % (out, n, n0, s.log_text()[-300:]))
-        s.check("held: its result says window (not terminal: the prompt may be the session's next one)",
-                wait_for(lambda: results(), 30) and results()[-1].get("out") == "window", str(results())[:300])
-
-        # Another prompt in its place (statusUpdatedAt changed): stop.
-        setup(["held"])
-        agent, hook = start()
-        s.check("held: another prompt: told again first", wait_for(lambda: len(perms()) >= 2, 30), "%d %s" % (len(perms()), s.log_text()[-300:]))
-        n0 = len(perms())
-        state(agent.pid, at=1793232011111)
-        done, out = finished(agent, 15)
-        s.check("held: another prompt (statusUpdatedAt changed): no more", done and len(perms()) == n0,
-                "%d of %d %s" % (len(perms()), n0, s.log_text()[-300:]))
-
-        # Nothing to tell by: another session's file, no file, plain suppressed, a tunnel without fmt=2,
-        # or another permission hook of the session waiting (parallel tool calls: Claude shows them in
-        # one window, "1 of 2", and its session file stays the same between the items [measured]).
-        for name, push, fmt, st in (("another session", "held", 2, {"session": "other"}), ("no session file", "held", 2, {"status": "none"}),
-                                    ("plain suppressed", "suppressed", 2, {}), ("no fmt=2", "held", None, {}),
-                                    ("another permission hook waiting", "held", 2, {"sibling": True})):
-            setup([push], fmt=fmt)
-            run = s.home / ".simpleterm" / "run"
-            run.mkdir(parents=True, exist_ok=True)
-            for old in run.glob("perm.*"):
-                old.unlink()
-            if st.pop("sibling", False):
-                # A live process (this runner) waiting on the same window (statusUpdatedAt).
-                (run / ("perm.held-1.%d" % os.getpid())).write_text("1793232000123\n")
+        # Held, or plain suppressed: nothing again; the hook ends at once with no decision, the prompt still open.
+        for name, push in (("held", "held"), ("plain suppressed", "suppressed")):
+            setup([push])
             t0 = time.time()
-            agent, hook = start(file_session=st.get("session"), **{k: v for k, v in st.items() if k != "session"})
+            agent, hook = start()
             done, out = finished(agent, 20)
             el = time.time() - t0
-            s.check("held: %s: not told again, ends with no decision" % name,
-                    done and out.strip() == "" and len(perms()) == 1 and el < 15, "%r %.1fs n=%d" % (out, el, len(perms())))
-
-        # A hook of the session's earlier window that has not ended yet (it checks once a second)
-        # holds another statusUpdatedAt: the window open now is still told again (E2E E4d).
-        setup(["held"])
-        run = s.home / ".simpleterm" / "run"
-        run.mkdir(parents=True, exist_ok=True)
-        for old in run.glob("perm.*"):
-            old.unlink()
-        (run / ("perm.held-1.%d" % os.getpid())).write_text("1793231999000\n")
-        agent, hook = start()
-        s.check("held: an earlier window's hook does not stop it", wait_for(lambda: len(perms()) >= 2, 30), str(len(perms())))
-        state(agent.pid, status="idle", waiting_for=None, at=1793232009000)
-        finished(agent, 15)
-        (run / ("perm.held-1.%d" % os.getpid())).unlink()
-        # A window first written well after the hook started is not taken for its own: the user may
-        # have answered this request and the next prompt come (SimpleTerm if/ssh-tunnel-wait#open-window).
-        setup(["held"])
-        agent, hook = start(at=int(time.time() + 30) * 1000)
-        done, out = finished(agent, 20)
-        s.check("held: a window recorded after the hook's start + 2 s is not its own: not told again",
-                done and len(perms()) == 1, "%d %s" % (len(perms()), s.log_text()[-200:]))
-        # The value of the window kind (SimpleTerm if/ssh-tunnel-wait#open-window, issue
-        # AhMunGa/simple-term#446): Claude Code 2.1.322 writes `input needed` for a question window, 2.1.316 and 2.1.317
-        # wrote `permission prompt`; every other permission request takes only `permission prompt`. A value that is
-        # not one of the tool's is not the open window: nothing again, and one line in the hook's log.
-        def asks():  # a question goes as ev=question, an approval as ev=permission
-            return [r for r in tctl("/_ctl/records")["records"] if r["path"] == "/v1/ingest" and r["body"]["ev"] in ("permission", "question")]
-
+            s.settle("the hook's sends")
+            s.check("%s: not told again, the hook ends with no decision" % name,
+                    done and out.strip() == "" and len(perms()) == 1 and el < 15 and "held:" not in s.log_text(),
+                    "%r %.1fs n=%d %s" % (out, el, len(perms()), s.log_text()[-300:]))
+        # A question (Claude Code 2.1.322 writes input needed for its window): held, it is not told again either.
         ask = {"tool": "AskUserQuestion", "suggestions": (), "tool_input": {"questions": [
             {"question": "Which color?", "header": "Color", "multiSelect": False,
              "options": [{"label": "Red", "description": "Warm"}, {"label": "Green", "description": "Calm"}]}]}}
-        for name, perm, wf in (("question, input needed (Claude Code 2.1.322)", ask, "input needed"),
-                               ("question, permission prompt (2.1.316, 2.1.317)", ask, "permission prompt")):
-            setup(["held"])
-            agent, hook = start(perm=perm, waiting_for=wf)
-            s.check("held: %s: told again" % name, wait_for(lambda: len(asks()) >= 2, 30),
-                    "%d %s" % (len(asks()), s.log_text()[-300:]))
-            state(agent.pid, status="busy", waiting_for=None, at=1793232009000)
-            finished(agent, 15)
-        odd = "waiting on: the user's answer \u2014 \uc9c8\ubb38, please wait a while longer than forty"
-        for name, perm, wf, shown in (("approval, input needed", None, "input needed", "input needed"),
-                                      ("question, a value not known", ask, odd, re.sub(r"[^A-Za-z0-9 ._-]", "", odd)[:40])):
-            setup(["held"])
-            line = 'held: unknown waitingFor "%s" for %s (stop)' % (shown, (perm or {}).get("tool", "Bash"))
-            n0 = s.log_text().count(line)
-            agent, hook = start(perm=perm, waiting_for=wf, raw=True)
-            done, out = finished(agent, 20)
-            s.check("held: %s: not told again, one log line with the value" % name,
-                    done and out.strip() == "" and len(asks()) == 1 and s.log_text().count(line) - n0 == 1,
-                    "%d %r %s" % (len(asks()), line, s.log_text()[-400:]))
+
+        def asks():  # a question goes as ev=question, an approval as ev=permission
+            return [r for r in tctl("/_ctl/records")["records"] if r["path"] == "/v1/ingest" and r["body"]["ev"] in ("permission", "question")]
+
+        setup(["held"])
+        agent, hook = start(perm=ask, waiting_for="input needed")
+        done, out = finished(agent, 20)
+        s.settle("the hook's sends")
+        s.check("held: a question is not told again", done and len(asks()) == 1, "%d %s" % (len(asks()), s.log_text()[-300:]))
         # Answered at the terminal while the app shows the request (the tunnel answered sent and the hook
         # waits on it). Claude Code keeps a permission hook until the allowed tool ends [measured], which can
         # be minutes, and until 0.8.0 the hook learnt of the answer only then (PostToolUse). The session file
@@ -7351,10 +7258,9 @@ def t_v2_held(s):
 
         # A Claude Code subagent's request (agent_id in the hook input) is not sent (SimpleTerm if/event-v2-turn#sub): its
         # hook ends at once, writes no mark and looks at no window. The main thread's request in the same session is
-        # its own hook's alone and told again while its window is open (held). Until 0.16.0 the subagent's request went
-        # as wait hidden.
+        # its own hook's alone, sent and waited on. Until 0.16.0 the subagent's request went as wait hidden.
         sub = {"agent_id": "a42a3936ffcdae563", "agent_type": "general-purpose"}
-        setup(["held", "held", "held"])
+        setup(["sent"])
         run.mkdir(parents=True, exist_ok=True)
         for old in run.glob("perm.*"):
             old.unlink()
@@ -7364,7 +7270,7 @@ def t_v2_held(s):
                 done and out.strip() == "" and not perms() and not polls() and not list(run.glob("perm.held-1.%d" % sub_hook)),
                 "%r %d %s %s" % (out, len(perms()), sorted(p.name for p in run.glob("perm.*")), s.log_text()[-300:]))
         agent, hook = start()
-        s.check("subagent and main: the main request is told again", wait_for(lambda: len(perms()) >= 3, 30),
+        s.check("subagent and main: the main request is sent", wait_for(lambda: len(perms()) >= 1 and polls(), 30),
                 "%d %s" % (len(perms()), s.log_text()[-300:]))
         state(agent.pid, status="busy", waiting_for=None, at=1793232009000)
         finished(agent, 15)
@@ -7404,45 +7310,7 @@ def t_v2_held(s):
                 and wait_for(lambda: results(), 30) and results()[-1].get("out") == "terminal",
                 "%r %s %s" % (out, str(results())[:200], s.log_text()[-300:]))
         s.settle("the hook's end")
-        # Two tunnels hold it: one round is one rid for both, sent at once (the slower tunnel's answer
-        # does not hold back the other's copy; its link file sorts first).
-        tun2, tctl2 = s.spawn_mock()
-        try:
-            link_s = {"id": "b9" * 16, "secret": "c8" * 32, "enc": "d7" * 32, "mac": "e6" * 32, "label": "dev-box"}
-            s.setup([(link_s, {"kind": "tunnel", "relay_url": tctl2.url, "fmt": 2}), (LINK_T, {"kind": "tunnel", "relay_url": tctl.url, "fmt": 2})],
-                    conf={"claude_wait": 40})
-            for ctl, link, delay in ((tctl2, link_s, 3), (tctl, LINK_T, 0)):
-                ctl("/_ctl/reset", {})
-                ctl("/_ctl/config", {"links": {link["id"]: dict(link, unknown_error="unknown", max_body=65536, push="held", ingest_delay=delay)}})
-            shutil.rmtree(sessions, ignore_errors=True)
-            sessions.mkdir(parents=True)
-            agent, hook = start()
-            def both():
-                a = [r for r in tctl2("/_ctl/records")["records"] if r["path"] == "/v1/ingest" and r["body"]["ev"] == "permission"]
-                b = perms()
-                return (a, b) if len(a) >= 2 and len(b) >= 2 else None
-            got = wait_for(both, 25)
-            state(agent.pid, status="idle", waiting_for=None, at=1793232009000)
-            finished(agent, 20)
-            if got:
-                a, b = got
-                s.check("held: two tunnels: one rid a round for both, a nonce each",
-                        a[1]["body"]["rid"] == b[1]["body"]["rid"] and a[1]["body"]["rid"] != a[0]["body"]["rid"]
-                        and (a[1].get("plain_json") or {}).get("nonce") != (b[1].get("plain_json") or {}).get("nonce"), str([a[1]["body"]["rid"], b[1]["body"]["rid"]]))
-                # Sent at once: the other tunnel's copy came while the slow one still held its own
-                # (it answers 3 s after it came). One after the other, it would come after that
-                # answer. An order, not a time limit: a loaded machine does not change it.
-                s.check("held: two tunnels: sent at once (the slow tunnel does not delay the other)",
-                        b[1]["received"] < a[1]["responded"],
-                        "the other copy came %.2f s after the slow one, which answered after %.2f s; hook log: %s"
-                        % (b[1]["received"] - a[1]["received"], a[1]["responded"] - a[1]["received"],
-                           " / ".join(l for l in s.log_text().splitlines() if "held" in l or "relay-start" in l)[-1200:]))
-            else:
-                s.check("held: two tunnels: both told again", False, "%d %d" % (len(perms()), len(tctl2("/_ctl/records")["records"])))
-        finally:
-            tun2.terminate()
-            tun2.wait(5)
-        # Codex hides its prompt while a hook waits (hidden): even a held answer is not told again.
+        # Codex hides its prompt while a hook waits (hidden): a held answer is not told again there either.
         setup(["held"])
         codex = json.dumps({"session_id": "held-1", "turn_id": "t1", "transcript_path": None, "cwd": "/w/repo", "hook_event_name": "PermissionRequest",
                             "tool_name": "Bash", "tool_input": {"command": "make"}})
@@ -7462,305 +7330,36 @@ def t_v2_held(s):
         tun.wait(5)
 
 
-# A stand-in agent that stays after its hook ended, until its stdin closes: a hook that sent an
-# undecidable request has returned at once, and the agent's window is still open.
-AGENT_STAY_PY = (
-    "import subprocess, sys\n"
-    "p = subprocess.Popen(sys.argv[2:], stdin=subprocess.PIPE)\n"
-    "p.stdin.write(sys.argv[1].encode()); p.stdin.close()\n"
-    "print(p.pid, flush=True)\n"
-    "p.wait()\n"
-    "sys.stdin.readline()\n"
-)
-
-
-def t_v2_held_bg(s):
-    """SimpleTerm if/ssh-tunnel-wait#held-undecidable (#446): the hook does not wait on an undecidable request
-    (wait none), so the background sender that posted it stays when a tunnel with fmt=2 answers held. Every 5
-    seconds it checks the agent's own record of the window (Antigravity transcript_full.jsonl, Grok
-    chat_history.jsonl / events.jsonl, Claude Code's session file) and sends the same request again (same req,
-    new rid, no nonce) to the tunnels that answered held, until the window closes, the user answers at the
-    terminal, the agent ends, 540 s pass or no tunnel is left. One sender per request (run/held.<session>.<key>),
-    8 per user, one log line at each end. Test values (SIMPLETERM_HOOK_TEST=1 only): HELD_EVERY seconds between
-    rounds, HELD_CAP the limit."""
+def t_v2_held_once(s):
+    """An undecidable request (one the agent asks in its own window: wait none) that a fmt=2 tunnel answers held is sent
+    once, as to any answer: the background child that sent it ends and leaves no mark (run/held.*). Until 0.18.0 it
+    stayed and told that tunnel again every 5 s while the agent's own record showed the window open; the app shows the
+    request again itself once the wait it was held for ends, and replays it to a connection that opens later."""
     tun, tctl = s.spawn_mock()
     run = s.home / ".simpleterm" / "run"
-    sessions = s.home / ".claude" / "sessions"
-    fast = {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_HELD_EVERY": "1"}
-    agents = []
     try:
-        def setup(push="held"):
+        def setup():
             s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url, "fmt": 2})], conf={"ask_delay": 0})
             tctl("/_ctl/reset", {})
-            tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown", max_body=65536, push=push)}})
-            shutil.rmtree(sessions, ignore_errors=True)
-            sessions.mkdir(parents=True)
+            tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown", max_body=65536, push="held")}})
 
         def asks():
             return [r for r in tctl("/_ctl/records")["records"] if r["path"] == "/v1/ingest" and r["body"]["ev"] == "question"]
 
-        def start(agent_args, inp, env=None, before=None):
-            """The hook under a stand-in agent that stays; before(pid) writes what the agent records first."""
-            cmd = [sys.executable, "-I", "-c", "import sys\nsys.stdin.readline()\n" + AGENT_STAY_PY, inp] + list(s.argv) + list(agent_args)
-            agent = s.popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=s.env(dict(fast, **(env or {}))), cwd=str(s.tmp))
-            if before:
-                before(agent.pid)
-            agent.stdin.write(b"go\n")
-            agent.stdin.flush()
-            int(agent.stdout.readline())
-            agents.append(agent)
-            return agent
-
-        def stop(agent):
-            try:
-                agent.stdin.close()
-            except OSError:
-                pass
-            try:
-                agent.wait(10)
-            except subprocess.TimeoutExpired:
-                agent.kill()
-
-        def marks():
-            return sorted(p.name for p in run.glob("held.*")) if run.exists() else []
-
-        def ended(line, n0, timeout=20):
-            return wait_for(lambda: s.log_text().count(line) > n0 and not marks(), timeout)
-
-        def jl(path, rows):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with open(path, "a", newline="") as f:
-                for r in rows:
-                    f.write(json.dumps(r, separators=(",", ":")) + "\n")
-
-        def same_req(got):
-            plains = [r.get("plain_json") or {} for r in got]
-            return (len({r["body"]["rid"] for r in got}) == len(got) and len({json.dumps(p.get("req"), sort_keys=True) for p in plains}) == 1
-                    and all(not p.get("nonce") for p in plains) and all(not r["body"].get("nh") for r in got))
-
-        # Antigravity CLI runs only the sh hook (the PowerShell hook has no Antigravity CLI part).
-        if not IS_WIN:
-            # --- Antigravity ask_question: transcript_full.jsonl, the hook's stepIdx 2, the question step 1.
-            tr = s.tmp / "agy" / "transcript_full.jsonl"
-            shutil.rmtree(tr.parent, ignore_errors=True)
-            jl(tr, [{"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE", "content": "ask me"},
-                    {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
-                     "tool_calls": [{"name": "ask_question", "args": {"questions": "[]"}}]}])
-            agy_q = json.dumps({"conversationId": "conv-h", "workspacePaths": ["/w/a"], "transcriptPath": str(tr), "stepIdx": 2,
-                                "toolCall": {"name": "ask_question", "args": {"questions": [{"question": "Which color?", "options": ["Red", "Green"],
-                                                                                              "is_multi_select": False}]}}})
-            setup()
-            n0 = s.log_text().count("held: the window is not open (stop)")
-            a = start(("agy", "PreToolUse"), agy_q)
-            got = wait_for(lambda: len(asks()) >= 3 and asks(), 20)
-            s.check("held bg: agy ask_question: told again while the transcript ends on the question",
-                    got and same_req(got) and (got[0].get("plain_json") or {}).get("req", {}).get("nid") == "2",
-                    "%d %s" % (len(asks()), s.log_text()[-400:]))
-            s.check("held bg: agy: one sender mark while it runs", len(marks()) == 1, str(marks()))
-            jl(tr, [{"step_index": 2, "source": "MODEL", "type": "GENERIC", "status": "DONE", "content": "A1: Red"}])
-            ok = ended("held: the window is not open (stop)", n0)
-            n1 = len(asks())
-            s.settle("the sender's last sends", but=[a])
-            s.check("held bg: agy: answered (step 2 written): no more, one log line, mark gone",
-                    ok and len(asks()) == n1, "%d->%d %s %s" % (n1, len(asks()), marks(), s.log_text()[-300:]))
-            stop(a)
-
-            # --- Two copies of the hook for one call (the same stepIdx): one sender.
-            tr2 = s.tmp / "agy2" / "transcript_full.jsonl"
-            shutil.rmtree(tr2.parent, ignore_errors=True)
-            jl(tr2, [{"step_index": 6, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "ask_question"}]}])
-            q7 = json.loads(agy_q)
-            q7.update(transcriptPath=str(tr2), stepIdx=7, conversationId="conv-h2")
-            setup()
-            n0 = s.log_text().count("held: another sender has it (stop)")
-            a = start(("agy", "PreToolUse"), json.dumps(q7))
-            wait_for(lambda: marks(), 10)
-            b = start(("agy", "PreToolUse"), json.dumps(q7))
-            s.check("held bg: two hooks of one call: the second sender stops",
-                    wait_for(lambda: s.log_text().count("held: another sender has it (stop)") > n0, 15) and len(marks()) == 1,
-                    "%s %s" % (marks(), s.log_text()[-300:]))
-            stop(b)
-            # The agent ends: the sender stops.
-            n0 = s.log_text().count("held: agent gone (stop)")
-            stop(a)
-            s.check("held bg: the agent ended: stops, mark gone", ended("held: agent gone (stop)", n0), "%s %s" % (marks(), s.log_text()[-300:]))
-
-        # --- Grok Build: question, permission window, plan review (chat_history.jsonl, events.jsonl beside updates.jsonl).
-        def grok_case(name, tool, call, ntype, message, chat_last, events, close, still_open=None, ts="10:20:00"):
-            gd = s.tmp / ("grok-" + call)
-            shutil.rmtree(gd, ignore_errors=True)
-            gd.mkdir(parents=True)
-            (gd / "updates.jsonl").write_text("")
-            jl(gd / "chat_history.jsonl", [{"type": "user", "content": [{"type": "text", "text": "go"}]}, chat_last])
-            jl(gd / "events.jsonl", events)
-            sid = "gk-" + call
-            pre = {"hookEventName": "pre_tool_use", "hook_event_name": "PreToolUse", "sessionId": sid, "session_id": sid,
-                   "cwd": "/w/g", "toolName": tool, "toolUseId": call, "toolInput": {}, "transcriptPath": str(gd / "updates.jsonl")}
-            setup()
-            s.run("claude", json.dumps(pre), {"GROK_HOOK_EVENT": "pre_tool_use", "SIMPLETERM": "1"})
-            note = {"hookEventName": "notification", "hook_event_name": "Notification", "sessionId": sid, "session_id": sid,
-                    "cwd": "/w/g", "notificationType": ntype, "message": message, "level": "info",
-                    "timestamp": "2026-11-11T%s.000Z" % ts, "transcriptPath": str(gd / "updates.jsonl")}
-            n0 = s.log_text().count("held: the window is not open (stop)")
-            g = start(("claude",), json.dumps(note), {"GROK_HOOK_EVENT": "notification", "SIMPLETERM": "1"})
-            got = wait_for(lambda: len(asks()) >= 3 and asks(), 20)
-            s.check("held bg: grok %s: told again while open" % name,
-                    got and same_req(got) and (got[0].get("plain_json") or {}).get("req", {}).get("id") == call,
-                    "%d %s" % (len(asks()), s.log_text()[-400:]))
-            if still_open:
-                still_open(gd)
-                k = len(asks())
-                s.check("held bg: grok %s: still open after that line" % name, wait_for(lambda: len(asks()) > k, 10),
-                        "%d %s" % (len(asks()), s.log_text()[-300:]))
-            close(gd)
-            ok = ended("held: the window is not open (stop)", n0)
-            k = len(asks())
-            s.settle("the sender's last sends", but=[g])
-            s.check("held bg: grok %s: closed: no more, mark gone" % name, ok and len(asks()) == k,
-                    "%d->%d %s %s" % (k, len(asks()), marks(), s.log_text()[-300:]))
-            stop(g)
-
-        grok_case("question", "ask_user_question", "call_2_0", "elicitation_dialog", "User question requested",
-                  {"type": "assistant", "content": "", "tool_calls": [{"id": "call_2_0", "name": "ask_user_question", "arguments": "{}"}]},
-                  [{"type": "permission_resolved", "tool_name": "ask_user_question", "decision": "allow", "wait_ms": 3},
-                   {"type": "phase_changed", "phase": "tool_execution"}],
-                  lambda gd: jl(gd / "chat_history.jsonl", [{"type": "tool_result", "tool_call_id": "call_2_0", "content": "answered"}]),
-                  ts="10:20:01")
-        grok_case("permission window", "run_terminal_command", "call_3_0", "permission_prompt", "Tool permission requested",
-                  {"type": "assistant", "content": "", "tool_calls": [{"id": "call_3_0", "name": "run_terminal_command", "arguments": "{}"}]},
-                  [{"type": "tool_started", "tool_name": "run_terminal_command"}, {"type": "phase_changed", "phase": "permission_prompt"},
-                   {"type": "permission_requested", "tool_name": "run_terminal_command"}],
-                  # an allow: the call stays without a result while the tool runs; events.jsonl says it closed
-                  lambda gd: jl(gd / "events.jsonl", [{"type": "permission_resolved", "tool_name": "run_terminal_command", "decision": "allow",
-                                                       "wait_ms": 9000}, {"type": "phase_changed", "phase": "tool_execution"}]),
-                  ts="10:20:02")
-        grok_case("plan review", "exit_plan_mode", "call_4_0", "permission_prompt", "Plan approval requested: plan.md",
-                  {"type": "assistant", "content": "", "tool_calls": [{"id": "call_4_0", "name": "exit_plan_mode", "arguments": "{}"}]},
-                  # the review box opens with the permission already resolved (allow, 0 ms)
-                  [{"type": "permission_requested", "tool_name": "exit_plan_mode"},
-                   {"type": "permission_resolved", "tool_name": "exit_plan_mode", "decision": "allow", "wait_ms": 0},
-                   {"type": "phase_changed", "phase": "tool_execution"}],
-                  lambda gd: jl(gd / "chat_history.jsonl", [{"type": "tool_result", "tool_call_id": "call_4_0",
-                                                             "content": "The user chose to abandon the plan entirely"}]),
-                  ts="10:20:03")
-
-        # --- Claude Code: an undecidable question from PreToolUse (ask_delay 0 here), its session file says
-        # waiting / input needed; the user answers at the terminal (PostToolUse of that call).
-        ask_in = {"session_id": "held-q", "transcript_path": "/home/u/.claude/projects/x/t.jsonl", "cwd": "/home/u/api",
-                  "hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_use_id": "toolu_q1",
-                  "tool_input": {"questions": [{"question": "Which tea?", "header": "Tea", "multiSelect": False,
-                                                "options": [{"label": "Green", "description": "g"}, {"label": "Black", "description": "b"}]}]}}
-
-        def claude_file(pid, session, status="waiting", wf="input needed", at=None):
-            at = at if at is not None else int(time.time() * 1000)
-            tmp = sessions / ("%d.json.tmp" % pid)
-            tmp.write_text(json.dumps({"pid": pid, "sessionId": session, "cwd": "/home/u/api", "status": status, "waitingFor": wf,
-                                       "statusUpdatedAt": at, "updatedAt": at}))
-            os.replace(tmp, sessions / ("%d.json" % pid))
-
-        setup()
-        n0 = s.log_text().count("held: answered at the terminal (stop)")
-        # The window is written right after PreToolUse returns: write it once the hook ran (its first send is
-        # in; start() returns when the hook was started, possibly before it read its start time).
-        c = start(("claude",), json.dumps(ask_in))
-        wait_for(lambda: asks(), 10)
-        claude_file(c.pid, "held-q")
-        got = wait_for(lambda: len(asks()) >= 3 and asks(), 20)
-        s.check("held bg: claude PreToolUse question: told again while the session file waits on it",
-                got and same_req(got), "%d %s" % (len(asks()), s.log_text()[-400:]))
-        post = dict(ask_in, hook_event_name="PostToolUse", tool_response={"answers": {"Which tea?": "Green"}})
-        s.run("claude", json.dumps(post))
-        s.check("held bg: claude: answered at the terminal (PostToolUse): stops, mark gone",
-                ended("held: answered at the terminal (stop)", n0), "%s %s" % (marks(), s.log_text()[-300:]))
-        stop(c)
-
-        # Claude Code MCP form (Notification elicitation_dialog): the file was written before the hook (6.4 s on 2.1.322).
         form = {"session_id": "held-f", "transcript_path": "/home/u/.claude/projects/x/t.jsonl", "cwd": "/home/u/api",
                 "hook_event_name": "Notification", "notification_type": "elicitation_dialog", "message": "MCP server spike requests your input"}
-        setup()
-        n0 = s.log_text().count("held: the window is not open (stop)")
-        at_f = int(time.time() * 1000) - 6400
-        f = start(("claude",), json.dumps(form), before=lambda pid: claude_file(pid, "held-f", at=at_f))
-        got = wait_for(lambda: len(asks()) >= 3 and asks(), 20)
-        s.check("held bg: claude MCP form: told again", got and same_req(got), "%d %s" % (len(asks()), s.log_text()[-400:]))
-        claude_file(f.pid, "held-f", status="idle", wf=None)
-        s.check("held bg: claude MCP form: answered (idle): stops", ended("held: the window is not open (stop)", n0),
-                "%s %s" % (marks(), s.log_text()[-300:]))
-        stop(f)
-
-        # Claude Code's URL form (Notification elicitation_url_dialog, #450 8.4): the session file says waiting /
-        # input needed about 6 s before the notification [measured 2.1.322], as the MCP form: told again until it closes.
-        setup()
-        n0 = s.log_text().count("held: the window is not open (stop)")
-        at_u = int(time.time() * 1000) - 6000
-        u = start(("claude",), json.dumps(dict(form, session_id="held-u", notification_type="elicitation_url_dialog",
-                                               message="Sign in to continue")),
-                  before=lambda pid: claude_file(pid, "held-u", at=at_u))
-        got = wait_for(lambda: len(asks()) >= 3 and asks(), 20)
-        s.check("held bg: claude URL form: told again", got and same_req(got), "%d %s" % (len(asks()), s.log_text()[-400:]))
-        claude_file(u.pid, "held-u", status="idle", wf=None)
-        s.check("held bg: claude URL form: answered (idle): stops", ended("held: the window is not open (stop)", n0),
-                "%s %s" % (marks(), s.log_text()[-300:]))
-        stop(u)
-
-        # Plain suppressed (not held): the sender ends at once, nothing again.
-        tr3 = s.tmp / "agy3" / "transcript_full.jsonl"
-        shutil.rmtree(tr3.parent, ignore_errors=True)
-        jl(tr3, [{"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "ask_question"}]}])
-        # The sender's own rules, with an Antigravity question (sh) or, as the PowerShell hook has no Antigravity
-        # part, a Claude Code MCP form whose session file waits on it.
-        q3 = {"conversationId": "conv-h3", "workspacePaths": ["/w/a"], "transcriptPath": str(tr3), "stepIdx": 2,
-              "toolCall": {"name": "ask_question", "args": {"questions": [{"question": "Which color?", "options": ["Red", "Green"],
-                                                                            "is_multi_select": False}]}}}
-
-        def gen(conv, env=None):
-            if not IS_WIN:
-                return start(("agy", "PreToolUse"), json.dumps(dict(q3, conversationId=conv)), env)
-            sid = "held-" + conv
-            at_g = int(time.time() * 1000) - 6000
-            return start(("claude",), json.dumps(dict(form, session_id=sid)), env, before=lambda pid: claude_file(pid, sid, at=at_g))
-        setup(push="suppressed")
-        a = gen("conv-h3")
-        wait_for(lambda: asks(), 10)
-        # (A sender that stayed would tell again every second, HELD_EVERY=1, and keep this from settling.)
-        s.settle("the hook's send", but=[a])
-        s.check("held bg: plain suppressed: not told again, no mark", len(asks()) == 1 and not marks(), "%d %s" % (len(asks()), marks()))
-        stop(a)
-
-        # The limit (test value 3 s from the hook start).
-        setup()
-        n0 = s.log_text().count("held: limit (stop)")
-        a = gen("conv-h4", {"SIMPLETERM_HOOK_TEST_HELD_CAP": "3"})
-        s.check("held bg: the limit: stops, mark gone", ended("held: limit (stop)", n0), "%s %s" % (marks(), s.log_text()[-300:]))
-        stop(a)
-
-        # Eight live senders of the user: a ninth does not stay.
-        setup()
-        run.mkdir(parents=True, exist_ok=True)
-        for i in range(8):
-            (run / ("held.other.k%d" % i)).write_text("%d\n" % os.getpid())
-        n0 = s.log_text().count("held: too many senders (stop)")
-        a = gen("conv-h5")
-        # (The ninth logs, then takes its mark away: wait for both.)
-        s.check("held bg: eight senders alive: a ninth stops",
-                wait_for(lambda: s.log_text().count("held: too many senders (stop)") > n0 and len(marks()) == 8, 15),
-                "%s %s" % (marks(), s.log_text()[-300:]))
-        for p in run.glob("held.other.*"):
-            p.unlink()
-        stop(a)
-
-        # Test values are read only with SIMPLETERM_HOOK_TEST=1: without it a round comes every 5 s.
-        setup()
-        a = gen("conv-h6", {"SIMPLETERM_HOOK_TEST": ""})
-        got = wait_for(lambda: len(asks()) >= 2 and asks(), 15)
-        gap = (got[1]["received"] - got[0]["received"]) if got else 0
-        s.check("held bg: without SIMPLETERM_HOOK_TEST the test interval is ignored (5 s)", got and gap >= 4, "%.1f s" % gap)
-        stop(a)
-        s.check("held bg: no mark left", wait_for(lambda: not marks(), 10), str(marks()))
+        agy_q = {"conversationId": "conv-h", "workspacePaths": ["/w/a"], "transcriptPath": str(s.tmp / "agy" / "transcript_full.jsonl"), "stepIdx": 2,
+                 "toolCall": {"name": "ask_question", "args": {"questions": [{"question": "Which color?", "options": ["Red", "Green"],
+                                                                               "is_multi_select": False}]}}}
+        for name, agent, inp, args in (("a Claude Code MCP form", "claude", form, ()), ("an Antigravity CLI question", "agy", agy_q, ("PreToolUse",))):
+            setup()
+            s.run(agent, json.dumps(inp), args=args)
+            got = wait_for(lambda: asks(), 15)
+            s.settle("the hook's send")
+            s.check("held once: %s is sent once" % name, got and len(asks()) == 1, "%d %s" % (len(asks()), s.log_text()[-300:]))
+            s.check("held once: %s: no sender stays" % name, not list(run.glob("held.*")) and "held:" not in s.log_text(),
+                    "%s %s" % (sorted(p.name for p in run.glob("held.*")), s.log_text()[-300:]))
     finally:
-        for ag in agents:
-            if ag.poll() is None:
-                ag.kill()
         tun.terminate()
         tun.wait(5)
 
@@ -9930,21 +9529,6 @@ def t_opencode_js(s):
                 len(done) == 1 and done[0]["plain_json"].get("msg") == "Ship it" and done[0]["received"] - t0 > 2.0,
                 str([(r["plain_json"].get("msg"), round(r["received"] - t0, 2)) for r in done]))
 
-        # An HTML comment's text is neither heading nor bullet: GitHub hides it, and so does the check (PR #61).
-        (cl_with("-->\n\n## Unreleased\n", '- What is not released yet goes under "## Unreleased\n'), "9.17.0",
-         ["never closes", "no section for 9.17.0"], "the header comment cut: its end gone, the sections in it"),
-        (cl_with("## Unreleased\n\n- **Next:** the app shows the next thing, in one line.\n",
-                 "<!--\n## Unreleased\n\n- **Next:** the app shows the next thing, in one line.\n-->\n"), "9.17.0",
-         ["inside the HTML comment"], "a section inside a comment"),
-        (cl_with("## Unreleased\n", "  ## Unreleased\n"), "9.17.0", ["no heading here"], "Unreleased not at its line's start"),
-        (cl_with("the next thing", "## Unreleased"), "9.17.0", ["no heading here"], "Unreleased inside a bullet"),
-        (cl_with("the next thing", "`## Unreleased` and <!-- a note --> the next thing"), "9.17.0", [],
-         "Unreleased in code and a comment inside a line"),
-        # (A fence inside a comment opens none here; release-notes.py, which makes the release's page, still reads one.)
-        (cl_with("  on as many lines as it likes.\n", "  on as many lines as it likes.\n```\na fence in a comment\n"), "9.17.0",
-         ["finds no notes for v9.17.0"], "a fence inside a comment"),
-        (cl_with("  on as many lines as it likes.\n-->", "  on as many lines as it likes. --> ## Unreleased"), "9.17.0",
-         ["no heading here"], "Unreleased after a comment's end"),
     # A background shell (`shell {background: true}`, measured on 2.2.5 with a
     # local model stub): the turn ends while it runs, its exit starts the
     # session again, and only that turn's end is done.
@@ -10346,6 +9930,21 @@ def t_changelog_rule(s):
          ["not below", "goes on here", "goes on here", "only bullets"], "an older release above a newer one, under the rule"),
         (cl_with("## Unreleased\n\n- **Next:** the app shows the next thing, in one line.\n\n", "") +
          "\n## Unreleased\n\n- **Later:** a section in the wrong place.\n", "9.17.0", ["comes first"], "Unreleased not first"),
+        # An HTML comment's text is neither heading nor bullet: GitHub hides it, and so does the check (PR #61).
+        (cl_with("-->\n\n## Unreleased\n", '- What is not released yet goes under "## Unreleased\n'), "9.17.0",
+         ["never closes", "no section for 9.17.0"], "the header comment cut: its end gone, the sections in it"),
+        (cl_with("## Unreleased\n\n- **Next:** the app shows the next thing, in one line.\n",
+                 "<!--\n## Unreleased\n\n- **Next:** the app shows the next thing, in one line.\n-->\n"), "9.17.0",
+         ["inside the HTML comment"], "a section inside a comment"),
+        (cl_with("## Unreleased\n", "  ## Unreleased\n"), "9.17.0", ["no heading here"], "Unreleased not at its line's start"),
+        (cl_with("the next thing", "## Unreleased"), "9.17.0", ["no heading here"], "Unreleased inside a bullet"),
+        (cl_with("the next thing", "`## Unreleased` and <!-- a note --> the next thing"), "9.17.0", [],
+         "Unreleased in code and a comment inside a line"),
+        # (A fence inside a comment opens none here; release-notes.py, which makes the release's page, still reads one.)
+        (cl_with("  on as many lines as it likes.\n", "  on as many lines as it likes.\n```\na fence in a comment\n"), "9.17.0",
+         ["finds no notes for v9.17.0"], "a fence inside a comment"),
+        (cl_with("  on as many lines as it likes.\n-->", "  on as many lines as it likes. --> ## Unreleased"), "9.17.0",
+         ["no heading here"], "Unreleased after a comment's end"),
     ]:
         got = changelog_faults(text, version)
         s.check("changelog rule: %s" % name, len(got) == len(want) and all(w in g for w, g in zip(want, got)),
@@ -13439,7 +13038,7 @@ def openssl_fault(path):
 # Tests that keep the CPU busy (t_service_shells: some 200 Stop hooks, about 40 s of CPU a suite):
 # at most two suites run one at a time, so the others' timed checks do not run on a machine loaded
 # far past its cores (the full matrix runs ten suites at once).
-HEAVY = {"t_service_shells": threading.Semaphore(2), "t_v2_held": threading.Semaphore(3), "t_v2_held_bg": threading.Semaphore(3)}
+HEAVY = {"t_service_shells": threading.Semaphore(2), "t_v2_window": threading.Semaphore(3)}
 
 
 def leftovers():
@@ -13707,7 +13306,7 @@ def build(race):
 
 
 # The longest cases first, so that the last suite does not run alone at the end.
-FIRST = ["t_v2_held", "t_v2_fixtures", "t_v2_n10", "t_relay_wait_ends", "t_v2_usage_ask_gate", "t_v2_usage_ask_refresh", "t_v2_held_bg"]
+FIRST = ["t_v2_window", "t_v2_fixtures", "t_v2_n10", "t_relay_wait_ends", "t_v2_usage_ask_gate", "t_v2_usage_ask_refresh"]
 
 
 def main():
