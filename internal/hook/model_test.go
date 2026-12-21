@@ -79,6 +79,13 @@ func TestModelInfo(t *testing.T) {
 	// A first prompt: the model attached, the effort of the settings.
 	m, e = run("claude", "", prompt, lines[1])
 	check("claude first prompt", m, e, "claude-opus-5-5", "xhigh")
+	// Without settings: the transcript's effort for its own model only.
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	m, e = run("claude", "", strings.Replace(start, "startup", "resume", 1), lines...)
+	check("claude resume, no settings", m, e, "claude-opus-5-5[1m]", "xhigh")
+	m, e = run("claude", "", `{"session_id":"s1","transcript_path":"`+rec+`","to_model":"claude-fable-5-2","hook_event_name":"PostModelSwitch"}`, lines...)
+	check("claude switch, no settings", m, e, "claude-fable-5-2", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
 
 	// Codex: every hook names the model; the effort is the rollout's, else config.toml's.
 	cinput := `{"session_id":"019a1b55","turn_id":"t1","transcript_path":"` + rec + `","cwd":"/w","hook_event_name":"UserPromptSubmit","model":"gpt-6-luna","permission_mode":"default","prompt":"hi"}`

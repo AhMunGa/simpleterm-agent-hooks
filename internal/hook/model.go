@@ -88,14 +88,20 @@ func (h *Hook) modelInfo() {
 		}
 		// SessionStart and PostModelSwitch name the model just set: its effort is the one
 		// Claude Code starts it with, then the transcript's (a session without one is new).
-		first(&e, claudeEffort(m, h.DirV))
-		first(&e, te)
+		if e == "" {
+			e = claudeEffort(m, h.DirV)
+		}
+		// The transcript's effort only for its own model, not for one just switched to.
+		if sameModel(m, tm) {
+			first(&e, te)
+		}
 	case "codex":
 		pick(&m, &e, h.In.Model, "")
 		tm, te := codexModel(h.recTail())
 		first(&m, tm)
-		e = te
-		first(&e, codexEffort())
+		if e = te; e == "" {
+			e = codexEffort()
+		}
 	case "copilot":
 		m, e = copilotModel(h.recTail())
 		if m == "" {
@@ -114,6 +120,14 @@ func (h *Hook) modelInfo() {
 		m, e = agyModel(h.recTail())
 	}
 	h.Mdl, h.Eff = m, e
+}
+
+// sameModel tells whether two Claude model ids name the same model, [1m] aside: transcripts
+// drop it.
+func sameModel(a, b string) bool {
+	a, _, _ = strings.Cut(a, "[")
+	b, _, _ = strings.Cut(b, "[")
+	return a != "" && a == b
 }
 
 // claudeMain tells whether an api-request's querySource is the session's own thread: absent
