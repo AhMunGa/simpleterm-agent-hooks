@@ -104,33 +104,32 @@ func TestSetup(t *testing.T) {
 	r := Setup()
 	m := answer(t, r)
 	made, _ := m["created"].(map[string]any)
-	if !r.OK() || made["dir"] != true || made["group"] != true || made["alerts"] != true {
+	if !r.OK() || len(m) != 3 || len(made) != 2 || made["dir"] != true || made["alerts"] != true {
 		t.Fatalf("%v", m)
-	}
-	g, _ := os.ReadFile(filepath.Join(d, "group"))
-	if len(g) != 33 || strings.TrimSpace(string(g)) != m["group"] {
-		t.Errorf("group %q, answer %v", g, m["group"])
 	}
 	if a, _ := os.ReadFile(filepath.Join(d, "session-alerts")); string(a) != "v=1\n" {
 		t.Errorf("session-alerts %q", a)
 	}
-	if !sys.Windows && (perm(t, d) != 0o700 || perm(t, filepath.Join(d, "group")) != 0o600 || perm(t, filepath.Join(d, "session-alerts")) != 0o600) {
-		t.Errorf("modes %o %o %o", perm(t, d), perm(t, filepath.Join(d, "group")), perm(t, filepath.Join(d, "session-alerts")))
+	if !sys.Windows && (perm(t, d) != 0o700 || perm(t, filepath.Join(d, "session-alerts")) != 0o600) {
+		t.Errorf("modes %o %o", perm(t, d), perm(t, filepath.Join(d, "session-alerts")))
 	}
-	// Again: nothing new, the same group; a file the user changed stays.
+	// Nothing else: session-alerts, and run for the writers' lock.
+	var names []string
+	es, _ := os.ReadDir(d)
+	for _, e := range es {
+		names = append(names, e.Name())
+	}
+	if strings.Join(names, " ") != "run session-alerts" {
+		t.Errorf("made %v", names)
+	}
+	// Again: nothing new; a file the user changed stays.
 	_ = os.WriteFile(filepath.Join(d, "session-alerts"), []byte("v=1\nagent\tcodex\tv=1\n"), 0o600)
 	m2 := answer(t, Setup())
-	if made, _ := m2["created"].(map[string]any); made["dir"] != false || made["group"] != false || made["alerts"] != false || m2["group"] != m["group"] {
+	if made, _ := m2["created"].(map[string]any); made["dir"] != false || made["alerts"] != false {
 		t.Errorf("again: %v", m2)
 	}
 	if a, _ := os.ReadFile(filepath.Join(d, "session-alerts")); string(a) != "v=1\nagent\tcodex\tv=1\n" {
 		t.Errorf("session-alerts changed: %q", a)
-	}
-	// A group file that holds no group id is replaced.
-	_ = os.WriteFile(filepath.Join(d, "group"), []byte("not a group\n"), 0o600)
-	m3 := answer(t, Setup())
-	if made, _ := m3["created"].(map[string]any); made["group"] != true || m3["group"] == m["group"] || len(m3["group"].(string)) != 32 {
-		t.Errorf("an invalid group: %v", m3)
 	}
 	if !sys.Windows {
 		_ = os.Chmod(d, 0o755)
@@ -299,7 +298,7 @@ func TestConfSet(t *testing.T) {
 	if v, _ := m["values"].(map[string]any); len(v) != 2 || v["claude_wait"] != "90" || v["usage_ask"] != "off" {
 		t.Errorf("values %v", m["values"])
 	}
-	if f, _ := m["file"].(map[string]any); f["sha256"] != digest([]byte(read())) {
+	if f, _ := m["file"].(map[string]any); f["data"] != base64.StdEncoding.EncodeToString([]byte(read())) || f["sha256"] != nil {
 		t.Errorf("file %v", f)
 	}
 	if !sys.Windows && perm(t, p) != 0o600 {
@@ -508,25 +507,184 @@ func TestConfSetVectors(t *testing.T) {
 	}
 }
 
+// reinstall set edits the mark as the app did (SimpleTerm if/link-files#reinstall-mark): the spec's
+// read and write tables through the command, on a file, and state reads the same agents.
 func TestReinstallSet(t *testing.T) {
 	d := adminHome(t)
-	_ = os.MkdirAll(d, 0o700)
-	p := filepath.Join(d, "reinstall")
-	marks := []byte("v=1\nagent=claude-code\nagent=foo\n")
-	m := answer(t, ReinstallSet(in(map[string]any{"data": base64.StdEncoding.EncodeToString(marks), "expect": ""})))
-	if m["changed"] != true {
+	set := func(req map[string]any) map[string]any {
+		t.Helper()
+		return answer(t, ReinstallSet(in(req)))
+	}
+	if m := set(map[string]any{"add": []string{"claude-code"}}); m["error"] != "not-set-up" || sys.IsDir(d) {
 		t.Fatalf("%v", m)
 	}
-	if b, _ := os.ReadFile(p); string(b) != string(marks) {
-		t.Errorf("%q", b)
+	_ = os.MkdirAll(d, 0o700)
+	p := filepath.Join(d, "reinstall")
+	const none = "<none>"
+	read := func() string {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return none
+		}
+		return string(b)
 	}
-	sum := m["file"].(map[string]any)["sha256"].(string)
-	if m = answer(t, ReinstallSet(in(map[string]any{"data": "", "expect": sum}))); m["changed"] != true || sys.IsFile(p) {
-		t.Errorf("no agent left: %v", m)
+	names := func(v any) string {
+		var out []string
+		for _, a := range v.([]any) {
+			out = append(out, a.(string))
+		}
+		return strings.Join(out, " ")
 	}
-	if m = answer(t, ReinstallSet(in(map[string]any{"data": "", "expect": ""}))); m["changed"] != false {
-		t.Errorf("nothing to delete: %v", m)
+	for _, c := range []struct {
+		name, before string
+		add, remove  []string
+		changed      bool
+		after, names string
+	}{
+		{"absent: Claude Code added", none, []string{"claude-code"}, nil, true, "v=1\nagent=claude-code\n", "claude-code"},
+		{"the scan's order, a line it does not know kept", "v=1\nagent=opencode\nagent=foo\nnote=x\n", []string{"claude-code"}, nil, true,
+			"v=1\nagent=claude-code\nagent=opencode\nagent=foo\nnote=x\n", "claude-code opencode"},
+		{"no agent left: the file goes", "v=1\nagent=claude-code\n", nil, []string{"claude-code"}, true, none, ""},
+		{"an agent it does not know stays", "v=1\nagent=claude-code\nagent=foo\n", nil, []string{"claude-code"}, true, "v=1\nagent=foo\n", ""},
+		{"the agents stay the same: nothing written", "v=1\nagent=opencode\nagent=claude-code\n", []string{"opencode"}, []string{"codex"}, false,
+			"v=1\nagent=opencode\nagent=claude-code\n", "claude-code opencode"},
+		{"absent, one removed: nothing written", none, nil, []string{"codex"}, false, none, ""},
+		{"no v line: no mark, replaced", "agent=claude-code\n", []string{"codex"}, nil, true, "v=1\nagent=codex\n", "codex"},
+		{"an empty line, a line twice, no final line end", "v=1\n\nnote=x\nnote=x\nagent=codex", []string{"copilot-cli", "copilot-cli"}, nil, true,
+			"v=1\nagent=codex\nagent=copilot-cli\nnote=x\n", "codex copilot-cli"},
+		{"every agent", none, []string{"copilot-cli", "opencode", "grok-build", "antigravity", "codex", "claude-code"}, nil, true,
+			"v=1\nagent=claude-code\nagent=codex\nagent=antigravity\nagent=grok-build\nagent=opencode\nagent=copilot-cli\n",
+			"claude-code codex antigravity grok-build opencode copilot-cli"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_ = os.Remove(p)
+			if c.before != none {
+				_ = os.WriteFile(p, []byte(c.before), 0o600)
+			}
+			req := map[string]any{"v": 1}
+			if c.add != nil {
+				req["add"] = c.add
+			}
+			if c.remove != nil {
+				req["remove"] = c.remove
+			}
+			m := set(req)
+			if m["ok"] != true || m["changed"] != c.changed || read() != c.after || names(m["agents"]) != c.names {
+				t.Errorf("%v\n got %q\nwant %q", m, read(), c.after)
+			}
+			f, _ := m["file"].(map[string]any)
+			data, _ := base64.StdEncoding.DecodeString(f["data"].(string))
+			if f["exists"] != (c.after != none) || (c.after != none && string(data) != c.after) {
+				t.Errorf("the answer's file: %v", f)
+			}
+			if got := strings.Join(HostState().ReinstallAgents, " "); got != c.names {
+				t.Errorf("state: %q", got)
+			}
+		})
 	}
+	if !sys.Windows {
+		t.Run("a file keeps its mode, a new one is 600", func(t *testing.T) {
+			_ = os.Remove(p)
+			set(map[string]any{"add": []string{"codex"}})
+			if perm(t, p) != 0o600 {
+				t.Errorf("new: %o", perm(t, p))
+			}
+			_ = os.Chmod(p, 0o640)
+			set(map[string]any{"add": []string{"opencode"}})
+			if perm(t, p) != 0o640 {
+				t.Errorf("kept: %o", perm(t, p))
+			}
+		})
+	}
+
+	// Refused: the file as it was.
+	_ = os.WriteFile(p, []byte("v=1\nagent=codex\n"), 0o600)
+	for _, c := range []struct {
+		name, body, code, field string
+	}{
+		{"nothing asked", "{\"v\":1}", "bad-request", "add"},
+		{"empty lists", "{\"add\":[],\"remove\":[]}", "bad-request", "add"},
+		{"the bytes of the file", "{\"data\":\"\",\"expect\":\"\"}", "bad-request", "add"},
+		{"an agent as a string", "{\"add\":\"codex\"}", "bad-request", ""},
+		{"a later request", "{\"v\":2,\"add\":[\"codex\"]}", "bad-request", "v"},
+		{"one agent both ways", "{\"add\":[\"codex\"],\"remove\":[\"codex\"]}", "bad-request", "remove"},
+	} {
+		if m := answer(t, ReinstallSet(strings.NewReader(c.body))); m["error"] != c.code || (c.field != "" && m["field"] != c.field) {
+			t.Errorf("%s: %v", c.name, m)
+		}
+		if read() != "v=1\nagent=codex\n" {
+			t.Errorf("%s: written: %q", c.name, read())
+		}
+	}
+	for _, a := range []string{"", "foo", "Claude Code", "claude", "gemini-cli", "agent=codex"} {
+		if m := set(map[string]any{"add": []string{"opencode"}, "remove": []string{a}}); m["error"] != "invalid-agent" || m["agent"] != a {
+			t.Errorf("%q: %v", a, m)
+		}
+		if read() != "v=1\nagent=codex\n" {
+			t.Errorf("%q: written: %q", a, read())
+		}
+	}
+	for _, c := range []struct{ name, file, code string }{
+		{"a later format", "v=2\nagent=claude-code\n", "later-format"},
+		{"a file over 4096 bytes", "v=1\nagent=codex\n" + strings.Repeat("#", maxMarks), "too-large"},
+	} {
+		_ = os.WriteFile(p, []byte(c.file), 0o600)
+		if m := set(map[string]any{"add": []string{"opencode"}}); m["error"] != c.code || read() != c.file {
+			t.Errorf("%s: %v", c.name, m)
+		}
+		if s := HostState(); len(s.ReinstallAgents) != 0 || !s.Reinstall.Exists {
+			t.Errorf("%s: state %v", c.name, s.ReinstallAgents)
+		}
+	}
+
+	// The writers' lock: busy after lockWait.
+	_ = os.WriteFile(p, []byte("v=1\nagent=codex\n"), 0o600)
+	lk := filepath.Join(d, "run", "write.lock")
+	_ = os.MkdirAll(filepath.Dir(lk), 0o700)
+	_ = os.WriteFile(lk, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600)
+	if m := set(map[string]any{"add": []string{"opencode"}}); m["error"] != "busy" || read() != "v=1\nagent=codex\n" {
+		t.Errorf("a held lock: %v", m)
+	}
+	_ = os.Remove(lk)
+
+	t.Run("a symbolic link stays one; with no agent left it goes itself", func(t *testing.T) {
+		dot := filepath.Join(t.TempDir(), "dotfiles", "reinstall")
+		_ = os.MkdirAll(filepath.Dir(dot), 0o700)
+		_ = os.WriteFile(dot, []byte("v=1\nagent=codex\n"), 0o600)
+		_ = os.Remove(p)
+		symlinkOrSkip(t, dot, p)
+		m := set(map[string]any{"add": []string{"claude-code"}})
+		if m["changed"] != true || !m["file"].(map[string]any)["symlink"].(bool) {
+			t.Fatalf("%v", m)
+		}
+		if st, _ := os.Lstat(p); st.Mode()&os.ModeSymlink == 0 {
+			t.Error("the link became a file")
+		}
+		if b, _ := os.ReadFile(dot); string(b) != "v=1\nagent=claude-code\nagent=codex\n" {
+			t.Errorf("target %q", b)
+		}
+		if m := set(map[string]any{"remove": []string{"claude-code", "codex"}}); m["changed"] != true || m["file"].(map[string]any)["exists"] != false {
+			t.Errorf("%v", m)
+		}
+		if _, err := os.Lstat(p); err == nil {
+			t.Error("the link is left")
+		}
+		if b, _ := os.ReadFile(dot); string(b) != "v=1\nagent=claude-code\nagent=codex\n" {
+			t.Errorf("the target was touched: %q", b)
+		}
+		_ = os.Remove(dot)
+		symlinkOrSkip(t, dot, p)
+		if m := set(map[string]any{"add": []string{"codex"}}); m["error"] != "dangling" {
+			t.Errorf("dangling: %v", m)
+		}
+		_ = os.Remove(p)
+	})
+	t.Run("a folder", func(t *testing.T) {
+		_ = os.Mkdir(p, 0o700)
+		if m := set(map[string]any{"add": []string{"codex"}}); m["error"] != "not-a-file" {
+			t.Errorf("%v", m)
+		}
+	})
 }
 
 func TestAlertsSet(t *testing.T) {
@@ -627,11 +785,13 @@ func TestStateNoSecrets(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(d, "run", idR+".revoked"), nil, 0o600)
 	_ = os.WriteFile(filepath.Join(d, "links", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.conf"), []byte("v=1\nsecret="+secret+"\n"), 0o600)
 	_ = os.WriteFile(filepath.Join(d, "agent-hook.conf"), []byte("claude_wait=9\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(d, "reinstall"), []byte("v=1\nagent=opencode\nagent=claude-code\nagent=foo\n"), 0o600)
 	s := HostState()
 	out := usageJSON(s)
 	noSecret(t, "state", out)
-	if !s.OK || !s.Dir || s.Group.State != "ok" || len(s.Group.ID) != 32 || !s.Conf.Exists || s.Settings["claude_wait"] != int64(9) || len(s.Values) != 1 || s.Values["claude_wait"] != "9" ||
-		!s.Alerts.Exists || s.Reinstall.Exists || !slices.Contains(s.Caps, "state") {
+	if !s.OK || !s.Dir || !s.Conf.Exists || s.Settings["claude_wait"] != int64(9) || len(s.Values) != 1 || s.Values["claude_wait"] != "9" ||
+		!s.Alerts.Exists || !s.Reinstall.Exists || strings.Join(s.ReinstallAgents, " ") != "claude-code opencode" || !slices.Contains(s.Caps, "state") ||
+		strings.Contains(out, `"group"`) || strings.Contains(out, "sha256") {
 		t.Errorf("%s", out)
 	}
 	got := map[string]string{}

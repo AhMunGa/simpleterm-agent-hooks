@@ -1501,7 +1501,7 @@ def t_background_screen_values(s):
     s.check("screen: bg_clear once", seqs(out3) == "\x1b]9;simpleterm:state=running\x07", repr(out3))
 
     # The first output of the next turn may be a Stop: done then bg_clear; or a Stop that pauses again: the new value
-    # replaces the record (no bg_clear); or a StopFailure: idle, error, then bg_clear.
+    # replaces the record (no bg_clear); or a StopFailure: error, then bg_clear.
     stop("b76", tr)
     out = stop("b76", tr, tasks=[])
     s.check("screen: a Stop first -> done, bg_clear", seqs(out) == "\x1b]9;simpleterm:state=done\x07\x1b]9;simpleterm:state=bg_clear\x07", repr(out))
@@ -1512,8 +1512,8 @@ def t_background_screen_values(s):
             repr(out))
     stop("b78", tr)
     _, out, _, _ = s.run("claude", cc_event("b78", "StopFailure", error="server_error", last_assistant_message="API Error"), st)
-    s.check("screen: a StopFailure first -> idle, error, bg_clear",
-            seqs(out) == "\x1b]9;simpleterm:state=idle\x07\x1b]9;simpleterm:state=error\x07\x1b]9;simpleterm:state=bg_clear\x07", repr(out))
+    s.check("screen: a StopFailure first -> error, bg_clear",
+            seqs(out) == "\x1b]9;simpleterm:state=error\x07\x1b]9;simpleterm:state=bg_clear\x07", repr(out))
     # A pause written by 0.3.1-0.6.0 (`7501` on the note's second line): its record never reached the screen,
     # so there is nothing to clear.
     run = s.home / ".simpleterm" / "run"
@@ -2374,18 +2374,18 @@ def t_schedule_end(s):
         s.check("scheduled turn with a schedule set: state scheduled, no done anywhere",
                 st_ev and not tunnel("done") and not ingests(s, "done"), str(ingests(s, ctl=tctl))[:300])
 
-        # StopFailure: idle, then error, in one output; the event goes as before.
-        failed = "\x1b]9;simpleterm:state=idle\x07\x1b]9;simpleterm:state=error\x07"
+        # StopFailure: error alone on the screen (no idle before it); the event goes as before.
+        failed = "\x1b]9;simpleterm:state=error\x07"
         reset()
         out = s.run("claude", cc_event("se4", "StopFailure", error="server_error", error_details="overloaded",
                                        last_assistant_message=""), st)[1]
-        s.check("StopFailure: the screen says idle, then error", seqs(out) == failed, repr(out))
+        s.check("StopFailure: the screen says error", seqs(out) == failed, repr(out))
         s.check("StopFailure: the error goes", wait_for(lambda: ingests(s, "error"), 20), str(ingests(s))[:300])
         # A login error is no other screen value: error there, auth as the event.
         reset()
         out = s.run("claude", cc_event("se5", "StopFailure", error="authentication_failed",
                                        last_assistant_message=""), st)[1]
-        s.check("StopFailure login: the screen says idle, then error", seqs(out) == failed, repr(out))
+        s.check("StopFailure login: the screen says error", seqs(out) == failed, repr(out))
         s.check("StopFailure login: the event says auth", wait_for(lambda: ingests(s, "auth"), 20), str(ingests(s))[:300])
     finally:
         tun.terminate()
@@ -2858,7 +2858,7 @@ def t_usage_claude(s):
     rc, out, err, el = s.run("claude", json.dumps({"session_id": "u-claude-rl", "transcript_path": str(tr), "hook_event_name": "StopFailure",
                                                    "error": "rate_limit", "last_assistant_message": "API Error"}), {"SIMPLETERM": "1"})
     s.check("usage claude: StopFailure rate_limit -> lim=reached",
-            seqs(out) == "\x1b]9;simpleterm:state=idle\x07\x1b]9;simpleterm:state=error\x07"
+            seqs(out) == "\x1b]9;simpleterm:state=error\x07"
                           "\x1b]9;simpleterm:usage v=1 agent=claude-code ctx=42000 win=1000000"
                           " src=transcript est=1 lim=reached\x07", repr(out))
     # Earlier cases' background sends may still land here: pick the event by content.
@@ -11440,13 +11440,13 @@ def t_admin(s):
 
     rc, a, out = admin("state")
     s.check("admin: state before setup", rc == 0 and a["v"] == 1 and a["ok"] is True and a["dir"] is False and a["links"] == []
-            and "state" in a["caps"] and a["group"] == {"state": "absent"}, out[:400])
+            and "state" in a["caps"] and "group" not in a and a["reinstallAgents"] == [], out[:400])
     rc, a, out = admin("setup")
-    s.check("admin: setup makes the folder, the group and session-alerts",
-            rc == 0 and a["created"] == {"dir": True, "group": True, "alerts": True} and re.match(r"^[0-9a-f]{32}$", a["group"])
-            and (st / "group").read_text() == a["group"] + "\n" and (st / "session-alerts").read_text() == "v=1\n", out[:400])
+    s.check("admin: setup makes the folder and session-alerts, nothing else",
+            rc == 0 and a == {"v": 1, "ok": True, "created": {"dir": True, "alerts": True}} and not (st / "group").exists()
+            and (st / "session-alerts").read_text() == "v=1\n", out[:400])
     if not IS_WIN:
-        s.check("admin: setup's modes", (st.stat().st_mode & 0o777, (st / "group").stat().st_mode & 0o777) == (0o700, 0o600))
+        s.check("admin: setup's modes", (st.stat().st_mode & 0o777, (st / "session-alerts").stat().st_mode & 0o777) == (0o700, 0o600))
     rc, a, out = admin("link", "put", body={"v": 1, "linkId": LINK_A["id"], "conf": conf})
     p = st / "links" / (LINK_A["id"] + ".conf")
     s.check("admin: link put writes the link file from standard input", rc == 0 and a["ok"] is True and p.read_text() == conf, out[:300])
@@ -11478,13 +11478,26 @@ def t_admin(s):
                 rc == 1 and a["error"] == code and (st / "agent-hook.conf").read_bytes() == raw, out[:300])
     rc, a, out = admin("alerts", "set", body={"agents": ["codex"], "set": {"agent": "codex", "sid": "s1", "marker": "tab 3", "level": "none", "at": 1793232000}})
     s.check("admin: alerts set", rc == 0 and (st / "session-alerts").read_text() == "v=1\nagent\tcodex\tv=1\ncodex\ts1\ttab 3\tnone\t1793232000\n", out[:300])
+    (st / "reinstall").write_text("v=1\nagent=opencode\nnote=x\n")
+    rc, a, out = admin("reinstall", "set", body={"v": 1, "add": ["claude-code"], "remove": ["codex"]})
+    s.check("admin: reinstall set adds an agent in the scan's order and keeps a line it does not know",
+            rc == 0 and a["changed"] is True and a["agents"] == ["claude-code", "opencode"]
+            and (st / "reinstall").read_bytes() == b"v=1\nagent=claude-code\nagent=opencode\nnote=x\n", out[:300])
+    for name, body, code in (("the bytes of the file", {"data": "", "expect": ""}, "bad-request"),
+                             ("an agent it does not know", {"add": ["gemini-cli"]}, "invalid-agent")):
+        rc, a, out = admin("reinstall", "set", body=body)
+        s.check("admin: reinstall set: %s: refused, nothing written" % name,
+                rc == 1 and a["error"] == code and (st / "reinstall").read_bytes() == b"v=1\nagent=claude-code\nagent=opencode\nnote=x\n", out[:300])
     rc, a, out = admin("state", "--json")
     ls = {x["id"]: x for x in (a or {}).get("links", [])}
     s.check("admin: state reads it all back, no secret, no label",
             rc == 0 and secretless(out) and ls.get(LINK_A["id"], {}).get("state") == "ok" and "fmt" not in ls[LINK_A["id"]]
             and ls[LINK_A["id"]].get("tunnelRouting") is True and base64.b64decode(a["conf"]["data"]) == raw
             and a["values"] == {"claude_wait": "60", "usage_ask": "off"}
-            and a["conf"]["sha256"] == hashlib.sha256(raw).hexdigest() and a["alerts"]["exists"] is True, out[:600])
+            and "sha256" not in a["conf"] and a["alerts"]["exists"] is True and a["reinstallAgents"] == ["claude-code", "opencode"], out[:600])
+    rc, a, out = admin("reinstall", "set", body={"remove": ["claude-code", "opencode"]})
+    s.check("admin: reinstall set with no agent left deletes the file",
+            rc == 0 and a["changed"] is True and a["agents"] == [] and a["file"]["exists"] is False and not (st / "reinstall").exists(), out[:300])
     rc, a, out = admin("link", "rm", body={"linkIds": [LINK_A["id"], LINK_B["id"]]})
     s.check("admin: link rm", rc == 0 and a["removed"] == [LINK_A["id"]] and a["absent"] == [LINK_B["id"]] and not p.exists(), out[:300])
 
@@ -11755,8 +11768,8 @@ def t_scan_doctor(s):
     write(s.home / ".codex" / "config.toml", '[features]\ndaemon_auto_start = false\n\n[marketplaces.simpleterm-agent-hooks]\nref = "release"\n')
     (s.home / ".copilot").mkdir()
     a = {x["agent"]: x for x in scan()["agents"]}
-    s.check("scan: Claude Code from the release", a.get("claude-code") == {"agent": "claude-code", "state": "installed", "version": "0.12.0", "channel": "release"}, str(a.get("claude-code")))
-    s.check("scan: Codex, hooks not trusted yet, no daemon", a.get("codex") == {"agent": "codex", "state": "installed", "version": "0.12.0", "channel": "release", "daemon_off": True,
+    s.check("scan: Claude Code", a.get("claude-code") == {"agent": "claude-code", "state": "installed", "version": "0.12.0"}, str(a.get("claude-code")))
+    s.check("scan: Codex, hooks not trusted yet, no daemon", a.get("codex") == {"agent": "codex", "state": "installed", "version": "0.12.0", "daemon_off": True,
             "untrusted": True}, str(a.get("codex")))
     s.check("scan: Copilot without the plugin", a.get("copilot-cli") == {"agent": "copilot-cli", "state": "missing"} and len(a) == 3, str(a)[:400])
     s.check("scan: nothing else of the settings", CLI_SECRET not in json.dumps(scan()))

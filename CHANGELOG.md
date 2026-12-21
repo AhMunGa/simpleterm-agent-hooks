@@ -14,6 +14,9 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 
 - **The app can set up alerts on a server without SFTP:** `state`, `setup`, `link`, `conf`, `alerts` and `reinstall` work as JSON over SSH ([Admin commands](README.md#admin-commands)).
 - **The app changes a setting by its key:** `conf set` takes `{"set":{...}}` and rewrites only those lines, keeping comments, CRLF and other keys ([Admin commands](README.md#admin-commands)).
+- **The app marks a plugin to reinstall by its agent:** `reinstall set` takes `{"add":[...],"remove":[...]}` and edits the mark; `state` lists the agents ([Admin commands](README.md#admin-commands)).
+- **`scan` no longer reports `channel` or `direct`:** every plugin follows `release`, and a Copilot plugin installed without the marketplace reads as missing.
+- **A failed Claude Code turn writes only `error` to the screen,** with no `idle` before it.
 - **Every link takes answers and decisions on questions:** a link file's `fmt` line is no longer read, and `link set` changes only `tunnel_routing`.
 - **Held requests are sent once:** a tunnel's `held` answer counts as `suppressed`; the hook no longer sends the request again every 5 seconds.
 - **A relay with status pushes off gets none for a minute:** after `status-disabled` no done, error or notify goes there, while approvals and questions do.

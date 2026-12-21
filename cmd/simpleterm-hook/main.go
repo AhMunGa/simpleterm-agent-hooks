@@ -42,7 +42,7 @@ const help = `usage: simpleterm-hook <command>
 
   For the app, JSON on standard output (README.md, "Admin commands"):
   state [--json]                             what the app reads of this host
-  setup [--json]                             make ~/.simpleterm, its host group and session-alerts
+  setup [--json]                             make ~/.simpleterm and its session-alerts
   link put|set|rm                            write, change or delete link files (JSON on standard input)
   conf set | alerts set | reinstall set      change the app's files (JSON on standard input)
   hook <agent>[@<version>] [event]           run by the agents (event JSON on standard input; a program
@@ -229,7 +229,7 @@ func run(a []string) int {
 			return 0
 		}
 		for _, g := range s.Agents {
-			fmt.Printf("%-12s %-10s %s %s\n", g.Agent, g.State, g.Version, g.Channel)
+			fmt.Printf("%-12s %-10s %s\n", g.Agent, g.State, g.Version)
 		}
 	case "state":
 		if _, ok := options(a[1:], "json", ""); !ok {

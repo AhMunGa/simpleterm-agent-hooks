@@ -133,10 +133,7 @@ The first line is the same clean-up as for Claude Code; with no old entry it fai
 
 Copilot reads its own catalog in this repository (`.github/plugin/marketplace.json`), which lists
 only `simpleterm-copilot`; Claude Code and Codex read `.claude-plugin/marketplace.json` and do not
-see it. The direct install `copilot plugin install AhMunGa/simpleterm-agent-hooks:plugins/copilot`
-still works, but Copilot says direct installs are deprecated. If you installed that way, run
-`copilot plugin uninstall simpleterm-copilot` once before installing from the marketplace; with
-both, Copilot keeps two copies (the first uninstall removes the direct one).
+see it.
 
 The plugin is `simpleterm-copilot`, a folder of its own (`plugins/copilot`) with hooks in Copilot's
 own format: a session's prompts, the plan review (`exit_plan_mode`), its prompts and questions
@@ -289,7 +286,7 @@ app; a `hold_sec` on it is not waited out (the relays get it then, without `fast
 | Claude `PermissionRequest` | `permission` (waits for your answer, up to 540 s); for `AskUserQuestion` a `question` you can answer on every device | waiting, then running |
 | Claude `PreToolUse` `AskUserQuestion`, `Notification` (idle, elicitation, input needed) | `question` (one per question: the `PermissionRequest` of the same question goes first, the `PreToolUse` one only when none came within `ask_delay`; `idle_prompt` only when no `done` was sent or is pending for the turn, and to the SSH tunnel only) | waiting (idle keeps done; `agent_needs_input`, another session's, leaves the badge) |
 | Claude `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` | none (context, see below) | running |
-| Claude `Stop` / `StopFailure` | `done` (sent 3 s later on Claude Code, see below; none for a subagent's own `Stop`, with `agent_id`) / `error` or `auth` | done / idle, then error (a login error too) |
+| Claude `Stop` / `StopFailure` | `done` (sent 3 s later on Claude Code, see below; none for a subagent's own `Stop`, with `agent_id`) / `error` or `auth` | done / error (a login error too) |
 | Claude `Stop` with `background_tasks` in flight | none (and no idle question until the next turn), unless the last message asks you something (`question`), only services or tasks that ran before your prompt are left (`done`) | background (+ `bg_working`, see below); waiting (+ `bg_question`) for a question |
 | Claude `Stop` with `session_crons` set, turn started by a schedule | none (a question: `question`) | background, `scheduled: <schedule>` |
 | Claude `Stop` with no schedule left, turn started by a schedule | `done` to the SSH tunnel only, at once (the app lists it without an alert); one that ends asking you something is a plain `done` | `done_scheduled` (`done` when it asks) |
@@ -866,19 +863,18 @@ $ simpleterm-hook version --json
 
 | Command | Standard input | Answer (besides `v`, `ok`) |
 |---|---|---|
-| `state` | none | `version`, `caps`, `os`; `binary`: the version `~/.simpleterm/bin/simpleterm-hook` runs (`""`: none); `dir`, `private`: `~/.simpleterm` is there, the user's alone; `source`, `agents`: as `scan --json`; `group`: `{"state":"ok\|absent\|invalid\|unreadable","id"}`; `conf`, `alerts`, `reinstall`: a file each (below); `values`: each key of `agent-hook.conf` that has a line, the value as read (`""`: an empty value; a byte that is not UTF-8 comes as U+FFFD, `conf` has the bytes); `settings`: `agent-hook.conf` as the hooks take it; `links`: `[{"id","state":"ok\|revoked\|invalid","why","kind":"relay\|tunnel","tunnelRouting","relay","symlink","private"}]` |
-| `setup` | none | `created`: `{"dir","group","alerts"}`, `group`: the host group id. Makes `~/.simpleterm` (700, an existing one too), `group` when it holds no 32 hex characters, and `session-alerts` (`v=1` alone) when there is none |
+| `state` | none | `version`, `caps`, `os`; `binary`: the version `~/.simpleterm/bin/simpleterm-hook` runs (`""`: none); `dir`, `private`: `~/.simpleterm` is there, the user's alone; `source`, `agents`: as `scan --json`; `conf`, `alerts`, `reinstall`: a file each (below); `reinstallAgents`: the agents `reinstall` names, in the order of `scan` (`[]`: none, also for a file of a later format or over 4096 bytes); `values`: each key of `agent-hook.conf` that has a line, the value as read (`""`: an empty value; a byte that is not UTF-8 comes as U+FFFD, `conf` has the bytes); `settings`: `agent-hook.conf` as the hooks take it; `links`: `[{"id","state":"ok\|revoked\|invalid","why","kind":"relay\|tunnel","tunnelRouting","relay","symlink","private"}]` |
+| `setup` | none | `created`: `{"dir","alerts"}`. Makes `~/.simpleterm` (700, an existing one too) and `session-alerts` (`v=1` alone) when there is none |
 | `link put` | `{"linkId":"<32 hex>","conf":"<the file's text>"}` | `linkId`. Writes `links/<linkId>.conf` (600; `links` 700, made with `~/.simpleterm` when needed) and reads it back. The text must be a link file the hooks read, for that `linkId`: LF line ends and a final one, UTF-8, at most 4096 bytes and 512 per line |
 | `link set` | `{"linkId","tunnelRouting":true\|false}` | `linkId`, `changed`. The only line the app changes after writing a link: `tunnel_routing=1` goes wherever it was and, for `true`, comes last. The file is 600 |
 | `link rm` | `{"linkId"}` or `{"linkIds":[...]}` (64 at most) | `removed`, `absent`: ids. Every id is checked before one file goes |
 | `conf set` | `{"set":{"<key>":"<value>",...}}`: a value as the app writes it, `null` or `""` for the default | `changed`, `file`, `values`, `settings`. Changes keys of `agent-hook.conf` (below) |
-| `reinstall set` | `{"data":"<base64 of the new file>","expect":"<sha256 of the file it edited>"}`; `"data":""` deletes the file (a symbolic link there goes itself, not the file it names) | `changed`, `file`. `reinstall`, at most 4096 bytes |
+| `reinstall set` | `{"add":["<agent>",...],"remove":["<agent>",...]}`, either or both, never one agent in both: `claude-code`, `codex`, `antigravity`, `grok-build`, `opencode` or `copilot-cli` | `changed`, `agents` (as `reinstallAgents`), `file`. Edits `reinstall` (below) |
 | `alerts set` | `{"agents":["<agent>",...],"set":{"agent","sid","marker","level","at"}}`, either or both (32 agents at most) | `changed`, `file`. The app's write of `session-alerts` (SimpleTerm `if/session-alerts-file#writing-app`): the agent lines that are missing, and the level of one session with its pane's and sid's other lines removed; `at` defaults to now |
 
-A file in an answer is `{"exists","symlink","error","size","mode","data","cut","sha256"}`: its bytes in base64, so a
-comment in another code page (CP949, say) and Windows line ends come back as they are, and the SHA-256 that
-`reinstall set` names as `expect` (`""`: no file). `reinstall set` writes only while the file still holds what the
-app edited: otherwise nothing is written and the answer is `conflict`, with the file as it is now.
+A file in an answer is `{"exists","symlink","error","size","mode","data","cut"}`: its bytes in base64 (at most the
+file's limit; `cut`: it is longer), so a comment in another code page (CP949, say) and Windows line ends come back as
+they are.
 
 **`conf set`.** The program changes `agent-hook.conf` itself, on the file as it is under the lock below, so
 the app sends only the keys it changes and never the file's bytes. Each key is one of
@@ -899,10 +895,19 @@ CRLF, comments in another code page, keys it does not know, a missing final line
 move another key's line, or a reset of `done_delay` (no default to write) that would, is refused (`window`), and so is a file over 65536 bytes, before or after (`too-large`); a change of nothing
 writes nothing (`changed`: `false`).
 
+**`reinstall set`.** `~/.simpleterm/reinstall` names the agents whose plugin a run of the app removed and did not
+install again (SimpleTerm `if/link-files#reinstall-mark`); the hooks never open it. The program edits it as the app
+did, on the file as it is under the lock below, so the app sends only the agents it adds or removes: `v=1`, a line
+`agent=<agent>` for each agent named, in the order of `scan`, then the lines it does not know (another agent, another
+key) as they were, each once. A file whose first line is no `v=` line names nothing and is replaced; one of a later
+`v=` is never written (`later-format`), nor one over 4096 bytes (`too-large`). With no `agent=` line left the file
+goes (a symbolic link there goes itself, not the file it names). When the agents named stay the same nothing is
+written (`changed`: `false`).
+
 **Files.** Every write is a new file in the same folder, synced, given its mode and renamed over the old one, so a
 hook reads the file before or after it, never a part. A file that is there keeps its mode (`session-alerts` and link
-files are always 600); a new one is 600. A symbolic link at `agent-hook.conf`, `session-alerts`, `reinstall` or
-`group` (a dotfiles checkout) is followed: the file it names is written and the link stays; a link to nothing, a
+files are always 600); a new one is 600. A symbolic link at `agent-hook.conf`, `session-alerts` or `reinstall` (a
+dotfiles checkout) is followed: the file it names is written and the link stays; a link to nothing, a
 folder or another user's file is refused (`dangling`, `not-a-file`, `not-own`). A link file and the `links`
 folder are never written through a symbolic link (`symlink`). `conf set`, `reinstall set`, `alerts set` and `setup`
 take `~/.simpleterm/run/write.lock` while they read, change and rename, and so does a hook that rewrites
@@ -915,9 +920,9 @@ set: the new file takes the access list of its folder, the user's profile, as ev
 **Errors.** `bad-json` (no JSON object), `bad-request` (`field` names what is missing or wrong), `too-large`,
 `invalid-key`, `invalid-value` and `window` (`conf set`; `key` names the key),
 `invalid-linkId` (not 32 lowercase hex characters: never a path), `invalid-conf` (`why`: `too-large`,
-`encoding`, `final-lf`, `line`, `version`, `fields`, `relay`, `link`), `invalid-agent`, `invalid-sid`,
-`invalid-marker`, `invalid-level`, `later-format` (`session-alerts` of a later `v=`), `not-set-up`, `no-home`,
-`absent`, `not-a-link`, `conflict`, `symlink`, `dangling`, `not-a-file`, `not-own`, `busy` (the lock was held for
+`encoding`, `final-lf`, `line`, `version`, `fields`, `relay`, `link`), `invalid-agent` (`reinstall set`: `agent`
+names it), `invalid-sid`, `invalid-marker`, `invalid-level`, `later-format` (`session-alerts` or `reinstall` of a
+later `v=`), `not-set-up`, `no-home`, `absent`, `not-a-link`, `symlink`, `dangling`, `not-a-file`, `not-own`, `busy` (the lock was held for
 2 s), `verify-failed` (the file did not read back as written) and `io` (`detail`: `permission`, `not-found`,
 `exists` or `failed`). `path` names a file under `~`.
 
@@ -1209,7 +1214,7 @@ are waiting keep running the version they started with. The version before stays
 |---|---|
 | Claude Code | `claude plugin marketplace update simpleterm-agent-hooks`, then `claude plugin update simpleterm@simpleterm-agent-hooks` (`plugin update` alone says "already at the latest version" while `release` has moved) |
 | Codex | `codex plugin marketplace upgrade simpleterm-agent-hooks`, then trust the changed hooks again in `codex` |
-| GitHub Copilot CLI | `copilot plugin update simpleterm-copilot@simpleterm-agent-hooks` (a direct install has no update: uninstall it and install it from the marketplace, [The plugins](#the-plugins)) |
+| GitHub Copilot CLI | `copilot plugin update simpleterm-copilot@simpleterm-agent-hooks` |
 | Antigravity | `git -C ~/.simpleterm/src fetch --depth 1 origin release`, then `git -C ~/.simpleterm/src checkout -B release FETCH_HEAD`, then `agy plugin install ~/.simpleterm/src/plugins/antigravity` (with no copy, the install commands again) |
 | Grok Build | `grok plugin update simpleterm` (nothing to do when it uses the Claude Code plugin) |
 | OpenCode 2.x | `opencode plugin update "github:AhMunGa/simpleterm-agent-hooks#release::path:plugins/opencode"` (right after OpenCode started, `opencode plugin list` may not show the plugin yet: run it until it does) |
@@ -1232,9 +1237,7 @@ grok plugin uninstall simpleterm --confirm
 opencode plugin remove "github:AhMunGa/simpleterm-agent-hooks#release::path:plugins/opencode"
 ```
 
-Run the lines for the agents you installed. A Copilot CLI plugin installed directly (no
-marketplace) goes with `copilot plugin uninstall simpleterm-copilot` instead of the two Copilot lines.
-To remove the program, the link files and the state too: `rm -rf ~/.simpleterm`, and revoke the link in the app.
+Run the lines for the agents you installed. To remove the program, the link files and the state too: `rm -rf ~/.simpleterm`, and revoke the link in the app.
 
 ## Windows
 

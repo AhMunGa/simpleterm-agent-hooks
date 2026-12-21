@@ -33,10 +33,8 @@ type Agent struct {
 	State     string `json:"state"` // installed, missing or unknown
 	Via       string `json:"via,omitempty"`
 	Version   string `json:"version,omitempty"`
-	Channel   string `json:"channel,omitempty"` // release or other, "" unknown
 	Bin       string `json:"bin,omitempty"`
 	Off       bool   `json:"off,omitempty"`
-	Direct    bool   `json:"direct,omitempty"`
 	DaemonOff bool   `json:"daemon_off,omitempty"`
 	Untrusted bool   `json:"untrusted,omitempty"`
 }
@@ -72,16 +70,6 @@ func exe(p string) string {
 	return p
 }
 
-func channel(ref string, has bool) string {
-	switch {
-	case !has:
-		return ""
-	case ref == "release":
-		return "release"
-	}
-	return "other"
-}
-
 // cleanVersion: a version as the app takes it.
 func cleanVersion(v string) string {
 	if v == "" || len(v) > 32 {
@@ -94,17 +82,6 @@ func cleanVersion(v string) string {
 		}
 	}
 	return v
-}
-
-type marketplaces map[string]struct {
-	Source struct {
-		Ref string `json:"ref"`
-	} `json:"source"`
-}
-
-func (m marketplaces) channel() string {
-	e, ok := m[market]
-	return channel(e.Source.Ref, ok)
 }
 
 func manifestVersion(p string) string {
@@ -161,14 +138,13 @@ func (s *scanner) claude() *Agent {
 	}
 	var set struct {
 		Enabled map[string]any `json:"enabledPlugins"`
-		Markets marketplaces   `json:"extraKnownMarketplaces"`
 	}
 	if t, ok = read(filepath.Join(dir, "settings.json")); !ok || (t != "" && json.Unmarshal([]byte(t), &set) != nil) {
 		a.State = "unknown"
 		return a
 	}
 	if set.Enabled[claudeName] == true {
-		a.State, a.Version, a.Channel = "installed", cleanVersion(mine[0].Version), set.Markets.channel()
+		a.State, a.Version = "installed", cleanVersion(mine[0].Version)
 		if !numbered(a.Version) {
 			a.Version = manifestIn(filepath.Join(dir, "plugins"), mine[0].Path, ".claude-plugin", "plugin.json")
 		}
@@ -214,15 +190,10 @@ func (s *scanner) codex() *Agent {
 		switch {
 		case k == "features"+sep+"daemon_auto_start":
 			a.DaemonOff = v == "false"
-		case strings.HasPrefix(k, "marketplaces"+sep+market+sep) && a.Channel == "":
-			a.Channel = "other"
 		case strings.HasPrefix(k, hooks) && strings.HasSuffix(k, sep+"trusted_hash") && tomlStr(v) != "" &&
 			m[strings.TrimSuffix(k, "trusted_hash")+"enabled"] != "false":
 			a.Untrusted = false
 		}
-	}
-	if tomlStr(m["marketplaces"+sep+market+sep+"ref"]) == "release" {
-		a.Channel = "release"
 	}
 	return a
 }
@@ -238,10 +209,6 @@ func (s *scanner) agy() *Agent {
 		return a
 	}
 	a.State, a.Version = "installed", manifestVersion(manifest)
-	if t, _ := sys.Head(filepath.Join(s.st, "src", ".git", "HEAD"), 4096); t != "" {
-		ref, _ := strings.CutPrefix(strings.TrimSpace(t), "ref: refs/heads/")
-		a.Channel = channel(ref, true)
-	}
 	return a
 }
 
@@ -265,17 +232,13 @@ func (s *scanner) grok(claude *Agent) *Agent {
 				Version string `json:"version"`
 				Subdir  string `json:"subdir"`
 			} `json:"plugins"`
-			Kind struct {
-				Type string `json:"type"`
-				Ref  string `json:"git_ref"`
-			} `json:"kind"`
 			Path string `json:"path"`
 		}
 		if json.Unmarshal(raw, &r) != nil {
 			continue
 		}
 		if p, has := r.Plugins["simpleterm"]; has {
-			a.State, a.Version, a.Channel = "installed", cleanVersion(p.Version), channel(r.Kind.Ref, strings.EqualFold(r.Kind.Type, "git"))
+			a.State, a.Version = "installed", cleanVersion(p.Version)
 			if !numbered(a.Version) {
 				// The entry names its folder and the plugin's place in it (measured, Grok 1.0.104).
 				a.Version = manifestIn(filepath.Join(dir, "installed-plugins"), r.Path, filepath.FromSlash(p.Subdir), ".claude-plugin", "plugin.json")
@@ -295,7 +258,7 @@ func (s *scanner) grok(claude *Agent) *Agent {
 	} else if m["claude_compat\x00imported"] != "true" {
 		a.State = claude.State
 		if a.State == "installed" {
-			a.Via, a.Version, a.Channel = "claude-code", claude.Version, claude.Channel
+			a.Via, a.Version = "claude-code", claude.Version
 		}
 	}
 	return a
@@ -340,7 +303,7 @@ func (s *scanner) opencode() *Agent {
 		}
 		return a
 	}
-	a.State, a.Channel = "installed", "release"
+	a.State = "installed"
 	// Its cache: a folder named by the spec, in it one numbered folder per install.
 	dir := s.in(".cache", "opencode", "npm", "git-"+market+"-"+wire.Sha256(specRelease)[:12])
 	last := -1
@@ -401,34 +364,11 @@ func (s *scanner) copilot() *Agent {
 		a.State, a.Version = "installed", manifestVersion(m)
 		var set struct {
 			Enabled map[string]any `json:"enabledPlugins"`
-			Markets marketplaces   `json:"extraKnownMarketplaces"`
 		}
 		t, _ := read(filepath.Join(dir, "settings.json"))
 		if json.Unmarshal([]byte(uncomment(t)), &set) == nil {
-			a.Channel, a.Off = set.Markets.channel(), set.Enabled[copilotName+"@"+market] == false
+			a.Off = set.Enabled[copilotName+"@"+market] == false
 		}
-		return a
-	}
-	es, _ := os.ReadDir(filepath.Join(dir, "installed-plugins", "_direct"))
-	for _, e := range es {
-		m := filepath.Join(dir, "installed-plugins", "_direct", e.Name(), "plugin.json")
-		if !strings.HasPrefix(e.Name(), "AhMunGa--simpleterm-agent-hooks--plugins-copilot-") || !sys.IsFile(m) {
-			continue
-		}
-		a.State, a.Version, a.Direct, a.Channel = "installed", manifestVersion(m), true, "other"
-		var conf struct {
-			Installed []struct {
-				Name    string `json:"name"`
-				Market  string `json:"marketplace"`
-				Enabled *bool  `json:"enabled"`
-			} `json:"installedPlugins"`
-		}
-		t, _ := read(filepath.Join(dir, "config.json"))
-		_ = json.Unmarshal([]byte(uncomment(t)), &conf)
-		for _, p := range conf.Installed {
-			a.Off = a.Off || (p.Name == copilotName && p.Market == "" && p.Enabled != nil && !*p.Enabled)
-		}
-		break
 	}
 	return a
 }
