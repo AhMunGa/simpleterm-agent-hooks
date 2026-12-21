@@ -1097,8 +1097,12 @@ func Notify(o NotifyOpts) int {
 	}
 	// Already within the limits; escaping can double the bytes, not the count.
 	h.TitleF, h.MsgF = jsonx.Text(t, 64, 512), jsonx.Text(b, 200, 1600)
-	wd, _ := os.Getwd()
-	h.CwdF = jsonx.Text(filepath.Base(wd), 64, 256)
+	// Where it ran, as every event says it (if/event-v2#script): the app opens that tab or pane.
+	// Looked up only for an event a link gets.
+	h.setWorkDir()
+	if len(h.Links) > 0 {
+		h.prep(nil)
+	}
 	if !o.Strict {
 		h.alert("notify")
 		return NotifyOK

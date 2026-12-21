@@ -3097,6 +3097,15 @@ def t_usage_codex(s):
 CODEX_HOOKS = ROOT / "plugins" / "simpleterm" / "hooks" / "codex-hooks.json"
 
 
+# The fields of an agent session: a script's event (notify, ask, the doctor's test) carries none (SimpleTerm if/event-v2#script).
+AGENT_FIELDS = ("sid", "tid", "sub", "turn", "st", "alerts", "alerts_skipped", "av", "avs", "mdl", "eff", "pm", "cfg", "bg")
+
+
+def same_dir(got, want):
+    """Whether the plaintext's dir names folder want (its real path: macOS's /var is /private/var)."""
+    return isinstance(got, str) and os.path.normcase(os.path.realpath(got)) == os.path.normcase(os.path.realpath(str(want)))
+
+
 def notify_pty(s, args, extra=None):
     """Runs `simpleterm notify` (the program under its other name) on a terminal; returns (exit code, terminal output)."""
     env = s.env(extra)
@@ -3158,10 +3167,33 @@ def t_notify(s):
         p = rec[0].get("plain_json", {}) if rec else {}
         s.check("notify: relay event", p.get("app") == "script" and p.get("title") == "Build done"
                 and p.get("msg") == "exit 0, 한글 ]0,x" and p.get("host") == "dev-box", str(p))
-        s.check("notify: plaintext order", rec and rec[0]["plain"].startswith(
-            '{"v":1,"rid":"%s","ev":"notify","app":"script","host":"dev-box","cwd":"%s","title":"Build done","msg":"'
-            % (p.get("rid"), s.tmp.name)), rec[0]["plain"] if rec else "")
-        s.check("notify: tunnel event", wait_for(lambda: ingests(s, "notify", tctl), 20))
+        # wire.Build makes it as every event (SimpleTerm if/event-v2#script): the v1 fields in their order, then the v2
+        # fields, ts last. The relay gets no field only a tunnel reads (dir, msock, tab, tms).
+        s.check("notify: plaintext order (the v1 fields as they were, then fmt and pv, ts last)", rec and rec[0]["plain"] ==
+                '{"v":1,"rid":"%s","ev":"notify","app":"script","host":"dev-box","cwd":"%s","title":"Build done","msg":"exit 0, 한글 ]0,x",'
+                '"fmt":2,"pv":"%s","ts":%s}' % (p.get("rid"), s.tmp.name, engine_version(), p.get("ts")), rec[0]["plain"] if rec else "")
+        trec = wait_for(lambda: ingests(s, "notify", tctl), 20)
+        tp = (trec[0].get("plain_json") or {}) if trec else {}
+        s.check("notify: tunnel event, with where it ran (dir, tab and tms after the v1 fields, ts last)",
+                list(tp) == ["v", "rid", "ev", "app", "host", "cwd", "title", "msg", "fmt", "pv", "dir", "tab", "tms", "ts"]
+                and same_dir(tp.get("dir"), s.tmp) and tp.get("tab") == {"st": "c", "why": "refused"} and tp.get("msg") == p.get("msg"),
+                str(tp)[:500])
+        # Run in a tmux or a herdr pane: the relay carries mux, pane and msess, the tunnel msock and its tab too; never a field of an
+        # agent session.
+        for name, env, want_r, want_t in (
+                ("tmux", {"TMUX": "/tmp/tmux-1000/default,4242,0", "TMUX_PANE": "%7"}, {"mux": "tmux", "pane": "%7"},
+                 {"mux": "tmux", "pane": "%7", "msock": "/tmp/tmux-1000/default", "tab": {"st": "c", "why": "mux"}}),
+                ("herdr", {"HERDR_ENV": "1", "HERDR_PANE_ID": "w3:p152", "HERDR_SESSION": "main"}, {"mux": "herdr", "pane": "w3:p152", "msess": "main"},
+                 {"mux": "herdr", "pane": "w3:p152", "msess": "main", "tab": {"st": "c", "why": "mux"}})):
+            rc, tty = notify_pty(s, ["notify", "in " + name, "where"], env)
+            mine = lambda recs: [r.get("plain_json") or {} for r in recs if (r.get("plain_json") or {}).get("title") == "in " + name]
+            pr = (wait_for(lambda: mine(ingests(s, "notify")), 20) or [{}])[0]
+            pt = (wait_for(lambda: mine(ingests(s, "notify", tctl)), 20) or [{}])[0]
+            place = ("mux", "pane", "msess", "msock", "tab")
+            s.check("notify in %s: the relay names the pane, the tunnel the pane, its socket and the tab" % name,
+                    {k: pr[k] for k in place if k in pr} == want_r and not [k for k in ("dir", "tms") if k in pr]
+                    and {k: pt[k] for k in place if k in pt} == want_t and same_dir(pt.get("dir"), s.tmp) and isinstance(pt.get("tms"), int)
+                    and not [k for k in AGENT_FIELDS if k in pr or k in pt], str((pr, pt))[:700])
         s.ctl("/_ctl/reset", {})
         # The terminal and the event get the same text (the app tells two copies of one
         # notification from two notifications by it): whitespace runs, line breaks included,
@@ -12047,6 +12079,26 @@ def t_scan_doctor(s):
     s.check("doctor: no test alert unasked", not ingests(s))
     s.cli("doctor", "--send-test")
     s.check("doctor --send-test: one alert", [r["body"]["ev"] for r in ingests(s)] == ["test"], str(ingests(s))[:300])
+    # Its alert says where the doctor ran, as notify does (SimpleTerm if/event-v2#script): in a tmux pane, the relay gets the
+    # pane, the tunnel its socket, the tab, dir and tms too.
+    tun, tctl = s.spawn_mock()
+    try:
+        s.setup([(LINK_A, {"fmt": 2}), (LINK_T, {"kind": "tunnel", "relay_url": tctl.url, "fmt": 2})])
+        tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T)}})
+        rc, out, err = s.cli("doctor", "--send-test", env={"TMUX": "/tmp/tmux-1000/default,4242,0", "TMUX_PANE": "%7"})
+        pr = ([r.get("plain_json") or {} for r in ingests(s, "test")] or [{}])[0]
+        pt = ([r.get("plain_json") or {} for r in ingests(s, "test", tctl)] or [{}])[0]
+        s.check("doctor --send-test: the relay's alert has cwd, fmt, pv and the pane, no field only a tunnel reads",
+                pr.get("app") == "script" and pr.get("cwd") == s.tmp.name and pr.get("fmt") == 2 and pr.get("pv") == engine_version()
+                and pr.get("mux") == "tmux" and pr.get("pane") == "%7" and not [k for k in ("dir", "msock", "tab", "tms", "title") if k in pr]
+                and not [k for k in AGENT_FIELDS if k in pr], str(pr)[:500])
+        s.check("doctor --send-test: the tunnel's alert has its socket, the tab, dir and tms",
+                pt.get("cwd") == s.tmp.name and pt.get("mux") == "tmux" and pt.get("pane") == "%7" and pt.get("msock") == "/tmp/tmux-1000/default"
+                and pt.get("tab") == {"st": "c", "why": "mux"} and same_dir(pt.get("dir"), s.tmp) and isinstance(pt.get("tms"), int)
+                and list(pt)[-1] == "ts" and not [k for k in AGENT_FIELDS if k in pt], str(pt)[:500])
+    finally:
+        tun.terminate()
+        tun.wait(5)
     # RHEL, AlmaLinux and Rocky Linux 10's tmux 3.3a-12 to 14 (rpm's stand-in): a warning, and what to do.
     if not IS_WIN:
         root = s.tmp / "el10"
@@ -12220,7 +12272,9 @@ def t_ask_remote(s):
     try:
         # The connected app approves.
         ask_links(s, tctl, {"decisions": [{"decision": "allow", "after": 1, "dext": {"act": "allow"}}]})
-        rc, out, err, el = ask_finish(ask_start(s, "Deploy to staging?", "--title", "deploy.sh", "--timeout", "40"))
+        # Asked in a tmux pane: the request says where (SimpleTerm if/event-v2#script), and nothing of an agent session.
+        rc, out, err, el = ask_finish(ask_start(s, "Deploy to staging?", "--title", "deploy.sh", "--timeout", "40",
+                                                env={"TMUX": "/tmp/tmux-1000/default,4242,0", "TMUX_PANE": "%7"}))
         s.check("ask: the app's approval exits 0 and prints nothing", rc == 0 and out == "", "%s %r %r" % (rc, out, err[-300:]))
         t_req, r_req = ingests(s, "permission", tctl), ingests(s, "permission")
         p = (t_req[0].get("plain_json") or {}) if t_req else {}
@@ -12229,8 +12283,14 @@ def t_ask_remote(s):
                 p.get("app") == "script" and p.get("msg") == "deploy.sh: Deploy to staging?" and len(p.get("nonce") or "") == 32
                 and p.get("fmt") == 2 and req.get("win") == "other" and req.get("tool") == "deploy.sh" and req.get("wait") == "shared"
                 and req.get("can") == ["allow", "deny"] and (req.get("ask") or {}).get("text") == "Deploy to staging?"
-                and req.get("id") == "st-" + p.get("rid", "") and not [k for k in ("sid", "tab", "mux", "pane", "dir") if k in p],
+                and req.get("id") == "st-" + p.get("rid", "") and not [k for k in AGENT_FIELDS if k in p],
                 str(p)[:700])
+        rp = (r_req[0].get("plain_json") or {}) if r_req else {}
+        s.check("ask: where it ran, the pane on both links, its socket, the tab and dir on the tunnel only",
+                p.get("mux") == "tmux" and p.get("pane") == "%7" and p.get("msock") == "/tmp/tmux-1000/default"
+                and p.get("tab") == {"st": "c", "why": "mux"} and same_dir(p.get("dir"), s.tmp) and p.get("cwd") == s.tmp.name
+                and rp.get("mux") == "tmux" and rp.get("pane") == "%7" and not [k for k in ("dir", "msock", "tab", "tms") if k in rp]
+                and not [k for k in AGENT_FIELDS if k in rp], str((p, rp))[:900])
         s.check("ask: one request to each link under one rid, the relay's with its nonce hash",
                 len(t_req) == 1 and len(r_req) == 1 and t_req[0]["body"]["rid"] == r_req[0]["body"]["rid"] and r_req[0].get("nh_ok") is True
                 and r_req[0].get("mac_ok") is True, str([(r["link"][:8], r["body"]["rid"], r.get("nh_ok")) for r in t_req + r_req]))

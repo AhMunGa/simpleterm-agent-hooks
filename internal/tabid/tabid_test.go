@@ -857,3 +857,98 @@ func TestMuxInherited(t *testing.T) {
 		t.Errorf("OpenCode 2.x bound to one TUI: %+v", d.t)
 	}
 }
+
+// A script (simpleterm notify or ask, the doctor) that an agent's session runs has that
+// session's environment: the place is the one that agent's hook would say, so a shared host's
+// inherited marker never names a tab (if/hook-tab-identity#shared-host, if/event-v2#script).
+func TestScriptOrigin(t *testing.T) {
+	p := func(pid, ppid int, comm, args string) fake {
+		return fake{sys.Proc{Pid: pid, Ppid: ppid, Comm: comm}, args, "", nil}
+	}
+	plain := map[string]string{"LC_SIMPLETERM_TAB": mkA, "SIMPLETERM": "1"}
+	tm := map[string]string{"LC_SIMPLETERM_TAB": mkA, "SIMPLETERM": "1", "TMUX": "/tmp/tmux-501/default,99,0", "TMUX_PANE": "%3"}
+	script := p(100, 95, "bash", "bash ./deploy.sh")
+	daemon := "/Users/u/.codex/packages/app-server-daemon/releases/0.177.4-aarch64-apple-darwin/bin/codex app-server --listen unix:// --analytics-default-enabled --managed-daemon"
+	for _, c := range []struct {
+		name  string
+		procs table
+		hook  Input // that agent's own hook
+		st    string
+		why   string
+	}{
+		// Codex's daemon (parent 1, started from tab A), its command's sandbox and shell.
+		{"codex daemon", table{script, p(95, 92, "zsh", "/bin/zsh -lc ./deploy.sh"), p(92, 90, "sandbox-exec", "/usr/bin/sandbox-exec -p x -- /bin/zsh -lc ./deploy.sh"),
+			p(90, 1, "codex", daemon)}, Input{Agent: "codex"}, "c", "daemon"},
+		{"codex daemon, an older binary", table{script, p(95, 90, "zsh", "/bin/zsh -lc ./deploy.sh"),
+			p(90, 1, "codex", "/opt/homebrew/bin/codex app-server --listen unix://")}, Input{Agent: "codex"}, "c", "daemon"},
+		{"another app's codex app-server", table{script, p(95, 90, "zsh", "/bin/zsh -lc ./deploy.sh"), p(90, 80, "codex", "/opt/homebrew/bin/codex app-server"),
+			p(80, 1, "node", "node app.js")}, Input{Agent: "codex"}, "b", ""},
+		{"an OpenCode 2.x service", table{script, p(95, 90, "zsh", "/bin/zsh -c ./deploy.sh"), p(90, 1, "opencode", "opencode serve --port 4096")},
+			Input{Agent: "opencode", OC2: true}, "c", "daemon"},
+		{"claude background session", table{script, p(95, 90, "zsh", "/bin/zsh -c ./deploy.sh"), p(90, 80, "claude", "claude --bg-spare"),
+			p(80, 1, "claude", "claude daemon run --origin transient")}, Input{Agent: "claude"}, "c", "daemon"},
+		// The tab's own sessions: its marker (tmux: the pane).
+		{"codex in a tab", table{script, p(95, 90, "zsh", "/bin/zsh -lc ./deploy.sh"), p(90, 30, "codex", "codex"), p(30, 31, "-zsh", "-zsh"),
+			p(31, 1, "sshd", "sshd: u@ttys002")}, Input{Agent: "codex"}, "a", ""},
+		{"claude in a tab", table{script, p(95, 90, "zsh", "/bin/zsh -c ./deploy.sh"), p(90, 30, "claude", "claude"), p(30, 31, "-zsh", "-zsh"),
+			p(31, 1, "sshd", "sshd: u@ttys002")}, Input{Agent: "claude"}, "a", ""},
+		{"no agent", table{script, p(95, 30, "-zsh", "-zsh"), p(30, 1, "sshd", "sshd: u@ttys002")}, Input{Agent: "claude"}, "a", ""},
+	} {
+		for en, env := range map[string]map[string]string{"plain": plain, "tmux": tm} {
+			detect := func(in Input) Tab {
+				d := &detector{in: in, p: newMemo(c.procs), start: 100, env: func(k string) string { return env[k] }}
+				d.root, d.proc = t.TempDir(), t.TempDir()
+				d.run()
+				return d.t
+			}
+			want := detect(c.hook)
+			for _, agent := range []string{"notify", "ask"} {
+				got := detect(Input{Agent: agent, Script: true})
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("%s, %s, %s: %+v, its agent's hook %+v", c.name, en, agent, got, want)
+				}
+				if en == "plain" && (got.St != c.st || got.Why != c.why || (c.st != "a" && got.Tm != "")) {
+					t.Errorf("%s, %s: %+v, want st %q why %q", c.name, agent, got, c.st, c.why)
+				}
+			}
+		}
+	}
+}
+
+// A script runs deeper below its agent than a hook (npm run, make, shells): 12 processes between
+// still find the host; a plain tab's deep chain ends at the way into the machine.
+func TestScriptOriginDeep(t *testing.T) {
+	p := func(pid, ppid int, comm, args string) fake {
+		return fake{sys.Proc{Pid: pid, Ppid: ppid, Comm: comm}, args, "", nil}
+	}
+	env := map[string]string{"LC_SIMPLETERM_TAB": mkA, "SIMPLETERM": "1"}
+	chain := func(top fake, more ...fake) table {
+		tb := table{p(100, 101, "bash", "bash ./deploy.sh")}
+		for k := 101; k < 112; k++ {
+			tb = append(tb, p(k, k+1, []string{"sh", "make", "node", "zsh"}[k%4], "x"))
+		}
+		tb = append(tb, p(112, top.Pid, "sandbox-exec", "/usr/bin/sandbox-exec -p x -- /bin/zsh -lc npm run deploy"), top)
+		return append(tb, more...)
+	}
+	for _, c := range []struct {
+		name  string
+		procs table
+		st    string
+	}{
+		{"codex daemon", chain(p(90, 1, "codex", "/opt/homebrew/bin/codex app-server --listen unix:// --managed-daemon")), "c"},
+		{"claude background session", chain(p(90, 80, "claude", "claude --bg-spare"), p(80, 1, "claude", "claude daemon run --origin transient")), "c"},
+		{"a plain tab", chain(p(90, 30, "-zsh", "-zsh"), p(30, 1, "sshd", "sshd: u@ttys002")), "a"},
+	} {
+		d := &detector{in: Input{Agent: "notify", Script: true}, p: newMemo(c.procs), start: 100, env: func(k string) string { return env[k] }}
+		d.root, d.proc = t.TempDir(), t.TempDir()
+		if d.run(); d.t.St != c.st || (c.st == "c" && d.t.Tm != "") {
+			t.Errorf("%s: %+v", c.name, d.t)
+		}
+		// An agent's hook that deep below a host is not taken for its session's (6 steps).
+		d = &detector{in: Input{Agent: "claude"}, p: newMemo(c.procs), start: 100, env: func(k string) string { return env[k] }}
+		d.root, d.proc = t.TempDir(), t.TempDir()
+		if d.run(); d.t.St != "a" {
+			t.Errorf("%s, a hook: %+v", c.name, d.t)
+		}
+	}
+}

@@ -28,7 +28,7 @@ func (h *Hook) look() *tabid.Look {
 // tab is the tab of this event, looked up once a run.
 func (h *Hook) tab() *tabid.Tab {
 	if h.Tab == nil {
-		t := h.look().Detect(tabid.Input{Agent: h.Agent, RawSID: h.RawSid, OC2: h.Agent == "opencode",
+		t := h.look().Detect(tabid.Input{Agent: h.Agent, RawSID: h.RawSid, Script: h.App == "script", OC2: h.Agent == "opencode",
 			Claims: h.OC.Claims, N: h.OC.N, Cl: h.OC.Cl})
 		h.Tab = &t
 	}
@@ -257,8 +257,21 @@ func (h *Hook) common() {
 		h.Al.Bg = true
 	}
 	h.AT = a
-	// The session's alert line follows it before any level is read.
-	h.alertSync()
+	// The session's alert line follows it before any level is read. A script's event (notify,
+	// ask, the doctor's test) is of no agent session: no level applies to it
+	// (if/session-alerts-hook#levels).
+	if h.App != "script" {
+		h.alertSync()
+	}
+}
+
+// setWorkDir takes this process's working folder as the event's place: cwd, its last name, and
+// the tunnels' dir (if/event-v2#common-fields), both at once. For the events of no agent input:
+// simpleterm notify and ask, the doctor's test (if/event-v2#script).
+func (h *Hook) setWorkDir() {
+	wd, _ := os.Getwd()
+	h.CwdF = jsonx.Text(filepath.Base(wd), 64, 256)
+	h.DirV = jsonx.TextAll(wd)
 }
 
 func tms() string {

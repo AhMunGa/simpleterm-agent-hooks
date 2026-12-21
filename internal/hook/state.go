@@ -64,6 +64,12 @@ func TestLinks(test bool) []LinkTest {
 		}
 	}
 	out := make([]LinkTest, len(files))
+	if test && len(files) > 0 {
+		// The test alert says where the doctor ran, as notify does (if/event-v2#script): made once,
+		// before the links are tried side by side (each a copy of this run).
+		h.setWorkDir()
+		h.prep(nil)
+	}
 	var wg sync.WaitGroup
 	for k, f := range files {
 		id := f[len(f)-37 : len(f)-5]

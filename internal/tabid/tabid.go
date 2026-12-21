@@ -19,6 +19,9 @@ const marker = "LC_SIMPLETERM_TAB"
 // Input is what the rules need to know of the event.
 type Input struct {
 	Agent, RawSID string
+	// Script: a command of no agent (simpleterm notify or ask, the doctor's test). The agent
+	// whose session runs it, if any, says which of its rules hold (if/event-v2#script).
+	Script bool
 	// OpenCode 2.x: its service's environment is not a tab's. Claims is what its
 	// TUIs told: "one" (the hook has that TUI's environment), "many" (N of them
 	// with the markers Cl) or "" (none).
@@ -267,12 +270,19 @@ func (d *detector) run() {
 		}
 		return
 	}
-	if (d.in.Agent == "codex" || d.in.Agent == "codex-notify") && d.codex() {
+	// A script has the environment of the agent whose session runs it: that agent's host rules
+	// hold. Codex's daemon or another app's app-server (codex), an OpenCode 2.x service, which
+	// keeps the first TUI's environment (opencode), a host of rule 1.
+	org := ""
+	if d.in.Script {
+		org = d.origin().Agent
+	}
+	if (d.in.Agent == "codex" || d.in.Agent == "codex-notify" || org == "codex") && d.codex() {
 		return
 	}
 	// Rule 1 too: another agent's host shared by several tabs. Its marker and its
 	// multiplexer variables are those of the tab that started it.
-	if !d.in.OC2 && d.origin().Host {
+	if !d.in.OC2 && (d.origin().Host || org == "opencode") {
 		d.inherited()
 		return
 	}
@@ -566,7 +576,13 @@ func (d *detector) origin() Origin {
 		return d.step(pid)
 	}
 	pid, self, name, rest := d.start, 0, "", []string(nil)
-	for k := 0; name == "" && k < 6; k++ {
+	// A script runs further below the agent whose session runs it (npm, make, shells) than a
+	// hook below its agent; the walk still ends at the way into the machine or a multiplexer.
+	steps := 6
+	if d.in.Script {
+		steps = 16
+	}
+	for k := 0; name == "" && k < steps; k++ {
 		p, ok := step(pid)
 		if !ok {
 			return *o
