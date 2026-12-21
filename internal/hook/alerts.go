@@ -498,6 +498,10 @@ func (h *Hook) holdRelays(ev, rid string) (k relayHold) {
 	case "resolved", "notify", "test", "usage":
 		return k
 	}
+	// A script's request (simpleterm ask) is of no agent session: no level applies to it.
+	if h.App == "script" {
+		return k
+	}
 	v1, v2 := h.relayKinds()
 	if !v1 && !v2 {
 		return k

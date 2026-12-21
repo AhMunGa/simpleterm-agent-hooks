@@ -18,7 +18,6 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/links"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
-	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
@@ -390,17 +389,15 @@ func (a *asker) tell(s string) {
 func (a *asker) fail(s string) { _, _ = os.Stderr.WriteString("simpleterm ask: " + s + "\n") }
 
 // prep makes the request: its facts (what the spec reads, and judge with it), msg and the v2
-// fields. No tab and no multiplexer pane: the app would take them for the agent's of that tab
-// (a herdr pane, a mosh tab's badge).
+// fields, with the place fields of where it ran (if/event-v2#script): the app opens it on that
+// tab or pane and, its app being script, takes nothing of it for the agent there.
 func (a *asker) prep() string {
 	h, o := a.h, a.o
 	a.title = o.Title
 	if a.title == "" {
 		a.title = askScript()
 	}
-	wd, _ := os.Getwd()
-	h.CwdF = jsonx.Text(filepath.Base(wd), 64, 256)
-	h.Tab = &tabid.Tab{}
+	h.setWorkDir()
 	q, t := jsonx.TextAll(o.Question), jsonx.TextAll(a.title)
 	f := []jsonx.Line{{P: "question", T: 's', V: q}}
 	if t != "" {

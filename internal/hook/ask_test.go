@@ -167,7 +167,20 @@ func askHome(t *testing.T) string {
 	t.Setenv("SIMPLETERM_HOOK_TEST_NONCE", "ffeeddccbbaa99887766554433221100")
 	t.Setenv("SIMPLETERM_HOOK_TEST_TS", "1793232000")
 	t.Setenv("SIMPLETERM_HOOK_TEST_TMS", "1793232000123")
+	placeEnv(t)
 	return d
+}
+
+// placeEnv sets the variables the tab detection reads (if/hook-tab-identity) to kv, pairs of a
+// name and its value, and empties the rest: the terminal that runs the tests names none.
+func placeEnv(t *testing.T, kv ...string) {
+	t.Helper()
+	for _, k := range []string{"TMUX", "TMUX_PANE", "STY", "HERDR_ENV", "HERDR_PANE_ID", "HERDR_SESSION", "LC_SIMPLETERM_TAB", "SIMPLETERM"} {
+		t.Setenv(k, "")
+	}
+	for k := 0; k+1 < len(kv); k += 2 {
+		t.Setenv(kv[k], kv[k+1])
+	}
 }
 
 func askLink(tunnel, fmt2 bool) *links.Link {
@@ -195,6 +208,9 @@ func askPlain(t *testing.T, o AskOpts, l *links.Link) (*asker, string, map[strin
 
 func TestAskRequest(t *testing.T) {
 	askHome(t)
+	// Asked in a tmux pane: the request says where (if/event-v2#script), each field on its own paths.
+	placeEnv(t, "TMUX", "/tmp/tmux-501/default,4242,0", "TMUX_PANE", "%7")
+	wd, _ := os.Getwd()
 	tunnel, relay, old := askLink(true, true), askLink(false, true), askLink(false, false)
 	// A yes or no: a permission whose window is other, approve and deny everywhere.
 	for _, l := range []*links.Link{tunnel, relay, old} {
@@ -204,10 +220,21 @@ func TestAskRequest(t *testing.T) {
 			j["nonce"] != "ffeeddccbbaa99887766554433221100" || j["fmt"] != float64(2) || j["host"] != "dev-box" {
 			t.Errorf("tunnel %v fmt2 %v: %v", l.Tunnel, l.Fmt2, j)
 		}
-		for _, k := range []string{"sid", "tid", "tab", "mux", "pane", "msess", "msock", "dir", "title", "cut", "av"} {
+		// No field of an agent session: it is no agent's.
+		for _, k := range []string{"sid", "tid", "sub", "turn", "st", "alerts", "alerts_skipped", "title", "cut", "av", "msess"} {
 			if _, has := j[k]; has {
 				t.Errorf("tunnel %v fmt2 %v: %s is sent: %v", l.Tunnel, l.Fmt2, k, j)
 			}
+		}
+		tab, _ := json.Marshal(j["tab"])
+		if j["mux"] != "tmux" || j["pane"] != "%7" || j["cwd"] != filepath.Base(wd) {
+			t.Errorf("tunnel %v fmt2 %v: no place: %v", l.Tunnel, l.Fmt2, j)
+		}
+		if l.Tunnel && (j["dir"] != wd || j["msock"] != "/tmp/tmux-501/default" || string(tab) != "{\"st\":\"c\",\"why\":\"mux\"}" || j["tms"] == nil) {
+			t.Errorf("tunnel: %v", j)
+		}
+		if !l.Tunnel && (j["dir"] != nil || j["msock"] != nil || j["tab"] != nil || j["tms"] != nil) {
+			t.Errorf("relay fmt2 %v: a tunnel's field: %v", l.Fmt2, j)
 		}
 		ask, _ := req["ask"].(map[string]any)
 		can, _ := json.Marshal(req["can"])
@@ -247,7 +274,10 @@ func TestAskRequest(t *testing.T) {
 	if _, _, j, m := askPlain(t, o, old); j["nonce"] != nil || j["req"].(map[string]any)["can"] != nil || len(m.Can) != 0 {
 		t.Errorf("no fmt=2: %v %+v", j, m)
 	}
-	// The longest request fits a relay's budget with every choice left.
+	// The longest request fits a relay's budget with every choice left, with the longest place a
+	// relay carries too (a herdr pane and session of 64 characters each): the session goes first
+	// (if/event-v2-limits#shrinking step 1).
+	placeEnv(t, "HERDR_ENV", "1", "HERDR_PANE_ID", strings.Repeat("w3:p152-", 8), "HERDR_SESSION", strings.Repeat("main_", 12)+"work")
 	long := AskOpts{Question: strings.Repeat("긴 질문 ", 62), Title: strings.Repeat("제", 64), Timeout: 120,
 		Choices: []string{strings.Repeat("가", 64), strings.Repeat("나", 64), strings.Repeat("다", 64)}}
 	a, _, _, m := askPlain(t, long, relay)
@@ -259,6 +289,26 @@ func TestAskRequest(t *testing.T) {
 	opts := j["req"].(map[string]any)["ask"].(map[string]any)["qs"].([]any)[0].(map[string]any)["opts"].([]any)
 	if len(p) > wire.RelayMax || len(opts) != 3 || strings.Join(m.Can, ",") != "answer,deny" {
 		t.Errorf("long on a relay: %d bytes, %d options, can %v: %s", len(p), len(opts), m.Can, p)
+	}
+	if cut, _ := j["cut"].(map[string]any); j["mux"] != "herdr" || j["pane"] != strings.Repeat("w3:p152-", 8) || j["msess"] != nil || cut["msess"] != float64(64) {
+		t.Errorf("long on a relay: place %v %v %v, cut %v", j["mux"], j["pane"], j["msess"], j["cut"])
+	}
+	// A question a relay shows whole (120 syllables, if/relay-push-buttons#choices) keeps every
+	// choice there with the longest title and choices, asked in a tmux or a herdr pane: the place
+	// costs no choice (a longer question is cut there anyway).
+	for _, place := range [][]string{
+		{"TMUX", "/tmp/tmux-501/default,4242,0", "TMUX_PANE", "%12"},
+		{"HERDR_ENV", "1", "HERDR_PANE_ID", "w3:p152", "HERDR_SESSION", "main"},
+	} {
+		placeEnv(t, place...)
+		o := AskOpts{Question: string([]rune(strings.Repeat("배포를계속할까요", 15))), Title: strings.Repeat("제", 64), Timeout: 120,
+			Choices: []string{strings.Repeat("가", 64), strings.Repeat("나", 64), strings.Repeat("다", 64)}}
+		p, j := relayPlain(t, o, relay)
+		q0 := firstQ(j)
+		if len(p) > wire.RelayMax || len(q0["opts"].([]any)) != 3 || q0["q"] != o.Question || j["mux"] == nil || j["pane"] == nil ||
+			(place[0] == "HERDR_ENV" && j["msess"] != "main") {
+			t.Errorf("%s: %d bytes: %s", place[0], len(p), p)
+		}
 	}
 }
 

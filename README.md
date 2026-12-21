@@ -735,6 +735,11 @@ simpleterm notify --strict "Backup done" || echo "no device took it"
 notification on the terminal (inside tmux only with `set -g allow-passthrough on`), and it sends a
 `notify` event to every linked device (the SSH tunnel and the relay), so it also reaches you when
 the app is in the background. It returns at once and exits 0; the event goes out in the background.
+The event says where it ran, as every event does (`if/event-v2#script`): its folder (`cwd`; `dir`
+to the SSH tunnel), its tmux, screen or herdr pane (`mux`, `pane`, `msess`; `msock` to the SSH
+tunnel) and its SimpleTerm tab (`tab`, to the SSH tunnel), so a tap opens that tab or pane. Its
+`app` is `script`: it tells the app nothing of an agent session running there, and carries no
+field of one (`sid`, `turn`, `st`, `alerts`). The doctor's `--send-test` alert does the same.
 
 - **`--strict`**: send it now and wait (a relay that fails for a moment is tried again, 3 tries at
   most; see [What it sends](#what-it-sends)), then exit 0 when a linked device took it (HTTP 200
@@ -773,8 +778,8 @@ next=$(simpleterm ask "Tests failed. Go on?" --option "Yes, deploy anyway" --opt
 ```
 
 A script asks you and waits for the first answer: on your SimpleTerm devices, as an agent asks for an
-approval (the same request, card and notification buttons, with `app` `script`), and on the
-terminal it runs in, when it has one. The answer is the exit code; a choice is also printed.
+approval (the same request, card and notification buttons, with `app` `script` and where it ran, as
+`simpleterm notify` says it), and on the terminal it runs in, when it has one. The answer is the exit code; a choice is also printed.
 `simpleterm-hook ask` is the same command.
 
 | Option | |

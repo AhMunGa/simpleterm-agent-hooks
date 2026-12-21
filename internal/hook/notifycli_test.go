@@ -8,6 +8,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/links"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/version"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
 func TestParseNotify(t *testing.T) {
@@ -196,6 +202,127 @@ func TestNotifyHelp(t *testing.T) {
 	for _, w := range []string{"--strict", " - ", "exit 0", "1 --strict", "a script's loop keeps its input"} {
 		if !strings.Contains(b.String(), w) {
 			t.Errorf("no %q in the help", w)
+		}
+	}
+}
+
+// notifyHome is a run of simpleterm notify --strict with a relay link and a tunnel link to one
+// server, the plaintexts written to the folder it gives (one file per link).
+func notifyHome(t *testing.T) (plain string, relay, tunnel string) {
+	t.Helper()
+	askHome(t)
+	runJobsHere(t)
+	noWaits(t)
+	plain = t.TempDir()
+	t.Setenv("SIMPLETERM_HOOK_TEST_PLAIN", plain)
+	s := newScripted(t)
+	h := New("notify", "")
+	if err := sys.MkPrivate(h.StDir, h.runDir(), h.linkDir()); err != nil {
+		t.Fatal(err)
+	}
+	linkFile(t, h.linkDir(), idV2, s.URL, false)
+	linkFile(t, h.linkDir(), idT, s.URL, true)
+	return plain, idV2[:8], idT[:8]
+}
+
+// sentPlain is the plaintext the run sent to the link whose id starts with short, as ev.
+func sentPlain(t *testing.T, dir, short, ev string) (string, map[string]any) {
+	t.Helper()
+	fs, _ := filepath.Glob(filepath.Join(dir, short+"."+ev+".*"))
+	if len(fs) != 1 {
+		t.Fatalf("%s %s: %d plaintexts", short, ev, len(fs))
+	}
+	b, _ := os.ReadFile(fs[0])
+	_ = os.Remove(fs[0])
+	var j map[string]any
+	if err := json.Unmarshal(b, &j); err != nil {
+		t.Fatalf("%s: %v", b, err)
+	}
+	return string(b), j
+}
+
+// agentFields are those of an agent session: no script's event carries one (if/event-v2#script).
+var agentFields = []string{"sid", "tid", "sub", "turn", "st", "alerts", "alerts_skipped", "av", "avs", "mdl", "eff", "pm", "cfg", "bg", "req", "nonce"}
+
+// simpleterm notify goes through wire.Build as every event does: the v1 fields first, as they
+// always were, then the place of where it ran (if/event-v2#script), each field on its own paths:
+// a relay carries mux, pane and msess, a tunnel dir, msock, tab and tms too.
+func TestNotifyPlace(t *testing.T) {
+	plain, relay, tunnel := notifyHome(t)
+	t.Setenv("SIMPLETERM", "")
+	wd, _ := os.Getwd()
+	v1 := "{\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"notify\",\"app\":\"script\",\"host\":\"dev-box\",\"cwd\":\"" +
+		jsonx.Text(filepath.Base(wd), 64, 256) + "\",\"title\":\"Build done\",\"msg\":\"exit 0\",\"fmt\":2,\"pv\":\"" + version.Version + "\","
+	tab := ",\"tab\":{\"st\":\"c\",\"why\":\"mux\"},\"tms\":1793232000123,\"ts\":1793232000}"
+	for _, c := range []struct {
+		name          string
+		env           []string
+		relay, tunnel string
+	}{
+		{"tmux", []string{"TMUX", "/tmp/tmux-501/default,4242,0", "TMUX_PANE", "%7"},
+			v1 + "\"mux\":\"tmux\",\"pane\":\"%7\",\"ts\":1793232000}",
+			v1 + "\"dir\":\"" + jsonx.TextAll(wd) + "\",\"mux\":\"tmux\",\"pane\":\"%7\",\"msock\":\"/tmp/tmux-501/default\"" + tab},
+		{"herdr", []string{"HERDR_ENV", "1", "HERDR_PANE_ID", "w3:p152", "HERDR_SESSION", "main"},
+			v1 + "\"mux\":\"herdr\",\"pane\":\"w3:p152\",\"msess\":\"main\",\"ts\":1793232000}",
+			v1 + "\"dir\":\"" + jsonx.TextAll(wd) + "\",\"mux\":\"herdr\",\"pane\":\"w3:p152\",\"msess\":\"main\"" + tab},
+		{"a SimpleTerm tab", []string{"LC_SIMPLETERM_TAB", "st1-0123456789abcdef"},
+			v1 + "\"ts\":1793232000}",
+			v1 + "\"dir\":\"" + jsonx.TextAll(wd) + "\",\"tab\":{\"st\":\"a\",\"tm\":\"st1-0123456789abcdef\"},\"tms\":1793232000123,\"ts\":1793232000}"},
+	} {
+		placeEnv(t, c.env...)
+		if code := Notify(NotifyOpts{Title: "Build done", Body: "exit 0", HasBody: true, Strict: true}); code != NotifyOK {
+			t.Fatalf("%s: exit %d", c.name, code)
+		}
+		if p, _ := sentPlain(t, plain, relay, "notify"); p != c.relay {
+			t.Errorf("%s: relay\n%s\nwant\n%s", c.name, p, c.relay)
+		}
+		if p, _ := sentPlain(t, plain, tunnel, "notify"); p != c.tunnel {
+			t.Errorf("%s: tunnel\n%s\nwant\n%s", c.name, p, c.tunnel)
+		}
+	}
+	// The text keeps its limits through wire.Build: title 64 and body 200 characters, " and \
+	// escaped, nothing cut there (simpleterm notify cut it already).
+	placeEnv(t, "TMUX", "/tmp/tmux-501/default,4242,0", "TMUX_PANE", "%7")
+	for _, c := range []struct{ title, body, wantT, wantB string }{
+		{strings.Repeat("\"", 100), strings.Repeat("\\", 300), strings.Repeat("\"", 64), strings.Repeat("\\", 200)},
+		{strings.Repeat("한", 70), strings.Repeat("😀", 201), strings.Repeat("한", 64), strings.Repeat("😀", 200)},
+		{"배포 끝 \"prod\"", "경로 C:\\work\\app; 완료", "배포 끝 \"prod\"", "경로 C:\\work\\app, 완료"},
+	} {
+		if code := Notify(NotifyOpts{Title: c.title, Body: c.body, HasBody: true, Strict: true}); code != NotifyOK {
+			t.Fatalf("%q: exit %d", c.title, code)
+		}
+		for _, short := range []string{relay, tunnel} {
+			p, j := sentPlain(t, plain, short, "notify")
+			if j["title"] != c.wantT || j["msg"] != c.wantB || j["cut"] != nil || j["fmt"] != float64(2) || j["mux"] != "tmux" {
+				t.Errorf("%s %q: %s", short, c.title, p)
+			}
+			if !strings.HasSuffix(p, ",\"ts\":1793232000}") || len(p) > wire.RelayMax {
+				t.Errorf("%s %q: %d bytes, %s", short, c.title, len(p), p)
+			}
+			for _, k := range agentFields {
+				if _, has := j[k]; has {
+					t.Errorf("%s: %s is sent: %s", short, k, p)
+				}
+			}
+		}
+	}
+}
+
+// An event made without a spec gets the v1 fields alone, in their order, byte for byte as before
+// wire.Build made every plaintext (if/event-envelope#fields).
+func TestPlainWithoutSpec(t *testing.T) {
+	askHome(t)
+	h := New("notify", "")
+	h.CwdF = "proj"
+	for _, l := range []*links.Link{askLink(false, true), askLink(true, true), askLink(false, false)} {
+		for ev, want := range map[string]string{
+			"notify": "{\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"notify\",\"app\":\"script\",\"host\":\"dev-box\",\"cwd\":\"proj\",\"title\":\"T \\\"q\\\"\",\"msg\":\"M \\\\ b\",\"ts\":1793232000}",
+			"test":   "{\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"test\",\"app\":\"script\",\"host\":\"dev-box\",\"cwd\":\"proj\",\"msg\":\"M \\\\ b\",\"ts\":1793232000}",
+		} {
+			e := &Event{Rid: h.Rid, Ev: ev, TS: "1793232000", TitleF: "T \\\"q\\\"", MsgF: "M \\\\ b"}
+			if p, m := h.plain(l, e); p != want || m.HasRequest {
+				t.Errorf("tunnel %v fmt2 %v: %s\nwant %s", l.Tunnel, l.Fmt2, p, want)
+			}
 		}
 	}
 }

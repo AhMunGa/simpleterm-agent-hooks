@@ -41,38 +41,25 @@ func (h *Hook) newEvent(ev, rid string) *Event {
 		XFlags: h.XFlags, UsageV1: h.UsageV1, UsageV2: h.UsageV2, WaitOv: h.WaitOv}
 }
 
-// plain is the event's plaintext for one link: the v1 fields only
-// (if/event-envelope#fields) for notify and test, the v2 fields too for others.
+// plain is the event's plaintext for one link, every event made by wire.Build: the v1 fields
+// (if/event-envelope#fields), then the v2 fields of its spec (if/event-v2#fields) with the
+// link's limits and cuts. notify, ask and test carry the place fields too (if/event-v2#script).
+// An event made without a spec (every sent one has one) gets the v1 fields alone.
 func (h *Hook) plain(l *links.Link, e *Event) (string, wire.Meta) {
-	if e.Spec != nil && e.Ev != "notify" && e.Ev != "test" {
-		w := wire.Event{Rid: e.Rid, Ev: e.Ev, App: h.App, Nonce: e.Nonce, Host: jsonx.TextAll(l.Label), Cwd: h.CwdF,
-			Msg: e.MsgF, HasMsg: !e.NoMsg, TS: e.TS, Spec: e.Spec, Tunnel: l.Tunnel, Fmt2: l.Fmt2,
-			Decide: e.Nonce != "", WaitOv: e.WaitOv, Replay: e.Replay}
-		if e.Ev == "usage" {
-			w.UsageV1, w.UsageV2 = e.UsageV1, e.UsageV2
-		}
-		if e.Ev == "done" {
-			w.XFlags = e.XFlags
-		}
-		return wire.Build(&w)
+	spec := e.Spec
+	if spec == nil {
+		spec = &wire.Spec{}
 	}
-	p := "{\"v\":1,\"rid\":\"" + e.Rid + "\",\"ev\":\"" + e.Ev + "\",\"app\":\"" + h.App + "\",\"host\":\"" +
-		jsonx.Text(l.Label, 64, 256) + "\",\"cwd\":\"" + jsonx.Trim(h.CwdF, 64, 256) + "\""
+	w := wire.Event{Rid: e.Rid, Ev: e.Ev, App: h.App, Nonce: e.Nonce, Host: jsonx.TextAll(l.Label), Cwd: h.CwdF,
+		Title: e.TitleF, HasTitle: e.Ev == "notify", Msg: e.MsgF, HasMsg: !e.NoMsg, TS: e.TS,
+		Spec: spec, Tunnel: l.Tunnel, Fmt2: l.Fmt2, Decide: e.Nonce != "", WaitOv: e.WaitOv, Replay: e.Replay}
 	if e.Ev == "usage" {
-		p += e.UsageV1
-	} else {
-		if e.Ev == "notify" {
-			p += ",\"title\":\"" + e.TitleF + "\""
-		}
-		p += ",\"msg\":\"" + jsonx.Trim(e.MsgF, 200, 800) + "\""
+		w.UsageV1, w.UsageV2 = e.UsageV1, e.UsageV2
 	}
 	if e.Ev == "done" {
-		p += e.XFlags
+		w.XFlags = e.XFlags
 	}
-	if e.Nonce != "" {
-		p += ",\"nonce\":\"" + e.Nonce + "\""
-	}
-	return p + ",\"ts\":" + e.TS + "}", wire.Meta{}
+	return wire.Build(&w)
 }
 
 // seal is the request body of an event for one link, "" when it cannot be sealed.
