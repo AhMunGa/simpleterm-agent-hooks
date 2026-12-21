@@ -10,6 +10,11 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
   the section becomes the release's notes (scripts/release-notes.py), and release-binaries.yml refuses a tag without it.
 -->
 
+## 0.18.0 - 2026-12-21
+
+- **The app can show the session's model and effort from its start:** the hook sends them over the SSH tunnel only, never the relay ([What it sends](README.md#what-it-sends)).
+- **Only the program changed:** the plugins' hooks are 0.17.0's, so `simpleterm-hook self-update` is the whole update and a 0.17.0 plugin keeps working.
+
 ## 0.17.0 - 2026-12-20
 
 - **Sub-agents and worker sessions ask nobody:** their requests are no longer sent or waited for; mark a worker with `SIMPLETERM_SUBAGENT=1` ([What it sends](README.md#what-it-sends)).
