@@ -2307,9 +2307,8 @@ def t_schedule_end(s):
     """The end of a turn a schedule started (SimpleTerm if/hook-events-scheduled#scheduled-end, AhMunGa/simple-term#469): with no
     schedule left it is a done to the tunnels only, at once, and Claude's screen says done_scheduled; one that ended
     asking is a plain done on the screen, the tunnels and the relay. A turn a task's report started ends in done
-    while a schedule remains (SimpleTerm if/hook-events-background#background). A StopFailure writes idle, then error, in one
-    output (SimpleTerm if/terminal-signals#structured): no green done, and an app older than error is left with idle;
-    a login error too, while its event says auth."""
+    while a schedule remains (SimpleTerm if/hook-events-background#background). A StopFailure writes error alone
+    (SimpleTerm if/terminal-signals#structured): no green done; a login error too, while its event says auth."""
     tun, tctl = s.spawn_mock()
     try:
         s.setup([(LINK_A, {}), (LINK_T, {"kind": "tunnel", "relay_url": tctl.url})], conf={"done_delay": None})

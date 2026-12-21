@@ -833,6 +833,10 @@ func ReinstallSet(in io.Reader) Reply {
 	}
 	text := m.text()
 	changed := text != before
+	if changed && len(text) > maxMarks {
+		// Lines it does not know fill the file: the app would read it as no mark at all.
+		return refuse("too-large", "path", tilde(p))
+	}
 	switch {
 	case !changed:
 	case text == "":

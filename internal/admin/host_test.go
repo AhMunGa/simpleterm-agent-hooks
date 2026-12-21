@@ -530,7 +530,8 @@ func TestReinstallSet(t *testing.T) {
 	}
 	names := func(v any) string {
 		var out []string
-		for _, a := range v.([]any) {
+		as, _ := v.([]any)
+		for _, a := range as {
 			out = append(out, a.(string))
 		}
 		return strings.Join(out, " ")
@@ -624,15 +625,28 @@ func TestReinstallSet(t *testing.T) {
 			t.Errorf("%q: written: %q", a, read())
 		}
 	}
+	// 4096 bytes are a mark; an edit that would make the file longer writes nothing.
+	edge := "v=1\nagent=codex\n" + strings.Repeat("#", maxMarks-len("v=1\nagent=codex\n")-1) + "\n"
+	_ = os.WriteFile(p, []byte(edge), 0o600)
+	if m := set(map[string]any{"remove": []string{"opencode"}}); m["ok"] != true || m["changed"] != false || names(m["agents"]) != "codex" {
+		t.Errorf("4096 bytes: %v", m)
+	}
+	// Without its final line end the same file, rewritten, would be 4097 bytes: no change, nothing refused.
+	noLF := strings.TrimSuffix(edge, "\n") + "#"
+	_ = os.WriteFile(p, []byte(noLF), 0o600)
+	if m := set(map[string]any{"add": []string{"codex"}}); m["ok"] != true || m["changed"] != false || read() != noLF {
+		t.Errorf("4096 bytes, no final line end: %v", m)
+	}
 	for _, c := range []struct{ name, file, code string }{
 		{"a later format", "v=2\nagent=claude-code\n", "later-format"},
 		{"a file over 4096 bytes", "v=1\nagent=codex\n" + strings.Repeat("#", maxMarks), "too-large"},
+		{"a file that the edit would make over 4096 bytes", edge, "too-large"},
 	} {
 		_ = os.WriteFile(p, []byte(c.file), 0o600)
 		if m := set(map[string]any{"add": []string{"opencode"}}); m["error"] != c.code || read() != c.file {
 			t.Errorf("%s: %v", c.name, m)
 		}
-		if s := HostState(); len(s.ReinstallAgents) != 0 || !s.Reinstall.Exists {
+		if s := HostState(); (len(s.ReinstallAgents) != 0) != (c.file == edge) || !s.Reinstall.Exists {
 			t.Errorf("%s: state %v", c.name, s.ReinstallAgents)
 		}
 	}

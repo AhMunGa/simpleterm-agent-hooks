@@ -42,7 +42,7 @@ func TestScan(t *testing.T) {
 		{"codex, an older folder left", "codex", map[string]string{codex + "0.9.2/": "", codex + "0.10.1/": "", codex + "tmp/": ""},
 			`{"agent":"codex","state":"installed","version":"0.10.1","untrusted":true}`},
 		{"codex, no version folder", "codex", map[string]string{codex + "tmp/": ""}, `{"agent":"codex","state":"installed","untrusted":true}`},
-		{"codex, trusted", "codex", map[string]string{codex + "0.12.0/": "",
+		{"codex, trusted (a marketplace ref is not read)", "codex", map[string]string{codex + "0.12.0/": "",
 			".codex/config.toml": "[marketplaces.simpleterm-agent-hooks]\nref = \"main\"\n[hooks.state.\"" + key + ":hooks/codex-hooks.json:stop:0:0\"]\ntrusted_hash = \"sha256:1\"\n"},
 			`{"agent":"codex","state":"installed","version":"0.12.0"}`},
 		{"codex without the plugin", "codex", map[string]string{".codex/": ""}, `{"agent":"codex","state":"missing"}`},
@@ -70,7 +70,7 @@ func TestScan(t *testing.T) {
 		{"opencode, a copy in its plugins folder: its package", "opencode", map[string]string{".config/opencode/plugins/simpleterm/index.js": "",
 			".config/opencode/plugins/simpleterm/package.json": `{"version":"0.16.0"}`}, `{"agent":"opencode","state":"installed","version":"0.16.0"}`},
 		{"grok through Claude Code", "grok-build", and(claude, ".grok/config.toml", ""), `{"agent":"grok-build","state":"installed","via":"claude-code","version":"0.12.0"}`},
-		{"grok's own, turned off", "grok-build", map[string]string{".grok/config.toml": "[plugins]\ndisabled = [\"simpleterm\"]\n",
+		{"grok's own, turned off (a git ref is not read)", "grok-build", map[string]string{".grok/config.toml": "[plugins]\ndisabled = [\"simpleterm\"]\n",
 			".grok/installed-plugins/registry.json": `{"repos":{"x":{"kind":{"type":"git","git_ref":"release"},"plugins":{"simpleterm":{"version":"0.12.0"}}}}}`},
 			`{"agent":"grok-build","state":"installed","version":"0.12.0","off":true}`},
 		{"opencode", "opencode", map[string]string{".config/opencode/opencode.json": `{"plugin":["` + specRelease + `"]}`,
@@ -80,6 +80,8 @@ func TestScan(t *testing.T) {
 		{"opencode, only in a comment", "opencode", map[string]string{".config/opencode/opencode.jsonc": "{\n// \"" + specRelease + "\"\n}"}, `{"agent":"opencode","state":"missing"}`},
 		{"copilot, turned off", "copilot-cli", map[string]string{copilot: `{"version":"0.12.0"}`, ".copilot/settings.json": `{"enabledPlugins":{"simpleterm-copilot@simpleterm-agent-hooks":false},
 			"extraKnownMarketplaces":{"simpleterm-agent-hooks":{"source":{"ref":"release"}}}}`}, `{"agent":"copilot-cli","state":"installed","version":"0.12.0","off":true}`},
+		{"copilot, a direct install: not read", "copilot-cli", map[string]string{".copilot/installed-plugins/_direct/AhMunGa--simpleterm-agent-hooks--plugins-copilot-1/plugin.json": `{"version":"0.10.0"}`},
+			`{"agent":"copilot-cli","state":"missing"}`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := t.TempDir()

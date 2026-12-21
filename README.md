@@ -899,10 +899,10 @@ writes nothing (`changed`: `false`).
 install again (SimpleTerm `if/link-files#reinstall-mark`); the hooks never open it. The program edits it as the app
 did, on the file as it is under the lock below, so the app sends only the agents it adds or removes: `v=1`, a line
 `agent=<agent>` for each agent named, in the order of `scan`, then the lines it does not know (another agent, another
-key) as they were, each once. A file whose first line is no `v=` line names nothing and is replaced; one of a later
-`v=` is never written (`later-format`), nor one over 4096 bytes (`too-large`). With no `agent=` line left the file
-goes (a symbolic link there goes itself, not the file it names). When the agents named stay the same nothing is
-written (`changed`: `false`).
+key) as they were, each once. A file whose first line is no `v=` line names nothing and is replaced at the next
+change; one of a later `v=` is never written (`later-format`), nor one over 4096 bytes, before or after
+(`too-large`). With no `agent=` line left the file goes (a symbolic link there goes itself, not the file it names).
+When the agents named stay the same nothing is written (`changed`: `false`).
 
 **Files.** Every write is a new file in the same folder, synced, given its mode and renamed over the old one, so a
 hook reads the file before or after it, never a part. A file that is there keeps its mode (`session-alerts` and link
