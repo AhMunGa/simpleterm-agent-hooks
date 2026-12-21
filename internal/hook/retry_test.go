@@ -219,8 +219,7 @@ func TestRetryInTheChildOnly(t *testing.T) {
 	})
 }
 
-// deliver counts the links that took the event; a waiting caller (Sync) hands a tunnel's
-// hold to the background child instead of waiting it out.
+// deliver counts the links that took the event.
 func TestDeliverSync(t *testing.T) {
 	runJobsHere(t)
 	noWaits(t)
@@ -231,27 +230,6 @@ func TestDeliverSync(t *testing.T) {
 		h.retry = true
 		if n := h.sendNow("notify"); n != 1 || len(ra.got()) != 2 || len(rb.got()) != 1 {
 			t.Errorf("took %d; relay a %d, relay b %d", n, len(ra.got()), len(rb.got()))
-		}
-	})
-	t.Run("hold", func(t *testing.T) {
-		t1, ra := newFake(t), newFake(t)
-		h, ids := deliverHome(t, map[string]*fakeLink{"t1": t1, "ra": ra})
-		t.Setenv("SIMPLETERM_HOOK_TEST_HOLD_MS", "30")
-		_ = ids
-		t1.set(func(f *fakeLink) {
-			f.answer, f.hold = "{\"ok\":true,\"push\":\"suppressed\",\"hold_sec\":300}", "{\"ok\":true,\"seen\":false}"
-		})
-		start := time.Now()
-		n := h.sendNow("notify")
-		if n != 1 || time.Since(start) > 5*time.Second || ra.n() != 0 || len(h.jobs) != 1 {
-			t.Fatalf("took %d after %v; relay %d; jobs %d", n, time.Since(start), ra.n(), len(h.jobs))
-		}
-		if j := h.jobs[0]; j.Scope != "relay" || j.N != 300 || len(j.A) != 1 {
-			t.Errorf("the hold's job: %+v", j)
-		}
-		h.flush()
-		if g := ra.got("/v1/ingest"); len(g) != 1 || !fast(g[0].body) || len(t1.got("/v1/hold-check")) != 1 {
-			t.Errorf("after the hold: relay %+v, hold-checks %d", g, len(t1.got("/v1/hold-check")))
 		}
 	})
 }

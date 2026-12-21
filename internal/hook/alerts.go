@@ -15,10 +15,11 @@ import (
 // none); the app writes it (if/session-alerts-file, if/session-alerts-hook). The
 // level decides only what goes to relay links; tunnels get every event, and every
 // state carries the level and what it kept back. A failed read or write never fails
-// the hook: it goes on with what it read, else as with no line. Where the levels do
-// not apply (no file in use, or no line of the agent's own), a relay link gets
-// needs-reply, the app's own default: a session's first events would otherwise push
-// every done and error before the app wrote the agent's line.
+// the hook: it goes on with what it read, else as with no line. A session without a
+// line of its own that applies (no file in use, no agent line of its agent, or no line
+// of the session) is at the file's default line (default<TAB><level>, the device's
+// default level the app wrote), else at needs-reply: a session's first events would
+// otherwise push every done and error before the app wrote anything.
 
 const alertsMax = 65536
 
@@ -31,6 +32,7 @@ type alertState struct {
 	Lvl    string // the level that applies where the levels apply (Applies), else all
 	// The file is in use and has the agent's own line (if/session-alerts-file#presence).
 	Applies bool
+	Def     string // the level of the file's default line, "": none (or not in use)
 }
 
 type alertLine struct {
@@ -38,22 +40,32 @@ type alertLine struct {
 	session               bool
 	agent, sid, mk, level string // agent is "agent" for an agent line
 	named                 string // an agent line that is read: its agent
+	def                   string // a default line that is read: its level
 	at                    int64
 	atText, rest          string
 	gone                  bool
 }
 
 // readAlertLine reads one line after the header (if/session-alerts-file#fields): a session
-// line, an agent line, or a line that is not read (session false, agent "").
+// line, an agent line, the default line (default<TAB><level>: the level of a session that has
+// no line), or a line that is not read (session false, agent "").
 func readAlertLine(t string) *alertLine {
 	l := &alertLine{text: t}
 	f := strings.Split(t, "\t")
-	if f[0] == "agent" {
+	switch f[0] {
+	case "agent":
 		if len(f) == 3 && f[2] == "v=1" && isAgentName(f[1]) {
 			l.named = f[1]
 		}
 		// Kept as a line of its own kind, not one a cap may take first.
 		l.agent = "agent"
+		return l
+	case "default":
+		if len(f) == 2 && alertLevelName(f[1]) {
+			l.def = f[1]
+		}
+		// The same: no cap takes it, and the app's write of the default replaces it.
+		l.agent = "default"
 		return l
 	}
 	if len(f) < 5 || len(t) > 511 || !isAgentName(f[0]) || !wire.IsID(f[1]) ||
@@ -101,6 +113,7 @@ type alertIn struct {
 type alertOut struct {
 	use     string // yes, no, later (a newer format)
 	has     bool   // the agent's own line is there
+	def     string // of the last default line that is read, "": none
 	level   string // of the session's line, "-": none
 	changed bool
 	olds    [][2]string
@@ -132,6 +145,9 @@ func alertRun(in alertIn) alertOut {
 		ls = append(ls, l)
 		if l.named != "" && l.named == in.agent {
 			out.has = true
+		}
+		if l.def != "" {
+			out.def = l.def
 		}
 	}
 	mine := func(l *alertLine) bool { return l.session && l.agent == in.agent }
@@ -341,7 +357,7 @@ func (h *Hook) alertLevel(move, clean, refresh bool) {
 // alertPass reads the file for this session and sets the level. It tells whether a change is
 // due, and with write makes it.
 func (h *Hook) alertPass(f string, move, clean, refresh, write bool) bool {
-	h.Al.Found, h.Al.Lvl, h.Al.Applies = "-", "all", false
+	h.Al.Found, h.Al.Lvl, h.Al.Applies, h.Al.Def = "-", "all", false, ""
 	size := sys.Size(f)
 	if size < 0 {
 		return false
@@ -359,9 +375,12 @@ func (h *Hook) alertPass(f string, move, clean, refresh, write bool) bool {
 	in := alertIn{text: text, cut: size > alertsMax && !strings.HasSuffix(text, "\n"), agent: h.App, sid: h.Al.Sid,
 		mk: h.Al.Mk, bg: h.Al.Bg, now: h.Now, move: move, clean: clean, refresh: refresh}
 	out := alertRun(in)
-	h.Al.Found = out.level
+	h.Al.Found, h.Al.Def = out.level, out.def
 	if out.use == "yes" && out.has {
 		h.Al.Applies, h.Al.Lvl = true, "needs-reply"
+		if out.def != "" {
+			h.Al.Lvl = out.def
+		}
 		if out.level != "-" {
 			h.Al.Lvl = out.level
 		}
@@ -489,19 +508,29 @@ func (h *Hook) alertParams() []wire.Param {
 	return ps
 }
 
-// relayLevel is the level that applies to the relay links: where the levels do not apply,
-// needs-reply (if/session-alerts-file#default). A test build (-tags hooktest) takes another one
-// from SIMPLETERM_HOOK_TEST_RELAY_LEVEL, also in a run without SIMPLETERM_HOOK_TEST=1:
-// tests/run_tests.py runs every case at all, so that its relay sees every event, but the cases of
-// the levels themselves. A released program never reads it (t_release_build).
+// relayLevel is the level that applies to the relay links: where the levels do not apply, the
+// file's default line, else needs-reply (if/session-alerts-file#default). Instead of needs-reply a
+// test build (-tags hooktest) takes SIMPLETERM_HOOK_TEST_RELAY_LEVEL, also in a run without
+// SIMPLETERM_HOOK_TEST=1: tests/run_tests.py runs every case at all, so that its relay sees every
+// event, but the cases of the levels themselves. A released program never reads it
+// (t_release_build).
 func (h *Hook) relayLevel() string {
-	if h.Al.Applies {
+	switch {
+	case h.Al.Applies:
 		return h.Al.Lvl
+	case h.Al.Def != "":
+		return h.Al.Def
 	}
 	if l := os.Getenv("SIMPLETERM_HOOK_TEST_RELAY_LEVEL"); sys.Testing && alertLevelName(l) {
 		return l
 	}
 	return "needs-reply"
+}
+
+// AlertsDefault is the level of the default line of session-alerts text, the file's first 64 KiB
+// (cut: the file is longer and its last line is cut there), "" with none or in a file not in use.
+func AlertsDefault(text string, cut bool) string {
+	return alertRun(alertIn{text: text, cut: cut, mk: "-"}).def
 }
 
 // hasRelay tells whether a relay link is there.
@@ -586,8 +615,8 @@ func (h *Hook) cooling(ev string) bool {
 	return ok && t <= h.Now && h.Now-t < c
 }
 
-// cooled notes that event e goes to relay links now (the tunnels left some, after any hold),
-// before they answer: a session's next turn may end sooner. undo puts back what was there, for
+// cooled notes that event e goes to relay links now (the tunnels left some), before they
+// answer: a session's next turn may end sooner. undo puts back what was there, for
 // a send no relay link took.
 func (h *Hook) cooled(e *Event) (undo func()) {
 	if !coolable(e.Ev, e.Spec) {

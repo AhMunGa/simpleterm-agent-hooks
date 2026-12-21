@@ -665,7 +665,7 @@ class Suite:
         # A session's done or error reaches the relays once within relay_cooldown seconds; the suite
         # runs with 0 so that a case can send several (t_relay_cooldown checks the default, 45).
         conf = dict({"done_delay": 0, "relay_cooldown": 0}, **(conf or {}))
-        conf_lines = ["poll_wait=2"] + ["%s=%s" % kv for kv in conf.items() if kv[1] is not None]
+        conf_lines = ["%s=%s" % kv for kv in conf.items() if kv[1] is not None]
         (st / "agent-hook.conf").write_text("\n".join(conf_lines) + "\n")
         self.ctl("/_ctl/reset", {})
         self.ctl("/_ctl/config", {"links": cfg})
@@ -704,6 +704,9 @@ class Suite:
             # which keeps a done or an error from it. The suite runs at all, so that a case's relay sees every
             # event; a case of the levels themselves passes SIMPLETERM_HOOK_TEST_RELAY_LEVEL="" (NEEDS_REPLY).
             "SIMPLETERM_HOOK_TEST_RELAY_LEVEL": "all",
+            # One long poll is 25 s (poll_wait is no key since 0.19.0); the mock relays answer a poll the hook gave up only
+            # when it is over, and every case waits for them at its end, so the suite polls 2 s at a time (a test build only).
+            "SIMPLETERM_HOOK_TEST_POLL_WAIT": "2",
         }
         if IS_WIN:
             env.update(win_env(self.home, self.tmp, self.bin))
@@ -4723,8 +4726,9 @@ fi
 
 def t_conf_vectors(s):
     """SimpleTerm if/hook-conf-vectors#read-vectors R1-R46 (tests/fixtures/conf/read-vectors.json): what the hook does
-    with each key of agent-hook.conf as the app reads it (caps 540 and 110, poll_wait 1-25, usage, the word keys,
-    done_delay per agent). The PowerShell hook has no agy_wait nor opencode_wait (no Antigravity, no OpenCode)."""
+    with each key of agent-hook.conf as the app reads it (caps 540 and 110, usage, the word keys, done_delay per agent).
+    poll_wait is no key since 0.19.0 (a long poll is 25 s): its vectors R21-R23, an older plugin's reading, read nothing.
+    The PowerShell hook has no agy_wait nor opencode_wait (no Antigravity, no OpenCode)."""
     vec = json.loads((HERE / "fixtures" / "conf" / "read-vectors.json").read_text(encoding="utf-8"))["vectors"]
     s.setup([])
     conf = s.home / ".simpleterm" / "agent-hook.conf"
@@ -4732,6 +4736,10 @@ def t_conf_vectors(s):
         if IS_WIN and v["key"] in ("agy_wait", "opencode_wait"):
             continue
         conf.write_bytes(bytes.fromhex(v["file_hex"]))
+        if v["key"] == "poll_wait":
+            rc, out, err, el = s.run("claude", "", {"SIMPLETERM_HOOK_TEST": "1"}, args=("__conf", v["key"]))
+            s.check("conf %s poll_wait (%s): no key, nothing read" % (v["id"], v["what"]), out.strip() == "", "got %r rc=%s" % (out, rc))
+            continue
         wants = v["want"] if isinstance(v["want"], dict) else {"claude": v["want"]}
         for agent, want in sorted(wants.items()):
             rc, out, err, el = s.run(agent, "", {"SIMPLETERM_HOOK_TEST": "1"}, args=("__conf", v["key"]))
@@ -5062,13 +5070,13 @@ def t_v2_usage_ask_gate(s):
         for name, text in (("comment", b"usage_ask=off      # off: never ask an agent for its limits\n"), ("blanks around =", b"usage_ask = off\n"),
                            ("CRLF", b"usage_ask=off\r\n"), ("trailing blank", b"usage_ask=off \n"), ("double quotes", b'usage_ask="off"\n'),
                            ("single quotes, tabs", b"  usage_ask\t=\t'OFF'  # x\r\n")):
-            setup(conf_text=b"poll_wait=2\ndone_delay=0\n" + text)
+            setup(conf_text=b"done_delay=0\n" + text)
             turn()
             s.check("ask conf: usage_ask=off with %s -> not asked" % name, asks() == 0, str(asks()))
-        setup(conf_text=b"poll_wait=2\ndone_delay=0\nusage = 0   # no context or limits\r\n")
+        setup(conf_text=b"done_delay=0\nusage = 0   # no context or limits\r\n")
         turn()
         s.check("ask conf: usage = 0 with a comment and CRLF -> not asked, no usage", asks() == 0 and not events(), "%d asks, %d events" % (asks(), len(events())))
-        setup(conf_text=b"poll_wait=2\ndone_delay=0\nusage_ask=yes please   # ask\nusage_ask=off\n")
+        setup(conf_text=b"done_delay=0\nusage_ask=yes please   # ask\nusage_ask=off\n")
         s.check("ask conf: the key's first line decides (\"yes please\", then off) -> asked", asked(), "%d asks; log %s" % (asks(), s.log_text()[-300:]))
     finally:
         if fake.is_symlink():
@@ -7028,9 +7036,8 @@ def t_v2_link_waits(s):
 def t_v2_window(s):
     """SimpleTerm if/ssh-tunnel-wait#window-closed: a Claude Code permission hook that waits on the app reads Claude Code's
     session file (sessions/<agent pid>.json) once a second, and ends as answered at the terminal once the window it saw
-    open is closed. And a v2 app's tunnel that answers held (it holds the request back for a wait the user is looking at)
-    gets nothing more: the hook ends as for any suppressed answer (until 0.18.0 it sent the request again every 5 s while
-    the window was open; the app now shows it again itself when that wait ends)."""
+    open is closed. And a tunnel that answers suppressed gets nothing more: the hook ends with no decision, the prompt still
+    open (SimpleTerm if/ssh-tunnel-http#push: an app answers sent or suppressed, once)."""
     tun, tctl = s.spawn_mock()
     sessions = s.home / ".claude" / "sessions"
     try:
@@ -7060,7 +7067,7 @@ def t_v2_window(s):
                    if r["path"] == "/v1/ingest" and r["body"]["ev"] == "resolved"]
             return [x for x in res if x.get("req") and x.get("req") in reqs]
 
-        def state(pid, session="held-1", status="waiting", waiting_for="permission prompt", at=1793232000123, raw=False):
+        def state(pid, session="win-1", status="waiting", waiting_for="permission prompt", at=1793232000123, raw=False):
             # raw: non-ASCII text as UTF-8, the way Claude Code (JSON.stringify) writes it
             f = sessions / ("%d.json" % pid)
             tmp = sessions / ("%d.json.tmp" % pid)
@@ -7069,7 +7076,7 @@ def t_v2_window(s):
                                       ensure_ascii=not raw), encoding="utf-8")
             os.replace(tmp, f)
 
-        def start(session="held-1", env=None, proc=None, file_session=None, perm=None, **st):
+        def start(session="win-1", env=None, proc=None, file_session=None, perm=None, **st):
             """The stand-in agent (its pid names the session file) and the hook under it. Claude Code
             records the prompt in that file 5 to 45 ms before the hook starts (3 ms after it at the
             latest), and the hook gives a file it cannot read 5 seconds.
@@ -7095,18 +7102,16 @@ def t_v2_window(s):
             except subprocess.TimeoutExpired:
                 return False, ""
 
-        # Held, or plain suppressed: nothing again; the hook ends at once with no decision, the prompt still open.
-        for name, push in (("held", "held"), ("plain suppressed", "suppressed")):
-            setup([push])
-            t0 = time.time()
-            agent, hook = start()
-            done, out = finished(agent, 20)
-            el = time.time() - t0
-            s.settle("the hook's sends")
-            s.check("%s: not told again, the hook ends with no decision" % name,
-                    done and out.strip() == "" and len(perms()) == 1 and el < 15 and "held:" not in s.log_text(),
-                    "%r %.1fs n=%d %s" % (out, el, len(perms()), s.log_text()[-300:]))
-        # A question (Claude Code 2.1.322 writes input needed for its window): held, it is not told again either.
+        # Suppressed: nothing again; the hook ends at once with no decision, the prompt still open.
+        setup(["suppressed"])
+        t0 = time.time()
+        agent, hook = start()
+        done, out = finished(agent, 20)
+        el = time.time() - t0
+        s.settle("the hook's sends")
+        s.check("suppressed: not told again, the hook ends with no decision",
+                done and out.strip() == "" and len(perms()) == 1 and el < 15, "%r %.1fs n=%d %s" % (out, el, len(perms()), s.log_text()[-300:]))
+        # A question (Claude Code 2.1.322 writes input needed for its window): suppressed, it is not told again either.
         ask = {"tool": "AskUserQuestion", "suggestions": (), "tool_input": {"questions": [
             {"question": "Which color?", "header": "Color", "multiSelect": False,
              "options": [{"label": "Red", "description": "Warm"}, {"label": "Green", "description": "Calm"}]}]}}
@@ -7114,11 +7119,11 @@ def t_v2_window(s):
         def asks():  # a question goes as ev=question, an approval as ev=permission
             return [r for r in tctl("/_ctl/records")["records"] if r["path"] == "/v1/ingest" and r["body"]["ev"] in ("permission", "question")]
 
-        setup(["held"])
+        setup(["suppressed"])
         agent, hook = start(perm=ask, waiting_for="input needed")
         done, out = finished(agent, 20)
         s.settle("the hook's sends")
-        s.check("held: a question is not told again", done and len(asks()) == 1, "%d %s" % (len(asks()), s.log_text()[-300:]))
+        s.check("suppressed: a question is not told again", done and len(asks()) == 1, "%d %s" % (len(asks()), s.log_text()[-300:]))
         # Answered at the terminal while the app shows the request (the tunnel answered sent and the hook
         # waits on it). Claude Code keeps a permission hook until the allowed tool ends [measured], which can
         # be minutes, and until 0.8.0 the hook learnt of the answer only then (PostToolUse). The session file
@@ -7185,7 +7190,7 @@ def t_v2_window(s):
             agent, hook = start(**st)
             s.check("closed: %s: the hook waits on the tunnel" % name, wait_for(lambda: polls(), 20), s.log_text()[-300:])
             if st.get("status") != "none":
-                state(agent.pid, session=st.get("file_session") or "held-1", status="busy", waiting_for=None, at=1793232009000)
+                state(agent.pid, session=st.get("file_session") or "win-1", status="busy", waiting_for=None, at=1793232009000)
             # (A set time on purpose, as above: four looks at a file that says the prompt is not open.)
             time.sleep(4.5)
             s.check("closed: %s: the session file ends nothing" % name, agent.poll() is None and answered() == n0,
@@ -7201,7 +7206,7 @@ def t_v2_window(s):
         # unseen (between two looks, with the answer). Until then it goes on (SimpleTerm
         # if/ssh-tunnel-wait#window-closed). Until 0.9.0 a shared window ended nothing.
         def mark(pid, at="1793232000123"):  # a live hook of the session that first saw the window at `at`
-            (run / ("perm.held-1.%d" % pid)).write_text(at + "\n")
+            (run / ("perm.win-1.%d" % pid)).write_text(at + "\n")
 
         for name in ("three hooks on the window, two items answered", "a hook that joins later", "a hook that joined unseen"):
             setup(["sent"])
@@ -7222,7 +7227,7 @@ def t_v2_window(s):
                 # more after one of those hooks ended, its tool done: items answered, one still open.)
                 time.sleep(3.5)
                 went_on = agent.poll() is None and answered() == n0
-                (run / ("perm.held-1.%d" % os.getpid())).unlink()
+                (run / ("perm.win-1.%d" % os.getpid())).unlink()
                 time.sleep(2.5)
                 s.check("closed: %s: the window still open: it goes on" % name,
                         went_on and agent.poll() is None and answered() == n0, s.log_text()[-300:])
@@ -7245,7 +7250,7 @@ def t_v2_window(s):
             if other is not None:
                 other.kill()
                 other.wait(5)
-            for m in run.glob("perm.held-1.*"):
+            for m in run.glob("perm.win-1.*"):
                 m.unlink()
             s.settle("the hook's end")
 
@@ -7260,7 +7265,7 @@ def t_v2_window(s):
         sub_agent, sub_hook = start(perm=sub)
         done, out = finished(sub_agent, 20)
         s.check("subagent: its request is not sent, its hook ends at once and writes no mark",
-                done and out.strip() == "" and not perms() and not polls() and not list(run.glob("perm.held-1.%d" % sub_hook)),
+                done and out.strip() == "" and not perms() and not polls() and not list(run.glob("perm.win-1.%d" % sub_hook)),
                 "%r %d %s %s" % (out, len(perms()), sorted(p.name for p in run.glob("perm.*")), s.log_text()[-300:]))
         agent, hook = start()
         s.check("subagent and main: the main request is sent", wait_for(lambda: len(perms()) >= 1 and polls(), 30),
@@ -7286,7 +7291,7 @@ def t_v2_window(s):
 
         def looked():
             try:
-                return any(p.read_text().strip() for p in run.glob("perm.held-1.*"))
+                return any(p.read_text().strip() for p in run.glob("perm.win-1.*"))
             except OSError:
                 return False
 
@@ -7303,55 +7308,21 @@ def t_v2_window(s):
                 and wait_for(lambda: results(), 30) and results()[-1].get("out") == "terminal",
                 "%r %s %s" % (out, str(results())[:200], s.log_text()[-300:]))
         s.settle("the hook's end")
-        # Codex hides its prompt while a hook waits (hidden): a held answer is not told again there either.
-        setup(["held"])
-        codex = json.dumps({"session_id": "held-1", "turn_id": "t1", "transcript_path": None, "cwd": "/w/repo", "hook_event_name": "PermissionRequest",
+        # Codex hides its prompt while a hook waits (hidden): a suppressed answer is not told again there either.
+        setup(["suppressed"])
+        codex = json.dumps({"session_id": "win-1", "turn_id": "t1", "transcript_path": None, "cwd": "/w/repo", "hook_event_name": "PermissionRequest",
                             "tool_name": "Bash", "tool_input": {"command": "make"}})
         rc, out, err, el = s.run("codex", codex)
-        s.check("held: a Codex (hidden) request is not told again", len(perms()) == 1 and el < 15, "%d %.1fs" % (len(perms()), el))
+        s.check("suppressed: a Codex (hidden) request is not told again", len(perms()) == 1 and el < 15, "%d %.1fs" % (len(perms()), el))
         # A Claude Code subagent's request is not sent at all (SimpleTerm if/event-v2-turn#sub).
-        setup(["held"])
+        setup(["suppressed"])
         t0 = time.time()
         agent, hook = start(perm={"agent_id": "a42a3936ffcdae563", "agent_type": "general-purpose"})
         done, out = finished(agent, 20)
         el = time.time() - t0
-        s.check("held: a Claude Code subagent's request is not sent",
+        s.check("a Claude Code subagent's request is not sent",
                 done and out.strip() == "" and len(perms()) == 0 and el < 15, "%d %r %.1fs %s" % (len(perms()), out, el, s.log_text()[-300:]))
             # No ps (some containers): the agent's pid from /proc instead (Linux).
-    finally:
-        tun.terminate()
-        tun.wait(5)
-
-
-def t_v2_held_once(s):
-    """An undecidable request (one the agent asks in its own window: wait none) that a tunnel answers held is sent
-    once, as to any answer: the background child that sent it ends and leaves no mark (run/held.*). Until 0.18.0 it
-    stayed and told that tunnel again every 5 s while the agent's own record showed the window open; the app shows the
-    request again itself once the wait it was held for ends, and replays it to a connection that opens later."""
-    tun, tctl = s.spawn_mock()
-    run = s.home / ".simpleterm" / "run"
-    try:
-        def setup():
-            s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url})], conf={"ask_delay": 0})
-            tctl("/_ctl/reset", {})
-            tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown", max_body=65536, push="held")}})
-
-        def asks():
-            return [r for r in tctl("/_ctl/records")["records"] if r["path"] == "/v1/ingest" and r["body"]["ev"] == "question"]
-
-        form = {"session_id": "held-f", "transcript_path": "/home/u/.claude/projects/x/t.jsonl", "cwd": "/home/u/api",
-                "hook_event_name": "Notification", "notification_type": "elicitation_dialog", "message": "MCP server spike requests your input"}
-        agy_q = {"conversationId": "conv-h", "workspacePaths": ["/w/a"], "transcriptPath": str(s.tmp / "agy" / "transcript_full.jsonl"), "stepIdx": 2,
-                 "toolCall": {"name": "ask_question", "args": {"questions": [{"question": "Which color?", "options": ["Red", "Green"],
-                                                                               "is_multi_select": False}]}}}
-        for name, agent, inp, args in (("a Claude Code MCP form", "claude", form, ()), ("an Antigravity CLI question", "agy", agy_q, ("PreToolUse",))):
-            setup()
-            s.run(agent, json.dumps(inp), args=args)
-            got = wait_for(lambda: asks(), 15)
-            s.settle("the hook's send")
-            s.check("held once: %s is sent once" % name, got and len(asks()) == 1, "%d %s" % (len(asks()), s.log_text()[-300:]))
-            s.check("held once: %s: no sender stays" % name, not list(run.glob("held.*")) and "held:" not in s.log_text(),
-                    "%s %s" % (sorted(p.name for p in run.glob("held.*")), s.log_text()[-300:]))
     finally:
         tun.terminate()
         tun.wait(5)
@@ -10948,6 +10919,31 @@ def t_alerts_relay(s):
         sts = [p.get("alerts") for e, p in tunnel("c1") if e == "state"]
         s.check("alerts W13: the hook of an agent without its agent line keeps a done from the relay link; state needs-reply",
                 "done" not in [e for e, _ in evs(s.records(), "c1")] and sts[-1:] == ["needs-reply"], str((evs(s.records(), "c1"), sts)))
+        # The default line (default<TAB><level>, the app's alerts set {"default"}): the device's default level, for a session
+        # without a line of its own whether or not its agent has an agent line; the session's own line wins over it, and a
+        # permission at none waits on the tunnel alone.
+        for name, text, to_relay, lvl in (
+                ("default all, no agent line", "v=1\ndefault\tall\n", True, "all"),
+                ("default none, the agent line, no session line", "v=1\ndefault\tnone\n" + AL_AGENTS, False, "none"),
+                ("default none, the session's line all", "v=1\ndefault\tnone\n" + AL_AGENTS + "claude-code\tsd1\t-\tall\t100\n", True, "all"),
+                ("default all, the session's line none", "v=1\ndefault\tall\n" + AL_AGENTS + "claude-code\tsd1\t-\tnone\t100\n", False, "none")):
+            setup()
+            level(text)
+            stop("sd1")
+            wait_for(lambda: any(e == "done" for e, _ in tunnel("sd1")), 15)
+            run("claude", cc_event("sd1", "UserPromptSubmit", prompt="go on"), {"SIMPLETERM_HOOK_TEST": "1"})
+            wait_for(lambda: any(e == "state" for e, _ in tunnel("sd1")), 15)
+            s.settle("default: " + name)
+            sts = [p.get("alerts") for e, p in tunnel("sd1") if e == "state"]
+            s.check("alerts default (%s): a done %s the relay link; state alerts %s" % (name, "to" if to_relay else "kept from", lvl),
+                    ("done" in relay("sd1")) == to_relay and sts[-1:] == [lvl] and any(e == "done" for e, _ in tunnel("sd1")),
+                    str((relay("sd1"), sts, al_path(s).read_text())))
+        setup(decide="allow")
+        level("v=1\ndefault\tnone\n")
+        rc, out, err, el = run("claude", v2_perm(session="sd2"), {"SIMPLETERM_HOOK_TEST": "1"})
+        s.settle("default none: a permission")
+        s.check("alerts default none: a permission goes to the tunnel alone and is decided there", relay("sd2") == []
+                and behavior(out).get("behavior") == "allow" and any(e == "permission" for e, _ in tunnel("sd2")), str((relay("sd2"), out[-200:])))
         # S5: no relay link: nothing kept back.
         setup(relay=False)
         level(line("sa5", "none"))
@@ -11471,12 +11467,20 @@ def t_admin(s):
             and a["settings"]["usage_ask"] is False and a["values"] == {"claude_wait": "60", "usage_ask": "off"}, out[:400])
     for name, body, code in (("the bytes of the file", {"data": "", "expect": ""}, "bad-request"),
                              ("a key it does not know", {"set": {"foo": "1"}}, "invalid-key"),
+                             ("poll_wait, no key since 0.19.0", {"set": {"poll_wait": "25"}}, "invalid-key"),
                              ("a value the app does not write", {"set": {"claude_wait": "0060"}}, "invalid-value")):
         rc, a, out = admin("conf", "set", body=body)
         s.check("admin: conf set: %s: refused, nothing written" % name,
                 rc == 1 and a["error"] == code and (st / "agent-hook.conf").read_bytes() == raw, out[:300])
     rc, a, out = admin("alerts", "set", body={"agents": ["codex"], "set": {"agent": "codex", "sid": "s1", "marker": "tab 3", "level": "none", "at": 1793232000}})
-    s.check("admin: alerts set", rc == 0 and (st / "session-alerts").read_text() == "v=1\nagent\tcodex\tv=1\ncodex\ts1\ttab 3\tnone\t1793232000\n", out[:300])
+    s.check("admin: alerts set", rc == 0 and (st / "session-alerts").read_text() == "v=1\nagent\tcodex\tv=1\ncodex\ts1\ttab 3\tnone\t1793232000\n"
+            and a["default"] is None, out[:300])
+    rc, a, out = admin("alerts", "set", body={"v": 1, "default": "none"})
+    s.check("admin: alerts set default: one line right after the header, the rest kept",
+            rc == 0 and a["changed"] is True and a["default"] == "none"
+            and (st / "session-alerts").read_text() == "v=1\ndefault\tnone\nagent\tcodex\tv=1\ncodex\ts1\ttab 3\tnone\t1793232000\n", out[:300])
+    rc, a, out = admin("alerts", "set", body={"default": "loud"})
+    s.check("admin: alerts set default of another name: refused", rc == 1 and a["error"] == "invalid-default", out[:300])
     (st / "reinstall").write_text("v=1\nagent=opencode\nnote=x\n")
     rc, a, out = admin("reinstall", "set", body={"v": 1, "add": ["claude-code"], "remove": ["codex"]})
     s.check("admin: reinstall set adds an agent in the scan's order and keeps a line it does not know",
@@ -11493,7 +11497,13 @@ def t_admin(s):
             rc == 0 and secretless(out) and ls.get(LINK_A["id"], {}).get("state") == "ok" and "fmt" not in ls[LINK_A["id"]]
             and ls[LINK_A["id"]].get("tunnelRouting") is True and base64.b64decode(a["conf"]["data"]) == raw
             and a["values"] == {"claude_wait": "60", "usage_ask": "off"}
-            and "sha256" not in a["conf"] and a["alerts"]["exists"] is True and a["reinstallAgents"] == ["claude-code", "opencode"], out[:600])
+            and "sha256" not in a["conf"] and a["alerts"]["exists"] is True and a["alertsDefault"] == "none"
+            and a["reinstallAgents"] == ["claude-code", "opencode"] and "poll_wait" not in a["settings"], out[:600])
+    rc, a, out = admin("alerts", "set", body={"default": None})
+    rc2, a2, out2 = admin("state")
+    s.check("admin: alerts set default null removes the line; state then says null",
+            rc == 0 and a["changed"] is True and a["default"] is None and "default" not in (st / "session-alerts").read_text()
+            and rc2 == 0 and "alertsDefault" in a2 and a2["alertsDefault"] is None, out[:300] + out2[:200])
     rc, a, out = admin("reinstall", "set", body={"remove": ["claude-code", "opencode"]})
     s.check("admin: reinstall set with no agent left deletes the file",
             rc == 0 and a["changed"] is True and a["agents"] == [] and a["file"]["exists"] is False and not (st / "reinstall").exists(), out[:300])
@@ -12410,11 +12420,12 @@ def t_replay_reconnect(s):
         s.check("replay: the reconnected app's approval is printed", behavior(out).get("behavior") == "allow", out + s.log_text()[-400:])
         rep = ingests(s, "permission", ctl2)
         pj, fj = ((rep or [{}])[0].get("plain_json") or {}), (first.get("plain_json") or {})
-        s.check("replay: once, under the request's rid and req.id, replay true, a nonce of its own (nh), the time it is now",
+        s.check("replay: once, under the request's rid and req.id, replay true, a nonce of its own (nh), the time it is now, what is left of its wait",
                 len(rep) == 1 and pj.get("replay") is True and rep[0]["body"]["rid"] == first.get("body", {}).get("rid")
                 and (pj.get("req") or {}).get("id") == (fj.get("req") or {}).get("id") and pj.get("nonce") and pj.get("nonce") != fj.get("nonce")
                 and rep[0].get("nh_ok") is True and rep[0].get("mac_ok") is True and pj.get("ts", 0) >= int(wrote) - 1
-                and "replay" not in fj and list(pj)[-2:] == ["replay", "ts"],
+                and "replay" not in fj and list(pj)[-3:] == ["replay", "wait_sec", "ts"]
+                and 1 <= pj.get("wait_sec", 0) <= fj.get("wait_sec", 0) - (pj.get("ts", 0) - fj.get("ts", 0)),
                 "%s | %s" % (str(rep)[:600], str(fj)[:200]))
         s.check("replay: within a moment of the link file (a stat every 250 ms), no 3 seconds",
                 rep and rep[0]["received"] - wrote < 2.0, "%.2fs" % ((rep[0]["received"] - wrote) if rep else -1))
@@ -12683,7 +12694,7 @@ def t_daemon_tabid(s):
         tun.wait(5)
 
 
-# --- Tunnel-first routing (SimpleTerm if/ssh-tunnel-http#routing, #hold-check; if/relay-http#fast) ---------------
+# --- Tunnel-first routing (SimpleTerm if/ssh-tunnel-http#routing; if/relay-http#fast) ---------------------------
 
 
 def closed_url():
@@ -12694,16 +12705,15 @@ def closed_url():
     return "http://127.0.0.1:%d" % port
 
 
-def route_links(s, tctl=None, route=None, hold_check=None, tunnel_opts=None, relays=((LINK_A, None), (LINK_B, None)), dead=False):
-    """The app's tunnel (answering with the routing fields in route, its hold check hold_check) and relay links."""
+def route_links(s, tctl=None, route=None, tunnel_opts=None, relays=((LINK_A, None), (LINK_B, None)), dead=False):
+    """The app's tunnel (answering with the routing fields in route) and relay links."""
     links = [(r, dict({}, **(o or {}))) for r, o in relays]
     if tctl or dead:
         links.insert(0, (LINK_T, {"kind": "tunnel", "relay_url": closed_url() if dead else tctl.url}))
     s.setup(links)
     if tctl and not dead:
         tctl("/_ctl/reset", {})
-        tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown", route=route or {}, hold_check=hold_check,
-                                                          **(tunnel_opts or {}))}})
+        tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown", route=route or {}, **(tunnel_opts or {}))}})
 
 
 def by_link(recs):
@@ -12714,10 +12724,10 @@ def by_link(recs):
 
 
 def t_tunnel_routing(s):
-    """A done goes to the app's tunnel first; the tunnel's answer says which relay links still get it: none
-    (skip_all_relays), not the device's own (skip_relay_links), after a hold only when the tunnel says it was not seen.
-    A relay link left gets it with fast where nothing will tell the relay it was seen; after an app that does not route
-    it gets it as before, without fast."""
+    """A done goes to the app's tunnel first; the tunnel's answer says which relay links still get it: not the device's
+    own (skip_relay_links). A relay link left gets it at once, with fast where nothing will tell the relay it was seen;
+    after an app that does not route it gets it as before, without fast. Fields no app answers now (skip_all_relays,
+    hold_sec) route nothing, and the hook asks the tunnel nothing more (no /v1/hold-check)."""
     tun, tctl = s.spawn_mock()
     n = [0]
     try:
@@ -12737,9 +12747,6 @@ def t_tunnel_routing(s):
             return [(r.get("body") or {}).get("fast") for r in recs]
 
         A, B = LINK_A["id"], LINK_B["id"]
-        t, r = done("skip all", route={"skip_all_relays": True})
-        s.check("routing: skip_all_relays sends no relay link anything", len(t) == 1 and not r and "route ev=done skip-all" in s.log_text(),
-                "%d %s %s" % (len(t), list(r), s.log_text()[-300:]))
         t, r = done("skip one", route={"skip_relay_links": [A]})
         s.check("routing: skip_relay_links leaves that link out; the other gets it with fast",
                 len(t) == 1 and A not in r and fast_of(r.get(B, [])) == [True], "%s %s" % (list(r), fast_of(r.get(B, []))))
@@ -12752,24 +12759,11 @@ def t_tunnel_routing(s):
         t, r = done("no tunnel link", notunnel=True)
         s.check("routing: no tunnel to ask: every relay link, without fast (the app may still say it showed it)",
                 fast_of(r.get(A, [])) == [None] and fast_of(r.get(B, [])) == [None], str({k[:8]: fast_of(v) for k, v in r.items()}))
-        t, r = done("hold seen", route={"hold_sec": 1}, hold_check={"seen": True})
-        hc = [x for x in tctl("/_ctl/records")["records"] if x["path"] == "/v1/hold-check"]
-        s.check("routing: held and seen on the device: no relay link gets it",
-                len(t) == 1 and not r and len(hc) == 1 and hc[0]["rid"] == t[0]["body"]["rid"] and hc[0]["link"] == LINK_T["id"]
-                and hc[0]["received"] - t[0]["received"] >= 0.9, "%s %s" % (list(r), hc))
-        t, r = done("hold not seen", route={"hold_sec": 1, "skip_relay_links": [A]}, hold_check={"seen": False})
-        rb = r.get(B, [])
-        t_ts, r_ts = ((t[0].get("plain_json") or {}).get("ts") if t else None), ((rb[0].get("plain_json") or {}).get("ts") if rb else None)
-        s.check("routing: held and not seen: after the hold, with fast, the time it went and the same rid",
-                len(t) == 1 and A not in r and fast_of(rb) == [True] and rb[0]["received"] - t[0]["received"] >= 0.9
-                and isinstance(r_ts, int) and isinstance(t_ts, int) and r_ts >= t_ts + 1 and rb[0]["body"]["rid"] == t[0]["body"]["rid"],
-                "%s %s ts %s %s" % (list(r), fast_of(rb), t_ts, r_ts))
-        # (Four seconds: the settle has to see the child that holds the done, not just wait until all is quiet.)
-        for name, hcheck, sec in (("an app without the check (404)", None, 4), ("an unknown rid (404)", {"http": 404}, 1), ("503", {"http": 503}, 1)):
-            t, r = done("hold, " + name, route={"hold_sec": sec}, hold_check=hcheck)
-            s.check("routing: held, then %s: every relay link with fast (a duplicate, never a missed alert)" % name,
-                    fast_of(r.get(A, [])) == [True] and fast_of(r.get(B, [])) == [True],
-                    "%s %s" % ({k[:8]: fast_of(v) for k, v in r.items()}, s.log_text()[-400:]))
+        t, r = done("fields no app answers now", route={"skip_all_relays": True, "hold_sec": 30})
+        late = [x["received"] - t[0]["received"] for x in r.get(A, []) + r.get(B, [])] if t else []
+        s.check("routing: skip_all_relays and hold_sec route nothing: every relay link at once, without fast, no hold",
+                len(t) == 1 and fast_of(r.get(A, [])) == [None] and fast_of(r.get(B, [])) == [None] and len(late) == 2 and max(late) < 5
+                and "hold" not in s.log_text(), "%s %s %s" % ({k[:8]: fast_of(v) for k, v in r.items()}, late, s.log_text()[-300:]))
     finally:
         tun.terminate()
         tun.wait(5)
@@ -12801,16 +12795,12 @@ def t_tunnel_first_waits(s):
         s.settle("the ends")
         s.check("first waits: the tunnel's decision counts before the relay has answered", beh == "allow" and ra and "responded" in ra[0]
                 and ended < ra[0]["responded"], "%s %s %s" % (beh, [(round(ended - r["received"], 2), r.get("responded")) for r in ra], txt[-300:]))
+        # wait_sec: on every decidable copy, the seconds from its ts until the hook stops waiting (claude_wait 540).
+        ws = [(r.get("plain_json") or {}).get("wait_sec") for r in ingests(s, "permission", tctl) + ra]
+        s.check("first waits: every decidable copy says how long its hook waits (wait_sec)", ws == [540, 540], str(ws))
         s.check("first waits: the relay that was in flight hears the end (other), naming its rid",
                 res_of(ingests(s, "resolved")) == [("other", ra[0]["body"]["rid"] if ra else None)] and (ra[0].get("body") or {}).get("fast") is None,
                 str(res_of(ingests(s, "resolved"))))
-        # skip_all_relays: the relay gets nothing.
-        route_links(s, tctl, route={"skip_all_relays": True}, tunnel_opts={"decision": "allow", "after": 0.3}, relays=((LINK_A, None),))
-        beh, ended, txt = perm("route-2")
-        s.settle("the ends")
-        s.check("first waits: skip_all_relays: no ingest, poll or end at the relay", beh == "allow" and not s.records()
-                and [(ask_res(r).get("out"), ask_res(r).get("rrid")) for r in ingests(s, "resolved", tctl)] == [("applied", ingests(s, "permission", tctl)[0]["body"]["rid"])],
-                "%s %s" % (beh, [(r["path"], (r.get("body") or {}).get("ev")) for r in s.records()]))
         # skip_relay_links: the device's own relay link gets nothing, the other phone's gets it with fast and decides.
         route_links(s, tctl, route={"skip_relay_links": [A]}, tunnel_opts={"push": "suppressed"},
                     relays=((LINK_A, {"decision": "deny", "after": 0.3}), (LINK_B, {"decision": "allow", "after": 1})))
@@ -12839,6 +12829,8 @@ def t_tunnel_first_waits(s):
         s.check("first waits: ask: the app's answer counts before the relay has answered, and the relay hears other",
                 rc == 0 and ra and "responded" in ra[0] and ended < ra[0]["responded"] and res_of(ingests(s, "resolved")) == [("other", ra[0]["body"]["rid"])],
                 "%s %s %s %r" % (rc, [(round(ended - r["received"], 2), r.get("responded")) for r in ra], res_of(ingests(s, "resolved")), err[-300:]))
+        ws = [(r.get("plain_json") or {}).get("wait_sec") for r in ingests(s, "permission", tctl) + ra]
+        s.check("first waits: ask --timeout 40: wait_sec 40 on every copy", ws == [40, 40], str(ws))
         # --require-remote, the tunnel is gone and the relay refuses: nobody can answer, at once.
         route_links(s, dead=True, relays=((LINK_A, {"refuse": {"permission": 503}}),))
         rc, out, err, el = ask_finish(ask_start(s, "Deploy?", "--require-remote", "--timeout", "40"))
@@ -13062,7 +13054,7 @@ TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t
          t_usage_claude, t_usage_window, t_usage_claude_big, t_usage_claude_huge, t_usage_relay_policy, t_usage_delivery, t_usage_codex, t_notify,
          t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
-         t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_plan_approved, t_v2_link_waits, t_v2_window, t_v2_held_once, t_v2_not_sent,
+         t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_plan_approved, t_v2_link_waits, t_v2_window, t_v2_not_sent,
          t_v2_state, t_v2_state_turns, t_sub_sessions, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
          t_v2_versions, t_v2_claude_question_once, t_alerts_vectors, t_alerts_file, t_alerts_relay, t_relay_cost,
          t_ask_remote, t_ask_devices, t_ask_choices, t_ask_timeout, t_ask_signal, t_ask_unreachable, t_ask_args, t_ask_tty,

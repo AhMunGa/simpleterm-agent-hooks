@@ -44,16 +44,25 @@ func claudeQuestion(q, h string, opts ...string) Spec {
 		{K: "sid", V: "872e63d5-f55f-46fa-93db-a0062d1259fb"}, {K: "pv", V: "0.15.0"}, {K: "mux", V: "tmux"}, {K: "pane", V: "%12"}})
 }
 
+// build makes a decidable copy, with the longest wait_sec there is (simpleterm ask --timeout 3600):
+// every budget below holds with it.
 func build(t *testing.T, sp Spec, ev, msg string, tunnel bool) (string, map[string]any) {
 	t.Helper()
 	p, _ := Build(&Event{Rid: "0123456789abcdef", Ev: ev, App: "claude-code", Host: "dev-box", Cwd: "my-project", HasMsg: true,
-		Msg: msg, TS: "1793232000", Spec: &sp, Tunnel: tunnel, Decide: true, Nonce: "ffeeddccbbaa99887766554433221100"})
+		Msg: msg, TS: "1793232000", Spec: &sp, Tunnel: tunnel, Decide: true, Nonce: "ffeeddccbbaa99887766554433221100", WaitSec: maxWaitSec})
 	var j map[string]any
 	if err := json.Unmarshal([]byte(p), &j); err != nil || !utf8.ValidString(p) {
 		t.Fatalf("not JSON: %v: %s", err, p)
 	}
+	if j["wait_sec"] != float64(maxWaitSec) {
+		t.Errorf("wait_sec %v: %s", j["wait_sec"], p[max(0, len(p)-120):])
+	}
 	return p, j
 }
+
+// maxWaitSec is the longest wait a decidable copy names: simpleterm ask --timeout 3600 (the agents'
+// waits are 540 s at most).
+const maxWaitSec = 3600
 
 // A Korean question of 60 to 120 syllables with up to 4 options of up to 42 syllables reaches a
 // relay whole: nothing under req.ask.qs is cut, so a phone may show its options as buttons
@@ -203,7 +212,7 @@ func TestWorstCaseBudgets(t *testing.T) {
 				sp := worstSpec(text)
 				e := &Event{Rid: "0123456789abcdef", Ev: "question", App: "claude-code", Host: big, Cwd: big, HasMsg: true, Msg: big,
 					HasTitle: true, Title: big, TS: "1793232000", Spec: &sp, Tunnel: tunnel, Decide: decide,
-					Nonce: "ffeeddccbbaa99887766554433221100"}
+					Nonce: "ffeeddccbbaa99887766554433221100", WaitSec: maxWaitSec}
 				p, _ := Build(e)
 				q, _ := Build(e)
 				budget := RelayMax
@@ -216,6 +225,10 @@ func TestWorstCaseBudgets(t *testing.T) {
 				}
 				if _, ok := j["cut"]; !ok {
 					t.Errorf("%s, tunnel %v: no cut", name, tunnel)
+				}
+				// Never cut: on every decidable copy, on no other.
+				if w, ok := j["wait_sec"]; ok != decide || (decide && w != float64(maxWaitSec)) {
+					t.Errorf("%s, tunnel %v, decide %v: wait_sec %v", name, tunnel, decide, w)
 				}
 			}
 		}
@@ -334,7 +347,7 @@ func TestLongCJKQuestionKeepsItsChoices(t *testing.T) {
 			sp := MakeSpec(jsonx.Facts(in), append([]Param{{K: "rkind", V: "claude_perm"}, {K: "rid", V: "0123456789abcdef"},
 				{K: "sid", V: "872e63d5-f55f-46fa-93db-a0062d1259fb"}, {K: "pv", V: "0.15.0"}}, mux...))
 			p, _ := Build(&Event{Rid: "0123456789abcdef", Ev: "question", App: "claude-code", Host: "dev-box", Cwd: cwd, HasMsg: true,
-				Msg: q, TS: "1793232000", Spec: &sp, Decide: true, Nonce: "ffeeddccbbaa99887766554433221100"})
+				Msg: q, TS: "1793232000", Spec: &sp, Decide: true, Nonce: "ffeeddccbbaa99887766554433221100", WaitSec: maxWaitSec})
 			var j map[string]any
 			if err := json.Unmarshal([]byte(p), &j); err != nil {
 				t.Fatal(err)

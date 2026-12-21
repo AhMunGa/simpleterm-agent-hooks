@@ -22,7 +22,7 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 )
 
-// Tunnel-first routing (if/ssh-tunnel-http#routing, #hold-check) and fast (if/relay-http#fast).
+// Tunnel-first routing (if/ssh-tunnel-http#routing) and fast (if/relay-http#fast).
 
 // hit is one request a fake link got.
 type hit struct {
@@ -37,7 +37,6 @@ type fakeLink struct {
 	hits   []hit
 	answer string        // the ingest's 200 answer
 	delay  time.Duration // before the ingest's answer
-	hold   string        // /v1/hold-check: a JSON answer, an HTTP code ("404", "503") or "drop"
 	decide string        // allow or deny on every request; "" pending
 }
 
@@ -61,7 +60,7 @@ func (f *fakeLink) serve(w http.ResponseWriter, r *http.Request) {
 	b, _ := io.ReadAll(r.Body)
 	f.mu.Lock()
 	f.hits = append(f.hits, hit{r.Method, r.URL.Path, r.URL.RawQuery, r.Header.Get("Authorization"), string(b), time.Now()})
-	answer, delay, hold, decide := f.answer, f.delay, f.hold, f.decide
+	answer, delay, decide := f.answer, f.delay, f.decide
 	f.mu.Unlock()
 	switch r.URL.Path {
 	case "/v1/ingest":
@@ -71,20 +70,6 @@ func (f *fakeLink) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_, _ = io.WriteString(w, answer)
-	case "/v1/hold-check":
-		switch hold {
-		case "drop":
-			panic(http.ErrAbortHandler)
-		case "404", "503":
-			n, _ := strconv.Atoi(hold)
-			w.WriteHeader(n)
-			_, _ = io.WriteString(w, "{\"ok\":false,\"error\":\"unknown\"}")
-		case "":
-			w.WriteHeader(404)
-			_, _ = io.WriteString(w, "{\"ok\":false,\"error\":\"not-found\"}")
-		default:
-			_, _ = io.WriteString(w, hold)
-		}
 	case "/v1/decision":
 		if decide == "" {
 			select {
@@ -138,7 +123,8 @@ func closedURL(t *testing.T) string {
 
 func fast(body string) bool { return strings.Contains(body, ",\"fast\":true,\"env\":") }
 
-// The routing fields of a tunnel's answer: each only in its own form, hold_sec cut to 330.
+// The routing field of a tunnel's answer: skip_relay_links only in its own form. No other field
+// is read: an older app's skip_all_relays or hold_sec routes nothing.
 func TestReadRoute(t *testing.T) {
 	a, b := strings.Repeat("a1", 16), strings.Repeat("b2", 16)
 	many := make([]string, 20)
@@ -146,30 +132,24 @@ func TestReadRoute(t *testing.T) {
 		many[k] = "\"" + strings.Repeat("0", 30) + strconv.Itoa(10+k) + "\""
 	}
 	for _, c := range []struct {
-		resp    string
-		skipAll bool
-		ids     string
-		hold    int
-		routed  bool
+		resp   string
+		ids    string
+		routed bool
 	}{
-		{"{\"ok\":true,\"push\":\"sent\"}", false, "", 0, false},
-		{"{\"ok\":true,\"push\":\"suppressed\",\"skip_all_relays\":true}", true, "", 0, true},
-		{"{\"ok\":true,\"push\":\"sent\",\"skip_relay_links\":[\"" + a + "\",\"" + b + "\",\"" + a + "\"]}", false, a + "," + b, 0, true},
-		{"{\"ok\":true,\"push\":\"sent\",\"hold_sec\":30}", false, "", 30, true},
-		{"{\"ok\":true,\"push\":\"sent\",\"hold_sec\":1000}", false, "", 330, true},
-		{"{\"ok\":true,\"push\":\"sent\",\"hold_sec\":99999999999999999999}", false, "", 330, true},
-		{"{\"ok\":true,\"push\":\"sent\",\"skip_all_relays\":true,\"skip_relay_links\":[\"" + a + "\"],\"hold_sec\":5}", true, a, 5, true},
-		// Not in their form: absent.
-		{"{\"ok\":true,\"skip_all_relays\":\"true\",\"hold_sec\":\"5\"}", false, "", 0, false},
-		{"{\"ok\":true,\"skip_all_relays\":false,\"hold_sec\":0}", false, "", 0, false},
-		{"{\"ok\":true,\"hold_sec\":-3}", false, "", 0, false},
-		{"{\"ok\":true,\"hold_sec\":2.5}", false, "", 0, false},
-		{"{\"ok\":true,\"skip_relay_links\":[\"" + strings.ToUpper(a) + "\",\"abc\",1,[\"" + a + "\"],{\"x\":\"" + a + "\"}]}", false, "", 0, false},
-		{"{\"ok\":true,\"skip_relay_links\":\"" + a + "\"}", false, "", 0, false},
+		{"{\"ok\":true,\"push\":\"sent\"}", "", false},
+		{"{\"ok\":true,\"push\":\"sent\",\"skip_relay_links\":[\"" + a + "\",\"" + b + "\",\"" + a + "\"]}", a + "," + b, true},
+		// Fields no app answers now: not read.
+		{"{\"ok\":true,\"push\":\"suppressed\",\"skip_all_relays\":true}", "", false},
+		{"{\"ok\":true,\"push\":\"sent\",\"hold_sec\":30}", "", false},
+		{"{\"ok\":true,\"push\":\"suppressed\",\"held\":true}", "", false},
+		{"{\"ok\":true,\"push\":\"sent\",\"skip_all_relays\":true,\"skip_relay_links\":[\"" + a + "\"],\"hold_sec\":5}", a, true},
+		// Not in its form: absent.
+		{"{\"ok\":true,\"skip_relay_links\":[\"" + strings.ToUpper(a) + "\",\"abc\",1,[\"" + a + "\"],{\"x\":\"" + a + "\"}]}", "", false},
+		{"{\"ok\":true,\"skip_relay_links\":\"" + a + "\"}", "", false},
 		// The first of a key given twice.
-		{"{\"ok\":true,\"hold_sec\":4,\"hold_sec\":9}", false, "", 4, true},
+		{"{\"ok\":true,\"skip_relay_links\":[\"" + a + "\"],\"skip_relay_links\":[\"" + b + "\"]}", a, true},
 		// At most links.Max ids.
-		{"{\"ok\":true,\"skip_relay_links\":[" + strings.Join(many, ",") + "]}", false, "16", 0, true},
+		{"{\"ok\":true,\"skip_relay_links\":[" + strings.Join(many, ",") + "]}", "16", true},
 	} {
 		var x answer
 		x.readRoute(c.resp)
@@ -179,43 +159,42 @@ func TestReadRoute(t *testing.T) {
 				ids = "16"
 			}
 		}
-		if x.skipAll != c.skipAll || ids != c.ids || x.holdSec != c.hold || x.routed != c.routed {
-			t.Errorf("%s: skipAll %v ids %q hold %d routed %v", c.resp, x.skipAll, ids, x.holdSec, x.routed)
+		if ids != c.ids || x.routed != c.routed {
+			t.Errorf("%s: ids %q routed %v", c.resp, ids, x.routed)
 		}
 	}
 }
 
 // What the tunnels' answers come to: fast where tunnels were asked and none took the event, or
 // every one that took it routes it, never without a tunnel to ask; the union of the skipped
-// links; the shortest hold.
+// links.
 func TestRouteOf(t *testing.T) {
 	a, b := strings.Repeat("a1", 16), strings.Repeat("b2", 16)
-	t1, t2 := &links.Link{ID: strings.Repeat("11", 16)}, &links.Link{ID: strings.Repeat("22", 16)}
 	ok := func(route string) answer {
 		var x answer
 		x.code = 200
 		x.readRoute("{\"ok\":true,\"push\":\"sent\"" + route + "}")
 		return x
 	}
-	if rt := routeOf(nil); rt.fast || rt.skipAll || rt.hold != 0 {
+	if rt := routeOf(nil); rt.fast || len(rt.skip) != 0 || !rt.away {
 		t.Errorf("no tunnel to ask: %+v", rt)
 	}
-	if rt := routeOf([]told{{t1, answer{code: 0}}, {t2, answer{code: 404}}}); !rt.fast {
+	if rt := routeOf([]answer{{code: 0}, {code: 404}}); !rt.fast || rt.away {
 		t.Errorf("no tunnel took it: %+v", rt)
 	}
-	if rt := routeOf([]told{{t1, ok("")}}); rt.fast {
+	if rt := routeOf([]answer{ok("")}); rt.fast {
 		t.Errorf("an app that does not route: %+v", rt)
 	}
-	rt := routeOf([]told{{t1, ok(",\"skip_relay_links\":[\"" + a + "\"],\"hold_sec\":30")}, {t2, ok(",\"skip_relay_links\":[\"" + b + "\"],\"hold_sec\":7")}})
-	if !rt.fast || !rt.skip[a] || !rt.skip[b] || rt.hold != 7 || len(rt.holders) != 2 || strings.Join(rt.ids(), ",") != a+","+b {
+	rt := routeOf([]answer{ok(",\"skip_relay_links\":[\"" + a + "\"]"), ok(",\"skip_relay_links\":[\"" + b + "\"]")})
+	if !rt.fast || !rt.skip[a] || !rt.skip[b] || strings.Join(rt.ids(), ",") != a+","+b {
 		t.Errorf("two that route: %+v", rt)
 	}
-	rt = routeOf([]told{{t1, ok(",\"skip_relay_links\":[\"" + a + "\"]")}, {t2, ok("")}, {t2, answer{code: 0}}})
-	if rt.fast || !rt.skip[a] || rt.hold != 0 {
+	rt = routeOf([]answer{ok(",\"skip_relay_links\":[\"" + a + "\"]"), ok(""), {code: 0}})
+	if rt.fast || !rt.skip[a] {
 		t.Errorf("one routes, one does not: %+v", rt)
 	}
-	if rt = routeOf([]told{{t1, ok(",\"skip_all_relays\":true")}, {t2, ok("")}}); !rt.skipAll {
-		t.Errorf("one says skip all: %+v", rt)
+	if rt = routeOf([]answer{ok(",\"skip_all_relays\":true,\"hold_sec\":30")}); rt.fast || len(rt.skip) != 0 {
+		t.Errorf("an older app's fields: %+v", rt)
 	}
 }
 
@@ -293,45 +272,27 @@ func plainOf(t *testing.T, dir, short, ev string) map[string]any {
 	return nil
 }
 
-// A fire-and-forget event: the tunnels first, then the relay links their answers leave.
+// A fire-and-forget event: the tunnels first, then the relay links their answers leave, at once.
 func TestDeliverRoutes(t *testing.T) {
 	type want struct {
-		ra, rb         int  // ingests
-		fastA, fastB   bool // with fast
-		holdChecks     int
-		refreshed      bool
-		holdMs         string
-		minGap         time.Duration
-		skipLog, route string
+		ra, rb       int  // ingests
+		fastA, fastB bool // with fast
+		skipLog      string
 	}
 	cases := []struct {
 		name   string
 		tunnel string // the tunnel's ingest answer; "dead": none; "none": no tunnel link
-		hold   string // its hold-check answer
 		legacy bool   // a second tunnel that answers without routing
 		w      want
 	}{
-		{name: "skip all", tunnel: "{\"ok\":true,\"push\":\"sent\",\"skip_all_relays\":true}", w: want{skipLog: "route ev=done skip-all"}},
 		{name: "skip ra", tunnel: "{\"ok\":true,\"push\":\"sent\",\"skip_relay_links\":[\"RA\"]}", w: want{rb: 1, fastB: true, skipLog: "skip link="}},
 		{name: "dead tunnel", tunnel: "dead", w: want{ra: 1, rb: 1, fastA: true, fastB: true}},
 		{name: "no tunnel link", tunnel: "none", w: want{ra: 1, rb: 1}},
 		{name: "legacy tunnel", tunnel: "{\"ok\":true,\"push\":\"sent\"}", w: want{ra: 1, rb: 1}},
 		{name: "one routes, one legacy", tunnel: "{\"ok\":true,\"push\":\"sent\",\"skip_relay_links\":[\"RA\"]}", legacy: true, w: want{rb: 1}},
-		{name: "hold seen", tunnel: "{\"ok\":true,\"push\":\"suppressed\",\"hold_sec\":1}", hold: "{\"ok\":true,\"seen\":true}",
-			w: want{holdChecks: 1, holdMs: "30", route: "route=hold1"}},
-		{name: "hold not seen", tunnel: "{\"ok\":true,\"push\":\"suppressed\",\"skip_relay_links\":[\"RA\"],\"hold_sec\":1}", hold: "{\"ok\":true,\"seen\":false}",
-			w: want{rb: 1, fastB: true, holdChecks: 1, refreshed: true, minGap: time.Second}},
-		{name: "hold-check 404", tunnel: "{\"ok\":true,\"push\":\"suppressed\",\"hold_sec\":2}", hold: "404",
-			w: want{ra: 1, rb: 1, fastA: true, fastB: true, holdChecks: 1, refreshed: true, holdMs: "30"}},
-		{name: "hold-check 503", tunnel: "{\"ok\":true,\"push\":\"suppressed\",\"hold_sec\":2}", hold: "503",
-			w: want{ra: 1, rb: 1, fastA: true, fastB: true, holdChecks: 1, refreshed: true, holdMs: "30"}},
-		// (Go asks again once when a connection it used before breaks.)
-		{name: "hold-check fails", tunnel: "{\"ok\":true,\"push\":\"suppressed\",\"hold_sec\":2}", hold: "drop",
-			w: want{ra: 1, rb: 1, fastA: true, fastB: true, holdChecks: -1, refreshed: true, holdMs: "30"}},
-		{name: "hold-check not JSON", tunnel: "{\"ok\":true,\"push\":\"suppressed\",\"hold_sec\":2}", hold: "seen",
-			w: want{ra: 1, rb: 1, fastA: true, fastB: true, holdChecks: 1, refreshed: true, holdMs: "30"}},
-		{name: "hold, a legacy tunnel too", tunnel: "{\"ok\":true,\"push\":\"suppressed\",\"hold_sec\":2}", hold: "{\"ok\":true,\"seen\":false}", legacy: true,
-			w: want{ra: 1, rb: 1, fastA: true, fastB: true, holdChecks: 1, refreshed: true, holdMs: "30"}},
+		// An older app's fields route nothing: every relay link gets it at once, the relay waits for seen.
+		{name: "skip_all_relays and hold_sec are not read", tunnel: "{\"ok\":true,\"push\":\"suppressed\",\"skip_all_relays\":true,\"hold_sec\":30}",
+			w: want{ra: 1, rb: 1}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -352,14 +313,14 @@ func TestDeliverRoutes(t *testing.T) {
 				ls["t2"] = t2
 			}
 			h, ids := deliverHome(t, ls, dead...)
-			plain := t.TempDir()
-			t.Setenv("SIMPLETERM_HOOK_TEST_PLAIN", plain)
-			t.Setenv("SIMPLETERM_HOOK_TEST_HOLD_MS", c.w.holdMs)
 			if t1 != nil {
-				t1.set(func(f *fakeLink) { f.answer, f.hold = strings.ReplaceAll(c.tunnel, "RA", ids["ra"]), c.hold })
+				t1.set(func(f *fakeLink) { f.answer = strings.ReplaceAll(c.tunnel, "RA", ids["ra"]) })
 			}
-			t0 := time.Now()
+			start := time.Now()
 			h.deliver(&Job{Kind: "send", Ev: h.newEvent("done", h.Rid), Scope: "all"})
+			if d := time.Since(start); d > 5*time.Second {
+				t.Errorf("delivered after %v", d)
+			}
 			ga, gb := ra.got("/v1/ingest"), rb.got("/v1/ingest")
 			if len(ga) != c.w.ra || len(gb) != c.w.rb {
 				t.Fatalf("relay ingests %d %d, want %d %d", len(ga), len(gb), c.w.ra, c.w.rb)
@@ -377,38 +338,10 @@ func TestDeliverRoutes(t *testing.T) {
 					}
 				}
 			}
-			if t1 != nil {
-				hc := t1.got("/v1/hold-check")
-				if len(hc) != c.w.holdChecks && (c.w.holdChecks >= 0 || len(hc) == 0) {
-					t.Errorf("%d hold checks, want %d", len(hc), c.w.holdChecks)
-				}
-				for _, x := range hc {
-					if x.method != "GET" || x.query != "rid="+h.Rid || x.auth != "Bearer "+ids["t1"]+"."+strings.Repeat("f8", 32) {
-						t.Errorf("hold check %+v", x)
-					}
-				}
-				if c.w.minGap > 0 && len(gb) > 0 {
-					if d := gb[0].at.Sub(t1.got("/v1/ingest")[0].at); d < c.w.minGap {
-						t.Errorf("the relay got it %v after the tunnel, before the hold ended", d)
-					}
-				}
+			if t1 != nil && t1.n() != 1 {
+				t.Errorf("the tunnel got %d requests, want its ingest alone: %+v", t1.n(), t1.hits)
 			}
-			if c.w.refreshed {
-				// The tunnel got the run's time; the relays, sent after the hold, the time it was then.
-				r := plainOf(t, plain, ids["rb"][:8], "done")
-				ts, _ := r["ts"].(float64)
-				if r == nil || int64(ts) == h.TS || int64(ts) < t0.Unix() || int64(ts) > time.Now().Unix()+1 {
-					t.Errorf("the relay's ts %v (the run's %d)", r["ts"], h.TS)
-				}
-				if tp := plainOf(t, plain, ids["t1"][:8], "done"); tp == nil || int64(tp["ts"].(float64)) != h.TS {
-					t.Errorf("the tunnel's ts %v", tp)
-				}
-			}
-			log := readLog(t, h)
-			if c.w.skipLog != "" && !strings.Contains(log, c.w.skipLog) {
-				t.Errorf("log: %s", log)
-			}
-			if c.w.route != "" && !strings.Contains(log, c.w.route) {
+			if log := readLog(t, h); c.w.skipLog != "" && !strings.Contains(log, c.w.skipLog) {
 				t.Errorf("log: %s", log)
 			}
 		})
@@ -433,33 +366,6 @@ func TestDeliverRelayJob(t *testing.T) {
 	h.deliver(&Job{Kind: "send", Ev: e, Scope: "relay"})
 	if g := ra.got("/v1/ingest"); len(g) != 1 || fast(g[0].body) {
 		t.Errorf("no route: %+v", g)
-	}
-}
-
-// A copy sent after a hold carries the time it goes: ts and tms, nothing else changed.
-func TestRetimed(t *testing.T) {
-	askHome(t)
-	h := New("claude", "")
-	h.respec()
-	e := h.newEvent("done", h.Rid)
-	at := time.Unix(1796800000, 123e6)
-	c := retimed(e, at)
-	if c.TS != "1796800000" || c.Rid != e.Rid || e.TS == c.TS {
-		t.Errorf("%+v", c)
-	}
-	var tms string
-	for _, l := range c.Spec.Lines {
-		if l.P == "tms" {
-			tms = l.V
-		}
-	}
-	if tms != "1796800000123" {
-		t.Errorf("tms %q", tms)
-	}
-	for _, l := range e.Spec.Lines {
-		if l.P == "tms" && l.V == tms {
-			t.Error("the original changed")
-		}
 	}
 }
 
@@ -566,24 +472,6 @@ func waitFor(f func() bool) bool {
 // mode shared: the relays the tunnel's answer leaves out get nothing (no request, no poll, no
 // end); the others get it with fast.
 func TestSharedRoutes(t *testing.T) {
-	t.Run("skip all", func(t *testing.T) {
-		t1, ra := newFake(t), newFake(t)
-		t1.decide, t1.answer = "allow", "{\"ok\":true,\"push\":\"sent\",\"skip_all_relays\":true}"
-		r, k, cancel := routeRequest(t, "shared", map[string]*fakeLink{"t1": t1, "ra": ra})
-		defer cancel()
-		c, from, _, _ := sendAndWait(r)
-		if c.act != "allow" || from != k["t1"] {
-			t.Fatalf("%+v from %v", c, from)
-		}
-		if k["ra"].marked || k["ra"].inflight || k["ra"].took {
-			t.Errorf("the relay: %+v", k["ra"])
-		}
-		ends := endsTo(r.ends("applied", from, c.act))
-		time.Sleep(100 * time.Millisecond)
-		if ra.n() != 0 || len(ends) != 1 {
-			t.Errorf("relay hits %d, ends %v", ra.n(), ends)
-		}
-	})
 	t.Run("skip one", func(t *testing.T) {
 		t1, ra, rb := newFake(t), newFake(t), newFake(t)
 		t1.delay = 100 * time.Millisecond
@@ -631,17 +519,17 @@ func TestSharedRoutes(t *testing.T) {
 			t.Errorf("no tunnel was asked: no fast: %+v", g)
 		}
 	})
-	t.Run("hold on a request", func(t *testing.T) {
+	t.Run("an older app's skip_all_relays and hold_sec", func(t *testing.T) {
 		t1, ra := newFake(t), newFake(t)
-		t1.answer, ra.decide = "{\"ok\":true,\"push\":\"suppressed\",\"hold_sec\":30}", "allow"
+		t1.answer, ra.decide = "{\"ok\":true,\"push\":\"suppressed\",\"skip_all_relays\":true,\"hold_sec\":30}", "allow"
 		r, k, cancel := routeRequest(t, "shared", map[string]*fakeLink{"t1": t1, "ra": ra})
 		defer cancel()
 		c, from, _, took := sendAndWait(r)
 		if c.act != "allow" || from != k["ra"] || took > 10*time.Second {
 			t.Fatalf("%+v from %v after %v", c, from, took)
 		}
-		if g := ra.got("/v1/ingest"); len(g) != 1 || fast(g[0].body) || len(t1.got("/v1/hold-check")) != 0 {
-			t.Errorf("a request's relays go now, without fast: %+v", g)
+		if g := ra.got("/v1/ingest"); len(g) != 1 || fast(g[0].body) || t1.n() != 1 {
+			t.Errorf("the relay gets it at once, without fast; the tunnel nothing more: %+v, tunnel %d", g, t1.n())
 		}
 	})
 	t.Run("nobody takes it", func(t *testing.T) {
@@ -673,16 +561,6 @@ func runJobsHere(t *testing.T) {
 // fast where it routes; where none took it, the relay is decidable, with fast.
 func TestHiddenRoutes(t *testing.T) {
 	runJobsHere(t)
-	t.Run("skip all", func(t *testing.T) {
-		t1, ra := newFake(t), newFake(t)
-		t1.answer = "{\"ok\":true,\"push\":\"sent\",\"skip_all_relays\":true}"
-		r, k, cancel := routeRequest(t, "hidden", map[string]*fakeLink{"t1": t1, "ra": ra})
-		defer cancel()
-		r.sendAll()
-		if ra.n() != 0 || k["ra"].marked || len(r.h.jobs) != 0 {
-			t.Errorf("relay %+v, %+v", ra.got("/v1/ingest"), k["ra"])
-		}
-	})
 	t.Run("skip one", func(t *testing.T) {
 		t1, ra, rb := newFake(t), newFake(t), newFake(t)
 		r, k, cancel := routeRequest(t, "hidden", map[string]*fakeLink{"t1": t1, "ra": ra, "rb": rb})
