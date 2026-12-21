@@ -105,6 +105,14 @@ func (h *Hook) poll(ctx context.Context, l *links.Link, rid, nonce string, deadl
 				h.log("decision link="+l.Short(), "tunnel-gone")
 				return verdict{r: "none", x: "none", gone: true}
 			}
+		case 503:
+			// Relay pushes are off: no decision comes there, and a poll every 2 seconds until
+			// the deadline would only be refused again.
+			if !l.Tunnel && disabled(code, resp) {
+				h.log("decision link="+l.Short(), "http=503 service-disabled")
+				h.relayOff(l)
+				return none
+			}
 		}
 		if !pause(2 * time.Second) {
 			break

@@ -248,8 +248,7 @@ func (h *Hook) askLater(j *Job) {
 		return
 	}
 	h.keepAlert(h.Rid, "c "+h.ToolUseID)
-	hold := h.hasRelay() && h.holdRelays("question", h.Rid)
-	h.deliver(&Job{Ev: h.newEvent("question", h.Rid), Scope: "all", NoRelay: hold})
+	h.deliver(&Job{Ev: h.newEvent("question", h.Rid), Scope: "all", Hold: h.holdRelays("question", h.Rid)})
 }
 
 // copilotClear: Copilot CLI writes no OSC 7501 clear when it ends (1.0.109), and the app
@@ -319,6 +318,13 @@ func (h *Hook) ask(kind string, extra ...wire.Param) {
 }
 
 func (h *Hook) alert(ev string) { h.send(ev, h.Rid, "all", "", "") }
+
+// idleAlert is an idle_prompt that reminds of a turn which told no done: an interrupt, a
+// failure (its error was told), a turn whose Stop never came. A turn that ended asking the user
+// something told its done with turn.asks (or paused on bg_question), which the idle_prompt never
+// repeats. So it is a reminder that needs no answer: a question to the tunnels only, never a relay
+// push (needs-reply would let a question through, and the relay merges none).
+func (h *Hook) idleAlert() { h.send("question", h.Rid, "tunnel", "", "") }
 
 // failed: the turn ended on an error (ev error or auth).
 func (h *Hook) failed(ev, end, msg string) {
@@ -574,7 +580,7 @@ func (h *Hook) claude() {
 			}
 			h.MsgF = h.Last
 			h.prep(nil)
-			h.alert("question")
+			h.idleAlert()
 		case "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input":
 			// agent_needs_input: another session of the user's needs input, not this one.
 			other := h.NType == "agent_needs_input"
@@ -623,6 +629,11 @@ func (h *Hook) claude() {
 			h.sessModel()
 		}
 	case "Stop":
+		// A subagent's own Stop (agent_id) ends no turn of the session: its SubagentStop tells
+		// of it. No done, state or record.
+		if h.AgentID != "" {
+			return
+		}
 		// A title's Stop writes nothing: a pause still on the screen keeps its mark.
 		h.noteTurn()
 		if h.titleReply() {
@@ -904,7 +915,7 @@ func (h *Hook) grok() {
 		h.MsgF = h.Last
 		if nt == "idle_prompt" {
 			h.prep(nil)
-			h.alert("question")
+			h.idleAlert()
 			return
 		}
 		h.addFacts(h.keptFacts("grokpre", 10*time.Minute))

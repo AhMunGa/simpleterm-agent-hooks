@@ -22,11 +22,11 @@ type Job struct {
 	Kind       string
 	H          *Hook
 	Ev         *Event
-	Scope      string   // send: all, tunnel or relay
-	NoRelay    bool     // send: the session's level keeps it from the relays
-	Skip       []string // send to the relays (a request's alert): the link ids its tunnels left out
-	File, Text string   // send: written once a link took the event
-	Sync       bool     // send: the caller waits for it (deliver)
+	Scope      string    // send: all, tunnel or relay
+	Hold       relayHold // send: the relay links the session's level keeps it from
+	Skip       []string  // send to the relays (a request's alert): the link ids its tunnels left out
+	File, Text string    // send: written once a link took the event
+	Sync       bool      // send: the caller waits for it (deliver)
 	To         []Addressed
 	A          []string // send to the relays: the link files of the tunnels that hold it
 	N          int64    // send to the relays: the hold, in seconds
@@ -36,7 +36,7 @@ type Job struct {
 // tunnels, and its event carries fast as their answers said. A hold (holdLater) waits for
 // the tunnels in A that held it, as they are now.
 func (j *Job) route(h *Hook) route {
-	rt := route{skip: map[string]bool{}, fast: j.Ev.Fast}
+	rt := route{skip: map[string]bool{}, fast: j.Ev.Fast, away: j.Ev.NoTunnel}
 	for _, id := range j.Skip {
 		rt.skip[id] = true
 	}

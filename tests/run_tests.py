@@ -655,6 +655,8 @@ class Suite:
                 lines.append("kind=" + opts["kind"])
             if opts.get("fmt"):
                 lines.append("fmt=" + str(opts["fmt"]))
+            if opts.get("tunnel_routing"):
+                lines.append("tunnel_routing=" + str(opts["tunnel_routing"]))
             text = "\n".join(lines + [""])
             p = st / "links" / (link["id"] + ".conf")
             p.write_text(text)
@@ -662,7 +664,9 @@ class Suite:
             cfg[link["id"]] = dict(link, **opts)
         # A done waits done_delay seconds for a newer event (done_later); the suite runs with 0 so
         # that timing checks stay short. conf={"done_delay": None} leaves the shipped default (3).
-        conf = dict({"done_delay": 0}, **(conf or {}))
+        # A session's done or error reaches the relays once within relay_cooldown seconds; the suite
+        # runs with 0 so that a case can send several (t_relay_cooldown checks the default, 45).
+        conf = dict({"done_delay": 0, "relay_cooldown": 0}, **(conf or {}))
         conf_lines = ["poll_wait=2"] + ["%s=%s" % kv for kv in conf.items() if kv[1] is not None]
         (st / "agent-hook.conf").write_text("\n".join(conf_lines) + "\n")
         self.ctl("/_ctl/reset", {})
@@ -1294,9 +1298,9 @@ def t_notifications(s):
     _, out, _, _ = s.run("claude", json.dumps({"session_id": "q", "hook_event_name": "Notification",
                                                "message": "Claude is waiting for your input", "notification_type": "idle_prompt"}),
                          {"SIMPLETERM": "1"})
-    rec = wait_for(lambda: s.records("/v1/ingest"), 20)
-    s.check("notification: idle_prompt -> question", rec and rec[0]["body"]["ev"] == "question"
-            and rec[0]["plain_json"].get("msg") == "Claude is waiting for your input", str(rec)[:200])
+    s.settle("the Notification hook's sends")
+    s.check("notification: idle_prompt -> no relay push (a question to the SSH tunnel only: t_relay_cost)", not s.records("/v1/ingest"),
+            str(s.records("/v1/ingest"))[:200])
     s.check("notification: idle_prompt keeps the done badge (no sequence)", out == "", out)
     s.ctl("/_ctl/reset", {})
     _, out, _, _ = s.run("claude", json.dumps({"session_id": "q", "hook_event_name": "Notification", "message": "MCP needs input",
@@ -1313,7 +1317,19 @@ def t_background_work(s):
     shell in `background_tasks`, idle_prompt follows 60 s later while it runs, the
     shell's completion comes back as a UserPromptSubmit, and the Stop after that
     has `background_tasks: []`."""
-    s.setup([(LINK_A, {})])
+    tun, tctl = s.spawn_mock()
+    try:
+        background_work(s, tctl)
+    finally:
+        tun.terminate()
+        tun.wait(5)
+
+
+def background_work(s, tctl):
+    # A tunnel too: an idle_prompt's question goes to the tunnels only.
+    s.setup([(LINK_A, {}), (LINK_T, {"kind": "tunnel", "relay_url": tctl.url, "fmt": 2})])
+    tctl("/_ctl/reset", {})
+    tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown")}})
     st = {"SIMPLETERM": "1"}
     sid = "bgw"
 
@@ -1357,8 +1373,10 @@ def t_background_work(s):
     s.check("background work: ten or more tasks", seqs(out6).endswith("(+9 or more)\x07"), repr(out6))
     s.run("claude", ev("StopFailure", error="server_error", last_assistant_message="x"), st)
     s.ctl("/_ctl/reset", {})
+    tctl("/_ctl/reset", {})
     s.run("claude", ev("Notification", notification_type="idle_prompt", message="Claude is waiting for your input"), st)
-    s.check("background work: a failed turn ends the pause", wait_for(lambda: ingests(s, "question"), 20))
+    s.check("background work: a failed turn ends the pause (the idle question goes, to the tunnel)",
+            wait_for(lambda: ingests(s, "question", tctl), 20) and not ingests(s, "question"), str(ingests(s))[:200])
 
 
 def t_background_work_kinds(s):
@@ -2525,8 +2543,9 @@ def t_background_events_and_badges(s):
     run("bev5", "UserPromptSubmit", prompt="next")
     run("bev5", "PostToolUseFailure", tool_name="Bash", tool_input={"command": "ls"}, is_interrupt=True, error="interrupted")
     run("bev5", "Notification", **idle)
-    rec = wait_for(lambda: ingests(s, "question"), 20)
-    s.check("idle_prompt after an interrupt (no done): question as before", len(rec) == 1, str(ingests(s))[:200])
+    s.settle("the Notification hook's sends")
+    # (Its question goes to the SSH tunnel only: t_relay_cost.)
+    s.check("idle_prompt after an interrupt (no done): no relay push", not ingests(s, "question"), str(ingests(s))[:200])
 
     # nit 1: the turn paused on a question; a subagent's tool call keeps the badge `waiting`.
     s.setup([(LINK_A, {"push": "disabled"})])
@@ -3396,6 +3415,7 @@ def t_copilot_schedules(s):
     tun, tctl = s.spawn_mock()
     try:
         s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url, "fmt": 2}), (LINK_A, {"fmt": 2})])
+        al_all(s, ("copilot-cli", "cops-1"))
         env = {"COPILOT_CLI": "1", "COPILOT_CLI_BINARY_VERSION": "1.0.109"}
         base = {"sessionId": "cops-1", "timestamp": 1794366354204, "cwd": "/w/proj"}
         tx = s.tmp / "cops" / "events.jsonl"
@@ -3956,7 +3976,9 @@ def t_auth_end(s):
     a 401 that a retry fixed is nothing, and other errors stay as they were (SimpleTerm
     if/hook-events-turn#turn-end). Copilot CLI and Codex tell it only in their own record as the turn ends: the hook
     watches it from the turn's first failure."""
-    s.setup([(LINK_A, {"push": "disabled", "fmt": 2})])
+    # No fmt=2: which event a failure sends, not the level (a link with fmt=2 is at needs-reply without a
+    # session-alerts file, which keeps an error back).
+    s.setup([(LINK_A, {"push": "disabled"})])
 
     def evs():
         return [r["body"]["ev"] for r in ingests(s) if r["body"]["ev"] in ("auth", "error", "done")]
@@ -4333,8 +4355,11 @@ def v2_run_case(s, case, conf=None, want_n=0):
             tctl("/_ctl/reset", {})
             tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, push="suppressed", unknown_error="unknown", max_body=65536)}})
         for name, text in case.get("files", {}).items():
-            # NOWEPOCH: the time of the run (a tunnel's last answer that must be recent).
-            write(s.home / name, text.replace("HOMEP", str(s.home)).replace("NOWEPOCH", str(int(time.time()))))
+            # NOWEPOCH: the time of the run (a tunnel's last answer that must be recent). The bytes as given, LF line ends
+            # on Windows too: a session-alerts file whose first line ends in CR is not in use.
+            p = s.home / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(text.replace("HOMEP", str(s.home)).replace("NOWEPOCH", str(int(time.time()))).encode("utf-8"))
         for name, text in case.get("bins", {}).items():
             # Stand-in agents for usage asks, in the hook's PATH.
             b = s.bin / name
@@ -8047,7 +8072,9 @@ def t_sub_sessions(s):
     counts the work (the sub-agent's line may come after the hook started)."""
     tun, tctl = s.spawn_mock()
     try:
-        s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url, "fmt": 2}), (LINK_A, {"fmt": 2})], conf={"bg_done_after": 2})
+        # A relay link without fmt=2: it gets the parent's done without a session-alerts file (one with fmt=2 is at
+        # needs-reply then).
+        s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url, "fmt": 2}), (LINK_A, {})], conf={"bg_done_after": 2})
         tctl("/_ctl/reset", {})
         tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown")}})
 
@@ -9003,6 +9030,8 @@ def t_v2_tab(s):
                      "env": {"NOTE": "x\nLC_SIMPLETERM_TAB=" + MK_C, "LC_SIMPLETERM_TAB": MK_B, "PATH": "/usr/bin"}, "fd": {0: "/dev/pts/2"}}}
         case("tb-cx-linux", {}, {"st": "a", "tm": MK_B}, linux=lcx, **cx)
         case("tb-cx-linux-unbound", {}, {"st": "c", "why": "daemon", "n": 2, "cl": [MK_A, MK_B]}, linux=lcx, **cx)
+        # Every session at all: a relay link with fmt=2 gets their dones too.
+        al_all(s, *[(HOOK_APP.get(agent, agent), sid) for sid, agent, *_ in cases])
         for sid, agent, inp, env, *_ in cases:
             s.run(agent, inp, env)
 
@@ -9608,6 +9637,7 @@ def t_opencode_tab_events(s):
             return {"claim": {"v": 1, "pid": pid, "t": "$now", "tab": tab, "st": st, "env": env_ or {}, "cur": cur, "seen": list(seen)}}
 
         sess = {sid: {"title": "T " + sid, "location": {"directory": d}} for sid in ("ses_1", "ses_2", "ses_3", "ses_4", "ses_9", "ses_v")}
+        al_all(s, *[("opencode", sid) for sid in sess])
         tm = {"TMUX": "/tmp/tmux-501/default,77,0", "TMUX_PANE": "%3"}
 
         def run(steps, wait=5000):
@@ -10880,6 +10910,23 @@ def al_put(s, text):
     return p
 
 
+# The app value (if/event-v2#fields) of each hook agent.
+HOOK_APP = {"claude": "claude-code", "codex": "codex", "codex-notify": "codex", "opencode": "opencode", "copilot": "copilot-cli",
+            "agy": "antigravity", "grok": "grok-build"}
+
+
+def al_all(s, *sessions):
+    """A session-alerts file in which each session (app, sid) is at all, with those agents' lines: for a case about a done
+    or an error on a relay link with fmt=2, which is at needs-reply where the levels do not apply
+    (if/session-alerts-file#default). Write it after s.setup, which removes ~/.simpleterm."""
+    apps = []
+    for a, _ in sessions:
+        if a not in apps:
+            apps.append(a)
+    now = int(time.time())
+    al_put(s, "v=1\n" + "".join("agent\t%s\tv=1\n" % a for a in apps) + "".join("%s\t%s\t-\tall\t%d\n" % (a, sid, now) for a, sid in sessions))
+
+
 def al_run(s, agent, kind, sid, marker, now, bg=False):
     shutil.rmtree(s.home / ".simpleterm" / "sessions", ignore_errors=True)
     env = {"SIMPLETERM": "1", "SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_NOW": str(now), "SIMPLETERM_HOOK_TEST_ALMK": marker}
@@ -11128,8 +11175,8 @@ def t_alerts_relay(s):
     skip = st / "relay-skip"
     ask = "Should I use A or B?"
 
-    def setup(tunnel=True, relay=True, decide=None, conf=None):
-        links = ([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url, "fmt": 2})] if tunnel else []) + ([(LINK_A, {"fmt": 2})] if relay else [])
+    def setup(tunnel=True, relay=True, decide=None, conf=None, relay_fmt=2):
+        links = ([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url, "fmt": 2})] if tunnel else []) + ([(LINK_A, {"fmt": relay_fmt})] if relay else [])
         # No usage ask at a Stop or StopFailure with the tunnel live: an earlier case may leave a stand-in agent
         # in the suite's bin, which the ask would run and wait on.
         s.setup(links, conf=dict({"claude_wait": 6, "usage_ask": "off"}, **(conf or {})))
@@ -11220,37 +11267,49 @@ def t_alerts_relay(s):
         s.settle("error")
         s.check("alerts: an error kept back counts as error", counts("sa1") == "3 1 1\n" and "error" not in relay("sa1"),
                 str((counts("sa1"), relay("sa1"))))
-        # S4: a file not in use, or without the hook's own agent line: nothing kept back; state alerts all with the counts.
+        # S4: a file not in use, or without the hook's own agent line: the levels do not apply. A relay link with fmt=2 is
+        # then at needs-reply, the app's own default: the done is kept from it, counted and logged. A link without fmt (an
+        # older app or relay) gets it as before, nothing counted. The state carries needs-reply (the level of a receiver
+        # that takes format v2, as every tunnel) with the counts. (The spec's row S4 still says all: SimpleTerm changes it.)
         for name, text in (("not in use", "v=2\n" + AL_AGENTS + "claude-code\tsa1\t-\tnone\t100\n"),
                            ("no own agent line", "v=1\nagent\tcodex\tv=1\nclaude-code\tsa1\t-\tnone\t100\n")):
-            setup()
-            level(text)
-            (skip / "claude-code").mkdir(parents=True)
-            (skip / "claude-code" / "sa1").write_text("3 1 1\n")
-            n0 = len(log_lines())
-            stop("sa1")
-            wait_for(lambda: "done" in relay("sa1"), 15)
-            s.run("claude", cc_event("sa1", "UserPromptSubmit", prompt="go on"), {"SIMPLETERM_HOOK_TEST": "1"})
-            wait_for(lambda: any(e == "state" for e, _ in tunnel("sa1")), 15)
-            s.settle("S4")
-            sts = [p for e, p in tunnel("sa1") if e == "state"]
-            s.check("alerts S4 (%s): %s -> %s" % (name, vec["S4"][0], vec["S4"][1]), "done" in relay("sa1") and len(log_lines()) == n0
-                    and counts("sa1") == "3 1 1\n" and bool(sts) and sts[-1].get("alerts") == "all"
-                    and sts[-1].get("alerts_skipped") == {"done": 3, "error": 1, "info": 1}, str((relay("sa1"), sts[-1:] if sts else None)))
-        # W13: the hook of an agent without its agent line sends as all.
+            for fmt in (2, None):
+                setup(relay_fmt=fmt)
+                level(text)
+                (skip / "claude-code").mkdir(parents=True)
+                (skip / "claude-code" / "sa1").write_text("3 1 1\n")
+                stop("sa1")
+                wait_for(lambda: any(e == "done" for e, _ in tunnel("sa1")) and (fmt == 2 or "done" in relay("sa1")), 15)
+                s.run("claude", cc_event("sa1", "UserPromptSubmit", prompt="go on"), {"SIMPLETERM_HOOK_TEST": "1"})
+                wait_for(lambda: any(e == "state" for e, _ in tunnel("sa1")), 15)
+                s.settle("S4")
+                sts = [p for e, p in tunnel("sa1") if e == "state"]
+                if fmt == 2:
+                    ok = ("done" not in relay("sa1") and log_lines() == ["relay-skip 200 claude-code done needs-reply"]
+                          and counts("sa1") == "4 1 1\n" and bool(sts) and sts[-1].get("alerts_skipped") == {"done": 4, "error": 1, "info": 1})
+                    what = "the done kept from the link, counted and logged"
+                else:
+                    ok = ("done" in relay("sa1") and log_lines() == [] and counts("sa1") == "3 1 1\n" and bool(sts)
+                          and sts[-1].get("alerts_skipped") == {"done": 3, "error": 1, "info": 1})
+                    what = "the done sent as before, nothing counted"
+                s.check("alerts S4 (%s), a relay link %s: %s; state alerts needs-reply" % (name, "with fmt=2" if fmt else "without fmt", what),
+                        ok and sts[-1].get("alerts") == "needs-reply", str((relay("sa1"), log_lines(), counts("sa1"), sts[-1:] if sts else None)))
+        # W13: the hook of an agent without its agent line: the levels do not apply, so a relay link with fmt=2 is at
+        # needs-reply (the done is kept from it) and the state carries needs-reply. (The spec's row still says all.)
         hook_rows = dict(al_rows(secs["hook"], "W"))
         w13 = hook_rows["W13"]
         setup()
         level(al_file(re.search(r'"(.*)"', w13[1]).group(1), w13[1]))
         s.run("codex", json.dumps({"session_id": "c1", "cwd": "/w/repo", "hook_event_name": "Stop", "turn_id": "t1",
                                    "last_assistant_message": "Done.", "stop_hook_active": False}), {"SIMPLETERM_HOOK_TEST": "1"})
-        wait_for(lambda: "done" in [e for e, _ in evs(s.records(), "c1")], 15)
+        wait_for(lambda: any(e == "done" for e, _ in tunnel("c1")), 15)
         s.run("codex", json.dumps({"session_id": "c1", "cwd": "/w/repo", "hook_event_name": "UserPromptSubmit", "prompt": "go", "turn_id": "t2"}),
               {"SIMPLETERM_HOOK_TEST": "1"})
         wait_for(lambda: any(e == "state" for e, _ in tunnel("c1")), 15)
         s.settle("W13")
         sts = [p.get("alerts") for e, p in tunnel("c1") if e == "state"]
-        s.check("alerts W13: %s" % w13[2], "done" in [e for e, _ in evs(s.records(), "c1")] and sts[-1:] == ["all"], str(sts))
+        s.check("alerts W13: the hook of an agent without its agent line keeps a done from a relay link with fmt=2; state needs-reply",
+                "done" not in [e for e, _ in evs(s.records(), "c1")] and sts[-1:] == ["needs-reply"], str((evs(s.records(), "c1"), sts)))
         # S5: no relay link: nothing kept back.
         setup(relay=False)
         level(line("sa5", "none"))
@@ -11363,6 +11422,100 @@ def t_alerts_relay(s):
         tun.wait(5)
 
 
+def t_relay_cost(s):
+    """The relay's cost defenses. An idle_prompt (Claude Code, Grok Build) is a question to the SSH tunnels only, never a
+    relay push. A session's done that asks nothing, or its error, reaches the relay links once within relay_cooldown
+    seconds (45 by default) of the last one they took; the tunnel gets every one, and a done that asks is never held. A
+    relay link with tunnel_routing=1 gets fast when no tunnel link is there to ask. A relay's 503 service_disabled is not
+    tried again, and that link gets nothing for a minute."""
+    tun, tctl = s.spawn_mock()
+    tl = (LINK_T, {"kind": "tunnel", "relay_url": tctl.url, "fmt": 2})
+
+    def tunnel_cfg():
+        tctl("/_ctl/reset", {})
+        tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown")}})
+
+    def stop(sid, now, last="All tests pass."):
+        s.run("claude", cc_event(sid, "Stop", stop_hook_active=False, last_assistant_message=last, background_tasks=[], session_crons=[]),
+              {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_NOW": str(now)})
+
+    def count(recs, link):
+        return len([r for r in recs if r["link"] == link])
+
+    try:
+        # idle_prompt, the session at all: a question to the tunnel, nothing to the relay.
+        s.setup([tl, (LINK_A, {"fmt": 2})])
+        tunnel_cfg()
+        al_all(s, ("claude-code", "rc-idle"), ("grok-build", "gk-1"))
+        s.run("claude", cc_event("rc-idle", "Notification", notification_type="idle_prompt", message="Claude is waiting for your input"))
+        got = wait_for(lambda: ingests(s, "question", tctl), 15)
+        s.settle("Claude Code's idle_prompt")
+        s.check("relay cost: Claude Code's idle_prompt -> a question to the tunnel, nothing to the relay (the session at all)",
+                len(got) == 1 and not ingests(s), str((len(got), ingests(s)))[:300])
+        tunnel_cfg()
+        idle, ienv = grok_input("Notification", notificationType="idle_prompt", message="Waiting for input", timestamp="2026-10-29T10:21:00.000Z")
+        s.run("claude", idle, dict(ienv, GROK_HOOK_EVENT="notification"))
+        got = wait_for(lambda: ingests(s, "question", tctl), 15)
+        s.settle("Grok Build's idle_prompt")
+        s.check("relay cost: Grok Build's idle_prompt -> a question to the tunnel, nothing to the relay",
+                len(got) == 1 and not ingests(s), str((len(got), ingests(s)))[:300])
+
+        # The cooldown at its default (45 s), the session at all.
+        s.setup([tl, (LINK_A, {"fmt": 2})], conf={"relay_cooldown": None})
+        tunnel_cfg()
+        al_all(s, ("claude-code", "rc-cool"))
+        stop("rc-cool", 200)
+        wait_for(lambda: ingests(s, "done"), 15)
+        stop("rc-cool", 210)
+        wait_for(lambda: len(ingests(s, "done", tctl)) >= 2, 15)
+        s.run("claude", cc_event("rc-cool", "StopFailure", error="server_error", last_assistant_message="x"),
+              {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_NOW": "220"})
+        wait_for(lambda: ingests(s, "error", tctl), 15)
+        s.settle("dones and an error within 45 s")
+        log = s.log_text()
+        s.check("relay cost: within 45 s of a done the relay took, the next done and an error go to the tunnel only",
+                len(ingests(s, "done")) == 1 and not ingests(s, "error") and len(ingests(s, "done", tctl)) == 2 and len(ingests(s, "error", tctl)) == 1
+                and "route ev=done cooldown" in log and "route ev=error cooldown" in log,
+                str(([r["body"]["ev"] for r in ingests(s)], log[-400:])))
+        stop("rc-cool", 225, last="Should I deploy to staging now?")
+        wait_for(lambda: len(ingests(s, "done")) >= 2, 15)
+        s.settle("a done that asks")
+        s.check("relay cost: a done that asks is never held", len(ingests(s, "done")) == 2, str([r["body"]["ev"] for r in ingests(s)]))
+        stop("rc-cool", 246)
+        wait_for(lambda: len(ingests(s, "done")) >= 3, 15)
+        s.settle("a done 46 s after")
+        s.check("relay cost: 45 s after the last done the relay took, the next goes", len(ingests(s, "done")) == 3,
+                str([r["body"]["ev"] for r in ingests(s)]))
+
+        # tunnel_routing=1 and no tunnel link: that relay link gets fast, the other waits for seen as before.
+        s.setup([(LINK_A, {"fmt": 2, "tunnel_routing": 1}), (LINK_B, {"fmt": 2})])
+        al_all(s, ("claude-code", "rc-route"))
+        stop("rc-route", 300)
+        wait_for(lambda: len(ingests(s, "done")) >= 2, 15)
+        s.settle("tunnel_routing")
+        fast = {r["link"]: (r.get("body") or {}).get("fast") for r in ingests(s, "done")}
+        s.check("relay cost: no tunnel link: the relay link with tunnel_routing=1 gets fast, the other waits for seen",
+                fast.get(LINK_A["id"]) is True and LINK_B["id"] in fast and fast.get(LINK_B["id"]) is None, str(fast))
+
+        # 503 service_disabled: one try (the background child tries another 503 again), then nothing to that link for a
+        # minute; the other relay link gets each event.
+        s.setup([(LINK_A, {"fmt": 2, "refuse": {"done": 503}, "refuse_error": "service_disabled"}), (LINK_B, {"fmt": 2})])
+        al_all(s, ("claude-code", "rc-off1"), ("claude-code", "rc-off2"))
+        stop("rc-off1", 400)
+        wait_for(lambda: count(ingests(s, "done"), LINK_B["id"]) >= 1, 15)
+        s.settle("service_disabled")
+        stop("rc-off2", 401)
+        wait_for(lambda: count(ingests(s, "done"), LINK_B["id"]) >= 2, 15)
+        s.settle("the next done")
+        d = ingests(s, "done")
+        s.check("relay cost: 503 service_disabled: one try, then nothing to that link; the other gets both",
+                count(d, LINK_A["id"]) == 1 and count(d, LINK_B["id"]) == 2 and "service-disabled" in s.log_text(),
+                "%d %d %s" % (count(d, LINK_A["id"]), count(d, LINK_B["id"]), s.log_text()[-400:]))
+    finally:
+        tun.terminate()
+        tun.wait(5)
+
+
 # --- the registered commands ---------------------------------------------------------------------
 
 def registered():
@@ -11469,6 +11622,7 @@ def t_commands(s):
             continue
         for name, argv in [x for k in kinds[:None if IS_WIN else 1] for x in shell_lines(k)]:
             s.setup([(LINK_A, {"fmt": 2, "push": "disabled"})], conf={"done_delay": 0})
+            al_all(s, ("claude-code", "cmd-cc"), ("codex", "cmd-cx"), ("antigravity", "cmd-agy"), ("copilot-cli", "cmd-cop"))
             env = s.env({"COPILOT_CLI": "1"} if a == "copilot" else None)
             p = s.proc_run(argv(w if IS_WIN else c), input=inputs[(a, ev)].encode(), capture_output=True, env=env, cwd=str(s.tmp), timeout=60)
             got = wait_for(lambda: ingests(s), 20)
@@ -12789,6 +12943,8 @@ def t_tunnel_routing(s):
         def done(what, notunnel=False, **kw):
             route_links(s, None if notunnel else tctl, **kw)
             n[0] += 1
+            # The session at all: a done goes to the relay links with fmt=2 (needs-reply keeps it back).
+            al_all(s, ("claude-code", "s-route-%d" % n[0]))
             stop = json.dumps({"session_id": "s-route-%d" % n[0], "cwd": "/w/proj", "hook_event_name": "Stop", "stop_hook_active": False,
                                "last_assistant_message": "done"})
             s.run("claude", stop)
@@ -13127,7 +13283,7 @@ TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
          t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_plan_approved, t_v2_link_waits, t_v2_held, t_v2_held_bg, t_v2_not_sent,
          t_v2_state, t_v2_state_turns, t_sub_sessions, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
-         t_v2_versions, t_v2_claude_question_once, t_alerts_vectors, t_alerts_file, t_alerts_relay,
+         t_v2_versions, t_v2_claude_question_once, t_alerts_vectors, t_alerts_file, t_alerts_relay, t_relay_cost,
          t_ask_remote, t_ask_devices, t_ask_choices, t_ask_timeout, t_ask_signal, t_ask_unreachable, t_ask_args, t_ask_tty,
          t_notify_strict, t_notify_stdin, t_ask_option, t_opencode_interrupt,
          t_replay_reconnect, t_daemon_tabid, t_tunnel_routing, t_tunnel_first_waits, t_watchdog]

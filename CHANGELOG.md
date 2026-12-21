@@ -10,6 +10,14 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
   the section becomes the release's notes (scripts/release-notes.py), and release-binaries.yml refuses a tag without it.
 -->
 
+## Unreleased
+
+- **Done and error pushes start at "needs reply":** until the app writes a session's alert level, only questions, approvals and sign-ins reach the phone.
+- **Idle reminders stay in the app:** Claude Code's and Grok Build's `idle_prompt` reaches the app over SSH and no longer pushes to the phone.
+- **Pushes arrive about 4 seconds sooner while the app is closed,** for a device whose link file says `tunnel_routing=1` ([Tunnel first](README.md#through-the-ssh-connection-inside-tmux-too)).
+- **A relay switched off is left alone:** on `service_disabled` the hook stops retrying and waiting there, and skips that relay for a minute.
+- **One done or error push per session every 45 s at most** (`relay_cooldown`, [Configuration](README.md#configuration)); the app still gets every one over SSH.
+
 ## 0.18.0 - 2026-12-21
 
 - **The app can show the session's model and effort from its start:** the hook sends them over the SSH tunnel only, never the relay ([What it sends](README.md#what-it-sends)).

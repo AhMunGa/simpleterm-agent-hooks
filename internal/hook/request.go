@@ -223,8 +223,8 @@ func (r *request) sendAll() {
 	}
 }
 
-// holds tells whether the session's alert level keeps the request from the relays.
-func (r *request) holds() bool { return r.h.hasRelay() && r.h.holdRelays(r.ev, r.h.Rid) }
+// holds tells which relay links the session's alert level keeps the request from.
+func (r *request) holds() relayHold { return r.h.holdRelays(r.ev, r.h.Rid) }
 
 // route is what the tunnels' answers to the request say of its relay links (routeOf). A
 // request waits on its tunnels and holds no relay's copy back: where a tunnel asks for a hold
@@ -245,12 +245,13 @@ func (r *request) route() route {
 	return rt
 }
 
-// relays are the request's relay links that route rt leaves, the others logged.
-func (r *request) relays(rt route) (left []*reqLink) {
+// relays are the request's relay links that the session's level (hold) and route rt leave, those
+// the route leaves out logged.
+func (r *request) relays(rt route, hold relayHold) (left []*reqLink) {
 	n := 0
 	for _, k := range r.links {
 		switch {
-		case k.l.Tunnel:
+		case k.l.Tunnel, hold.of(k.l):
 			continue
 		case rt.skip[k.l.ID]:
 			r.h.log("route ev="+r.ev, "skip link="+k.l.Short())
@@ -274,13 +275,10 @@ func (r *request) relays(rt route) (left []*reqLink) {
 func (r *request) relaysLater(rt route) {
 	h := r.h
 	if rt.skipAll {
-		r.relays(rt)
+		r.relays(rt, relayHold{})
 		return
 	}
-	if r.holds() {
-		return
-	}
-	left := r.relays(rt)
+	left := r.relays(rt, r.holds())
 	if len(left) == 0 {
 		return
 	}
@@ -309,13 +307,10 @@ func (r *request) relaysLater(rt route) {
 // can decide.
 func (r *request) alertRelays(ev string, rt route) {
 	if rt.skipAll {
-		r.relays(rt)
+		r.relays(rt, relayHold{})
 		return
 	}
-	if r.holds() {
-		return
-	}
-	left := r.relays(rt)
+	left := r.relays(rt, r.holds())
 	if len(left) == 0 {
 		return
 	}
@@ -323,22 +318,20 @@ func (r *request) alertRelays(ev string, rt route) {
 		k.marked, k.rid = true, r.h.Rid
 	}
 	e := r.h.newEvent(ev, r.h.Rid)
-	e.WaitOv, e.Fast = "none", rt.fast
+	e.WaitOv, e.Fast, e.NoTunnel = "none", rt.fast, !r.tunnels()
 	r.h.later(Job{Kind: "send", Ev: e, Scope: "relay", Skip: rt.ids()})
 	r.h.flush()
 }
 
 // pass sends the request to the links of a kind, side by side; fast to a relay link.
 func (r *request) pass(scope string, dec bool, waitOv string, limit time.Duration, fast bool) {
-	if scope != "tunnel" && r.holds() {
-		if scope == "relay" {
-			return
-		}
-		scope = "tunnel"
+	var hold relayHold
+	if scope != "tunnel" {
+		hold = r.holds()
 	}
 	var wg sync.WaitGroup
 	for _, k := range r.links {
-		if (scope == "tunnel" && !k.l.Tunnel) || (scope == "relay" && k.l.Tunnel) {
+		if (scope == "tunnel" && !k.l.Tunnel) || (scope == "relay" && k.l.Tunnel) || (!k.l.Tunnel && hold.of(k.l)) {
 			continue
 		}
 		k.marked = !k.l.Tunnel
@@ -374,7 +367,7 @@ func (r *request) event(l *links.Link, rid string, dec bool, waitOv string, fast
 		}
 	}
 	e := r.h.newEvent(r.ev, rid)
-	e.WaitOv, e.Fast = waitOv, fast
+	e.WaitOv, e.Fast, e.NoTunnel = waitOv, fast, !r.tunnels()
 	if dec {
 		e.Nonce = newNonce()
 	}
