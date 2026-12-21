@@ -37,11 +37,43 @@ type alertState struct {
 type alertLine struct {
 	text                  string
 	session               bool
-	agent, sid, mk, level string
+	agent, sid, mk, level string // agent is "agent" for an agent line
+	named                 string // an agent line that is read: its agent
 	at                    int64
 	atText, rest          string
 	gone                  bool
 }
+
+// readAlertLine reads one line after the header (if/session-alerts-file#fields): a session
+// line, an agent line, or a line that is not read (session false, agent "").
+func readAlertLine(t string) *alertLine {
+	l := &alertLine{text: t}
+	f := strings.Split(t, "\t")
+	if f[0] == "agent" {
+		if len(f) == 3 && f[2] == "v=1" && isAgentName(f[1]) {
+			l.named = f[1]
+		}
+		// Kept as a line of its own kind, not one a cap may take first.
+		l.agent = "agent"
+		return l
+	}
+	if len(f) < 5 || len(t) > 511 || !isAgentName(f[0]) || !wire.IsID(f[1]) ||
+		f[2] == "" || len(f[2]) > 300 || strings.Contains(f[2], "\r") || (f[1] == "-" && f[2] == "-") ||
+		!alertLevelName(f[3]) {
+		return l
+	}
+	at, ok := sys.Uint(f[4])
+	if !ok {
+		return l
+	}
+	l.session, l.agent, l.sid, l.mk, l.level, l.at, l.atText = true, f[0], f[1], f[2], f[3], at, f[4]
+	if len(f) > 5 {
+		l.rest = "\t" + strings.Join(f[5:], "\t")
+	}
+	return l
+}
+
+func alertLevelName(v string) bool { return v == "all" || v == "needs-reply" || v == "none" }
 
 func (l *alertLine) write() {
 	l.text = strings.Join([]string{l.agent, l.sid, l.mk, l.level, l.atText}, "\t") + l.rest
@@ -97,29 +129,10 @@ func alertRun(in alertIn) alertOut {
 	}
 	ls := make([]*alertLine, 0, len(lines)+1)
 	for _, t := range lines {
-		l := &alertLine{text: t}
+		l := readAlertLine(t)
 		ls = append(ls, l)
-		f := strings.Split(t, "\t")
-		if f[0] == "agent" {
-			if len(f) == 3 && f[2] == "v=1" && isAgentName(f[1]) && f[1] == in.agent {
-				out.has = true
-			}
-			// Kept as a line of its own kind, not one a cap may take first.
-			l.agent = "agent"
-			continue
-		}
-		if len(f) < 5 || len(t) > 511 || !isAgentName(f[0]) || !wire.IsID(f[1]) ||
-			f[2] == "" || len(f[2]) > 300 || strings.Contains(f[2], "\r") || (f[1] == "-" && f[2] == "-") ||
-			(f[3] != "all" && f[3] != "needs-reply" && f[3] != "none") {
-			continue
-		}
-		at, ok := sys.Uint(f[4])
-		if !ok {
-			continue
-		}
-		l.session, l.agent, l.sid, l.mk, l.level, l.at, l.atText = true, f[0], f[1], f[2], f[3], at, f[4]
-		if len(f) > 5 {
-			l.rest = "\t" + strings.Join(f[5:], "\t")
+		if l.named != "" && l.named == in.agent {
+			out.has = true
 		}
 	}
 	mine := func(l *alertLine) bool { return l.session && l.agent == in.agent }
@@ -308,19 +321,36 @@ func (h *Hook) alertMarker() string {
 	return mk
 }
 
+// alertLockWait is how long a hook waits for the lock of the writers of session-alerts before it
+// writes without it, as before the lock: an app's write holds it for milliseconds.
+const alertLockWait = 300 * time.Millisecond
+
 // alertLevel reads the file for this session and, with move, clean or refresh,
 // writes what changed.
 func (h *Hook) alertLevel(move, clean, refresh bool) {
-	h.Al.Found, h.Al.Lvl, h.Al.Applies = "-", "all", false
 	f := h.alertFile()
+	if !h.alertPass(f, move, clean, refresh, false) {
+		return
+	}
+	// A change: once more under the lock that the app's writes take too (alerts set), from the
+	// file as it is then, so that neither loses the other's change.
+	unlock, _ := sys.Lock(WriteLock(h.StDir), alertLockWait)
+	defer unlock()
+	h.alertPass(f, move, clean, refresh, true)
+}
+
+// alertPass reads the file for this session and sets the level. It tells whether a change is
+// due, and with write makes it.
+func (h *Hook) alertPass(f string, move, clean, refresh, write bool) bool {
+	h.Al.Found, h.Al.Lvl, h.Al.Applies = "-", "all", false
 	size := sys.Size(f)
 	if size < 0 {
-		return
+		return false
 	}
 	text, err := sys.Head(f, alertsMax)
 	if err != nil {
 		h.log("alerts read-failed")
-		return
+		return false
 	}
 	// Written only when it is a plain file within the limit
 	// (if/session-alerts-hook#writing).
@@ -338,7 +368,7 @@ func (h *Hook) alertLevel(move, clean, refresh bool) {
 		}
 	}
 	if !out.changed && !clean {
-		return
+		return false
 	}
 	// Old lines go only without a session record: once more with those.
 	for _, o := range out.olds {
@@ -353,9 +383,13 @@ func (h *Hook) alertLevel(move, clean, refresh bool) {
 	if in.norec != nil {
 		out = alertRun(in)
 	}
-	if out.changed && sys.Replace(f, out.text, 0o600) != nil {
+	if !out.changed || !write {
+		return out.changed
+	}
+	if sys.Replace(f, out.text, 0o600) != nil {
 		h.log("alerts write-failed")
 	}
+	return true
 }
 
 func (h *Hook) starts() bool { return h.Event == "SessionStart" || h.Event == "sessionStart" }

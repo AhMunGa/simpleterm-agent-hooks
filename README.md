@@ -238,8 +238,9 @@ OpenCode 2.x.
 
 The plugin sends no alerts until the app links this server. In SimpleTerm, connect a tab to the
 server, open the **Agents** panel and choose **Set up agent alerts**, then **Link this device**
-(relay push must be on in Settings > Notifications). Over SFTP the app writes one link file per device to
-`~/.simpleterm/links/<linkId>.conf`, holding the relay address and the keys for that device.
+(relay push must be on in Settings > Notifications). The app writes one link file per device to
+`~/.simpleterm/links/<linkId>.conf`, holding the relay address and the keys for that device: over SFTP, or with
+`simpleterm-hook link put` over the SSH connection itself ([Admin commands](#admin-commands)).
 Revoking the link in the app stops delivery at the relay. Deleting the file stops the hook from
 sending.
 
@@ -839,8 +840,72 @@ approval (the same request, card and notification buttons, with `app` `script` a
 | `simpleterm-hook usage vendor --agent <claude\|codex\|grok\|agy>` | asks the vendor's usage address with the agent's sign-in on this host (agy: asks agy) |
 | `simpleterm-hook self-update [--check\|--rollback]` | installs the newest release, only tells, or goes back to the version before |
 | `simpleterm-hook image preview [--max <px>] [<file>]` | a smaller copy of an image file, made in memory: what the app shows of a picture before the file itself ([below](#image-preview)) |
-| `simpleterm-hook version [--json]` | the version |
+| `simpleterm-hook version [--json]` | the version; `--json` also lists the caps of the admin commands |
+| `simpleterm-hook state`, `setup`, `link put\|set\|rm`, `conf set`, `alerts set`, `reinstall set` | what the app reads and changes under `~/.simpleterm`, in JSON: [Admin commands](#admin-commands) |
 | `simpleterm-hook ctl <command> --agent opencode --b64 <request>` | lets the app drive OpenCode's background service for a session: see [OpenCode control](#opencode-control-ctl) |
+
+## Admin commands
+
+The SimpleTerm app reads and changes everything it keeps under `~/.simpleterm` through these commands, over one
+SSH exec channel, so a server needs no SFTP for agent alerts (SimpleTerm issue AhMunGa/simple-term#1782). Each
+command that changes a file reads **one JSON object on standard input**: a link's `secret`, `enc` and `mac` never go
+on a command line, where `ps` and `/proc/<pid>/cmdline` show them. Each prints **one JSON object on standard
+output**, `{"v":1,"ok":true,...}`, or `{"v":1,"ok":false,"error":"<code>",...}` with exit code 1; wrong arguments
+exit 2 with the usage on standard error and nothing on standard output. No answer, and no log line, holds a secret,
+a label or a device name. An app asks `version --json` first and uses a command only when `caps` names it, never
+by comparing versions:
+
+```
+$ simpleterm-hook version --json
+{"v":1,"version":"0.18.0","caps":["admin-v1","state","link","conf","alerts","reinstall","setup"]}
+```
+
+| Cap | Commands |
+|---|---|
+| `admin-v1` | the frame above |
+| `state` | `state [--json]` |
+| `setup` | `setup [--json]` |
+| `link` | `link put`, `link set`, `link rm` |
+| `conf` | `conf set` |
+| `alerts` | `alerts set` |
+| `reinstall` | `reinstall set` |
+
+| Command | Standard input | Answer (besides `v`, `ok`) |
+|---|---|---|
+| `state` | none | `version`, `caps`, `os`; `binary`: the version `~/.simpleterm/bin/simpleterm-hook` runs (`""`: none); `dir`, `private`: `~/.simpleterm` is there, the user's alone; `source`, `agents`: as `scan --json`; `group`: `{"state":"ok\|absent\|invalid\|unreadable","id"}`; `conf`, `alerts`, `reinstall`: a file each (below); `settings`: `agent-hook.conf` as the hooks read it; `links`: `[{"id","state":"ok\|revoked\|invalid","why","kind":"relay\|tunnel","fmt":1\|2,"tunnelRouting","relay","symlink","private"}]` |
+| `setup` | none | `created`: `{"dir","group","alerts"}`, `group`: the host group id. Makes `~/.simpleterm` (700, an existing one too), `group` when it holds no 32 hex characters, and `session-alerts` (`v=1` alone) when there is none |
+| `link put` | `{"linkId":"<32 hex>","conf":"<the file's text>"}` | `linkId`. Writes `links/<linkId>.conf` (600; `links` 700, made with `~/.simpleterm` when needed) and reads it back. The text must be a link file the hooks read, for that `linkId`: LF line ends and a final one, UTF-8, at most 4096 bytes and 512 per line |
+| `link set` | `{"linkId","fmt":1\|2,"tunnelRouting":true\|false}`, either or both | `linkId`, `changed`. The only lines the app changes after writing a link: a line set goes wherever it was and comes last (`fmt=2`, `tunnel_routing=1`); `fmt` 1 and `false` only drop it. The file is 600 |
+| `link rm` | `{"linkId"}` or `{"linkIds":[...]}` (64 at most) | `removed`, `absent`: ids. Every id is checked before one file goes |
+| `conf set` | `{"data":"<base64 of the new file>","expect":"<sha256 of the file it edited>"}` | `changed`, `file`, `settings`. `agent-hook.conf`, at most 65536 bytes |
+| `reinstall set` | the same; `"data":""` deletes the file (a symbolic link there goes itself, not the file it names) | `changed`, `file`. `reinstall`, at most 4096 bytes |
+| `alerts set` | `{"agents":["<agent>",...],"set":{"agent","sid","marker","level","at"}}`, either or both (32 agents at most) | `changed`, `file`. The app's write of `session-alerts` (SimpleTerm `if/session-alerts-file#writing-app`): the agent lines that are missing, and the level of one session with its pane's and sid's other lines removed; `at` defaults to now |
+
+A file in an answer is `{"exists","symlink","error","size","mode","data","cut","sha256"}`: its bytes in base64, so a
+comment in another code page (CP949, say) and Windows line ends come back as they are, and the SHA-256 that a
+`set` names as `expect` (`""`: no file). `conf set` and `reinstall set` write only while the file still holds what
+the app edited: otherwise nothing is written and the answer is `conflict`, with the file as it is now.
+
+**Files.** Every write is a new file in the same folder, synced, given its mode and renamed over the old one, so a
+hook reads the file before or after it, never a part. A file that is there keeps its mode (`session-alerts` and link
+files are always 600); a new one is 600. A symbolic link at `agent-hook.conf`, `session-alerts`, `reinstall` or
+`group` (a dotfiles checkout) is followed: the file it names is written and the link stays; a link to nothing, a
+folder or another user's file is refused (`dangling`, `not-a-file`, `not-own`). A link file and the `links`
+folder are never written through a symbolic link (`symlink`). `conf set`, `reinstall set`, `alerts set` and `setup`
+take `~/.simpleterm/run/write.lock` while they read, change and rename, and so does a hook that rewrites
+`session-alerts`, so neither loses the other's change; a hook waits 0.3 s for it at most. Only `setup` and `link put`
+make `~/.simpleterm`; the others answer `not-set-up` without it. On Windows a rename is `MoveFileEx` with
+`MOVEFILE_REPLACE_EXISTING`, tried again for half a second while another process has the file open, and no mode is
+set: the new file takes the access list of its folder, the user's profile, as everything under `~/.simpleterm` does
+(no `icacls` is run).
+
+**Errors.** `bad-json` (no JSON object), `bad-request` (`field` names what is missing or wrong), `too-large`,
+`invalid-linkId` (not 32 lowercase hex characters: never a path), `invalid-conf` (`why`: `too-large`,
+`encoding`, `final-lf`, `line`, `version`, `fields`, `relay`, `link`), `invalid-agent`, `invalid-sid`,
+`invalid-marker`, `invalid-level`, `later-format` (`session-alerts` of a later `v=`), `not-set-up`, `no-home`,
+`absent`, `not-a-link`, `conflict`, `symlink`, `dangling`, `not-a-file`, `not-own`, `busy` (the lock was held for
+2 s), `verify-failed` (the file did not read back as written) and `io` (`detail`: `permission`, `not-found`,
+`exists` or `failed`). `path` names a file under `~`.
 
 ## OpenCode control (`ctl`)
 
@@ -1108,7 +1173,8 @@ it to go back to the default).
 ## Security notes
 
 - Keys and texts never appear on a command line or in an environment variable. The program encrypts, signs
-  and sends itself. What it hands its background process (the event's text and link file names, no keys)
+  and sends itself. The app hands it a link file on standard input (`link put`), and no answer or log line
+  holds a key; a link file is never written through a symbolic link ([Admin commands](#admin-commands)). What it hands its background process (the event's text and link file names, no keys)
   is a file in `~/.simpleterm/run` (mode 600, folder 700) that this process deletes first thing.
 - Answer signatures are compared in constant time, and the hook accepts one answer per request.
 - A tunnel (`127.0.0.1`) is never reached through a proxy.
@@ -1352,7 +1418,7 @@ internal/hook/                         what a hook does, per agent; usage asks; 
 internal/wire/, jsonx/, text/          the event format and its encryption; JSON; reading a message's text
 internal/links/, tabid/, usage/        link files and HTTP; the terminal tab; limits and their cache
 internal/ctl/                          ctl: OpenCode's background service for the app
-internal/admin/, sys/, version/        scan, doctor, self-update; the system; the version
+internal/admin/, sys/, version/        scan, doctor, self-update, the admin commands; the system; the version
 scripts/                               build-release.sh, release-notes.py, release-check.py, ci.py, pre-pr-check.sh, install.*
 tests/                                 tests of the program, the hook commands and the OpenCode plugin
 ```

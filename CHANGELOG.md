@@ -12,6 +12,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 
 ## Unreleased
 
+- **The app can set up alerts on a server without SFTP:** `state`, `setup`, `link`, `conf`, `alerts` and `reinstall` work as JSON over SSH ([Admin commands](README.md#admin-commands)).
 - **Held requests are sent once:** a tunnel's `held` answer counts as `suppressed`; the hook no longer sends the request again every 5 seconds.
 - **A relay with status pushes off gets none for a minute:** after `status-disabled` no done, error or notify goes there, while approvals and questions do.
 - **A relay that refuses a decision poll is not asked again,** and repeated 429s back off from 2 to 16 seconds ([Retries](README.md#what-it-sends)).

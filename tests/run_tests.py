@@ -11394,11 +11394,15 @@ def t_cli(s):
     s.setup([])
     v = engine_version()
     s.check("cli version", s.cli("version")[:2] == (0, "simpleterm-hook %s\n" % v), str(s.cli("version")))
-    s.check("cli version --json", json.loads(s.cli("version", "--json")[1]) == {"v": 1, "version": v})
+    s.check("cli version --json: the version and the caps of the admin commands",
+            json.loads(s.cli("version", "--json")[1]) == {"v": 1, "version": v,
+                                                           "caps": ["admin-v1", "state", "link", "conf", "alerts", "reinstall", "setup"]})
     s.check("cli help", s.cli("help")[0] == 0 and "usage vendor" in s.cli("help")[1])
     for a in ((), ("bogus",), ("usage",), ("usage", "ask"), ("usage", "ask", "--agent", "copilot"), ("usage", "read", "--agent", "x"),
               ("scan", "--x"), ("self-update", "--check", "--rollback"), ("image",), ("image", "bogus"), ("image", "preview", "--max", "x"),
-              ("image", "preview", "--max", "9"), ("image", "preview", "a.png", "b.png"), ("image", "preview", "--json")):
+              ("image", "preview", "--max", "9"), ("image", "preview", "a.png", "b.png"), ("image", "preview", "--json"),
+              ("state", "--x"), ("setup", "now"), ("link",), ("link", "get"), ("link", "put", "v=1"), ("conf",), ("conf", "get"),
+              ("alerts", "set", "x"), ("reinstall",)):
         s.check("cli misuse %s: 2, nothing on stdout" % " ".join(a), s.cli(*a)[:2] == (2, ""), str(s.cli(*a))[:200])
     rc, out, err = s.cli("ask", "Deploy?")
     s.check("cli ask: nobody can answer here (no link, no terminal): 4 at once, never a yes",
@@ -11407,6 +11411,74 @@ def t_cli(s):
     for a in (("hook",), ("hook", "bogus"), ("hook", "claude", "bogus"), ("hook", "agy", "bogus")):
         p = s.proc_run([str(BIN)] + list(a), input=b"\xff{not json", env=s.env(), cwd=str(s.tmp), timeout=30)
         s.check("cli %s with bad input: 0" % " ".join(a), p.returncode == 0, "%s %r" % (p.returncode, p.stderr[-300:]))
+
+
+
+def t_admin(s):
+    """The admin commands for the app (README.md, "Admin commands"): one JSON object on standard input, one on standard
+    output, so that the app reads and changes ~/.simpleterm over one SSH exec channel, without SFTP. A link's secret
+    goes on standard input only, and no answer holds it; the hooks read what these commands wrote."""
+    s.setup([(LINK_A, {"fmt": 2})])
+    st = s.home / ".simpleterm"
+    conf = (st / "links" / (LINK_A["id"] + ".conf")).read_text()
+    shutil.rmtree(st, ignore_errors=True)
+
+    def admin(*args, body=None, raw=None):
+        data = raw if raw is not None else (None if body is None else json.dumps(body).encode())
+        p = s.proc_run([str(BIN)] + list(args), input=data, env=s.env(), cwd=str(s.tmp), timeout=60,
+                       **({} if data is not None else {"stdin": subprocess.DEVNULL}))
+        out = p.stdout.decode("utf-8", "replace")
+        try:
+            return p.returncode, json.loads(out), out
+        except ValueError:
+            return p.returncode, None, out
+
+    def secretless(text):
+        return all(k not in text for k in (LINK_A["secret"], LINK_A["enc"], LINK_A["mac"], LINK_A["label"]))
+
+    rc, a, out = admin("state")
+    s.check("admin: state before setup", rc == 0 and a["v"] == 1 and a["ok"] is True and a["dir"] is False and a["links"] == []
+            and "state" in a["caps"] and a["group"] == {"state": "absent"}, out[:400])
+    rc, a, out = admin("setup")
+    s.check("admin: setup makes the folder, the group and session-alerts",
+            rc == 0 and a["created"] == {"dir": True, "group": True, "alerts": True} and re.match(r"^[0-9a-f]{32}$", a["group"])
+            and (st / "group").read_text() == a["group"] + "\n" and (st / "session-alerts").read_text() == "v=1\n", out[:400])
+    if not IS_WIN:
+        s.check("admin: setup's modes", (st.stat().st_mode & 0o777, (st / "group").stat().st_mode & 0o777) == (0o700, 0o600))
+    rc, a, out = admin("link", "put", body={"v": 1, "linkId": LINK_A["id"], "conf": conf})
+    p = st / "links" / (LINK_A["id"] + ".conf")
+    s.check("admin: link put writes the link file from standard input", rc == 0 and a["ok"] is True and p.read_text() == conf, out[:300])
+    s.check("admin: link put's answer holds no secret", secretless(out), out[:300])
+    if not IS_WIN:
+        s.check("admin: the link file is 600 in a folder of 700",
+                (p.stat().st_mode & 0o777, (st / "links").stat().st_mode & 0o777) == (0o600, 0o700))
+    rc, out, err = s.cli("notify", "--strict", "Built", "the hook reads the link file link put wrote")
+    s.check("admin: a notify goes through the link file link put wrote", rc == 0, "%s %r" % (rc, err[-300:]))
+    for name, body, code in (("a path for an id", {"linkId": "../../.ssh/" + LINK_A["id"][:21], "conf": conf}, "invalid-linkId"),
+                             ("another link's file", {"linkId": LINK_B["id"], "conf": conf}, "invalid-conf")):
+        rc, a, out = admin("link", "put", body=body)
+        s.check("admin: link put: %s" % name, rc == 1 and a["ok"] is False and a["error"] == code and secretless(out), out[:300])
+    rc, a, out = admin("link", "put", raw=b"not json")
+    s.check("admin: link put of no JSON", rc == 1 and a["error"] == "bad-json", out[:200])
+    rc, a, out = admin("link", "set", body={"linkId": LINK_A["id"], "tunnelRouting": True})
+    s.check("admin: link set adds tunnel_routing=1", rc == 0 and a["changed"] is True and p.read_text() == conf + "tunnel_routing=1\n", out[:300])
+    raw = b"claude_wait=60\r\n# \xc7\xd1\xb1\xdb \xbc\xb3\xc1\xa4\r\n"
+    rc, a, out = admin("conf", "set", body={"data": base64.b64encode(raw).decode(), "expect": ""})
+    s.check("admin: conf set keeps every byte (a CP949 comment, CRLF)", rc == 0 and (st / "agent-hook.conf").read_bytes() == raw
+            and a["settings"]["claude_wait"] == 60, out[:300])
+    rc, a, out = admin("conf", "set", body={"data": base64.b64encode(b"claude_wait=1\n").decode(), "expect": ""})
+    s.check("admin: conf set of bytes the app did not read: conflict, nothing written",
+            rc == 1 and a["error"] == "conflict" and (st / "agent-hook.conf").read_bytes() == raw, out[:300])
+    rc, a, out = admin("alerts", "set", body={"agents": ["codex"], "set": {"agent": "codex", "sid": "s1", "marker": "tab 3", "level": "none", "at": 1793232000}})
+    s.check("admin: alerts set", rc == 0 and (st / "session-alerts").read_text() == "v=1\nagent\tcodex\tv=1\ncodex\ts1\ttab 3\tnone\t1793232000\n", out[:300])
+    rc, a, out = admin("state", "--json")
+    ls = {x["id"]: x for x in (a or {}).get("links", [])}
+    s.check("admin: state reads it all back, no secret, no label",
+            rc == 0 and secretless(out) and ls.get(LINK_A["id"], {}).get("state") == "ok" and ls[LINK_A["id"]].get("fmt") == 2
+            and ls[LINK_A["id"]].get("tunnelRouting") is True and base64.b64decode(a["conf"]["data"]) == raw
+            and a["conf"]["sha256"] == hashlib.sha256(raw).hexdigest() and a["alerts"]["exists"] is True, out[:600])
+    rc, a, out = admin("link", "rm", body={"linkIds": [LINK_A["id"], LINK_B["id"]]})
+    s.check("admin: link rm", rc == 0 and a["removed"] == [LINK_A["id"]] and a["absent"] == [LINK_B["id"]] and not p.exists(), out[:300])
 
 
 def png_bytes(w, h):
@@ -12966,11 +13038,11 @@ def t_watchdog(s):
 
 TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t_timeout, t_multi_link,
          t_tunnel, t_revoked, t_simpleterm_gating, t_hook_needs, t_local_answer, t_same_second_prompt, t_notifications, t_background_work, t_background_work_kinds, t_background_screen_values, t_background_screen_clear, t_question_while_background, t_copilot_session_end, t_usage_ask_deadline, t_service_shells, t_user_prompt_old_tasks, t_schedules, t_schedule_end, t_done_delay, t_background_events_and_badges, t_small_audit_fixes, t_codex_goal, t_agent_gone, t_events,
-         t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_versions_rule, t_release_notes, t_changelog_rule, t_release_check, t_ci_gate, t_cli, t_image_preview, t_usage_read, t_usage_active, t_usage_vendor, t_scan_doctor, t_install, t_opencode_sub,
+         t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_versions_rule, t_release_notes, t_changelog_rule, t_release_check, t_ci_gate, t_cli, t_image_preview, t_usage_read, t_usage_active, t_usage_vendor, t_scan_doctor, t_admin, t_install, t_opencode_sub,
          t_usage_claude, t_usage_window, t_usage_claude_big, t_usage_claude_huge, t_usage_relay_policy, t_usage_delivery, t_usage_codex, t_notify,
          t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
-         t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_plan_approved, t_v2_link_waits, t_v2_held, t_v2_held_bg, t_v2_not_sent,
+         t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_plan_approved, t_v2_link_waits, t_v2_window, t_v2_held_once, t_v2_not_sent,
          t_v2_state, t_v2_state_turns, t_sub_sessions, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
          t_v2_versions, t_v2_claude_question_once, t_alerts_vectors, t_alerts_file, t_alerts_relay, t_relay_cost,
          t_ask_remote, t_ask_devices, t_ask_choices, t_ask_timeout, t_ask_signal, t_ask_unreachable, t_ask_args, t_ask_tty,
