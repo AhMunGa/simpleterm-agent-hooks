@@ -134,6 +134,7 @@ type lim struct{ tunnel, relay int }
 
 var strLim = map[string]lim{
 	"dir": {1024, -1}, "cfg": {0, -1}, "cfg.path": {1024, -1}, "avs": {0, -1}, "tid": {0, -1}, "pm": {0, -1},
+	"mdl": {0, -1}, "eff": {0, -1},
 	"tms": {0, -1}, "req.nid": {0, -1}, "msock": {256, -1}, "tab": {0, -1}, "bg": {0, -1},
 	"req.tool": {128, 128}, "req.ask.cmd": {8192, 400}, "req.ask.desc": {1024, 200},
 	"req.ask.path": {1024, 256}, "req.ask.file": {1024, 256}, "req.ask.files.#": {1024, 256},

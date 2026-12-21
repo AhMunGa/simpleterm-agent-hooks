@@ -19,7 +19,7 @@ const maxInput = 262144
 type eventFields struct {
 	Detail, Desc, Question, Err   string
 	Kind, FirstInput              string // Codex notify
-	CtxTok, Model                 string
+	CtxTok, Model, Effort         string
 	Interrupt                     bool
 	Status                        string // Codex PostModelRequest
 	TurnBy, View                  string // OpenCode
@@ -58,7 +58,7 @@ func wanted(agent string) []string {
 	case "claude", "opencode":
 		w := f("hook_event_name notification_type tool_name tool_input.command tool_input.file_path tool_input.url tool_input.description " +
 			"tool_input.questions.0.question session_id cwd message last_assistant_message error transcript_path context_tokens model " +
-			"to_model prompt source stop_hook_active is_interrupt agent_id tool_use_id prompt_id permission_mode agent_type agent_name " +
+			"to_model effort prompt source stop_hook_active is_interrupt agent_id tool_use_id prompt_id permission_mode agent_type agent_name " +
 			"agent_background parent_agent_id reason request_id parent_session_id message_id title turn_by oc_tab.bind oc_tab.bg oc_tab.st oc_tab.n view_state")
 		for k := range 8 {
 			w = append(w, "oc_tab.cl."+strconv.Itoa(k))
@@ -66,7 +66,7 @@ func wanted(agent string) []string {
 		return w
 	case "codex":
 		return f("hook_event_name tool_name tool_input.command tool_input.file_path tool_input.description session_id cwd " +
-			"last_assistant_message transcript_path stop_hook_active turn_id permission_mode prompt source status tool_use_id agent_id agent_type")
+			"last_assistant_message transcript_path stop_hook_active turn_id permission_mode prompt source status tool_use_id agent_id agent_type model")
 	case "codex-notify":
 		return f("type cwd last-assistant-message input-messages.0")
 	case "agy":
@@ -145,8 +145,13 @@ func (h *Hook) parse() {
 			first(&h.TPath, v)
 		case "context_tokens":
 			in.CtxTok = v
-		case "model", "to_model":
+		case "model":
+			first(&in.Model, v)
+		case "to_model":
+			// PostModelSwitch: the model the session runs after the switch.
 			in.Model = v
+		case "effort":
+			in.Effort = v
 		case "prompt":
 			h.Prompt = v
 		case "source":

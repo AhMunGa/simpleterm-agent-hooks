@@ -571,6 +571,12 @@ fields and skip the rest). The contract is in the SimpleTerm app's specs (`index
   tmux socket path (the part of `TMUX` before the first comma; SSH tunnel only); for Codex they go
   with `pane`. These are for
   diagnosis and records; nothing is switched on or off by a version.
+- **Which model** (`mdl`, `eff`, SSH tunnel only, and the session record): the model and effort the
+  session uses as far as the hook knows them, so the app can show them before the agent's own record
+  names one: Claude Code's `SessionStart` and `PostModelSwitch` input (the effort from
+  `CLAUDE_CODE_EFFORT_LEVEL` or the settings), Codex's input (the effort from the rollout or
+  `config.toml`), otherwise the end of the agent's own record (Copilot CLI, Grok Build, Antigravity
+  CLI). OpenCode's plugin sends none: the app asks its service.
 - **Which terminal tab** (`tab`, SSH tunnel only, from 0.8.0): the app gives every shell it opens
   a marker in the environment (`LC_SIMPLETERM_TAB`), and the hook says what it can tell from it:
   `{"st":"a","tm":"st1-…"}` (the marker of the tab the agent runs in), `{"st":"b"}` (no marker, no
@@ -1039,8 +1045,8 @@ it to go back to the default).
   the URL, the MCP call's arguments, the questions, the plan, and the end of a turn's last message
   and background work. The SSH tunnel gets them whole (at most 32 KiB an event); the relay gets
   a short summary, still encrypted end to end, and no file contents, diffs, MCP arguments or last
-  message. The working folder's full path, the permission mode and the settings folder go only to
-  the tunnel.
+  message. The working folder's full path, the permission mode, the model and the settings folder go
+  only to the tunnel.
 - Usage asks: the answer (limits, plan and when they were checked; never an account id, an error text
   or a token) stays in `~/.simpleterm` and goes to the SSH tunnel only. `usage vendor` sends the agent's
   sign-in to that agent's vendor (see [Asking the vendor](#asking-the-vendor)).

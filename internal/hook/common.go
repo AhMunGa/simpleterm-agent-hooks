@@ -65,10 +65,7 @@ func (h *Hook) agentVersion() {
 	switch h.Agent {
 	case "claude":
 		h.AVS = "transcript"
-		if f := inputFile(h.TPath); f != "" {
-			s, cut, _ := sys.Tail(f, tailMax)
-			h.AV = lastVersion(s, cut)
-		}
+		h.AV = lastVersion(h.recTail(), false)
 	case "codex":
 		h.AVS = "rollout"
 		if f := inputFile(h.TPath); f != "" {
@@ -144,13 +141,8 @@ func (h *Hook) measureVersion(agent, exe string) {
 // codexMode is the last turn's approval and sandbox policy from the rollout, as
 // Codex's permission mode (on-request/read-only).
 func (h *Hook) codexMode() string {
-	f := inputFile(h.TPath)
-	if f == "" {
-		return ""
-	}
-	s, _, _ := sys.Tail(f, tailMax)
 	pm := ""
-	sys.Lines(s, func(l string) {
+	sys.Lines(h.recTail(), func(l string) {
 		if !strings.Contains(l, "\"type\":\"turn_context\"") {
 			return
 		}
@@ -249,6 +241,8 @@ func (h *Hook) common() {
 	if modeOK(h.PMode) {
 		a = at(a, "pm", h.PMode)
 	}
+	h.modelInfo()
+	a = at(at(a, "mdl", h.Mdl), "eff", h.Eff)
 	t := h.tab()
 	a = at(at(at(at(a, "mux", t.Mux), "pane", t.Pane), "msess", t.MSess), "msock", t.MSock)
 	if t.St != "" {

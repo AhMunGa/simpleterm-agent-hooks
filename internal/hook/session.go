@@ -162,9 +162,9 @@ func muxName(v string) string {
 	return ""
 }
 
-// sessWrite writes the session's record (state running or idle; prompt JSON-escaped),
-// 4096 bytes at most. It keeps started_at, the last prompt and a title it cannot find
-// again from the record before.
+// sessWrite writes the session's record (state running or idle, "" for the one it had;
+// prompt JSON-escaped), 4096 bytes at most. It keeps started_at, the last prompt, a title
+// and the model it cannot find again from the record before.
 func (h *Hook) sessWrite(state, prompt string) {
 	f := h.sessFile()
 	if f == "" || !h.sessDir(f) {
@@ -172,7 +172,10 @@ func (h *Hook) sessWrite(state, prompt string) {
 	}
 	h.common()
 	old, _ := sys.Head(f+".json", 4096)
-	was := jsonx.GetMap(old, "started_at", "last_prompt", "title", "title_src", "mux")
+	was := jsonx.GetMap(old, "started_at", "last_prompt", "title", "title_src", "mux", "mdl", "eff", "state")
+	if state == "" && (was["state"] == "running" || was["state"] == "idle") {
+		state = was["state"]
+	}
 	started := was["started_at"]
 	if _, ok := sys.Uint(started); !ok {
 		started = itoa(h.Now)
@@ -215,6 +218,9 @@ func (h *Hook) sessWrite(state, prompt string) {
 	if modeOK(h.PMode) {
 		str("pm", h.PMode)
 	}
+	mdl, eff := h.sessModelOf(was["mdl"], was["eff"])
+	str("mdl", mdl)
+	str("eff", eff)
 	if v, p := h.configDir(); v != "" {
 		b.WriteString(",\"cfg\":{\"var\":\"" + v + "\",\"path\":\"" + jsonx.Text(p, 100000, 1024) + "\"}")
 	}
@@ -250,6 +256,40 @@ func (h *Hook) sessWrite(state, prompt string) {
 	}
 	_ = sys.Replace(f+".json", b.String()+"\n", 0o600)
 	h.sessKeep()
+}
+
+// sessModelOf is the model and effort a record keeps: those known now, else the ones it had.
+// An effort known for another model does not stay with a new one.
+func (h *Hook) sessModelOf(wasMdl, wasEff string) (mdl, eff string) {
+	mdl, eff = h.Mdl, h.Eff
+	if !mdlOK(wasMdl) {
+		wasMdl = ""
+	}
+	if eff == "" && (mdl == "" || mdl == wasMdl) {
+		eff = effOf(wasEff)
+	}
+	first(&mdl, wasMdl)
+	return mdl, eff
+}
+
+// sessModel writes the model a session starts, resumes or switched to into the record it
+// already has, when that names another (Claude Code SessionStart and PostModelSwitch, Codex
+// SessionStart, Copilot sessionStart). The state stays.
+func (h *Hook) sessModel() {
+	f := h.sessFile()
+	if f == "" || !sys.IsFile(f+".json") {
+		return
+	}
+	h.common()
+	if h.Mdl == "" && h.Eff == "" {
+		return
+	}
+	old, _ := sys.Head(f+".json", 4096)
+	was := jsonx.GetMap(old, "mdl", "eff")
+	if m, e := h.sessModelOf(was["mdl"], was["eff"]); m == was["mdl"] && e == was["eff"] {
+		return
+	}
+	h.sessWrite("", "")
 }
 
 // sessStart: a session starts or is resumed, so it is not ended any more.
