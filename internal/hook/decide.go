@@ -49,18 +49,49 @@ type verdict struct {
 
 var decisionKeys = []string{"status", "decision", "dmac", "dext.v", "dext.iv", "dext.ct", "dext.mac", "error"}
 
-// poll long-polls one link for the decision on a request until the deadline.
+// pollPause waits d before the next poll; false when ctx ended first. A variable: tests do not
+// wait.
+var pollPause = func(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// The pauses before a poll again (pollBackoff): after no answer or a 5xx, and after the first
+// 429; each further 429 in a row doubles it, up to pollBackoffMax.
+const (
+	pollAgain      = 2 * time.Second
+	pollBackoffMax = 16 * time.Second
+)
+
+// poll long-polls one link for the decision on a request until the deadline. What
+// /v1/decision answers (if/relay-http) and what the hook does:
+//
+//	200 pending              asks again (a second apart at least)
+//	200 decided              the decision
+//	400, 401, 403, 404,
+//	405, 409, 410, 413       no decision comes there: the wait on this link ends (410 revoked
+//	                         marks the link revoked)
+//	429 rate-limited,
+//	429 too-many-waiters     asks again 2 s later, then 4, 8 and 16 s while 429s go on
+//	503 service-disabled     the wait on this link ends; the link gets nothing for relayPause
+//	no answer                a tunnel's connection ended: the wait on it ends; a relay: again 2 s later
+//	408, other 5xx           asks again 2 s later (a 408 comes from a proxy, never the relay)
 func (h *Hook) poll(ctx context.Context, l *links.Link, rid, nonce string, deadline time.Time) verdict {
 	none := verdict{r: "none", x: "none"}
 	pause := func(d time.Duration) bool {
-		select {
-		case <-ctx.Done():
-			return false
-		case <-time.After(d):
-			return true
+		if left := time.Until(deadline); d > left {
+			d = max(left, 0)
 		}
+		return pollPause(ctx, d)
 	}
 	step := h.pollWait()
+	limited := 0 // 429s in a row
 	for ctx.Err() == nil {
 		left := int64(time.Until(deadline) / time.Second)
 		if !time.Now().Before(deadline) {
@@ -72,8 +103,11 @@ func (h *Hook) poll(ctx context.Context, l *links.Link, rid, nonce string, deadl
 		if ctx.Err() != nil {
 			break
 		}
-		switch code {
-		case 200:
+		if code != 429 {
+			limited = 0
+		}
+		switch {
+		case code == 200:
 			g := jsonx.GetMap(resp, decisionKeys...)
 			if g["status"] != "decided" {
 				if d := time.Second - time.Since(began); d > 0 && !pause(d) {
@@ -93,19 +127,30 @@ func (h *Hook) poll(ctx context.Context, l *links.Link, rid, nonce string, deadl
 			}
 			h.log("decision link="+l.Short(), "result="+v.r, "dext="+v.x)
 			return v
-		case 404, 410, 401, 403, 409:
+		case code == 408:
+			// A proxy's Request Timeout during a long poll: no answer, as a 5xx.
+		case code == 429:
+			// Too many polls of this link, or of the relay: ask again later, later each time.
+			limited++
+			d := min(pollAgain<<min(limited-1, 4), pollBackoffMax)
+			h.log("decision link="+l.Short(), "http=429", "again-in="+strconv.FormatInt(d.Milliseconds()/1000, 10)+"s")
+			if !pause(d) {
+				return none
+			}
+			continue
+		case code >= 400 && code < 500:
 			h.log("decision link="+l.Short(), "http="+strconv.Itoa(code))
 			if code == 410 && jsonx.GetMap(resp, "error")["error"] == "revoked" {
 				_ = sys.Write(links.Revoked(h.runDir(), l.ID), "")
 			}
 			return none
-		case 0:
+		case code == 0:
 			// The app's connection ended: nothing will answer there.
 			if l.Tunnel {
 				h.log("decision link="+l.Short(), "tunnel-gone")
 				return verdict{r: "none", x: "none", gone: true}
 			}
-		case 503:
+		case code == 503:
 			// Relay pushes are off: no decision comes there, and a poll every 2 seconds until
 			// the deadline would only be refused again.
 			if !l.Tunnel && disabled(code, resp) {
@@ -114,7 +159,7 @@ func (h *Hook) poll(ctx context.Context, l *links.Link, rid, nonce string, deadl
 				return none
 			}
 		}
-		if !pause(2 * time.Second) {
+		if !pause(pollAgain) {
 			break
 		}
 	}

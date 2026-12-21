@@ -331,12 +331,20 @@ app; a `hold_sec` on it is not waited out (the relays get it then, without `fast
 5xx (the relay's 502 and 503 while an instance starts or stops): 3 tries at most, about 0.5 and then 1.5
 seconds apart (each pause a random 0.75 to 1.25 of that), all within the send's own time limit. Every try
 is the same body with the same `rid`, which the relay takes once, so a try whose answer was lost pushes
-nothing twice. A 4xx (400, 401, 403, 410, 413, 429) is never tried again, nor an SSH tunnel (its port may
+nothing twice. A 4xx (400, 401, 403, 404, 405, 409, 410, 413, 429; a proxy's 408 counts as no answer) is never tried again, nor an SSH tunnel (its port may
 be another program's by then), and a hook never waits for a retry: a request it waits on is sent once, as
 before. The log shows each retry (`retry=1 in=512ms`) and the tries a send took (`tries=3`). A 503 whose
 error is `service_disabled` (the relay's operator turned its pushes off) is not tried again and ends a
 wait on that relay at once; the hook then sends that relay link nothing for a minute
-(`run/<link id>.paused`; the log says `service-disabled`).
+(`run/<link id>.paused`; the log says `service-disabled`). A 503 whose error is `status-disabled` (the operator
+turned off the status pushes alone: `done`, `error`, `info`, `notify`) is not tried again and does not pause the
+link, so its approvals, questions and sign-ins still go (the log says
+`push=status-disabled`); for a minute after it (`run/<link id>.status-paused`, as long as the relay takes to
+read its switch again) that link gets no `done`, `error`, `info` or `notify` at all, not even a first try (the log
+says `status-disabled: skipped`). A 4xx is never asked again, on `/v1/ingest` or on the decision poll: a poll that
+gets one ends its wait on that link (a 410 `revoked` also marks the link revoked). A poll that gets a 429
+(`rate-limited`, `too-many-waiters`) asks again 2 seconds later, then 4, 8 and 16 while 429s go on; no answer or
+another 5xx, 2 seconds later.
 
 **States go to the SSH tunnel when they change.** A session's `state` (`running`, `background`,
 `scheduled`, `idle`, `ended`) goes only when it is not the one sent before, one a second at most: a
