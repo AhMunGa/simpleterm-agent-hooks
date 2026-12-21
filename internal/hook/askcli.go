@@ -532,7 +532,7 @@ func (a *asker) run(ctx context.Context, cancel func()) int {
 				res = "bad"
 			}
 			switch res {
-			// window: an old app's allow of a question, without the choice.
+			// window: an allow of a question without its choice (an alert's quick action).
 			case "bad", "window":
 				a.reject(g.k, "bad")
 			case "changed":

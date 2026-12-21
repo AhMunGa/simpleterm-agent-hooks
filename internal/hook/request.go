@@ -123,8 +123,8 @@ func has(list []string, v string) bool {
 //	hidden   tunnels first; if one answered, the relays it leaves only get an alert
 //	         without a nonce; otherwise the relay is decidable (Codex, agy)
 //	relay    the relay only, decidable (agy after an unanswered probe)
-//	agyplan  tunnels an alert (wait none); the fmt=2 relay decidable, the others an
-//	         alert, only when no tunnel answered and agy_wait > 0
+//	agyplan  tunnels an alert (wait none); the relays decidable when no tunnel answered
+//	         and agy_wait > 0, else an alert
 //
 // Which relay links get it, and with fast, the tunnels' answers say (route).
 func (h *Hook) wait(ev, mode string) {
@@ -220,8 +220,8 @@ func (r *request) sendAll() {
 	}
 }
 
-// holds tells which relay links the session's alert level keeps the request from.
-func (r *request) holds() relayHold { return r.h.holdRelays(r.ev, r.h.Rid) }
+// holds tells whether the session's alert level keeps the request from the relay links.
+func (r *request) holds() bool { return r.h.holdRelays(r.ev, r.h.Rid) }
 
 // route is what the tunnels' answers to the request say of its relay links (routeOf). A
 // request waits on its tunnels and holds no relay's copy back: where a tunnel asks for a hold
@@ -244,11 +244,11 @@ func (r *request) route() route {
 
 // relays are the request's relay links that the session's level (hold) and route rt leave, those
 // the route leaves out logged.
-func (r *request) relays(rt route, hold relayHold) (left []*reqLink) {
+func (r *request) relays(rt route, hold bool) (left []*reqLink) {
 	n := 0
 	for _, k := range r.links {
 		switch {
-		case k.l.Tunnel, hold.of(k.l):
+		case k.l.Tunnel, hold:
 			continue
 		case rt.skip[k.l.ID]:
 			r.h.log("route ev="+r.ev, "skip link="+k.l.Short())
@@ -272,7 +272,7 @@ func (r *request) relays(rt route, hold relayHold) (left []*reqLink) {
 func (r *request) relaysLater(rt route) {
 	h := r.h
 	if rt.skipAll {
-		r.relays(rt, relayHold{})
+		r.relays(rt, false)
 		return
 	}
 	left := r.relays(rt, r.holds())
@@ -286,14 +286,14 @@ func (r *request) relaysLater(rt route) {
 	c := *h
 	c.jobs = nil
 	for _, k := range left {
-		e, dec := r.event(k.l, h.Rid, true, "", rt.fast)
+		e := r.event(h.Rid, true, "", rt.fast)
 		k.marked, k.inflight, k.rid = true, true, h.Rid
 		// The guard of simpleterm ask hears of it before it goes.
 		if r.added != nil {
 			r.added(k)
 		}
 		go func() {
-			d := r.sealPost(&c, k.l, e, dec, 20*time.Second)
+			d := r.sealPost(&c, k.l, e, true, 20*time.Second)
 			d.k = k
 			r.replays <- d
 		}()
@@ -304,7 +304,7 @@ func (r *request) relaysLater(rt route) {
 // can decide.
 func (r *request) alertRelays(ev string, rt route) {
 	if rt.skipAll {
-		r.relays(rt, relayHold{})
+		r.relays(rt, false)
 		return
 	}
 	left := r.relays(rt, r.holds())
@@ -322,13 +322,10 @@ func (r *request) alertRelays(ev string, rt route) {
 
 // pass sends the request to the links of a kind, side by side; fast to a relay link.
 func (r *request) pass(scope string, dec bool, waitOv string, limit time.Duration, fast bool) {
-	var hold relayHold
-	if scope != "tunnel" {
-		hold = r.holds()
-	}
+	hold := scope != "tunnel" && r.holds()
 	var wg sync.WaitGroup
 	for _, k := range r.links {
-		if (scope == "tunnel" && !k.l.Tunnel) || (scope == "relay" && k.l.Tunnel) || (!k.l.Tunnel && hold.of(k.l)) {
+		if (scope == "tunnel" && !k.l.Tunnel) || (scope == "relay" && k.l.Tunnel) || (!k.l.Tunnel && hold) {
 			continue
 		}
 		k.marked = !k.l.Tunnel
@@ -345,30 +342,21 @@ func newNonce() string {
 }
 
 func (r *request) send(k *reqLink, rid string, dec bool, waitOv string, fast bool, limit time.Duration) {
-	e, dec := r.event(k.l, rid, dec, waitOv, fast)
+	e := r.event(rid, dec, waitOv, fast)
 	k.rid = rid
 	d := r.sealPost(r.h, k.l, e, dec, limit)
 	k.meta = d.meta
 	r.note(k, d.a, d.nonce, d.dec)
 }
 
-// event is the request as it goes to link l now, and whether it is decidable there. A
-// question is decidable only where the receiver takes decisions on questions (fmt=2).
-// Elsewhere it is an alert, and one whose window would hide while the hook waits does not
-// wait.
-func (r *request) event(l *links.Link, rid string, dec bool, waitOv string, fast bool) (*Event, bool) {
-	if r.ev == "question" && !l.Fmt2 && dec {
-		dec = false
-		if waitOv == "hidden" {
-			waitOv = "none"
-		}
-	}
+// event is the request as it goes to a link now: decidable (dec) with a nonce.
+func (r *request) event(rid string, dec bool, waitOv string, fast bool) *Event {
 	e := r.h.newEvent(r.ev, rid)
 	e.WaitOv, e.Fast, e.NoTunnel = waitOv, fast, !r.tunnels()
 	if dec {
 		e.Nonce = newNonce()
 	}
-	return e, dec
+	return e
 }
 
 // sealPost seals event e for link l and posts it. It changes nothing of the request, so it may
@@ -379,15 +367,6 @@ func (r *request) sealPost(h *Hook, l *links.Link, e *Event, dec bool, limit tim
 		return replayed{a: answer{push: "seal"}}
 	}
 	a := h.post(r.ctx, l, r.ev, body, limit)
-	if a.code == 400 && a.err == "invalid-nh" && dec && !l.Tunnel {
-		// The relay was rolled back: the same rid once more,
-		// not decidable, and no wait there.
-		h.log("ingest invalid-nh link="+l.Short()+":", "again without a nonce")
-		dec, e.Nonce = false, ""
-		if body, meta = h.seal(l, e); body != "" {
-			a = h.post(r.ctx, l, r.ev, body, limit)
-		}
-	}
 	return replayed{a: a, nonce: e.Nonce, meta: meta, dec: dec}
 }
 
@@ -502,7 +481,7 @@ func (r *request) loop() (c choice, from *reqLink, out string) {
 }
 
 // judge checks the decision a link brought (if/event-decision#validation): apply,
-// window (nothing to print: an old app's allow of a question), bad, changed, or none.
+// window (nothing to print: an allow of a question without its choice), bad, changed, or none.
 func (r *request) judge(k *reqLink, v verdict) (choice, string) {
 	h, m := r.h, k.meta
 	id := m.Req
@@ -523,8 +502,8 @@ func (r *request) judge(k *reqLink, v verdict) (choice, string) {
 		return choice{}, "none"
 	}
 	if v.x != "ok" {
-		// No extension (an older app, an alert's quick action): the decision's default
-		// meaning for the request.
+		// No extension (an alert's quick action): the decision's default meaning for the
+		// request.
 		c := choice{act: "allow"}
 		switch {
 		case v.r == "deny":
@@ -709,12 +688,12 @@ func (h *Hook) sendResults(to []Addressed) {
 }
 
 // reject: a decision was dropped (bad or changed, if/event-decision#link-result). That
-// link's wait ends; a tunnel of a v2 app hears it at once and gets the request again
-// under a new rid, 3 times at most.
+// link's wait ends; a tunnel hears it at once and gets the request again under a new rid,
+// 3 times at most.
 func (r *request) reject(k *reqLink, why string) {
 	h := r.h
 	h.log("decision link="+k.l.Short(), "dropped:", why)
-	if !k.l.Tunnel || !k.l.Fmt2 {
+	if !k.l.Tunnel {
 		return
 	}
 	if e := r.result(k, "link", why, ""); e != nil {

@@ -340,7 +340,8 @@ func main() {
 		}
 		return
 	}
-	// ~/.simpleterm/bin/simpleterm is the same program under its older name: notify and ask.
+	// ~/.simpleterm/bin/simpleterm is the same program under the name of the user's commands:
+	// notify and ask.
 	if n := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe"); n == "simpleterm" && (len(a) == 0 || (a[0] != "notify" && a[0] != "ask")) {
 		_, _ = fmt.Fprintln(os.Stderr, notifyHelp)
 		os.Exit(2)

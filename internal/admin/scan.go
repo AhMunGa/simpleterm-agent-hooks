@@ -23,7 +23,6 @@ const (
 	market      = "simpleterm-agent-hooks"
 	claudeName  = "simpleterm@" + market
 	copilotName = "simpleterm-copilot"
-	specMain    = "github:AhMunGa/simpleterm-agent-hooks#main::path:plugins/opencode"
 	specRelease = "github:AhMunGa/simpleterm-agent-hooks#release::path:plugins/opencode"
 	maxRead     = 1 << 20
 )
@@ -235,14 +234,10 @@ func (s *scanner) agy() *Agent {
 	}
 	const name = "simpleterm-antigravity"
 	manifest := s.in(".gemini", "config", "plugins", name, "plugin.json")
-	old := s.in(".gemini", "antigravity-cli", "plugins", name)
-	if !sys.IsFile(manifest) && !sys.IsDir(old) {
+	if !sys.IsFile(manifest) {
 		return a
 	}
 	a.State, a.Version = "installed", manifestVersion(manifest)
-	if a.Version == "" {
-		a.Version = manifestVersion(filepath.Join(old, "plugin.json"))
-	}
 	if t, _ := sys.Head(filepath.Join(s.st, "src", ".git", "HEAD"), 4096); t != "" {
 		ref, _ := strings.CutPrefix(strings.TrimSpace(t), "ref: refs/heads/")
 		a.Channel = channel(ref, true)
@@ -330,28 +325,24 @@ func (s *scanner) opencode() *Agent {
 	if a.Bin == "" && !sys.IsDir(conf) {
 		return nil
 	}
-	spec := ""
+	named := false
 	for _, f := range [...]string{"opencode.json", "opencode.jsonc"} {
 		t, ok := read(filepath.Join(conf, f))
 		if !ok {
 			a.State = "unknown"
 		}
 		t = strings.ReplaceAll(uncomment(t), "\\/", "/")
-		if strings.Contains(t, "\""+specRelease+"\"") {
-			spec = specRelease
-		} else if spec == "" && strings.Contains(t, "\""+specMain+"\"") {
-			spec = specMain
-		}
+		named = named || strings.Contains(t, "\""+specRelease+"\"")
 	}
-	if spec == "" {
+	if !named {
 		if sys.IsFile(filepath.Join(conf, "plugins", "simpleterm", "index.js")) {
 			a.State, a.Version = "installed", manifestVersion(filepath.Join(conf, "plugins", "simpleterm", "package.json"))
 		}
 		return a
 	}
-	a.State, a.Channel = "installed", channel(map[string]string{specRelease: "release"}[spec], true)
+	a.State, a.Channel = "installed", "release"
 	// Its cache: a folder named by the spec, in it one numbered folder per install.
-	dir := s.in(".cache", "opencode", "npm", "git-"+market+"-"+wire.Sha256(spec)[:12])
+	dir := s.in(".cache", "opencode", "npm", "git-"+market+"-"+wire.Sha256(specRelease)[:12])
 	last := -1
 	es, _ := os.ReadDir(dir)
 	for _, e := range es {

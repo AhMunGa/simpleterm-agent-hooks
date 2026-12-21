@@ -17,18 +17,26 @@ import (
 // What scan and doctor tell of the hooks' own state. Nothing here is a secret or a text of
 // the user's.
 
-// Settings are the values of agent-hook.conf as the hooks take them.
+// Settings are the values of agent-hook.conf as the hooks take them: seconds, and true for a
+// switch that is on (done_delay is the default of Claude Code and Grok Build). auto_update, read
+// by the app alone, is not among them.
 func Settings() map[string]any {
 	h := New("notify", "")
+	out := map[string]any{}
 	if h == nil {
-		return map[string]any{}
+		return out
 	}
-	return map[string]any{
-		"claude_wait": h.waitCap("claude"), "codex_wait": h.waitCap("codex"), "agy_wait": h.waitCap("agy"), "opencode_wait": h.waitCap("opencode"),
-		"poll_wait": h.pollWait(), "done_delay": h.confInt("done_delay", 3), "bg_done_after": h.confInt("bg_done_after", 600),
-		"ask_delay": h.confInt("ask_delay", 2), "codex_goal_check": h.confInt("codex_goal_check", 5), "relay_cooldown": h.relayCool(),
-		"usage": h.usageOn(), "usage_ask": h.confOn("usage_ask"), "usage_ask_codex": h.confOn("usage_ask_codex"),
+	for _, k := range confKeys {
+		switch k.kind {
+		case kSecs:
+			out[k.name] = h.confSecs(k.name)
+		case kFlag:
+			out[k.name] = h.usageOn()
+		case kWord:
+			out[k.name] = h.confOn(k.name)
+		}
 	}
+	return out
 }
 
 // LinkTest is how one link answered.
@@ -38,7 +46,6 @@ type LinkTest struct {
 	State string `json:"state"` // ok, revoked, refused, no_answer, error or bad_file
 	HTTP  int    `json:"http,omitempty"`
 	MS    int64  `json:"ms,omitempty"`
-	Fmt   int    `json:"fmt,omitempty"`
 	Last  *Last  `json:"last,omitempty"`
 	Test  string `json:"test,omitempty"` // the push result of --send-test
 }
@@ -91,9 +98,6 @@ func TestLinks(test bool) []LinkTest {
 		if l == nil {
 			t.State = "bad_file"
 			continue
-		}
-		if t.Fmt = 1; l.Fmt2 {
-			t.Fmt = 2
 		}
 		wg.Go(func() { h.testLink(l, t, test) })
 	}

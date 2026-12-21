@@ -192,15 +192,11 @@ func (r *request) replay(l *links.Link) {
 		return
 	}
 	r.replayN++
-	dec := r.ev != "question" || l.Fmt2
 	h.Now = time.Now().Unix()
 	h.TS = h.Now
 	h.respec()
 	e := h.newEvent(r.ev, h.Rid)
-	e.WaitOv, e.Replay = "", true
-	if dec {
-		e.Nonce = newNonce()
-	}
+	e.WaitOv, e.Replay, e.Nonce = "", true, newNonce()
 	k := &reqLink{l: l, rid: h.Rid, inflight: true}
 	r.links = append(r.links, k)
 	// The guard of simpleterm ask hears of it before it goes.
@@ -225,7 +221,7 @@ func (r *request) replay(l *links.Link) {
 				a = h.post(r.ctx, l, r.ev, body, 5*time.Second)
 			}
 		}
-		r.replays <- replayed{k, a, e.Nonce, meta, dec}
+		r.replays <- replayed{k, a, e.Nonce, meta, true}
 	}()
 }
 

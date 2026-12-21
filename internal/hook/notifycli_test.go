@@ -220,9 +220,9 @@ func notifyHome(t *testing.T) (plain string, relay, tunnel string) {
 	if err := sys.MkPrivate(h.StDir, h.runDir(), h.linkDir()); err != nil {
 		t.Fatal(err)
 	}
-	linkFile(t, h.linkDir(), idV2, s.URL, false)
+	linkFile(t, h.linkDir(), idR, s.URL, false)
 	linkFile(t, h.linkDir(), idT, s.URL, true)
-	return plain, idV2[:8], idT[:8]
+	return plain, idR[:8], idT[:8]
 }
 
 // sentPlain is the plaintext the run sent to the link whose id starts with short, as ev.
@@ -315,14 +315,14 @@ func TestPlainWithoutSpec(t *testing.T) {
 	askHome(t)
 	h := New("notify", "")
 	h.CwdF = "proj"
-	for _, l := range []*links.Link{askLink(false, true), askLink(true, true), askLink(false, false)} {
+	for _, l := range []*links.Link{askLink(false), askLink(true)} {
 		for ev, want := range map[string]string{
 			"notify": "{\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"notify\",\"app\":\"script\",\"host\":\"dev-box\",\"cwd\":\"proj\",\"title\":\"T \\\"q\\\"\",\"msg\":\"M \\\\ b\",\"ts\":1793232000}",
 			"test":   "{\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"test\",\"app\":\"script\",\"host\":\"dev-box\",\"cwd\":\"proj\",\"msg\":\"M \\\\ b\",\"ts\":1793232000}",
 		} {
 			e := &Event{Rid: h.Rid, Ev: ev, TS: "1793232000", TitleF: "T \\\"q\\\"", MsgF: "M \\\\ b"}
 			if p, m := h.plain(l, e); p != want || m.HasRequest {
-				t.Errorf("tunnel %v fmt2 %v: %s\nwant %s", l.Tunnel, l.Fmt2, p, want)
+				t.Errorf("tunnel %v: %s\nwant %s", l.Tunnel, p, want)
 			}
 		}
 	}

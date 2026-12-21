@@ -44,7 +44,7 @@ func (h *Hook) keepAlert(rid, match string) {
 	hold := h.holdRelays("question", rid)
 	var to []waitLink
 	for _, f := range h.Links {
-		if l, _ := links.Load(f, h.runDir()); l == nil || l.Tunnel || !hold.of(l) {
+		if l, _ := links.Load(f, h.runDir()); l == nil || l.Tunnel || !hold {
 			to = append(to, waitLink{rid, f})
 		}
 	}

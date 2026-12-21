@@ -52,7 +52,7 @@ func (h *Hook) plain(l *links.Link, e *Event) (string, wire.Meta) {
 	}
 	w := wire.Event{Rid: e.Rid, Ev: e.Ev, App: h.App, Nonce: e.Nonce, Host: jsonx.TextAll(l.Label), Cwd: h.CwdF,
 		Title: e.TitleF, HasTitle: e.Ev == "notify", Msg: e.MsgF, HasMsg: !e.NoMsg, TS: e.TS,
-		Spec: spec, Tunnel: l.Tunnel, Fmt2: l.Fmt2, Decide: e.Nonce != "", WaitOv: e.WaitOv, Replay: e.Replay}
+		Spec: spec, Tunnel: l.Tunnel, Decide: e.Nonce != "", WaitOv: e.WaitOv, Replay: e.Replay}
 	if e.Ev == "usage" {
 		w.UsageV1, w.UsageV2 = e.UsageV1, e.UsageV2
 	}
@@ -107,7 +107,7 @@ type answer struct {
 	skipAll bool     // skip_all_relays: no relay link gets the event
 	skipIDs []string // skip_relay_links: this device's own relay links
 	holdSec int      // hold_sec, 1 to 330: the relays get it after the hold, unless the tunnel saw it
-	routed  bool     // the answer carried one of them: an app that routes (an older one never does)
+	routed  bool     // the answer carried one of them: the tunnel routes this event
 }
 
 func (a answer) ok() bool { return a.code == 200 }
@@ -244,9 +244,8 @@ var retrySleep = func(ctx context.Context, d time.Duration) bool {
 // What /v1/ingest answers (if/relay-http) and what the hook does:
 //
 //	200                    taken (push says what the relay did)
-//	400 invalid-nh         a request's nonce the relay does not take: sent once more without (sealPost)
-//	400 others, 401, 403,
-//	404, 405, 409, 413     refused for good: not tried again
+//	400, 401, 403, 404,
+//	405, 409, 413          refused for good: not tried again
 //	410 revoked            refused for good, and the link is marked revoked (run/<id>.revoked)
 //	429 rate-limited       not tried again
 //	503 service-disabled   not tried again; the link gets nothing for relayPause (run/<id>.paused)
@@ -300,7 +299,7 @@ func (h *Hook) post(ctx context.Context, l *links.Link, ev, body string, limit t
 	push := ""
 	switch code {
 	case 200:
-		// An older app's "held": true (it holds the request back for a wait the user is looking at)
+		// A tunnel's "held": true (it holds the request back for a wait the user is looking at)
 		// counts as suppressed: nothing more is sent there. A tunnel that opens later still gets the
 		// request as a replay (relink.go).
 		if push = keep(jsonx.GetMap(resp, "push")["push"], lower); push != "" {
@@ -472,10 +471,7 @@ func (h *Hook) send(ev, rid, scope, file, text string) {
 		h.RidUsed = true
 	}
 	// Decided now, so that the run's later steps read it.
-	var hold relayHold
-	if scope != "tunnel" {
-		hold = h.holdRelays(ev, rid)
-	}
+	hold := scope != "tunnel" && h.holdRelays(ev, rid)
 	h.later(Job{Kind: "send", Ev: h.newEvent(ev, rid), Scope: scope, Hold: hold, File: file, Text: text})
 }
 
@@ -533,15 +529,17 @@ func (h *Hook) deliver(j *Job) int {
 	var wg sync.WaitGroup
 	c := *h
 	c.jobs = nil
-	// The relay links the session's level leaves (holdRelays).
-	relays = slices.DeleteFunc(relays, j.Hold.of)
+	// The relay links, unless the session's level keeps the event from them (holdRelays).
+	if j.Hold {
+		relays = nil
+	}
 	if j.Scope != "tunnel" && len(relays) > 0 {
 		rt := j.route(h)
 		if j.Scope != "relay" {
 			rt = routeOf(ts)
 		}
 		if j.Sync && took > 0 && rt.hold > 0 && !rt.skipAll {
-			h.holdLater(j.Ev, rt, j.Hold)
+			h.holdLater(j.Ev, rt)
 		} else {
 			wg.Go(func() { c.toRelays(j.Ev, relays, rt, each) })
 		}
@@ -558,8 +556,8 @@ func (h *Hook) deliver(j *Job) int {
 
 // holdLater hands the relay links' part of event e, which a tunnel holds (route rt), to the
 // background child: it waits out the hold there and asks the tunnels that held it, as deliver
-// would have. The links the session's level keeps it from (hold) stay out.
-func (h *Hook) holdLater(e *Event, rt route, hold relayHold) {
+// would have (only for an event the session's level leaves to the relay links).
+func (h *Hook) holdLater(e *Event, rt route) {
 	var files []string
 	for _, l := range rt.holders {
 		files = append(files, l.File)
@@ -567,7 +565,7 @@ func (h *Hook) holdLater(e *Event, rt route, hold relayHold) {
 	c := *e
 	c.Fast = rt.fast
 	h.log("route ev="+e.Ev, "hold"+strconv.Itoa(rt.hold)+": in the background")
-	h.later(Job{Kind: "send", Ev: &c, Scope: "relay", Hold: hold, Skip: rt.ids(), N: int64(rt.hold), A: files})
+	h.later(Job{Kind: "send", Ev: &c, Scope: "relay", Skip: rt.ids(), N: int64(rt.hold), A: files})
 }
 
 // toRelays sends event e to the relay links route rt leaves.
@@ -755,10 +753,7 @@ func (h *Hook) sendAgain(ev, scope string) {
 	if h.Spec != nil {
 		h.respec()
 	}
-	var hold relayHold
-	if scope != "tunnel" {
-		hold = h.holdRelays(ev, h.Rid)
-	}
+	hold := scope != "tunnel" && h.holdRelays(ev, h.Rid)
 	h.deliver(&Job{Ev: h.newEvent(ev, h.Rid), Scope: scope, Hold: hold})
 }
 

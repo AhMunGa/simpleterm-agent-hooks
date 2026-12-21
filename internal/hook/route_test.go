@@ -223,7 +223,7 @@ func TestRouteOf(t *testing.T) {
 func TestSealFast(t *testing.T) {
 	askHome(t)
 	h := New("claude", "")
-	relay, tunnel := askLink(false, true), askLink(true, true)
+	relay, tunnel := askLink(false), askLink(true)
 	for _, c := range []struct {
 		ev   string
 		l    *links.Link

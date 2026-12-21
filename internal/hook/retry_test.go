@@ -194,7 +194,7 @@ func TestPostRetryBounds(t *testing.T) {
 }
 
 // The background child tries a relay again; the hook's own sends (inline, before an agent
-// exits) do not wait for that. (A question: a fmt=2 link without a session-alerts file is at
+// exits) do not wait for that. (A question: a relay link without a session-alerts file is at
 // needs-reply, which keeps a done back.)
 func TestRetryInTheChildOnly(t *testing.T) {
 	runJobsHere(t)

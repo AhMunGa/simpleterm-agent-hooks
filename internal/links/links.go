@@ -27,7 +27,6 @@ const Max = 16
 type Link struct {
 	File, URL, ID, Secret, Enc, Mac, Label string
 	Tunnel                                 bool // the app's end of its SSH connection, on a loopback port
-	Fmt2                                   bool // takes decision extensions and decidable questions
 	// A relay link whose device reaches this host over an SSH tunnel whenever its app is connected
 	// (tunnel_routing=1): with no tunnel link here, nobody will tell the relay that it showed the
 	// event (if/relay-http#fast).
@@ -249,8 +248,6 @@ func Parse(file, text string) (l *Link, why string) {
 			l.Label = val
 		case "kind":
 			l.Tunnel = val == "tunnel"
-		case "fmt":
-			l.Fmt2 = val == "2"
 		case "tunnel_routing":
 			l.TunnelRouting = val == "1"
 		}
