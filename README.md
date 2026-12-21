@@ -632,7 +632,10 @@ fields and skip the rest). The contract is in the SimpleTerm app's specs (`index
   the event says what was cut (`cut`). Limits are in bytes, and a Hangul syllable or a CJK
   character takes 3 (0.15.0): a relay keeps 360 bytes of a question (120 of them, the 120 columns
   a quick question may have), 128 of an option or a scope (42) and 64 of a question's header
-  (the SSH tunnel 600, 300 and 96). A plan or a turn's last message cut inside a fenced code
+  (the SSH tunnel 600, 300 and 96). Before a question would be left out, which would take its
+  choice buttons with it, the event's `msg` (the v1 copy of the question) is cut to 100 characters
+  and recorded in `cut`, so a long Korean question in a tmux or herdr pane keeps its choices.
+  A plan or a turn's last message cut inside a fenced code
   block (```` ``` ```` or `~~~`) gets the block closed within its limit. A link
   whose receiver has not said it takes v2 decisions (`fmt=2` in its link file, written by the app)
   gets only the answers a v1 allow/deny can give, and questions there are alerts.

@@ -126,6 +126,30 @@ type builder struct {
 	seen                  map[string]bool
 	cuts                  []cutRec
 	live, plus            int
+	msgLen                int  // msg's bytes before any cut (normalized and escaped)
+	msgShrunk             bool // msg was cut to msgQsUnits before a question went
+}
+
+// msgQsUnits is how many units msg keeps before stage 1 drops a question
+// (if/event-v2-limits#shrinking step 4): msg repeats the question in the v1 fields, and a
+// question that goes takes its choice buttons with it (answer leaves can), so a long Korean
+// question gives up its v1 copy first.
+const msgQsUnits = 100
+
+// shrinkMsg cuts msg to msgQsUnits units (4 bytes each at most, as its v1 limit), once, and
+// records it; false when that changes nothing.
+func (b *builder) shrinkMsg() bool {
+	if !b.e.HasMsg || b.msgShrunk {
+		return false
+	}
+	b.msgShrunk = true
+	c := jsonx.Cut(b.msg, msgQsUnits, 4*msgQsUnits)
+	if len(c) == len(b.msg) {
+		return false
+	}
+	b.rec("msg", b.msgLen)
+	b.msg = c
+	return true
 }
 
 // Field limits (SimpleTerm if/event-v2-limits#field-limits) in bytes, for a
@@ -361,6 +385,7 @@ func Build(e *Event) (string, Meta) {
 	}
 	if e.HasMsg {
 		b.msg = b.v1("msg", e.Msg, 200, 800)
+		b.msgLen = len(jsonx.Norm(e.Msg, false))
 	}
 	for _, n := range b.order {
 		if n.dead {
@@ -422,7 +447,7 @@ func Build(e *Event) (string, Meta) {
 		}
 	}
 	// Step 1: msess (an optional field), then the last item of the first array
-	// that has one.
+	// that has one; before the first question goes, msg is cut to msgQsUnits units.
 	p := b.plain()
 	for len(p) > budget {
 		if n := b.node("msess"); n != nil {
@@ -436,6 +461,10 @@ func Build(e *Event) (string, Meta) {
 			n := b.node(name)
 			if n == nil || n.live() == 0 {
 				continue
+			}
+			if name == "req.ask.qs" && b.shrinkMsg() {
+				done = true
+				break
 			}
 			c := n.last()
 			b.unrec(c.path)

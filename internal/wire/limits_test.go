@@ -310,3 +310,71 @@ func TestBuildClosesFence(t *testing.T) {
 		t.Errorf("not cut: %s", p)
 	}
 }
+
+// A Korean question longer than a relay keeps (120 syllables) in a tmux or a herdr pane, with
+// four options of 42 syllables and a long Korean folder: before stage 1 would drop the
+// question (and its choice buttons with it: answer leaves can), msg, which repeats it, is cut
+// to 100 units and recorded in cut; the question, its options and answer stay
+// (if/event-v2-limits#shrinking step 4).
+func TestLongCJKQuestionKeepsItsChoices(t *testing.T) {
+	syl := []rune(strings.Repeat("데이터베이스를어느쪽으로옮길까요", 20))
+	cwd := strings.Repeat("프로젝트", 16) // 64 syllables, the v1 limit of cwd
+	opts := []string{strings.Repeat("가", 42), strings.Repeat("나", 42), strings.Repeat("다", 42), strings.Repeat("라", 42)}
+	for _, mux := range [][]Param{{{K: "mux", V: "tmux"}, {K: "pane", V: "%12"}},
+		{{K: "mux", V: "herdr"}, {K: "pane", V: "w3-p17"}, {K: "msess", V: "work"}}} {
+		for _, n := range []int{121, 150, 200, 260} {
+			q := string(syl[:n])
+			var os []string
+			for _, o := range opts {
+				os = append(os, "{§label§:§"+o+"§,§description§:§설명§}")
+			}
+			in := strings.ReplaceAll("{§session_id§:§872e63d5-f55f-46fa-93db-a0062d1259fb§,§hook_event_name§:§PermissionRequest§,"+
+				"§tool_name§:§AskUserQuestion§,§tool_input§:{§questions§:[{§question§:§"+q+"§,§header§:§"+strings.Repeat("헤", 21)+"§,"+
+				"§multiSelect§:false,§options§:["+strings.Join(os, ",")+"]}]}}", "§", "\"")
+			sp := MakeSpec(jsonx.Facts(in), append([]Param{{K: "rkind", V: "claude_perm"}, {K: "rid", V: "0123456789abcdef"},
+				{K: "sid", V: "872e63d5-f55f-46fa-93db-a0062d1259fb"}, {K: "pv", V: "0.15.0"}}, mux...))
+			p, _ := Build(&Event{Rid: "0123456789abcdef", Ev: "question", App: "claude-code", Host: "dev-box", Cwd: cwd, HasMsg: true,
+				Msg: q, TS: "1793232000", Spec: &sp, Fmt2: true, Decide: true, Nonce: "ffeeddccbbaa99887766554433221100"})
+			var j map[string]any
+			if err := json.Unmarshal([]byte(p), &j); err != nil {
+				t.Fatal(err)
+			}
+			name := mux[0].V + " " + strconv.Itoa(n)
+			req := j["req"].(map[string]any)
+			qs, _ := req["ask"].(map[string]any)["qs"].([]any)
+			can, _ := json.Marshal(req["can"])
+			if len(p) > RelayMax || len(qs) != 1 || !strings.Contains(string(can), "\"answer\"") {
+				t.Fatalf("%s: %d bytes, %d questions, can %s, cut %v", name, len(p), len(qs), can, j["cut"])
+			}
+			if got := qs[0].(map[string]any)["opts"].([]any); len(got) != 4 {
+				t.Errorf("%s: %d options", name, len(got))
+			}
+			cut, _ := j["cut"].(map[string]any)
+			msg := j["msg"].(string)
+			// (Without the msg cut, 200 syllables and more would lose the question here.)
+			if n >= 200 && (utf8.RuneCountInString(msg) != msgQsUnits || cut["msg"] != float64(len(q))) {
+				t.Errorf("%s: msg of %d syllables, cut %v", name, utf8.RuneCountInString(msg), cut)
+			}
+			if n < 150 && cut["msg"] != nil {
+				t.Errorf("%s: msg cut though it fit: %v", name, cut)
+			}
+		}
+	}
+}
+
+// Two long questions: msg is cut first, then the second question goes as before.
+func TestMsgCutBeforeAQuestionGoes(t *testing.T) {
+	q := strings.Repeat("옮길까요", 30)
+	opt := "{§label§:§" + strings.Repeat("가", 42) + "§}"
+	one := "{§question§:§" + q + "§,§header§:§헤더§,§multiSelect§:false,§options§:[" + strings.Repeat(opt+",", 3) + opt + "]}"
+	in := strings.ReplaceAll("{§session_id§:§s1§,§hook_event_name§:§PermissionRequest§,§tool_name§:§AskUserQuestion§,"+
+		"§tool_input§:{§questions§:["+one+","+one+"]}}", "§", "\"")
+	sp := MakeSpec(jsonx.Facts(in), []Param{{K: "rkind", V: "claude_perm"}, {K: "rid", V: "0123456789abcdef"}, {K: "sid", V: "s1"},
+		{K: "pv", V: "0.15.0"}, {K: "mux", V: "tmux"}, {K: "pane", V: "%1"}})
+	p, j := build(t, sp, "question", q+q, false)
+	cut, _ := j["cut"].(map[string]any)
+	qs := j["req"].(map[string]any)["ask"].(map[string]any)["qs"].([]any)
+	if len(p) > RelayMax || len(qs) != 1 || cut["msg"] == nil || cut["req.ask.qs"] != float64(2) {
+		t.Errorf("%d bytes, %d questions, cut %v", len(p), len(qs), cut)
+	}
+}
