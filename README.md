@@ -739,7 +739,10 @@ The event says where it ran, as every event does (`if/event-v2#script`): its fol
 to the SSH tunnel), its tmux, screen or herdr pane (`mux`, `pane`, `msess`; `msock` to the SSH
 tunnel) and its SimpleTerm tab (`tab`, to the SSH tunnel), so a tap opens that tab or pane. Its
 `app` is `script`: it tells the app nothing of an agent session running there, and carries no
-field of one (`sid`, `turn`, `st`, `alerts`). The doctor's `--send-test` alert does the same.
+field of one (`sid`, `turn`, `st`, `alerts`). A script that an agent's session runs is placed
+as that agent's own events are: under a host shared by several tabs (Codex's daemon, an OpenCode
+2.x service, a Claude Code background session) it names no tab. The doctor's `--send-test` alert
+does the same.
 
 - **`--strict`**: send it now and wait (a relay that fails for a moment is tried again, 3 tries at
   most; see [What it sends](#what-it-sends)), then exit 0 when a linked device took it (HTTP 200

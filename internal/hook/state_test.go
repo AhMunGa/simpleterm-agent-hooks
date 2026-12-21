@@ -54,7 +54,7 @@ func TestSendTestPlace(t *testing.T) {
 			}
 		}
 	}
-	// Without --send-test nothing is sent, and the tab is not looked up.
+	// Without --send-test nothing is sent.
 	if out := TestLinks(false); len(out) != len(ids) || out[0].Test != "" {
 		t.Errorf("%+v", out)
 	}

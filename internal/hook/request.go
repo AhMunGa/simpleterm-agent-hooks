@@ -634,7 +634,8 @@ func (r *request) result(k *reqLink, scope, out, what string) *Event {
 }
 
 func (h *Hook) resultEvent(scope, id, rrid, out, what string) *Event {
-	// Every caller has the common fields by now; an end never goes without them.
+	// Every caller has made the common fields by now (a no-op then); should one ever not have,
+	// the end still carries them rather than going without.
 	h.common()
 	x := []wire.Param{{K: "res.scope", V: scope}, {K: "res.req", V: id}, {K: "res.rrid", V: rrid}, {K: "res.out", V: out}}
 	switch out {

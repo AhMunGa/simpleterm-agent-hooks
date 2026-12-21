@@ -28,7 +28,7 @@ func (h *Hook) look() *tabid.Look {
 // tab is the tab of this event, looked up once a run.
 func (h *Hook) tab() *tabid.Tab {
 	if h.Tab == nil {
-		t := h.look().Detect(tabid.Input{Agent: h.Agent, RawSID: h.RawSid, OC2: h.Agent == "opencode",
+		t := h.look().Detect(tabid.Input{Agent: h.Agent, RawSID: h.RawSid, Script: h.App == "script", OC2: h.Agent == "opencode",
 			Claims: h.OC.Claims, N: h.OC.N, Cl: h.OC.Cl})
 		h.Tab = &t
 	}

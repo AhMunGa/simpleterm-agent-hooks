@@ -308,8 +308,9 @@ func TestNotifyPlace(t *testing.T) {
 	}
 }
 
-// An event made without a spec gets the v1 fields alone, in their order, byte for byte as before
-// wire.Build made every plaintext (if/event-envelope#fields).
+// An event made without a spec (none is sent so) gets the v1 fields alone, in their order: within
+// their limits byte for byte what the hand-made v1 path wrote before (if/event-envelope#fields).
+// Over a limit wire.Build records the cut, as for every other event.
 func TestPlainWithoutSpec(t *testing.T) {
 	askHome(t)
 	h := New("notify", "")
