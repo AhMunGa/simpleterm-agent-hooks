@@ -576,7 +576,13 @@ func (d *detector) origin() Origin {
 		return d.step(pid)
 	}
 	pid, self, name, rest := d.start, 0, "", []string(nil)
-	for k := 0; name == "" && k < 6; k++ {
+	// A script runs further below the agent whose session runs it (npm, make, shells) than a
+	// hook below its agent; the walk still ends at the way into the machine or a multiplexer.
+	steps := 6
+	if d.in.Script {
+		steps = 16
+	}
+	for k := 0; name == "" && k < steps; k++ {
 		p, ok := step(pid)
 		if !ok {
 			return *o

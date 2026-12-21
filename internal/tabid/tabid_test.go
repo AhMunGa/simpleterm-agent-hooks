@@ -914,3 +914,41 @@ func TestScriptOrigin(t *testing.T) {
 		}
 	}
 }
+
+// A script runs deeper below its agent than a hook (npm run, make, shells): 12 processes between
+// still find the host; a plain tab's deep chain ends at the way into the machine.
+func TestScriptOriginDeep(t *testing.T) {
+	p := func(pid, ppid int, comm, args string) fake {
+		return fake{sys.Proc{Pid: pid, Ppid: ppid, Comm: comm}, args, "", nil}
+	}
+	env := map[string]string{"LC_SIMPLETERM_TAB": mkA, "SIMPLETERM": "1"}
+	chain := func(top fake, more ...fake) table {
+		tb := table{p(100, 101, "bash", "bash ./deploy.sh")}
+		for k := 101; k < 112; k++ {
+			tb = append(tb, p(k, k+1, []string{"sh", "make", "node", "zsh"}[k%4], "x"))
+		}
+		tb = append(tb, p(112, top.Pid, "sandbox-exec", "/usr/bin/sandbox-exec -p x -- /bin/zsh -lc npm run deploy"), top)
+		return append(tb, more...)
+	}
+	for _, c := range []struct {
+		name  string
+		procs table
+		st    string
+	}{
+		{"codex daemon", chain(p(90, 1, "codex", "/opt/homebrew/bin/codex app-server --listen unix:// --managed-daemon")), "c"},
+		{"claude background session", chain(p(90, 80, "claude", "claude --bg-spare"), p(80, 1, "claude", "claude daemon run --origin transient")), "c"},
+		{"a plain tab", chain(p(90, 30, "-zsh", "-zsh"), p(30, 1, "sshd", "sshd: u@ttys002")), "a"},
+	} {
+		d := &detector{in: Input{Agent: "notify", Script: true}, p: newMemo(c.procs), start: 100, env: func(k string) string { return env[k] }}
+		d.root, d.proc = t.TempDir(), t.TempDir()
+		if d.run(); d.t.St != c.st || (c.st == "c" && d.t.Tm != "") {
+			t.Errorf("%s: %+v", c.name, d.t)
+		}
+		// An agent's hook that deep below a host is not taken for its session's (6 steps).
+		d = &detector{in: Input{Agent: "claude"}, p: newMemo(c.procs), start: 100, env: func(k string) string { return env[k] }}
+		d.root, d.proc = t.TempDir(), t.TempDir()
+		if d.run(); d.t.St != "a" {
+			t.Errorf("%s, a hook: %+v", c.name, d.t)
+		}
+	}
+}
