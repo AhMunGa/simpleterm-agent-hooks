@@ -2,9 +2,7 @@ package admin
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -51,7 +49,7 @@ const (
 	maxConf   = 65536     // agent-hook.conf, session-alerts (if/hook-conf-file#read-only)
 	maxLink   = 4096      // a link file (if/link-files#bytes)
 	maxLinkLn = 512
-	maxMarks  = 4096 // reinstall (if/link-files#reinstall-mark)
+	maxMarks  = 4096 // reinstall (if/link-files#reinstall-mark): a longer file is no mark
 	maxIDs    = 64   // link rm
 	lockWait  = 2 * time.Second
 )
@@ -176,13 +174,8 @@ func lock(dir string) (func(), Reply, bool) {
 	return unlock, Reply{}, true
 }
 
-func digest(b []byte) string {
-	s := sha256.Sum256(b)
-	return hex.EncodeToString(s[:])
-}
-
 // File is what state says of one of the app's files: its bytes as they are (base64, so a
-// comment in another code page survives), and its SHA-256, which a set names as expect.
+// comment in another code page survives).
 type File struct {
 	Exists  bool   `json:"exists"`
 	Symlink bool   `json:"symlink,omitempty"` // the path is a symbolic link: the rest is of the file it names
@@ -190,8 +183,7 @@ type File struct {
 	Size    int64  `json:"size"`
 	Mode    string `json:"mode,omitempty"` // its permission bits, 0600 (Windows: what Go reports)
 	Data    string `json:"data"`           // base64 of its first bytes, at most the file's limit
-	Cut     bool   `json:"cut,omitempty"`  // it is longer than its limit: it is not set here
-	SHA256  string `json:"sha256,omitempty"`
+	Cut     bool   `json:"cut,omitempty"`  // it is longer than its limit
 }
 
 // readFile reads one of the app's files (links followed), at most limit bytes.
@@ -218,8 +210,6 @@ func readFile(path string, limit int64) (File, []byte) {
 	f.Size, f.Mode = st.Size(), modeText(st.Mode().Perm())
 	if int64(len(b)) > limit {
 		f.Cut, b = true, b[:limit]
-	} else {
-		f.SHA256 = digest(b)
 	}
 	f.Data = base64.StdEncoding.EncodeToString(b)
 	return f, b
@@ -242,12 +232,6 @@ func readAll(path string, limit int64) ([]byte, error) {
 
 // --- state ----------------------------------------------------------------------------------
 
-// Group is the host group file (if/link-files#group-file).
-type Group struct {
-	State string `json:"state"` // ok, absent, invalid or unreadable
-	ID    string `json:"id,omitempty"`
-}
-
 // LinkState is one link file, without its secret, enc and mac, its label or device name.
 type LinkState struct {
 	ID            string `json:"id"`
@@ -262,30 +246,30 @@ type LinkState struct {
 
 // State is the answer of state: what the app reads of this host at connect, in one call.
 type State struct {
-	V         int               `json:"v"`
-	OK        bool              `json:"ok"`
-	Version   string            `json:"version"`
-	Caps      []string          `json:"caps"`
-	OS        string            `json:"os"`
-	Binary    string            `json:"binary"` // the version that ~/.simpleterm/bin/simpleterm-hook runs, "" none
-	Dir       bool              `json:"dir"`    // ~/.simpleterm is there
-	Private   bool              `json:"private"`
-	Source    bool              `json:"source"`
-	Agents    []Agent           `json:"agents"`
-	Group     Group             `json:"group"`
-	Reinstall File              `json:"reinstall"`
-	Conf      File              `json:"conf"`
-	Values    map[string]string `json:"values"`   // agent-hook.conf's keys that have a line, the value as read
-	Settings  map[string]any    `json:"settings"` // agent-hook.conf as the hooks take it
-	Alerts    File              `json:"alerts"`
-	Links     []LinkState       `json:"links"`
+	V               int               `json:"v"`
+	OK              bool              `json:"ok"`
+	Version         string            `json:"version"`
+	Caps            []string          `json:"caps"`
+	OS              string            `json:"os"`
+	Binary          string            `json:"binary"` // the version that ~/.simpleterm/bin/simpleterm-hook runs, "" none
+	Dir             bool              `json:"dir"`    // ~/.simpleterm is there
+	Private         bool              `json:"private"`
+	Source          bool              `json:"source"`
+	Agents          []Agent           `json:"agents"`
+	Reinstall       File              `json:"reinstall"`
+	ReinstallAgents []string          `json:"reinstallAgents"` // the agents the reinstall mark names, in scan's order
+	Conf            File              `json:"conf"`
+	Values          map[string]string `json:"values"`   // agent-hook.conf's keys that have a line, the value as read
+	Settings        map[string]any    `json:"settings"` // agent-hook.conf as the hooks take it
+	Alerts          File              `json:"alerts"`
+	Links           []LinkState       `json:"links"`
 }
 
 // HostState reads what the app needs at connect: what scan says, and the app's files.
 func HostState() State {
 	s := ScanHost()
 	out := State{V: 1, OK: true, Version: version.Version, Caps: Caps, OS: platform(), Source: s.Source, Agents: s.Agents,
-		Settings: s.Conf, Values: map[string]string{}, Links: []LinkState{}}
+		ReinstallAgents: []string{}, Settings: s.Conf, Values: map[string]string{}, Links: []LinkState{}}
 	out.Binary, _ = current(installDir())
 	d := stDir()
 	if d == "" {
@@ -294,28 +278,15 @@ func HostState() State {
 	if st, err := os.Stat(d); err == nil && st.IsDir() {
 		out.Dir, out.Private = true, sys.Private(st)
 	}
-	out.Group = readGroup(filepath.Join(d, "group"))
-	out.Reinstall, _ = readFile(filepath.Join(d, "reinstall"), maxMarks)
+	var marks []byte
+	out.Reinstall, marks = readFile(filepath.Join(d, "reinstall"), maxMarks)
+	out.ReinstallAgents = markedAgents(out.Reinstall, marks)
 	var conf []byte
 	out.Conf, conf = readFile(filepath.Join(d, "agent-hook.conf"), maxConf)
 	out.Values = hook.ConfValues(string(conf))
 	out.Alerts, _ = readFile(filepath.Join(d, "session-alerts"), maxConf)
 	out.Links = linkStates(filepath.Join(d, "links"), filepath.Join(d, "run"))
 	return out
-}
-
-func readGroup(path string) Group {
-	f, b := readFile(path, 64)
-	switch {
-	case !f.Exists:
-		return Group{State: "absent"}
-	case f.Error != "":
-		return Group{State: "unreadable"}
-	}
-	if id := strings.TrimSpace(string(b)); !f.Cut && wire.IsHex(id, 32) {
-		return Group{State: "ok", ID: id}
-	}
-	return Group{State: "invalid"}
 }
 
 func linkStates(dir, runDir string) []LinkState {
@@ -375,14 +346,14 @@ func linkStates(dir, runDir string) []LinkState {
 // --- setup ----------------------------------------------------------------------------------
 
 // Setup makes what the app's other files need: ~/.simpleterm (mode 700; an existing one is made
-// 700 too, as every hook run does), the host group file when it holds no group id, and
-// session-alerts, header alone, when there is none (if/session-alerts-file#presence).
+// 700 too, as every hook run does) and session-alerts, header alone, when there is none
+// (if/session-alerts-file#presence).
 func Setup() Reply {
 	d := stDir()
 	if d == "" {
 		return refuse("no-home")
 	}
-	made := map[string]bool{"dir": false, "group": false, "alerts": false}
+	made := map[string]bool{"dir": false, "alerts": false}
 	if _, err := os.Stat(d); errors.Is(err, fs.ErrNotExist) {
 		made["dir"] = true
 	}
@@ -399,22 +370,11 @@ func Setup() Reply {
 	if !ok {
 		return r
 	}
-	gp := filepath.Join(d, "group")
-	g := readGroup(gp)
-	if g.State != "ok" {
-		if _, err := sys.Save(gp, []byte(wire.RandHex(16)+"\n"), sys.SaveOpts{Mode: 0o600, Keep: true, Follow: true}); err != nil {
-			return fileError(err, gp)
-		}
-		if g = readGroup(gp); g.State != "ok" {
-			return refuse("verify-failed", "path", tilde(gp))
-		}
-		made["group"] = true
-	}
 	ap := filepath.Join(d, "session-alerts")
 	if _, err := os.Lstat(ap); errors.Is(err, fs.ErrNotExist) {
 		made["alerts"] = sys.Claim(ap, "v=1\n")
 	}
-	return done(map[string]any{"created": made, "group": g.ID})
+	return done(map[string]any{"created": made})
 }
 
 // --- links ----------------------------------------------------------------------------------
@@ -727,33 +687,115 @@ func ConfSet(in io.Reader) Reply {
 	return done(map[string]any{"changed": changed, "file": f, "values": hook.ConfValues(string(b)), "settings": hook.Settings()})
 }
 
-// --- reinstall: the app's bytes, compared and replaced ------------------------------------------
+// --- reinstall: the agents whose plugin a run of the app removed -----------------------------
 
-// ReinstallSet replaces the reinstall mark (if/link-files#reinstall-mark) with the bytes the app
-// sends, base64 in "data", when the file holds what it read: "expect" is the sha256 of the file
-// as state gave it, "" for none. Otherwise nothing is written and the answer is conflict, with
-// the file as it is now. No data deletes the file (a symbolic link there goes itself). A symbolic
-// link is followed and stays; a file that is there keeps its mode, a new one is 600.
+// reinstallAgents are the agents a reinstall mark names (if/link-files#reinstall-mark: the app
+// values of if/event-v2#fields), in the order of scan, which is the order of the file's lines.
+var reinstallAgents = []string{"claude-code", "codex", "antigravity", "grok-build", "opencode", "copilot-cli"}
+
+// marks is a reinstall mark as read: the agents it names, the lines it keeps (an agent this
+// program does not know, another key), and whether it is of a later format (v= other than 1),
+// which is never written.
+type marks struct {
+	agents map[string]bool
+	kept   []string
+	later  bool
+}
+
+// readMarks reads the text of a reinstall mark as the app did: a text whose first line is no v=
+// line names nothing (and is replaced at the next write); an empty line goes, a line kept twice
+// is kept once.
+func readMarks(text string) marks {
+	m := marks{agents: map[string]bool{}}
+	lines := strings.Split(text, "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	if len(lines) == 0 || !strings.HasPrefix(lines[0], "v=") {
+		return m
+	}
+	if lines[0] != "v=1" {
+		m.later = true
+		return m
+	}
+	for _, l := range lines[1:] {
+		a, isAgent := strings.CutPrefix(l, "agent=")
+		switch {
+		case l == "":
+		case isAgent && slices.Contains(reinstallAgents, a):
+			m.agents[a] = true
+		case !slices.Contains(m.kept, l):
+			m.kept = append(m.kept, l)
+		}
+	}
+	return m
+}
+
+// list is the agents named, in the order of reinstallAgents.
+func (m marks) list() []string {
+	out := []string{}
+	for _, a := range reinstallAgents {
+		if m.agents[a] {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// text is the file of the marks, "" when no agent line is left (the file goes): v=1, the agents
+// in the order of reinstallAgents, then the lines kept, in theirs.
+func (m marks) text() string {
+	lines := []string{"v=1"}
+	for _, a := range m.list() {
+		lines = append(lines, "agent="+a)
+	}
+	named := len(lines) > 1
+	for _, l := range m.kept {
+		lines = append(lines, l)
+		named = named || strings.HasPrefix(l, "agent=")
+	}
+	if !named {
+		return ""
+	}
+	return strings.Join(lines, "\n") + "\n"
+}
+
+// markedAgents are the agents of the reinstall mark f, b as readFile read it: none for a file
+// that is cut, unread or of a later format.
+func markedAgents(f File, b []byte) []string {
+	if f.Cut || f.Error != "" {
+		return []string{}
+	}
+	return readMarks(string(b)).list()
+}
+
+// ReinstallSet changes the agents of the reinstall mark (if/link-files#reinstall-mark):
+// {"add": [...], "remove": [...]}, each an agent of reinstallAgents, never one in both. Under the
+// writers' lock it edits the file as it is now, as the app did: the lines it does not know stay,
+// a file of a later format is never written (later-format), and one with no agent line left goes
+// (a symbolic link there goes itself, not the file it names). When the agents named stay the
+// same nothing is written. A symbolic link is followed and stays; a file that is there keeps its
+// mode, a new one is 600.
 func ReinstallSet(in io.Reader) Reply {
 	var req struct {
-		Data   *string `json:"data"`
-		Expect *string `json:"expect"`
+		Add    []string `json:"add"`
+		Remove []string `json:"remove"`
 	}
 	if r, ok := request(in, &req); !ok {
 		return r
 	}
-	if req.Data == nil {
-		return refuse("bad-request", "field", "data")
+	if len(req.Add) == 0 && len(req.Remove) == 0 {
+		return refuse("bad-request", "field", "add")
 	}
-	if req.Expect == nil || (*req.Expect != "" && !wire.IsHex(*req.Expect, 64)) {
-		return refuse("bad-request", "field", "expect")
+	for _, a := range slices.Concat(req.Add, req.Remove) {
+		if !slices.Contains(reinstallAgents, a) {
+			return refuse("invalid-agent", "agent", a)
+		}
 	}
-	data, err := base64.StdEncoding.DecodeString(*req.Data)
-	if err != nil {
-		return refuse("bad-request", "field", "data")
-	}
-	if len(data) > maxMarks {
-		return refuse("too-large", "field", "data")
+	for _, a := range req.Remove {
+		if slices.Contains(req.Add, a) {
+			return refuse("bad-request", "field", "remove")
+		}
 	}
 	d, r, ok := setUp()
 	if !ok {
@@ -778,34 +820,39 @@ func ReinstallSet(in io.Reader) Reply {
 			return refuse("too-large", "path", tilde(p))
 		}
 	}
-	now := ""
-	if st != nil {
-		now = digest(cur)
+	m := readMarks(string(cur))
+	if m.later {
+		return refuse("later-format")
 	}
-	if now != *req.Expect {
-		f, _ := readFile(p, maxMarks)
-		return refuse("conflict", "file", f)
+	before := m.text()
+	for _, a := range req.Add {
+		m.agents[a] = true
+	}
+	for _, a := range req.Remove {
+		delete(m.agents, a)
+	}
+	text := m.text()
+	changed := text != before
+	if changed && len(text) > maxMarks {
+		// Lines it does not know fill the file: the app would read it as no mark at all.
+		return refuse("too-large", "path", tilde(p))
 	}
 	switch {
-	case len(data) == 0 && st == nil:
-		return done(map[string]any{"changed": false})
-	case len(data) == 0:
-		if err := sys.Remove(p); err != nil {
+	case !changed:
+	case text == "":
+		if err := sys.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fileError(err, p)
 		}
-		return done(map[string]any{"changed": true, "file": File{}})
-	case st != nil && bytes.Equal(cur, data):
-		f, _ := readFile(p, maxMarks)
-		return done(map[string]any{"changed": false, "file": f})
-	}
-	if _, err := sys.Save(p, data, sys.SaveOpts{Mode: 0o600, Keep: true, Follow: true}); err != nil {
-		return fileError(err, p)
+	default:
+		if _, err := sys.Save(p, []byte(text), sys.SaveOpts{Mode: 0o600, Keep: true, Follow: true}); err != nil {
+			return fileError(err, p)
+		}
 	}
 	f, b := readFile(p, maxMarks)
-	if f.Cut || !bytes.Equal(b, data) {
+	if changed && (f.Cut || f.Error != "" || string(b) != text) {
 		return refuse("verify-failed", "path", tilde(p))
 	}
-	return done(map[string]any{"changed": true, "file": f})
+	return done(map[string]any{"changed": changed, "agents": markedAgents(f, b), "file": f})
 }
 
 // --- session-alerts ---------------------------------------------------------------------------

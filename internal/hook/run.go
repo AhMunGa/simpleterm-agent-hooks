@@ -337,7 +337,7 @@ func (h *Hook) failed(ev, end, msg string) {
 // interrupted: Esc or Ctrl+C ended the turn; no Stop follows.
 func (h *Hook) interrupted() {
 	h.noteTurn()
-	h.printState("idle", "", "")
+	h.printState("idle", "")
 	h.sendState("idle", h.turnParams("interrupt", "", false))
 	h.turnClose()
 	h.sessTurn("idle", "")
@@ -473,7 +473,7 @@ func (h *Hook) handle() {
 func (h *Hook) permission() {
 	in := &h.In
 	if h.Mode == "signal" {
-		h.printState("waiting", "approve "+h.Tool+": "+in.Detail, "")
+		h.printState("waiting", "approve "+h.Tool+": "+in.Detail)
 		return
 	}
 	kind := map[string]string{"claude": "claude_perm", "codex": "codex_perm", "opencode": "oc_perm"}[h.Agent]
@@ -547,7 +547,7 @@ func (h *Hook) newTurn(prompt string) {
 	h.turnMark()
 	if h.Agent == "claude" {
 		h.usageReport()
-		h.printState("running", "", "")
+		h.printState("running", "")
 	}
 	h.sendState("running", nil)
 	h.sessTurn("running", prompt)
@@ -561,7 +561,7 @@ func (h *Hook) claude() {
 			return
 		}
 		h.MsgF = in.Question
-		h.printState("waiting", "", "")
+		h.printState("waiting", "")
 		// PermissionRequest reports the same question, decidable: it goes first. This one is
 		// the safety net for a question without one.
 		h.ask("claude_askpre")
@@ -584,7 +584,7 @@ func (h *Hook) claude() {
 			// agent_needs_input: another session of the user's needs input, not this one.
 			other := h.NType == "agent_needs_input"
 			if !other {
-				h.printState("waiting", "", "")
+				h.printState("waiting", "")
 			}
 			h.MsgF = h.Last
 			h.ask("claude_notif", wire.Param{K: "ntype", V: h.NType})
@@ -642,8 +642,7 @@ func (h *Hook) claude() {
 		ev, end := stopError(in.Err)
 		h.failed(ev, end, in.Err+": "+h.Last)
 		h.usageReport()
-		// idle first: an app older than error drops it and only clears the badge.
-		h.printState("error", "", "idle")
+		h.printState("error", "")
 		h.turnClose()
 		h.sessTurn("idle", "")
 	}

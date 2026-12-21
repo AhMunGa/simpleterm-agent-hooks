@@ -49,9 +49,8 @@ func (h *Hook) adopt(c *Hook) { h.jobs = append(h.jobs, c.jobs...) }
 // terminalSequence on only when every sequence in it is OSC 0, 1, 2, 9, 99, 777 or BEL
 // and the whole is 4096 bytes at most: OSC 9 alone is written
 // here. BgVal is a background pause's value, written after the state; a written
-// bg_clear takes the screen's mark away. first: a value written just before the state,
-// for an app that does not know the state.
-func (h *Hook) printState(st, msg, first string) {
+// bg_clear takes the screen's mark away.
+func (h *Hook) printState(st, msg string) {
 	if !h.inTab() {
 		return
 	}
@@ -59,11 +58,7 @@ func (h *Hook) printState(st, msg, first string) {
 	if msg != "" {
 		msg = " " + jsonx.Trim(msg, 80, 320)
 	}
-	s := ""
-	if first != "" {
-		s = seq(first)
-	}
-	s += seq(st + msg)
+	s := seq(st + msg)
 	switch h.BgVal {
 	case "":
 	case "bg_clear":
@@ -88,11 +83,11 @@ func (h *Hook) printRunning() {
 	s, err := sys.Head(h.run(h.Sid+".bg"), 4096)
 	switch {
 	case err != nil:
-		h.printState("running", "", "")
+		h.printState("running", "")
 	case sys.LineOf(s, 4) == "ask":
-		h.printState("waiting", sys.LineOf(s, 1), "")
+		h.printState("waiting", sys.LineOf(s, 1))
 	default:
-		h.printState("background", sys.LineOf(s, 1), "")
+		h.printState("background", sys.LineOf(s, 1))
 	}
 }
 
@@ -482,7 +477,7 @@ func (h *Hook) bgPause(ask bool) {
 		h.prep(h.turnParams("background", "true", false))
 		h.send("question", h.Rid, "all", "", "")
 		h.turnEnded()
-		h.printState("waiting", h.Last, "")
+		h.printState("waiting", h.Last)
 		return
 	}
 	end := "background"
@@ -490,7 +485,7 @@ func (h *Hook) bgPause(ask bool) {
 		end = "scheduled"
 	}
 	token := h.Rid
-	h.printState("background", sum, "")
+	h.printState("background", sum)
 	h.sendState(end, h.turnParams(end, h.Asks, false))
 	finite := false
 	for _, t := range h.BG {
@@ -621,7 +616,7 @@ func (h *Hook) stopDone(what string) {
 	// Claude Code's idle_prompt, 60 s later, repeats it.
 	_ = sys.Write(h.run(h.Sid+".done"), "")
 	h.usageReport()
-	h.printState(st, "", "")
+	h.printState(st, "")
 	h.turnCleanup()
 }
 
