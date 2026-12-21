@@ -526,7 +526,7 @@ func (h *Hook) holdRelays(ev, rid string) (k relayHold) {
 	// A link without fmt=2 keeps all where the levels do not apply.
 	k.V1 = h.Al.Applies && k.V2
 	kept := (k.V1 && v1) || (k.V2 && v2)
-	if !wants && (ev == "done" || ev == "error") && (!k.V1 || !k.V2) && h.cooling() {
+	if !wants && ((v1 && !k.V1) || (v2 && !k.V2)) && h.cooling(ev) {
 		h.log("route ev="+ev, "cooldown")
 		k = relayHold{true, true}
 	}
@@ -547,27 +547,47 @@ func (h *Hook) holdRelays(ev, rid string) (k relayHold) {
 }
 
 // relayCool is how many seconds a session's done that asks nothing, or its error, is kept from
-// the relay links after one went to them (relay_cooldown; 0: none): an agent in a loop of short
-// turns pushes once, not at every turn. The tunnels get every one, at once.
+// the relay links after one of its kind went to them (relay_cooldown; 0: none): an agent in a
+// loop of short turns pushes once, not at every turn. It is dropped there, not sent later; the
+// tunnels get every one, at once. A turn a person started is never held: they may have left.
 func (h *Hook) relayCool() int64 { return h.confInt("relay_cooldown", 45) }
 
-func (h *Hook) coolFile() string { return h.run(h.Sid + ".rcool") }
+// coolable tells whether event e takes part in the relay cooldown: a done that asks nothing, an
+// error.
+func coolable(e string, spec *wire.Spec) bool {
+	return e == "error" || (e == "done" && (spec == nil || !spec.Has("turn.asks", "true")))
+}
 
-// cooling tells whether a done or an error of this session went to a relay link within relayCool.
-func (h *Hook) cooling() bool {
+// coolFile is the session's last relay send of a kind: run/<session>.rcool.done, .rcool.error.
+func (h *Hook) coolFile(ev string) string { return h.run(h.Sid + ".rcool." + ev) }
+
+// cooling tells whether a done (or an error) of this session went to the relay links within
+// relayCool, and the event, of that kind, is not the end of a turn a person started.
+func (h *Hook) cooling(ev string) bool {
 	c := h.relayCool()
-	if c <= 0 {
+	if c <= 0 || !coolable(ev, h.Spec) || (h.Spec != nil && h.Spec.Has("turn.by", "user")) {
 		return false
 	}
-	t, ok := sys.Uint(sys.Line(h.coolFile(), 1))
+	t, ok := sys.Uint(sys.Line(h.coolFile(ev), 1))
 	return ok && t <= h.Now && h.Now-t < c
 }
 
-// cooled notes that event e goes to relay links now (the tunnels left some, after any hold): a
-// done that asks nothing or an error starts the session's relay cooldown.
-func (h *Hook) cooled(e *Event) {
-	if e.Ev == "error" || (e.Ev == "done" && (e.Spec == nil || !e.Spec.Has("turn.asks", "true"))) {
-		_ = sys.Write(h.coolFile(), itoa(h.Now)+"\n")
+// cooled notes that event e goes to relay links now (the tunnels left some, after any hold),
+// before they answer: a session's next turn may end sooner. undo puts back what was there, for
+// a send no relay link took.
+func (h *Hook) cooled(e *Event) (undo func()) {
+	if !coolable(e.Ev, e.Spec) {
+		return func() {}
+	}
+	f := h.coolFile(e.Ev)
+	old, err := os.ReadFile(f)
+	_ = sys.Replace(f, itoa(h.Now)+"\n", 0o600)
+	return func() {
+		if err != nil {
+			_ = os.Remove(f)
+		} else {
+			_ = sys.Replace(f, string(old), 0o600)
+		}
 	}
 }
 

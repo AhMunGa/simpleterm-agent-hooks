@@ -274,11 +274,13 @@ is away), when every tunnel that took it routes it, and after a hold: the relay 
 once instead of waiting 4 seconds to hear that the app showed it. Without a tunnel link to ask,
 or after an app that does not route (an older one), every relay link gets the event as before,
 without `fast`: the app may still tell the relay it showed it. A relay link whose file has
-`tunnel_routing=1` (the app writes it for a device that has an SSH tunnel here whenever it is
-connected) gets `fast` without a tunnel link too: with no tunnel here, that device's app is away. A request that waits (an approval, `simpleterm ask`) is waited
-on at the tunnels at once and goes to the relays right after, beside that wait, so a relay that
-takes seconds to answer delays no decision made in the app; a `hold_sec` on it is not waited out
-(the relays get it then, without `fast`).
+`tunnel_routing=1` gets `fast` without a tunnel link too: with no tunnel here, that device's app
+is away. The app writes the line only for a device that has had an SSH tunnel to this host (its
+server allows forwarding) and keeps it only while that device's tunnels are on; otherwise a phone
+looking at the session without a tunnel would get a push it did not need. A request that waits
+(an approval, `simpleterm ask`) is waited on at the tunnels at once and goes to the relays right
+after, beside that wait, so a relay that takes seconds to answer delays no decision made in the
+app; a `hold_sec` on it is not waited out (the relays get it then, without `fast`).
 
 ## What it sends
 
@@ -711,11 +713,14 @@ fields and skip the rest). The contract is in the SimpleTerm app's specs (`index
   `~/.simpleterm/relay-skip/log` (event, agent and level only, the last 5000 lines). Every `state`,
   `sub_start` and `sub_stop` carries `alerts` (the level that applies) and, with a session id,
   `alerts_skipped` (those counts), after `st`.
-- **Relay cooldown**: a session's `done` that asks you nothing, and its `error`, reach the relay
-  links once within `relay_cooldown` seconds (45; see [Configuration](#configuration)) of the last
-  one that went to them (`~/.simpleterm/run/<session>.rcool`; one the SSH tunnels kept from every
-  relay link does not count), so an agent in a loop of short turns pushes once, not at every turn. The SSH tunnels get every one at once; a permission, a question, a
-  sign-in, `resolved` and a `done` that asks you something are never held. A held one is logged
+- **Relay cooldown**: a session's `done` that asks you nothing reaches the relay links once within
+  `relay_cooldown` seconds (45; see [Configuration](#configuration)) of its last `done` that went to
+  them, and its `error` once within 45 seconds of its last `error`
+  (`~/.simpleterm/run/<session>.rcool.done`, `.rcool.error`; one the SSH tunnels kept from every
+  relay link, or that no relay link took, does not count), so an agent in a loop of short turns
+  pushes once, not at every turn. One held back is dropped there, not sent later; the SSH tunnels get
+  every one at once. A permission, a question, a sign-in, `resolved`, a `done` that asks you
+  something and the end of a turn you typed (`turn.by` `user`) are never held. A held one is logged
   (`route ev=done cooldown`), not counted in `alerts_skipped`.
 
 ## `simpleterm notify`

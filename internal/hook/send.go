@@ -458,7 +458,7 @@ func (h *Hook) deliver(j *Job) int {
 	var held []*links.Link
 	var ts []told
 	took := 0
-	each := func(h *Hook, ls []*links.Link, e *Event) {
+	each := func(h *Hook, ls []*links.Link, e *Event) (n int) {
 		var wg sync.WaitGroup
 		for _, l := range ls {
 			wg.Go(func() {
@@ -467,6 +467,7 @@ func (h *Hook) deliver(j *Job) int {
 				defer mu.Unlock()
 				if a.ok() {
 					took++
+					n++
 				}
 				if a.ok() && j.File != "" {
 					_ = sys.Write(j.File, j.Text+"\n")
@@ -480,6 +481,7 @@ func (h *Hook) deliver(j *Job) int {
 			})
 		}
 		wg.Wait()
+		return n
 	}
 	if j.Scope != "relay" {
 		each(h, tunnels, j.Ev)
@@ -497,7 +499,7 @@ func (h *Hook) deliver(j *Job) int {
 			rt = routeOf(ts)
 		}
 		if j.Sync && took > 0 && rt.hold > 0 && !rt.skipAll {
-			h.holdLater(j.Ev, rt)
+			h.holdLater(j.Ev, rt, j.Hold)
 		} else {
 			wg.Go(func() { c.toRelays(j.Ev, relays, rt, each) })
 		}
@@ -519,8 +521,8 @@ func (h *Hook) deliver(j *Job) int {
 
 // holdLater hands the relay links' part of event e, which a tunnel holds (route rt), to the
 // background child: it waits out the hold there and asks the tunnels that held it, as deliver
-// would have.
-func (h *Hook) holdLater(e *Event, rt route) {
+// would have. The links the session's level keeps it from (hold) stay out.
+func (h *Hook) holdLater(e *Event, rt route, hold relayHold) {
 	var files []string
 	for _, l := range rt.holders {
 		files = append(files, l.File)
@@ -528,11 +530,11 @@ func (h *Hook) holdLater(e *Event, rt route) {
 	c := *e
 	c.Fast = rt.fast
 	h.log("route ev="+e.Ev, "hold"+strconv.Itoa(rt.hold)+": in the background")
-	h.later(Job{Kind: "send", Ev: &c, Scope: "relay", Skip: rt.ids(), N: int64(rt.hold), A: files})
+	h.later(Job{Kind: "send", Ev: &c, Scope: "relay", Hold: hold, Skip: rt.ids(), N: int64(rt.hold), A: files})
 }
 
 // toRelays sends event e to the relay links route rt leaves.
-func (h *Hook) toRelays(e *Event, relays []*links.Link, rt route, each func(*Hook, []*links.Link, *Event)) {
+func (h *Hook) toRelays(e *Event, relays []*links.Link, rt route, each func(*Hook, []*links.Link, *Event) int) {
 	if rt.skipAll {
 		h.log("route ev="+e.Ev, "skip-all")
 		return
@@ -561,10 +563,12 @@ func (h *Hook) toRelays(e *Event, relays []*links.Link, rt route, each func(*Hoo
 		c = *retimed(&c, now)
 		c.Fast = true
 	}
-	// Before the relay answers (it may wait seconds for a seen): a session's next turn may end
-	// sooner than that.
-	h.cooled(&c)
-	each(h, left, &c)
+	// The relay cooldown starts before the relay answers (it may wait seconds for a seen), and is
+	// put back when no relay link took the event.
+	undo := h.cooled(&c)
+	if each(h, left, &c) == 0 {
+		undo()
+	}
 }
 
 // retimed is a copy of event e with the time t: ts, and tms where its fields have one.

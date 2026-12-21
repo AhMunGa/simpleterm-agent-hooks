@@ -11424,10 +11424,11 @@ def t_alerts_relay(s):
 
 def t_relay_cost(s):
     """The relay's cost defenses. An idle_prompt (Claude Code, Grok Build) is a question to the SSH tunnels only, never a
-    relay push. A session's done that asks nothing, or its error, reaches the relay links once within relay_cooldown
-    seconds (45 by default) of the last one they took; the tunnel gets every one, and a done that asks is never held. A
-    relay link with tunnel_routing=1 gets fast when no tunnel link is there to ask. A relay's 503 service_disabled is not
-    tried again, and that link gets nothing for a minute."""
+    relay push. A session's done that asks nothing reaches the relay links once within relay_cooldown seconds (45 by
+    default) of the last done that went there, its error once within 45 s of the last error; the tunnel gets every one,
+    and a done that asks or the end of a turn a person started is never held. A relay link with tunnel_routing=1 gets
+    fast when no tunnel link is there to ask. A relay's 503 service_disabled is not tried again, and that link gets
+    nothing for a minute."""
     tun, tctl = s.spawn_mock()
     tl = (LINK_T, {"kind": "tunnel", "relay_url": tctl.url, "fmt": 2})
 
@@ -11464,28 +11465,42 @@ def t_relay_cost(s):
         s.setup([tl, (LINK_A, {"fmt": 2})], conf={"relay_cooldown": None})
         tunnel_cfg()
         al_all(s, ("claude-code", "rc-cool"))
+
+        def fail(now):
+            s.run("claude", cc_event("rc-cool", "StopFailure", error="server_error", last_assistant_message="x"),
+                  {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_NOW": str(now)})
+
+        def relay_evs():
+            return [r["body"]["ev"] for r in ingests(s) if r["body"]["ev"] in ("done", "error")]
         stop("rc-cool", 200)
         wait_for(lambda: ingests(s, "done"), 15)
         stop("rc-cool", 210)
         wait_for(lambda: len(ingests(s, "done", tctl)) >= 2, 15)
-        s.run("claude", cc_event("rc-cool", "StopFailure", error="server_error", last_assistant_message="x"),
-              {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_NOW": "220"})
-        wait_for(lambda: ingests(s, "error", tctl), 15)
-        s.settle("dones and an error within 45 s")
+        fail(220)
+        wait_for(lambda: ingests(s, "error"), 15)
+        fail(225)
+        wait_for(lambda: len(ingests(s, "error", tctl)) >= 2, 15)
+        s.settle("dones and errors within 45 s")
         log = s.log_text()
-        s.check("relay cost: within 45 s of a done the relay took, the next done and an error go to the tunnel only",
-                len(ingests(s, "done")) == 1 and not ingests(s, "error") and len(ingests(s, "done", tctl)) == 2 and len(ingests(s, "error", tctl)) == 1
-                and "route ev=done cooldown" in log and "route ev=error cooldown" in log,
-                str(([r["body"]["ev"] for r in ingests(s)], log[-400:])))
-        stop("rc-cool", 225, last="Should I deploy to staging now?")
+        s.check("relay cost: within 45 s, a second done and a second error go to the tunnel only; an error after a done goes",
+                relay_evs() == ["done", "error"] and len(ingests(s, "done", tctl)) == 2 and len(ingests(s, "error", tctl)) == 2
+                and "route ev=done cooldown" in log and "route ev=error cooldown" in log, str((relay_evs(), log[-400:])))
+        stop("rc-cool", 230, last="Should I deploy to staging now?")
         wait_for(lambda: len(ingests(s, "done")) >= 2, 15)
         s.settle("a done that asks")
-        s.check("relay cost: a done that asks is never held", len(ingests(s, "done")) == 2, str([r["body"]["ev"] for r in ingests(s)]))
+        s.check("relay cost: a done that asks is never held", relay_evs() == ["done", "error", "done"], str(relay_evs()))
         stop("rc-cool", 246)
         wait_for(lambda: len(ingests(s, "done")) >= 3, 15)
         s.settle("a done 46 s after")
-        s.check("relay cost: 45 s after the last done the relay took, the next goes", len(ingests(s, "done")) == 3,
-                str([r["body"]["ev"] for r in ingests(s)]))
+        s.check("relay cost: 45 s after the last done that went, the next goes", relay_evs().count("done") == 3, str(relay_evs()))
+        # A turn you typed: its done goes within the 45 s too.
+        s.run("claude", cc_event("rc-cool", "UserPromptSubmit", prompt="one more thing"), {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_NOW": "247"})
+        stop("rc-cool", 250)
+        wait_for(lambda: len(ingests(s, "done")) >= 4, 15)
+        s.settle("the done of a typed turn")
+        d = [r.get("plain_json") or {} for r in ingests(s, "done")]
+        s.check("relay cost: the done of a turn you typed is never held", len(d) == 4 and (d[-1].get("turn") or {}).get("by") == "user",
+                str([(x.get("turn") or {}).get("by") for x in d]))
 
         # tunnel_routing=1 and no tunnel link: that relay link gets fast, the other waits for seen as before.
         s.setup([(LINK_A, {"fmt": 2, "tunnel_routing": 1}), (LINK_B, {"fmt": 2})])

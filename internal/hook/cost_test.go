@@ -172,38 +172,28 @@ func TestDeliverHoldByFmt(t *testing.T) {
 // and Grok Build alike.
 func TestIdlePrompt(t *testing.T) {
 	for _, agent := range []string{"claude", "grok"} {
-		for _, c := range []struct {
-			last, scope string
-		}{
-			{"Claude is waiting for your input", "tunnel"},
-			{"Should I use A or B?", "tunnel"},
-		} {
-			t.Run(agent+" "+c.last, func(t *testing.T) {
-				// No agent of this machine: the run looks for the agent's version on PATH.
-				t.Setenv("PATH", t.TempDir())
-				h := costRun(t)
-				h.Agent = agent
-				costLink(t, h, idV2, "http://127.0.0.1:1", false, false, false)
-				h.Event, h.NType, h.Last = "Notification", "idle_prompt", c.last
-				if agent == "claude" {
-					h.claude()
-				} else {
-					h.grok()
+		t.Run(agent, func(t *testing.T) {
+			// No agent of this machine: the run looks for the agent's version on PATH.
+			t.Setenv("PATH", t.TempDir())
+			h := costRun(t)
+			h.Agent = agent
+			costLink(t, h, idV2, "http://127.0.0.1:1", false, false, false)
+			h.Event, h.NType, h.Last = "Notification", "idle_prompt", "Should I use A or B?"
+			if agent == "claude" {
+				h.claude()
+			} else {
+				h.grok()
+			}
+			var sends []Job
+			for _, j := range h.jobs {
+				if j.Kind == "send" {
+					sends = append(sends, j)
 				}
-				var sends []Job
-				for _, j := range h.jobs {
-					if j.Kind == "send" {
-						sends = append(sends, j)
-					}
-				}
-				if len(sends) != 1 || sends[0].Ev.Ev != "question" || sends[0].Scope != c.scope {
-					t.Fatalf("jobs %+v", h.jobs)
-				}
-				if c.scope == "tunnel" && (sends[0].Hold != relayHold{}) {
-					t.Errorf("a tunnel send asked the level: %+v", sends[0].Hold)
-				}
-			})
-		}
+			}
+			if len(sends) != 1 || sends[0].Ev.Ev != "question" || sends[0].Scope != "tunnel" || (sends[0].Hold != relayHold{}) {
+				t.Fatalf("jobs %+v", h.jobs)
+			}
+		})
 	}
 }
 
@@ -342,16 +332,20 @@ func TestServiceDisabled(t *testing.T) {
 	})
 }
 
-// A session's done that asks nothing, or its error, goes to the relay links once within
-// relay_cooldown (45 s) of the last one that went to them; the tunnels get every one. A done
-// that asks and a question never wait; one the tunnels kept from every relay starts no cooldown.
+// A session's done that asks nothing goes to the relay links once within relay_cooldown (45 s)
+// of the last done that went to them, and its error once within 45 s of the last error; the
+// tunnels get every one. A done that asks, a question and the end of a turn a person started never
+// wait; one the tunnels kept from every relay, or no relay link took, starts no cooldown.
 func TestRelayCooldown(t *testing.T) {
 	runJobsHere(t)
 	noWaits(t)
-	setup := func(t *testing.T, conf string) (*Hook, *fakeLink, *fakeLink) {
+	setup := func(t *testing.T, conf, relayURL string) (*Hook, *fakeLink, *fakeLink) {
 		ra, tu := newFake(t), newFake(t)
+		if relayURL == "" {
+			relayURL = ra.URL
+		}
 		h := costRun(t)
-		costLink(t, h, idV2, ra.URL, false, false, false)
+		costLink(t, h, idV2, relayURL, false, false, false)
 		costLink(t, h, idT, tu.URL, false, false, true)
 		costAlerts(t, h, "v=1\nagent\tclaude-code\tv=1\nclaude-code\ts1\t-\tall\t100\n")
 		if conf != "" {
@@ -368,60 +362,86 @@ func TestRelayCooldown(t *testing.T) {
 		h.send(ev, h.Rid, "all", "", "")
 		h.flush()
 	}
-	relayEvs := func(f *fakeLink) (n int) { return len(f.got("/v1/ingest")) }
+	evs := func(f *fakeLink) (out []string) {
+		for _, x := range f.got("/v1/ingest") {
+			_, r, _ := strings.Cut(x.body, "\"ev\":\"")
+			ev, _, _ := strings.Cut(r, "\"")
+			out = append(out, ev)
+		}
+		return out
+	}
 	t.Run("45 s", func(t *testing.T) {
-		h, ra, tu := setup(t, "")
+		h, ra, tu := setup(t, "", "")
 		send(h, 1000, "done", false)
 		send(h, 1010, "done", false)
 		send(h, 1020, "error", false)
-		if r, n := relayEvs(ra), relayEvs(tu); r != 1 || n != 3 {
-			t.Fatalf("relay %d, tunnel %d; want 1 and 3", r, n)
+		send(h, 1030, "error", false)
+		if r, n := strings.Join(evs(ra), " "), len(evs(tu)); r != "done error" || n != 4 {
+			t.Fatalf("relay %q, tunnel %d; want \"done error\" and 4", r, n)
 		}
 		if !strings.Contains(readLog(t, h), "route ev=done cooldown") || !strings.Contains(readLog(t, h), "route ev=error cooldown") {
 			t.Errorf("log: %s", readLog(t, h))
 		}
-		// Never a wait for what asks.
-		send(h, 1025, "done", true)
-		send(h, 1026, "question", false)
-		if r := relayEvs(ra); r != 3 {
-			t.Fatalf("relay %d after a done that asks and a question; want 3", r)
+		send(h, 1035, "done", true)
+		send(h, 1036, "question", false)
+		if r := len(evs(ra)); r != 4 {
+			t.Fatalf("relay %d after a done that asks and a question; want 4", r)
 		}
-		// Not counted as kept back by the level.
 		if sys.IsFile(filepath.Join(h.skipDir(), "claude-code", "s1")) {
 			t.Error("the cooldown counted as kept back")
 		}
-		// 45 s after the last one a relay took (the done at 1000): the next goes.
+		// 45 s after the last done that went (at 1000).
 		send(h, 1044, "done", false)
 		send(h, 1045, "done", false)
-		if r := relayEvs(ra); r != 4 {
-			t.Errorf("relay %d after the cooldown; want 4", r)
+		if r := len(evs(ra)); r != 5 {
+			t.Errorf("relay %d after the cooldown; want 5", r)
+		}
+		// The end of a turn a person started goes, and starts the cooldown again.
+		h.TurnBy = "user"
+		send(h, 1050, "done", false)
+		h.TurnBy = ""
+		send(h, 1060, "done", false)
+		if r := len(evs(ra)); r != 6 {
+			t.Errorf("relay %d after a person's turn and another; want 6", r)
 		}
 	})
 	t.Run("another session", func(t *testing.T) {
-		h, ra, _ := setup(t, "")
+		h, ra, _ := setup(t, "", "")
 		send(h, 1000, "done", false)
 		h.RawSid, h.Sid, h.Al.Sid, h.Common = "s2", "s2", "s2", false
 		costAlerts(t, h, "v=1\nagent\tclaude-code\tv=1\nclaude-code\ts2\t-\tall\t100\n")
 		send(h, 1001, "done", false)
-		if r := relayEvs(ra); r != 2 {
+		if r := len(evs(ra)); r != 2 {
 			t.Errorf("relay %d; want 2", r)
 		}
 	})
 	t.Run("kept from every relay by the tunnel", func(t *testing.T) {
-		h, ra, tu := setup(t, "")
+		h, ra, tu := setup(t, "", "")
 		tu.set(func(f *fakeLink) { f.answer = "{\"ok\":true,\"push\":\"sent\",\"skip_all_relays\":true}" })
 		send(h, 1000, "done", false)
 		tu.set(func(f *fakeLink) { f.answer = "{\"ok\":true,\"push\":\"sent\"}" })
 		send(h, 1010, "done", false)
-		if r := relayEvs(ra); r != 1 || relayEvs(tu) != 2 {
-			t.Errorf("relay %d, tunnel %d; want 1 and 2", r, relayEvs(tu))
+		if r := len(evs(ra)); r != 1 || len(evs(tu)) != 2 {
+			t.Errorf("relay %d, tunnel %d; want 1 and 2", r, len(evs(tu)))
+		}
+	})
+	t.Run("no relay link took it", func(t *testing.T) {
+		s := newScripted(t, 500, 500, 500)
+		h, _, _ := setup(t, "", s.URL)
+		send(h, 1000, "done", false)
+		if sys.IsFile(h.coolFile("done")) {
+			t.Error("a cooldown after a done no relay link took")
+		}
+		send(h, 1010, "done", false)
+		if g := s.got(); len(g) != 4 {
+			t.Errorf("%d ingests; want 3 tries, then the next done", len(g))
 		}
 	})
 	t.Run("relay_cooldown=0", func(t *testing.T) {
-		h, ra, _ := setup(t, "relay_cooldown=0\n")
+		h, ra, _ := setup(t, "relay_cooldown=0\n", "")
 		send(h, 1000, "done", false)
 		send(h, 1001, "done", false)
-		if r := relayEvs(ra); r != 2 {
+		if r := len(evs(ra)); r != 2 {
 			t.Errorf("relay %d; want 2", r)
 		}
 	})

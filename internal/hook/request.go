@@ -319,7 +319,7 @@ func (r *request) alertRelays(ev string, rt route) {
 	}
 	e := r.h.newEvent(ev, r.h.Rid)
 	e.WaitOv, e.Fast, e.NoTunnel = "none", rt.fast, !r.tunnels()
-	r.h.later(Job{Kind: "send", Ev: e, Scope: "relay", Skip: rt.ids()})
+	r.h.later(Job{Kind: "send", Ev: e, Scope: "relay", Hold: r.holds(), Skip: rt.ids()})
 	r.h.flush()
 }
 

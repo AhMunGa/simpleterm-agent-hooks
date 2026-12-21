@@ -26,7 +26,7 @@ func Settings() map[string]any {
 	return map[string]any{
 		"claude_wait": h.waitCap("claude"), "codex_wait": h.waitCap("codex"), "agy_wait": h.waitCap("agy"), "opencode_wait": h.waitCap("opencode"),
 		"poll_wait": h.pollWait(), "done_delay": h.confInt("done_delay", 3), "bg_done_after": h.confInt("bg_done_after", 600),
-		"ask_delay": h.confInt("ask_delay", 2), "codex_goal_check": h.confInt("codex_goal_check", 5),
+		"ask_delay": h.confInt("ask_delay", 2), "codex_goal_check": h.confInt("codex_goal_check", 5), "relay_cooldown": h.relayCool(),
 		"usage": h.usageOn(), "usage_ask": h.confOn("usage_ask"), "usage_ask_codex": h.confOn("usage_ask_codex"),
 	}
 }
