@@ -101,6 +101,27 @@ CHANGELOG_EMPTY = re.compile(r"^(?:see changelog(?:\.md)?|tbd|todo|wip|n/?a|none
                              r"(?:\s*(?:,|and|&)\s*%s)*)$" % (CHANGELOG_VAGUE, CHANGELOG_VAGUE))
 CHANGELOG_COMMIT = re.compile(r"^(?:feat|fix|chore|docs?|tests?|refactor|perf|build|ci|style|revert)(?:\([^)]*\))?!?:\s")
 CHANGELOG_HASH = re.compile(r"\b(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b")
+CHANGELOG_UNRELEASED = "## Unreleased"
+
+
+def outside_comments(line, comment, n):
+    """The parts of a CHANGELOG.md line that are outside HTML comments (inline code taken out first, so a `<!--` in it
+    opens nothing), and the comment after it: the number of the line where one that is still open began, or None."""
+    seen, rest = [], re.sub(r"`[^`]*`", "", line)
+    while rest:
+        if comment is None:
+            k = rest.find("<!--")
+            if k < 0:
+                seen.append(rest)
+                break
+            seen.append(rest[:k])
+            rest, comment = rest[k + 4:], n
+        else:
+            k = rest.find("-->")
+            if k < 0:
+                break
+            rest, comment = rest[k + 3:], None
+    return "".join(seen), comment
 
 
 def changelog_read(item):
@@ -118,11 +139,33 @@ def changelog_faults(text, version, since=CHANGELOG_RULE_FROM):
     it breaks the rule. Every "## " heading is "## <version> - <YYYY-MM-DD>" (or "## Unreleased", first), newest first.
     version has a section with a bullet that says what changed: release-binaries.yml makes it the release's notes, and
     refuses the tag without one. A section from since on (and Unreleased) holds only "### " headings and bullets,
-    each on one line, as CHANGELOG_RULE says; the sections before since are history and stay as written."""
+    each on one line, as CHANGELOG_RULE says; the sections before since are history and stay as written.
+
+    What an HTML comment holds is neither a heading nor a bullet: GitHub shows none of it (nor this check reads it). A
+    comment that never closes hides the rest of the file, and a "## " heading inside one hides its section, so both are
+    faults; so is "## Unreleased" anywhere but as a heading of its own, at the start of its line (the header comment may
+    name it). A rewrite that took the first "## Unreleased" it found, the header comment's, cut the comment's end and
+    put the section into it, and every check passed (PR #61)."""
     rn = RN
-    faults, releases, fence = [], [], None
+    faults, releases, fence, comment, hidden = [], [], None, None, []
     for n, line in enumerate(text.replace("\r\n", "\n").split("\n"), 1):
+        opened = comment
+        if opened is not None:
+            # A line that starts inside a comment: neither a heading nor a fence, whatever it holds, and
+            # the text after the comment's end is read as any other.
+            seen, comment = outside_comments(line, comment, n)
+            if line.startswith("## "):
+                hidden.append((opened, n, line.rstrip()))
+            if CHANGELOG_UNRELEASED in seen:
+                faults.append('CHANGELOG.md line %d: "%s" is no heading here; put it alone on its own line, at its start'
+                              % (n, CHANGELOG_UNRELEASED))
+            continue
         inside, fence = fence is not None, rn.fenced(line, fence)
+        if not inside:
+            seen, comment = outside_comments(line, comment, n)
+            if CHANGELOG_UNRELEASED in seen and not line.startswith("## "):
+                faults.append('CHANGELOG.md line %d: "%s" is no heading here; put it alone on its own line, at its start'
+                              % (n, CHANGELOG_UNRELEASED))
         if not inside and line.startswith("## "):
             m = CHANGELOG_RELEASE.match(line.rstrip())
             releases.append({"n": n, "version": m.group(1) if m else None, "date": m.group(2) if m else None,
@@ -132,6 +175,15 @@ def changelog_faults(text, version, since=CHANGELOG_RULE_FROM):
                               % (n, line.rstrip()))
         elif releases:
             releases[-1]["body"].append((n, line))
+    for opened, n, head in hidden:
+        if opened != comment:
+            faults.append('CHANGELOG.md line %d: "%s" is inside the HTML comment opened on line %d, which GitHub hides '
+                          'with the section under it; close the comment (-->) above it' % (n, head, opened))
+    if comment is not None:
+        heads = [h for o, _, h in hidden if o == comment]
+        faults.append("CHANGELOG.md line %d: this HTML comment (<!--) never closes (-->): GitHub shows nothing after it and "
+                      "this check reads none of it%s; close it where it should end"
+                      % (comment, ', "%s" included' % heads[0] if heads else ""))
 
     above = None  # (SemVer key, version, date) of the release above
     for i, r in enumerate(releases):

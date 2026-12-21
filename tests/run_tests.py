@@ -9930,6 +9930,21 @@ def t_opencode_js(s):
                 len(done) == 1 and done[0]["plain_json"].get("msg") == "Ship it" and done[0]["received"] - t0 > 2.0,
                 str([(r["plain_json"].get("msg"), round(r["received"] - t0, 2)) for r in done]))
 
+        # An HTML comment's text is neither heading nor bullet: GitHub hides it, and so does the check (PR #61).
+        (cl_with("-->\n\n## Unreleased\n", '- What is not released yet goes under "## Unreleased\n'), "9.17.0",
+         ["never closes", "no section for 9.17.0"], "the header comment cut: its end gone, the sections in it"),
+        (cl_with("## Unreleased\n\n- **Next:** the app shows the next thing, in one line.\n",
+                 "<!--\n## Unreleased\n\n- **Next:** the app shows the next thing, in one line.\n-->\n"), "9.17.0",
+         ["inside the HTML comment"], "a section inside a comment"),
+        (cl_with("## Unreleased\n", "  ## Unreleased\n"), "9.17.0", ["no heading here"], "Unreleased not at its line's start"),
+        (cl_with("the next thing", "## Unreleased"), "9.17.0", ["no heading here"], "Unreleased inside a bullet"),
+        (cl_with("the next thing", "`## Unreleased` and <!-- a note --> the next thing"), "9.17.0", [],
+         "Unreleased in code and a comment inside a line"),
+        # (A fence inside a comment opens none here; release-notes.py, which makes the release's page, still reads one.)
+        (cl_with("  on as many lines as it likes.\n", "  on as many lines as it likes.\n```\na fence in a comment\n"), "9.17.0",
+         ["finds no notes for v9.17.0"], "a fence inside a comment"),
+        (cl_with("  on as many lines as it likes.\n-->", "  on as many lines as it likes. --> ## Unreleased"), "9.17.0",
+         ["no heading here"], "Unreleased after a comment's end"),
     # A background shell (`shell {background: true}`, measured on 2.2.5 with a
     # local model stub): the turn ends while it runs, its exit starts the
     # session again, and only that turn's end is done.
