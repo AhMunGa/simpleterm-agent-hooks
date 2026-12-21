@@ -5,10 +5,13 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 - One bullet per feature or fix, on one line, written for the people who use the hooks: that line alone tells
   what was added or fixed. Lead with the change in bold, then say briefly what it does for them.
 - No commit subjects, hashes or internal names that need the code to understand; details go in README.md, linked.
-- What is not released yet goes under "## Unreleased"; a release renames it "## <version> - <YYYY-MM-DD>".
-- The version of internal/version/version.go has its section, with at least one bullet, before its tag is pushed:
-  the section becomes the release's notes (scripts/release-notes.py), and release-binaries.yml refuses a tag without it.
--->
+- What is not released yet goes under "## Unreleased
+
+- **Done and error pushes start at "needs reply":** until the app has turned on alert levels for an agent, a `fmt=2` link gets only questions, approvals and sign-ins.
+- **Idle reminders stay in the app:** Claude Code's and Grok Build's `idle_prompt` reaches the app over SSH and no longer pushes to the phone.
+- **Pushes arrive about 4 seconds sooner while the app is closed,** for a device whose link file says `tunnel_routing=1` ([Tunnel first](README.md#through-the-ssh-connection-inside-tmux-too)).
+- **A relay switched off is left alone:** on `service_disabled` the hook stops retrying and waiting there, and skips that relay for a minute.
+- **A loop of short turns pushes once:** a second done (or error) within 45 s goes to the app only, unless you typed that turn ([Configuration](README.md#configuration)).
 
 ## 0.18.0 - 2026-12-21
 

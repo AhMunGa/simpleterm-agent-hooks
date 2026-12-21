@@ -191,16 +191,6 @@ func (h *Hook) hasTunnel() bool {
 	return false
 }
 
-// hasRelay tells whether a usable relay link is among the links.
-func (h *Hook) hasRelay() bool {
-	for _, f := range h.Links {
-		if l, _ := links.Load(f, h.runDir()); l != nil && !l.Tunnel {
-			return true
-		}
-	}
-	return false
-}
-
 // --- agent-hook.conf (if/hook-conf-file) ----------------------------------------
 
 // confVal is the value of a key: the first line key=value of that key decides,

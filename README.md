@@ -273,19 +273,23 @@ same `rid`; the hook's background child waits, never the agent. A relay link sti
 is away), when every tunnel that took it routes it, and after a hold: the relay then pushes at
 once instead of waiting 4 seconds to hear that the app showed it. Without a tunnel link to ask,
 or after an app that does not route (an older one), every relay link gets the event as before,
-without `fast`: the app may still tell the relay it showed it. A request that waits (an approval, `simpleterm ask`) is waited
-on at the tunnels at once and goes to the relays right after, beside that wait, so a relay that
-takes seconds to answer delays no decision made in the app; a `hold_sec` on it is not waited out
-(the relays get it then, without `fast`).
+without `fast`: the app may still tell the relay it showed it. A relay link whose file has
+`tunnel_routing=1` gets `fast` without a tunnel link too: with no tunnel here, that device's app
+is away. The app writes the line only for a device that has had an SSH tunnel to this host (its
+server allows forwarding) and keeps it only while that device's tunnels are on; otherwise a phone
+looking at the session without a tunnel would get a push it did not need. A request that waits
+(an approval, `simpleterm ask`) is waited on at the tunnels at once and goes to the relays right
+after, beside that wait, so a relay that takes seconds to answer delays no decision made in the
+app; a `hold_sec` on it is not waited out (the relays get it then, without `fast`).
 
 ## What it sends
 
 | Agent event | Alert (`ev`) | Badge (Claude Code, SimpleTerm sessions only) |
 |---|---|---|
 | Claude `PermissionRequest` | `permission` (waits for your answer, up to 540 s); for `AskUserQuestion` a `question` you can answer where the receiver takes answers (`fmt=2`) | waiting, then running |
-| Claude `PreToolUse` `AskUserQuestion`, `Notification` (idle, elicitation, input needed) | `question` (one per question: the `PermissionRequest` of the same question goes first, the `PreToolUse` one only when none came within `ask_delay`; `idle_prompt` only when no `done` was sent or is pending for the turn) | waiting (idle keeps done; `agent_needs_input`, another session's, leaves the badge) |
+| Claude `PreToolUse` `AskUserQuestion`, `Notification` (idle, elicitation, input needed) | `question` (one per question: the `PermissionRequest` of the same question goes first, the `PreToolUse` one only when none came within `ask_delay`; `idle_prompt` only when no `done` was sent or is pending for the turn, and to the SSH tunnel only) | waiting (idle keeps done; `agent_needs_input`, another session's, leaves the badge) |
 | Claude `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` | none (context, see below) | running |
-| Claude `Stop` / `StopFailure` | `done` (sent 3 s later on Claude Code, see below) / `error` or `auth` | done / idle, then error (a login error too) |
+| Claude `Stop` / `StopFailure` | `done` (sent 3 s later on Claude Code, see below; none for a subagent's own `Stop`, with `agent_id`) / `error` or `auth` | done / idle, then error (a login error too) |
 | Claude `Stop` with `background_tasks` in flight | none (and no idle question until the next turn), unless the last message asks you something (`question`), only services or tasks that ran before your prompt are left (`done`) | background (+ `bg_working`, see below); waiting (+ `bg_question`) for a question |
 | Claude `Stop` with `session_crons` set, turn started by a schedule | none (a question: `question`) | background, `scheduled: <schedule>` |
 | Claude `Stop` with no schedule left, turn started by a schedule | `done` to the SSH tunnel only, at once (the app lists it without an alert); one that ends asking you something is a plain `done` | `done_scheduled` (`done` when it asks) |
@@ -305,7 +309,7 @@ takes seconds to answer delays no decision made in the app; a `hold_sec` on it i
 | agy `PreInvocation` (the first of a turn, `invocationNum` 0) | `state` `running` (SSH tunnel only) | none |
 | agy `Stop` (fully idle) | `done` or `error` (`auth` when its error has `Error 401`, `UNAUTHENTICATED` or `API_KEY_INVALID`); after a plan for review a `question` (plan) | none |
 | agy `Stop` (not fully idle: a background command or a schedule left) | `state` `background` or `scheduled` (SSH tunnel only) | none |
-| Grok `Notification` `permission_prompt` (also "Plan approval requested"), `elicitation_dialog`, `idle_prompt` | `question`, with what is asked from the `PreToolUse` before it (`idle_prompt` only when no `done` was sent or is pending for the turn) | none |
+| Grok `Notification` `permission_prompt` (also "Plan approval requested"), `elicitation_dialog`, `idle_prompt` | `question`, with what is asked from the `PreToolUse` before it (`idle_prompt` only when no `done` was sent or is pending for the turn, and to the SSH tunnel only) | none |
 | Grok `SessionEnd`, `SubagentStart`, `SubagentStop` | `state` (SSH tunnel only) | none |
 | Grok `Stop` (`end_turn`) / `StopFailure` | `done` (none with `backgroundTasks` or `sessionCrons`, same rules as Claude) / `error` or `auth` | none |
 | Grok `StopCancelled` (instead of `Stop` when a turn ends without completing: Ctrl+C, a rejected permission) | `state` `idle` (`turn.end: interrupt`), as Claude Code's Esc | none |
@@ -329,7 +333,10 @@ seconds apart (each pause a random 0.75 to 1.25 of that), all within the send's 
 is the same body with the same `rid`, which the relay takes once, so a try whose answer was lost pushes
 nothing twice. A 4xx (400, 401, 403, 410, 413, 429) is never tried again, nor an SSH tunnel (its port may
 be another program's by then), and a hook never waits for a retry: a request it waits on is sent once, as
-before. The log shows each retry (`retry=1 in=512ms`) and the tries a send took (`tries=3`).
+before. The log shows each retry (`retry=1 in=512ms`) and the tries a send took (`tries=3`). A 503 whose
+error is `service_disabled` (the relay's operator turned its pushes off) is not tried again and ends a
+wait on that relay at once; the hook then sends that relay link nothing for a minute
+(`run/<link id>.paused`; the log says `service-disabled`).
 
 **States go to the SSH tunnel when they change.** A session's `state` (`running`, `background`,
 `scheduled`, `idle`, `ended`) goes only when it is not the one sent before, one a second at most: a
@@ -696,7 +703,9 @@ fields and skip the rest). The contract is in the SimpleTerm app's specs (`index
   for an agent the app has enabled) sends only waits (permission, question, plan, sign-in) and a
   `done` whose last message asks you something; **none** sends nothing to the relay. SSH tunnels and
   terminal signals always get everything, and `resolved` always reaches the relay links that got the
-  request. Without the file, or without the agent's own line in it, everything goes as before. The
+  request. Without the file, or without the agent's own line in it (an app that has not written it
+  yet), a relay link with `fmt=2` is at **needs reply**, the app's own default, and a link without
+  `fmt` (an older app or relay) gets everything, as before; `state` then carries `needs-reply`. The
   hook keeps a session's line with the session across `/clear`, a resume and a move between a tab
   and tmux or herdr, and only rewrites a file that is there (`v=1`, at most 65536 bytes, never
   through a symbolic link). What a level kept back is counted per session in
@@ -704,6 +713,15 @@ fields and skip the rest). The contract is in the SimpleTerm app's specs (`index
   `~/.simpleterm/relay-skip/log` (event, agent and level only, the last 5000 lines). Every `state`,
   `sub_start` and `sub_stop` carries `alerts` (the level that applies) and, with a session id,
   `alerts_skipped` (those counts), after `st`.
+- **Relay cooldown**: a session's `done` that asks you nothing reaches the relay links once within
+  `relay_cooldown` seconds (45; see [Configuration](#configuration)) of its last `done` that went to
+  them, and its `error` once within 45 seconds of its last `error`
+  (`~/.simpleterm/run/<session>.rcool.done`, `.rcool.error`; one the SSH tunnels kept from every
+  relay link, or that no relay link took, does not count), so an agent in a loop of short turns
+  pushes once, not at every turn. One held back is dropped there, not sent later; the SSH tunnels get
+  every one at once. A permission, a question, a sign-in, `resolved`, a `done` that asks you
+  something and the end of a turn you typed (`turn.by` `user`) are never held. A held one is logged
+  (`route ev=done cooldown`), not counted in `alerts_skipped`.
 
 ## `simpleterm notify`
 
@@ -1020,6 +1038,7 @@ bg_done_after=600 # a pause with only shells/monitors left: done after this many
 codex_goal_check=5 # seconds to wait for a Codex /goal's next turn before sending done
 done_delay=3      # seconds a done waits for a newer event of the session (another Stop hook); 0: at once (default 3 on Claude Code and Grok Build, 0 on the others)
 ask_delay=2       # seconds a Claude Code question from PreToolUse waits for its PermissionRequest (the answerable one)
+relay_cooldown=45 # seconds a session's done (one that asks nothing) or error stays off the relays after one went there; 0: off
 ```
 
 The first line of a key decides. Blanks around the line and the `=`, Windows line ends, a comment

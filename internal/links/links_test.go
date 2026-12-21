@@ -209,3 +209,18 @@ func TestListRevokedTakeNoPlace(t *testing.T) {
 		t.Errorf("got %v", got)
 	}
 }
+
+// tunnel_routing=1 marks a relay link whose device would have a tunnel here while its app is
+// connected; any other value, or none, does not. Older plugins skip the key.
+func TestLoadTunnelRouting(t *testing.T) {
+	f := fixture{t, t.TempDir(), t.TempDir()}
+	for _, c := range []struct {
+		line string
+		want bool
+	}{{"tunnel_routing=1", true}, {"tunnel_routing=0", false}, {"tunnel_routing=yes", false}, {"", false}} {
+		p := f.put(id(7), c.line, 0)
+		if l, why := Load(p, f.run); l == nil || l.TunnelRouting != c.want {
+			t.Errorf("%q: %+v %s", c.line, l, why)
+		}
+	}
+}

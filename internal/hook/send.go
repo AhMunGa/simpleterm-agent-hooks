@@ -33,6 +33,7 @@ type Event struct {
 	Applied            bool   // resolved: to the relay link whose decision was printed
 	Replay             bool   // a request sent again to a connection that opened while it waits
 	Fast               bool   // to a relay: the tunnels were asked first and this link needs the push now (if/relay-http#fast)
+	NoTunnel           bool   // to a relay: no tunnel link was there to ask; a link with tunnel_routing=1 needs the push now
 }
 
 func (h *Hook) newEvent(ev, rid string) *Event {
@@ -100,7 +101,9 @@ func (h *Hook) seal(l *links.Link, e *Event) (string, wire.Meta) {
 		b += ",\"nh\":\"" + wire.Sha256(e.Nonce) + "\""
 	}
 	// No seen wait at the relay (if/relay-http#fast): an end and a usage report push nothing to wait for.
-	if e.Fast && !l.Tunnel && e.Ev != "resolved" && e.Ev != "usage" {
+	// A link whose device reaches this host over a tunnel whenever its app is connected
+	// (tunnel_routing=1) needs the push now when there is no tunnel: its app is away.
+	if (e.Fast || (e.NoTunnel && l.TunnelRouting)) && !l.Tunnel && e.Ev != "resolved" && e.Ev != "usage" {
 		b += ",\"fast\":true"
 	}
 	return b + ",\"env\":" + env + "}", m
@@ -162,6 +165,7 @@ type route struct {
 	hold    int             // seconds; 0: no hold
 	holders []*links.Link   // the tunnels that hold it, asked after the hold
 	fast    bool            // a relay link left needs the push now (if/relay-http#fast)
+	away    bool            // no tunnel was asked: a relay link with tunnel_routing=1 needs the push now
 }
 
 // told is one tunnel's answer to an event.
@@ -176,9 +180,10 @@ type told struct {
 // when every tunnel that took it routes it (the devices connected have left themselves out).
 // Without a tunnel to ask, or after an app that took it without a word of routing, the app may
 // still tell the relay it showed it (seen, also from the terminal's own alerts), so the relay
-// waits for that as before. Of several holds the shortest counts.
+// waits for that as before, except to a relay link whose app would have a tunnel here if it were
+// connected (tunnel_routing=1, away). Of several holds the shortest counts.
 func routeOf(ts []told) route {
-	rt := route{skip: map[string]bool{}}
+	rt := route{skip: map[string]bool{}, away: len(ts) == 0}
 	took, routed := 0, 0
 	for _, t := range ts {
 		if !t.a.ok() {
@@ -273,7 +278,7 @@ func (h *Hook) post(ctx context.Context, l *links.Link, ev, body string, limit t
 	end := time.Now().Add(limit)
 	code, resp := l.Do(ctx, "POST", "/v1/ingest", body, limit, 4096)
 	tries := 1
-	for h.retry && !l.Tunnel && retryOK(code) && tries <= len(retryWaits) {
+	for h.retry && !l.Tunnel && retryOK(code) && !disabled(code, resp) && tries <= len(retryWaits) {
 		d := retryJitter(retryWaits[tries-1])
 		if time.Until(end)-d < retryMin || ctx.Err() != nil {
 			break
@@ -301,6 +306,10 @@ func (h *Hook) post(ctx context.Context, l *links.Link, ev, body string, limit t
 		_ = sys.Write(links.Revoked(h.runDir(), l.ID), "")
 	case 400:
 		a.err = keep(jsonx.GetMap(resp, "error")["error"], lower+strings.ToUpper(lower))
+	case 503:
+		if !l.Tunnel && disabled(code, resp) {
+			h.relayOff(l)
+		}
 	}
 	// The last event to a tunnel and its answer: a usage ask needs the app connected
 	// (if/usage-ask#conditions).
@@ -355,7 +364,41 @@ func (h *Hook) loadLink(file string) *links.Link {
 	if why != "" {
 		h.log("link-skip", why)
 	}
+	if l != nil && h.relayIsOff(l) {
+		h.log("link-skip link="+l.Short(), "service-disabled")
+		return nil
+	}
 	return l
+}
+
+// relayPause is how long a relay link that answered 503 service_disabled is not sent to: its
+// operator turned relay pushes off, and an event meanwhile would only be refused again. The
+// relay reads that switch about a minute late.
+const relayPause = 60 * time.Second
+
+// disabled tells whether an answer is a relay's 503 service_disabled (if/relay-http): trying
+// again, or polling on, would only be refused again.
+func disabled(code int, resp string) bool {
+	if code != 503 {
+		return false
+	}
+	e := jsonx.GetMap(resp, "error")["error"]
+	return e == "service_disabled" || e == "service-disabled"
+}
+
+// relayOff marks relay link l as off for relayPause: run/<link id>.paused.
+func (h *Hook) relayOff(l *links.Link) {
+	h.log("link="+l.Short(), "service-disabled: not sent to for "+strconv.Itoa(int(relayPause/time.Second))+"s")
+	_ = sys.Write(h.run(l.ID+".paused"), itoa(time.Now().Unix())+"\n")
+}
+
+// relayIsOff tells whether relay link l answered service_disabled within relayPause.
+func (h *Hook) relayIsOff(l *links.Link) bool {
+	if l.Tunnel {
+		return false
+	}
+	a, ok := sys.Age(h.run(l.ID + ".paused"))
+	return ok && a > -time.Minute && a < relayPause
 }
 
 func (h *Hook) loadLinks() (tunnels, relays []*links.Link) {
@@ -382,8 +425,11 @@ func (h *Hook) send(ev, rid, scope, file, text string) {
 		h.RidUsed = true
 	}
 	// Decided now, so that the run's later steps read it.
-	hold := scope != "tunnel" && h.hasRelay() && h.holdRelays(ev, rid)
-	h.later(Job{Kind: "send", Ev: h.newEvent(ev, rid), Scope: scope, NoRelay: hold, File: file, Text: text})
+	var hold relayHold
+	if scope != "tunnel" {
+		hold = h.holdRelays(ev, rid)
+	}
+	h.later(Job{Kind: "send", Ev: h.newEvent(ev, rid), Scope: scope, Hold: hold, File: file, Text: text})
 }
 
 // sendNow sends event ev to every link while the caller waits (simpleterm notify --strict),
@@ -393,8 +439,7 @@ func (h *Hook) sendNow(ev string) int {
 		return 0
 	}
 	h.RidUsed = true
-	hold := h.hasRelay() && h.holdRelays(ev, h.Rid)
-	return h.deliver(&Job{Kind: "send", Ev: h.newEvent(ev, h.Rid), Scope: "all", NoRelay: hold, Sync: true})
+	return h.deliver(&Job{Kind: "send", Ev: h.newEvent(ev, h.Rid), Scope: "all", Hold: h.holdRelays(ev, h.Rid), Sync: true})
 }
 
 // deliver sends a job's event. Tunnels go first, and their answers say which relay links
@@ -413,7 +458,7 @@ func (h *Hook) deliver(j *Job) int {
 	var held []*links.Link
 	var ts []told
 	took := 0
-	each := func(h *Hook, ls []*links.Link, e *Event) {
+	each := func(h *Hook, ls []*links.Link, e *Event) (n int) {
 		var wg sync.WaitGroup
 		for _, l := range ls {
 			wg.Go(func() {
@@ -422,6 +467,7 @@ func (h *Hook) deliver(j *Job) int {
 				defer mu.Unlock()
 				if a.ok() {
 					took++
+					n++
 				}
 				if a.ok() && j.File != "" {
 					_ = sys.Write(j.File, j.Text+"\n")
@@ -435,6 +481,7 @@ func (h *Hook) deliver(j *Job) int {
 			})
 		}
 		wg.Wait()
+		return n
 	}
 	if j.Scope != "relay" {
 		each(h, tunnels, j.Ev)
@@ -444,13 +491,15 @@ func (h *Hook) deliver(j *Job) int {
 	var wg sync.WaitGroup
 	c := *h
 	c.jobs = nil
-	if j.Scope != "tunnel" && !j.NoRelay && len(relays) > 0 {
+	// The relay links the session's level leaves (holdRelays).
+	relays = slices.DeleteFunc(relays, j.Hold.of)
+	if j.Scope != "tunnel" && len(relays) > 0 {
 		rt := j.route(h)
 		if j.Scope != "relay" {
 			rt = routeOf(ts)
 		}
 		if j.Sync && took > 0 && rt.hold > 0 && !rt.skipAll {
-			h.holdLater(j.Ev, rt)
+			h.holdLater(j.Ev, rt, j.Hold)
 		} else {
 			wg.Go(func() { c.toRelays(j.Ev, relays, rt, each) })
 		}
@@ -472,8 +521,8 @@ func (h *Hook) deliver(j *Job) int {
 
 // holdLater hands the relay links' part of event e, which a tunnel holds (route rt), to the
 // background child: it waits out the hold there and asks the tunnels that held it, as deliver
-// would have.
-func (h *Hook) holdLater(e *Event, rt route) {
+// would have. The links the session's level keeps it from (hold) stay out.
+func (h *Hook) holdLater(e *Event, rt route, hold relayHold) {
 	var files []string
 	for _, l := range rt.holders {
 		files = append(files, l.File)
@@ -481,11 +530,11 @@ func (h *Hook) holdLater(e *Event, rt route) {
 	c := *e
 	c.Fast = rt.fast
 	h.log("route ev="+e.Ev, "hold"+strconv.Itoa(rt.hold)+": in the background")
-	h.later(Job{Kind: "send", Ev: &c, Scope: "relay", Skip: rt.ids(), N: int64(rt.hold), A: files})
+	h.later(Job{Kind: "send", Ev: &c, Scope: "relay", Hold: hold, Skip: rt.ids(), N: int64(rt.hold), A: files})
 }
 
 // toRelays sends event e to the relay links route rt leaves.
-func (h *Hook) toRelays(e *Event, relays []*links.Link, rt route, each func(*Hook, []*links.Link, *Event)) {
+func (h *Hook) toRelays(e *Event, relays []*links.Link, rt route, each func(*Hook, []*links.Link, *Event) int) {
 	if rt.skipAll {
 		h.log("route ev="+e.Ev, "skip-all")
 		return
@@ -502,7 +551,7 @@ func (h *Hook) toRelays(e *Event, relays []*links.Link, rt route, each func(*Hoo
 		return
 	}
 	c := *e
-	c.Fast = rt.fast
+	c.Fast, c.NoTunnel = rt.fast, rt.away
 	if rt.hold > 0 {
 		if h.holdSeen(e, rt) {
 			return
@@ -514,7 +563,12 @@ func (h *Hook) toRelays(e *Event, relays []*links.Link, rt route, each func(*Hoo
 		c = *retimed(&c, now)
 		c.Fast = true
 	}
-	each(h, left, &c)
+	// The relay cooldown starts before the relay answers (it may wait seconds for a seen), and is
+	// put back when no relay link took the event.
+	undo := h.cooled(&c)
+	if each(h, left, &c) == 0 {
+		undo()
+	}
 }
 
 // retimed is a copy of event e with the time t: ts, and tms where its fields have one.
@@ -633,8 +687,11 @@ func (h *Hook) sendAgain(ev, scope string) {
 	if h.Spec != nil {
 		h.respec()
 	}
-	hold := scope != "tunnel" && h.hasRelay() && h.holdRelays(ev, h.Rid)
-	h.deliver(&Job{Ev: h.newEvent(ev, h.Rid), Scope: scope, NoRelay: hold})
+	var hold relayHold
+	if scope != "tunnel" {
+		hold = h.holdRelays(ev, h.Rid)
+	}
+	h.deliver(&Job{Ev: h.newEvent(ev, h.Rid), Scope: scope, Hold: hold})
 }
 
 // turnEnded: a turn ended without a state event (done, a question, error, auth). The

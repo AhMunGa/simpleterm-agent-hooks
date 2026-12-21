@@ -468,8 +468,10 @@
    ],
    "env": {},
    "conf": {},
-   "files": {},
-   "note": ""
+   "files": {
+    ".simpleterm/session-alerts": "v=1\nagent\tclaude-code\tv=1\nclaude-code\t872e63d5-f55f-46fa-93db-a0062d1259fb\t-\tall\tNOWEPOCH\n"
+   },
+   "note": "the session at all (session-alerts): a relay link with fmt=2 is at needs-reply without it"
   },
   {
    "name": "claude_stopfailure",
@@ -499,8 +501,10 @@
    ],
    "env": {},
    "conf": {},
-   "files": {},
-   "note": ""
+   "files": {
+    ".simpleterm/session-alerts": "v=1\nagent\tclaude-code\tv=1\nclaude-code\t872e63d5-f55f-46fa-93db-a0062d1259fb\t-\tall\tNOWEPOCH\n"
+   },
+   "note": "the session at all (session-alerts): a relay link with fmt=2 is at needs-reply without it"
   },
   {
    "name": "claude_subagent_perm",
@@ -3936,8 +3940,10 @@
    ],
    "env": {},
    "conf": {},
-   "files": {},
-   "note": ""
+   "files": {
+    ".simpleterm/session-alerts": "v=1\nagent\tclaude-code\tv=1\nclaude-code\t872e63d5-f55f-46fa-93db-a0062d1259fb\t-\tall\tNOWEPOCH\n"
+   },
+   "note": "the session at all (session-alerts): a relay link with fmt=2 is at needs-reply without it"
   }
  ]
 }

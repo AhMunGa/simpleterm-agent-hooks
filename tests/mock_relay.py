@@ -24,9 +24,10 @@ response. `req` defaults to the request's own req.id.
 Test control endpoints (no auth, loopback only):
   POST /_ctl/config   {"links":{id:{secret,enc,mac,push,decision,after,decisions,
                         revoked,decision_http,ingest_delay,dext,unknown_error,
-                        shown,qdec,push_seq,route,hold_check,refuse,refuse_seq}}}
+                        shown,qdec,push_seq,route,hold_check,refuse,refuse_seq,refuse_error}}}
                       refuse: {ev: HTTP code} for every ingest of that event; refuse_seq:
-                      {ev: [codes]} for its first ingests, one code each
+                      {ev: [codes]} for its first ingests, one code each; refuse_error: the
+                      error word of those answers (default refused)
                       route: fields added to every 200 ingest answer (the tunnel's routing:
                       skip_all_relays, skip_relay_links, hold_sec)
   GET  /_ctl/records  every request seen, with decrypted plaintext and checks
@@ -201,7 +202,7 @@ class Handler(BaseHTTPRequestHandler):
             rec["status"] = int(refuse)
             with LOCK:
                 STATE["records"].append(rec)
-            return self._send(int(refuse), {"ok": False, "error": "refused"})
+            return self._send(int(refuse), {"ok": False, "error": link.get("refuse_error", "refused")})
         if body.get("ev") == "question" and body.get("nh") is not None and link.get("qdec") is False:
             # A relay before R1 (or rolled back): no nh on a question.
             rec["status"] = 400
