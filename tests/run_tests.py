@@ -10188,6 +10188,8 @@ def t_release_notes(s):
 CHANGELOG_RULE, changelog_faults = RC.CHANGELOG_RULE, RC.changelog_faults
 
 
+# Its releases are far above and after any real one: t_release_check puts the released sections of this checkout under
+# it (cl_released), so a version or date the real history reaches would collide with a pinned release.
 CL_GOOD = """# Changelog
 
 <!--
@@ -10199,7 +10201,7 @@ CL_GOOD = """# Changelog
 
 - **Next:** the app shows the next thing, in one line.
 
-## 0.17.0 - 2027-01-02
+## 9.17.0 - 2099-01-02
 
 - **A feature:** the app shows what it does, in one line ([more](README.md#more)).
 
@@ -10228,51 +10230,51 @@ def cl_with(before, after):
 def t_changelog_rule(s):
     """CHANGELOG.md: the program's version always has a section with a real bullet (release-binaries.yml makes it the
     release's notes, and refuses the tag without one), and from 0.12.0 on every change is one line a person reads alone."""
-    new = "## 0.18.0 - 2027-02-01\n\n%s\n\n## 0.17.0 - 2027-01-02"
+    new = "## 9.18.0 - 2099-02-01\n\n%s\n\n## 9.17.0 - 2099-01-02"
     fix = "- **A fix:** the alert that went missing arrives again (#12)."
     for text, version, want, name in [
-        (CL_GOOD, "0.17.0", [], "a good one"),
-        (CL_GOOD.replace("\n", "\r\n"), "0.17.0", [], "CRLF lines"),
+        (CL_GOOD, "9.17.0", [], "a good one"),
+        (CL_GOOD.replace("\n", "\r\n"), "9.17.0", [], "CRLF lines"),
         (CL_GOOD, "0.12.0", [], "an older version of the program, with its section"),
         (CL_GOOD, "0.11.0", [], "the program's version in the history, as long as a bullet says something"),
-        (CL_GOOD, "0.18.0", ["no section for 0.18.0"], "the program's version has no section"),
-        (cl_with("## 0.17.0 - 2027-01-02", new % "- See CHANGELOG.md."), "0.18.0",
+        (CL_GOOD, "9.18.0", ["no section for 9.18.0"], "the program's version has no section"),
+        (cl_with("## 9.17.0 - 2099-01-02", new % "- See CHANGELOG.md."), "9.18.0",
          ["has no bullet that says", "does not say what changed"], "the release notes' fallback as the only bullet"),
-        (cl_with("## 0.17.0 - 2027-01-02", new % "See CHANGELOG.md."), "0.18.0",
+        (cl_with("## 9.17.0 - 2099-01-02", new % "See CHANGELOG.md."), "9.18.0",
          ["has no bullet that says", "only bullets"], "the fallback as a paragraph"),
-        (cl_with("## 0.17.0 - 2027-01-02", new % ""), "0.18.0", ["has no bullet that says"], "an empty section"),
-        (cl_with("## 0.17.0 - 2027-01-02", new % "- TBD"), "0.18.0", ["has no bullet that says", "does not say"], "TBD"),
-        (cl_with("## 0.17.0 - 2027-01-02", new % ""), "0.17.0", ["0.18.0 has no bullet"], "an empty section that is not the program's"),
-        (cl_with("in one line ([more]", "in\n  one line ([more]"), "0.17.0", ["goes on here"], "a wrapped bullet"),
-        (cl_with("in one line ([more](README.md#more)).", "in one line.\n  - and a bullet under it"), "0.17.0", ["goes on here"],
+        (cl_with("## 9.17.0 - 2099-01-02", new % ""), "9.18.0", ["has no bullet that says"], "an empty section"),
+        (cl_with("## 9.17.0 - 2099-01-02", new % "- TBD"), "9.18.0", ["has no bullet that says", "does not say"], "TBD"),
+        (cl_with("## 9.17.0 - 2099-01-02", new % ""), "9.17.0", ["9.18.0 has no bullet"], "an empty section that is not the program's"),
+        (cl_with("in one line ([more]", "in\n  one line ([more]"), "9.17.0", ["goes on here"], "a wrapped bullet"),
+        (cl_with("in one line ([more](README.md#more)).", "in one line.\n  - and a bullet under it"), "9.17.0", ["goes on here"],
          "a bullet under a bullet"),
-        (cl_with("- **A fix:**", "* **A fix:**"), "0.17.0", ["only bullets"], "another bullet mark"),
-        (cl_with("### Fixed", "Fixed:"), "0.17.0", ["only bullets"], "a paragraph"),
-        (cl_with("### Fixed", "```sh\nrun it\n```"), "0.17.0", ["only bullets"] * 3, "a code block"),
-        (cl_with("in one line", "in one line, " + "and then some more words " * 6), "0.17.0", ["characters, above 160"], "a long bullet"),
-        (cl_with("(README.md#more)", "(README.md#" + "more-and-" * 20 + "more)"), "0.17.0", [], "a long link target counts for nothing"),
-        (cl_with("- **A fix:** the alert", "- fix(relay): the alert"), "0.17.0", ["commit subject"], "a commit subject"),
-        (cl_with("arrives again (#12)", "arrives again (5e51b47)"), "0.17.0", ["commit hash"], "a commit hash"),
-        (cl_with("arrives again (#12)", "arrives again (a deadline of 2026, faded)"), "0.17.0", [], "words of hex letters are no hash"),
-        (cl_with("in one line ([more]", "in one line<br>([more]"), "0.17.0", ["line break"], "an HTML line break"),
-        (cl_with(fix, "- Bug fixes and performance improvements."), "0.17.0", ["does not say"], "a vague bullet"),
-        (cl_with(fix, "- **Fixes.**"), "0.17.0", ["does not say"], "a bullet of one word"),
-        (cl_with("## 0.17.0 - 2027-01-02", "## v0.17.0 (2027-01-02)"), "0.12.0", ["no release heading"], "a heading of another form"),
-        (cl_with("## 0.17.0 - 2027-01-02", "## 0.17 - 2027-01-02"), "0.12.0", ["not a SemVer"], "no SemVer version"),
-        (cl_with("## 0.17.0 - 2027-01-02", "## 0.17.0 - 2027-02-30"), "0.17.0", ["not a date"], "no date"),
-        (cl_with("## 0.12.0 - 2026-12-01", "## 0.17.0 - 2026-12-01"), "0.12.0", ["not below", "no section for 0.12.0"],
+        (cl_with("- **A fix:**", "* **A fix:**"), "9.17.0", ["only bullets"], "another bullet mark"),
+        (cl_with("### Fixed", "Fixed:"), "9.17.0", ["only bullets"], "a paragraph"),
+        (cl_with("### Fixed", "```sh\nrun it\n```"), "9.17.0", ["only bullets"] * 3, "a code block"),
+        (cl_with("in one line", "in one line, " + "and then some more words " * 6), "9.17.0", ["characters, above 160"], "a long bullet"),
+        (cl_with("(README.md#more)", "(README.md#" + "more-and-" * 20 + "more)"), "9.17.0", [], "a long link target counts for nothing"),
+        (cl_with("- **A fix:** the alert", "- fix(relay): the alert"), "9.17.0", ["commit subject"], "a commit subject"),
+        (cl_with("arrives again (#12)", "arrives again (5e51b47)"), "9.17.0", ["commit hash"], "a commit hash"),
+        (cl_with("arrives again (#12)", "arrives again (a deadline of 2026, faded)"), "9.17.0", [], "words of hex letters are no hash"),
+        (cl_with("in one line ([more]", "in one line<br>([more]"), "9.17.0", ["line break"], "an HTML line break"),
+        (cl_with(fix, "- Bug fixes and performance improvements."), "9.17.0", ["does not say"], "a vague bullet"),
+        (cl_with(fix, "- **Fixes.**"), "9.17.0", ["does not say"], "a bullet of one word"),
+        (cl_with("## 9.17.0 - 2099-01-02", "## v9.17.0 (2099-01-02)"), "0.12.0", ["no release heading"], "a heading of another form"),
+        (cl_with("## 9.17.0 - 2099-01-02", "## 9.17 - 2099-01-02"), "0.12.0", ["not a SemVer"], "no SemVer version"),
+        (cl_with("## 9.17.0 - 2099-01-02", "## 9.17.0 - 2099-02-30"), "9.17.0", ["not a date"], "no date"),
+        (cl_with("## 0.12.0 - 2026-12-01", "## 9.17.0 - 2026-12-01"), "0.12.0", ["not below", "no section for 0.12.0"],
          "a version twice"),
-        (cl_with("## 0.12.0 - 2026-12-01", "## 0.12.0 - 2027-02-01"), "0.17.0", ["dated after"], "an older release dated later"),
-        (cl_with("## 0.11.0 - 2026-11-01", "## 0.13.0 - 2026-11-01"), "0.17.0",
+        (cl_with("## 0.12.0 - 2026-12-01", "## 0.12.0 - 2099-02-01"), "9.17.0", ["dated after"], "an older release dated later"),
+        (cl_with("## 0.11.0 - 2026-11-01", "## 0.13.0 - 2026-11-01"), "9.17.0",
          ["not below", "goes on here", "goes on here", "only bullets"], "an older release above a newer one, under the rule"),
         (cl_with("## Unreleased\n\n- **Next:** the app shows the next thing, in one line.\n\n", "") +
-         "\n## Unreleased\n\n- **Later:** a section in the wrong place.\n", "0.17.0", ["comes first"], "Unreleased not first"),
+         "\n## Unreleased\n\n- **Later:** a section in the wrong place.\n", "9.17.0", ["comes first"], "Unreleased not first"),
     ]:
         got = changelog_faults(text, version)
         s.check("changelog rule: %s" % name, len(got) == len(want) and all(w in g for w, g in zip(want, got)),
                 "\n".join(got)[:1500])
     s.check("changelog rule: the sections before 0.12.0 stay as written",
-            changelog_faults(CL_GOOD, "0.17.0", since="0.11.0") != [] and changelog_faults(CL_GOOD, "0.17.0") == [])
+            changelog_faults(CL_GOOD, "9.17.0", since="0.11.0") != [] and changelog_faults(CL_GOOD, "9.17.0") == [])
     got = changelog_faults((ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), engine_version())
     s.check("changelog rule: this checkout keeps it (%s)" % engine_version(), got == [],
             "\n" + "\n".join(got) + "\nThe rule: " + CHANGELOG_RULE)
@@ -10329,22 +10331,22 @@ def t_release_check(s):
     def good_with(before, after):
         return good.replace(before, after, 1)
 
-    later = "## 0.18.0 - 2027-02-01\n\n%s\n\n## 0.17.0 - 2027-01-02"
+    later = "## 9.18.0 - 2099-02-01\n\n%s\n\n## 9.17.0 - 2099-01-02"
     for name, version, plugins, changelog, tag, want in [
-        ("a release of the plugins", "0.17.0", "0.17.0", good, "v0.17.0", []),
-        ("a release of the program alone", "0.17.0", "0.12.0", good, "v0.17.0", []),
-        ("no tag: the rules alone", "0.17.0", "0.17.0", good, None, []),
-        ("a tag of another version", "0.17.0", "0.17.0", good, "v0.17.1", ["the tag v0.17.1 is not v0.17.0"]),
-        ("no notes for the version", "0.18.0", "0.17.0", good, "v0.18.0", ["no section for 0.18.0"]),
-        ("the release notes' fallback as its notes", "0.18.0", "0.17.0",
-         good_with("## 0.17.0 - 2027-01-02", later % "- See CHANGELOG.md."), "v0.18.0", ["has no bullet that says", "does not say"]),
-        ("an empty section", "0.18.0", "0.17.0", good_with("## 0.17.0 - 2027-01-02", later % ""), "v0.18.0", ["has no bullet that says"]),
-        ("a wrapped bullet", "0.17.0", "0.17.0", good_with("in one line ([more]", "in\n  one line ([more]"), "v0.17.0", ["goes on here"]),
-        ("a manifest ahead of the program", "0.17.0", "0.18.0", good, "v0.17.0", ["above the program's"] * len(MANIFESTS)),
-        ("no CHANGELOG.md", "0.17.0", "0.17.0", None, "v0.17.0", ["CHANGELOG.md"]),
-        ("a released section edited", "0.17.0", "0.17.0", good_with(b16, b16 + " Edited."), None,
+        ("a release of the plugins", "9.17.0", "9.17.0", good, "v9.17.0", []),
+        ("a release of the program alone", "9.17.0", "0.12.0", good, "v9.17.0", []),
+        ("no tag: the rules alone", "9.17.0", "9.17.0", good, None, []),
+        ("a tag of another version", "9.17.0", "9.17.0", good, "v9.17.1", ["the tag v9.17.1 is not v9.17.0"]),
+        ("no notes for the version", "9.18.0", "9.17.0", good, "v9.18.0", ["no section for 9.18.0"]),
+        ("the release notes' fallback as its notes", "9.18.0", "9.17.0",
+         good_with("## 9.17.0 - 2099-01-02", later % "- See CHANGELOG.md."), "v9.18.0", ["has no bullet that says", "does not say"]),
+        ("an empty section", "9.18.0", "9.17.0", good_with("## 9.17.0 - 2099-01-02", later % ""), "v9.18.0", ["has no bullet that says"]),
+        ("a wrapped bullet", "9.17.0", "9.17.0", good_with("in one line ([more]", "in\n  one line ([more]"), "v9.17.0", ["goes on here"]),
+        ("a manifest ahead of the program", "9.17.0", "9.18.0", good, "v9.17.0", ["above the program's"] * len(MANIFESTS)),
+        ("no CHANGELOG.md", "9.17.0", "9.17.0", None, "v9.17.0", ["CHANGELOG.md"]),
+        ("a released section edited", "9.17.0", "9.17.0", good_with(b16, b16 + " Edited."), None,
          ["the section of 0.16.0 does not read as released"]),
-        ("a released section gone", "0.17.0", "0.17.0", good[:good.index("## 0.15.0 - ")] + good[good.index("## 0.14.2 - "):], None,
+        ("a released section gone", "9.17.0", "9.17.0", good[:good.index("## 0.15.0 - ")] + good[good.index("## 0.14.2 - "):], None,
          ["no section for 0.15.0"]),
     ]:
         rc, out = run(*(["--root", tree(re.sub(r"\W+", "-", name), version, plugins, changelog)] + ([tag] if tag else [])))
