@@ -189,7 +189,7 @@ func TestPollCodes(t *testing.T) {
 			waits := pollWaits(t)
 			s := newRelayScript(t, c.rs...)
 			h, l := retryHome(t, s.URL, false)
-			v := h.poll(context.Background(), l, "0123456789abcdef", "", time.Now().Add(time.Minute))
+			v := h.poll(context.Background(), l, "0123456789abcdef", "", time.Now().Add(time.Minute), pollStep)
 			var pauses []time.Duration
 			for _, d := range *waits {
 				pauses = append(pauses, d.Round(time.Second))
@@ -213,7 +213,7 @@ func TestPollCodes(t *testing.T) {
 		waits := pollWaits(t)
 		s := newRelayScript(t, reply{429, "rate-limited"}, reply{429, "rate-limited"}, reply{429, "rate-limited"}, reply{429, "rate-limited"}, end)
 		h, l := retryHome(t, s.URL, false)
-		h.poll(context.Background(), l, "0123456789abcdef", "", time.Now().Add(5*time.Second))
+		h.poll(context.Background(), l, "0123456789abcdef", "", time.Now().Add(5*time.Second), pollStep)
 		for _, d := range *waits {
 			if d > 5*time.Second {
 				t.Errorf("a pause of %v before a deadline 5 s away", d)

@@ -26,27 +26,17 @@ type Job struct {
 	Hold       bool     // send: the session's level keeps it from the relay links
 	Skip       []string // send to the relays (a request's alert): the link ids its tunnels left out
 	File, Text string   // send: written once a link took the event
-	Sync       bool     // send: the caller waits for it (deliver)
 	To         []Addressed
-	A          []string // send to the relays: the link files of the tunnels that hold it
-	N          int64    // send to the relays: the hold, in seconds
+	A          []string // the job's words, as its kind has them (a file, a rid, a version)
+	N          int64    // the job's number, as its kind has it (seconds, a size, a time)
 }
 
 // route is the route of a send to the relays alone: the request that sends it asked the
-// tunnels, and its event carries fast as their answers said. A hold (holdLater) waits for
-// the tunnels in A that held it, as they are now.
-func (j *Job) route(h *Hook) route {
+// tunnels, and its event carries fast as their answers said.
+func (j *Job) route() route {
 	rt := route{skip: map[string]bool{}, fast: j.Ev.Fast, away: j.Ev.NoTunnel}
 	for _, id := range j.Skip {
 		rt.skip[id] = true
-	}
-	if j.N > 0 && j.Scope == "relay" {
-		rt.hold = int(min(j.N, maxHold))
-		for _, f := range j.A {
-			if l := h.loadLink(f); l != nil && l.Tunnel {
-				rt.holders = append(rt.holders, l)
-			}
-		}
 	}
 	return rt
 }

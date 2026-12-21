@@ -346,9 +346,10 @@ func TestConfSet(t *testing.T) {
 		{"above the range", "{\"set\":{\"claude_wait\":\"541\"}}", "invalid-value", "claude_wait"},
 		{"a word of another case", "{\"set\":{\"usage_ask\":\"OFF\"}}", "invalid-value", "usage_ask"},
 		{"a line end in a value", "{\"set\":{\"auto_update\":\"on\\nusage=0\"}}", "invalid-value", "auto_update"},
-		{"all or nothing", "{\"set\":{\"claude_wait\":\"1\",\"poll_wait\":\"0\"}}", "invalid-value", "poll_wait"},
+		{"all or nothing", "{\"set\":{\"claude_wait\":\"1\",\"agy_wait\":\"111\"}}", "invalid-value", "agy_wait"},
+		{"poll_wait is no key since 0.19.0", "{\"set\":{\"poll_wait\":\"25\"}}", "invalid-key", "poll_wait"},
 		{"a number for a key the file does not have", "{\"set\":{\"nope\":5}}", "invalid-key", "nope"},
-		{"two values of another form: the first by name", "{\"set\":{\"poll_wait\":true,\"claude_wait\":1}}", "invalid-value", "claude_wait"},
+		{"two values of another form: the first by name", "{\"set\":{\"usage_ask\":true,\"claude_wait\":1}}", "invalid-value", "claude_wait"},
 		{"auto_update back to not asked", "{\"set\":{\"auto_update\":null}}", "invalid-value", "auto_update"},
 	} {
 		m := answer(t, ConfSet(strings.NewReader(c.body)))
@@ -749,11 +750,43 @@ func TestAlertsSet(t *testing.T) {
 		{"no sid, no marker", map[string]any{"set": map[string]any{"agent": "codex", "sid": "-", "marker": "-", "level": "all"}}, "invalid-sid"},
 		{"a level of another name", map[string]any{"set": map[string]any{"agent": "codex", "sid": "s", "marker": "-", "level": "loud"}}, "invalid-level"},
 		{"a time of another form", map[string]any{"set": map[string]any{"agent": "codex", "sid": "s", "marker": "-", "level": "all", "at": -1}}, "bad-request"},
+		{"a default of another name", map[string]any{"default": "loud"}, "invalid-default"},
+		{"a default that is empty", map[string]any{"default": ""}, "invalid-default"},
+		{"a default of another form", map[string]any{"default": 1}, "invalid-default"},
+		{"the word default as an agent", map[string]any{"agents": []string{"default"}}, "invalid-agent"},
 	} {
 		if m := answer(t, AlertsSet(in(c.req))); m["error"] != c.code {
 			t.Errorf("%s: %v", c.name, m)
 		}
 	}
+	t.Run("default", func(t *testing.T) {
+		_ = os.WriteFile(p, []byte("v=1\nagent\tcodex\tv=1\n"), 0o600)
+		if s := HostState(); s.AlertsDefault != nil || !strings.Contains(usageJSON(s), "\"alertsDefault\":null") {
+			t.Errorf("no default line: %v", s.AlertsDefault)
+		}
+		m := answer(t, AlertsSet(strings.NewReader("{\"v\":1,\"default\":\"none\"}")))
+		if b, _ := os.ReadFile(p); m["changed"] != true || m["default"] != "none" || string(b) != "v=1\ndefault\tnone\nagent\tcodex\tv=1\n" {
+			t.Errorf("set: %v %q", m, b)
+		}
+		if s := HostState(); s.AlertsDefault == nil || *s.AlertsDefault != "none" {
+			t.Errorf("state: %v", s.AlertsDefault)
+		}
+		// Without the key the default stays; with it, the same value writes nothing.
+		m = answer(t, AlertsSet(in(map[string]any{"agents": []string{"opencode"}})))
+		if b, _ := os.ReadFile(p); m["changed"] != true || m["default"] != "none" || !strings.HasPrefix(string(b), "v=1\ndefault\tnone\n") {
+			t.Errorf("an agent beside it: %v %q", m, b)
+		}
+		if m = answer(t, AlertsSet(strings.NewReader("{\"default\":\"none\"}"))); m["changed"] != false {
+			t.Errorf("the same default: %v", m)
+		}
+		m = answer(t, AlertsSet(strings.NewReader("{\"default\":null}")))
+		if b, _ := os.ReadFile(p); m["changed"] != true || m["default"] != nil || strings.Contains(string(b), "default") {
+			t.Errorf("null: %v %q", m, b)
+		}
+		if _, ok := m["default"]; !ok {
+			t.Errorf("no default in the answer: %v", m)
+		}
+	})
 	_ = os.WriteFile(p, []byte("v=2\nfuture\n"), 0o600)
 	if m := answer(t, AlertsSet(in(map[string]any{"agents": []string{"codex"}}))); m["error"] != "later-format" {
 		t.Errorf("%v", m)

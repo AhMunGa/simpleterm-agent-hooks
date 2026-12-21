@@ -223,43 +223,28 @@ func (r *request) sendAll() {
 // holds tells whether the session's alert level keeps the request from the relay links.
 func (r *request) holds() bool { return r.h.holdRelays(r.ev, r.h.Rid) }
 
-// route is what the tunnels' answers to the request say of its relay links (routeOf). A
-// request waits on its tunnels and holds no relay's copy back: where a tunnel asks for a hold
-// the relays get it now, without fast, so that the relay's seen wait still spares the device
-// that holds it a second alert.
+// route is what the tunnels' answers to the request say of its relay links (routeOf).
 func (r *request) route() route {
-	var ts []told
+	var told []answer
 	for _, k := range r.links {
 		if k.l.Tunnel && k.took {
-			ts = append(ts, told{k.l, k.ans})
+			told = append(told, k.ans)
 		}
 	}
-	rt := routeOf(ts)
-	if rt.hold > 0 && !rt.skipAll {
-		r.h.log("route ev="+r.ev, "hold"+itoa(int64(rt.hold))+": a request's relays now, without fast")
-		rt.hold, rt.holders, rt.fast = 0, nil, false
-	}
-	return rt
+	return routeOf(told)
 }
 
 // relays are the request's relay links that the session's level (hold) and route rt leave, those
 // the route leaves out logged.
 func (r *request) relays(rt route, hold bool) (left []*reqLink) {
-	n := 0
 	for _, k := range r.links {
 		switch {
 		case k.l.Tunnel, hold:
-			continue
 		case rt.skip[k.l.ID]:
 			r.h.log("route ev="+r.ev, "skip link="+k.l.Short())
 		default:
 			left = append(left, k)
 		}
-		n++
-	}
-	if rt.skipAll && n > 0 {
-		r.h.log("route ev="+r.ev, "skip-all")
-		return nil
 	}
 	return left
 }
@@ -271,10 +256,6 @@ func (r *request) relays(rt route, hold bool) (left []*reqLink) {
 // the request's: no send, no wait, no end.
 func (r *request) relaysLater(rt route) {
 	h := r.h
-	if rt.skipAll {
-		r.relays(rt, false)
-		return
-	}
 	left := r.relays(rt, r.holds())
 	if len(left) == 0 {
 		return
@@ -303,10 +284,6 @@ func (r *request) relaysLater(rt route) {
 // alertRelays has the background child send the relay links route rt leaves a copy nobody
 // can decide.
 func (r *request) alertRelays(ev string, rt route) {
-	if rt.skipAll {
-		r.relays(rt, false)
-		return
-	}
 	left := r.relays(rt, r.holds())
 	if len(left) == 0 {
 		return
@@ -349,15 +326,21 @@ func (r *request) send(k *reqLink, rid string, dec bool, waitOv string, fast boo
 	r.note(k, d.a, d.nonce, d.dec)
 }
 
-// event is the request as it goes to a link now: decidable (dec) with a nonce.
+// event is the request as it goes to a link now: decidable (dec) with a nonce and the time the
+// hook still waits for it.
 func (r *request) event(rid string, dec bool, waitOv string, fast bool) *Event {
 	e := r.h.newEvent(r.ev, rid)
 	e.WaitOv, e.Fast, e.NoTunnel = waitOv, fast, !r.tunnels()
 	if dec {
-		e.Nonce = newNonce()
+		e.Nonce, e.WaitSec = newNonce(), r.waitSec()
 	}
 	return e
 }
+
+// waitSec is how many seconds the hook still waits for a decision, counted from the time of an
+// event made now (its ts): wait_sec of a copy with a nonce (if/event-v2-request#wait-sec), so the
+// app knows when the request's buttons stop counting. 1 at least.
+func (r *request) waitSec() int64 { return max(r.deadline.Unix()-r.h.Now, 1) }
 
 // sealPost seals event e for link l and posts it. It changes nothing of the request, so it may
 // go beside the loop, with h a copy of the run then.
@@ -400,8 +383,8 @@ func (r *request) poll(k *reqLink) {
 		return
 	}
 	k.waiting = true
-	l, rid, nonce := k.l, k.rid, k.nonce
-	go func() { r.got <- gotVerdict{k, r.h.poll(r.ctx, l, rid, nonce, r.deadline)} }()
+	l, rid, nonce, step := k.l, k.rid, k.nonce, r.h.pollWait()
+	go func() { r.got <- gotVerdict{k, r.h.poll(r.ctx, l, rid, nonce, r.deadline, step)} }()
 }
 
 // loop waits for the first decision that applies, or for what ends the wait: out is

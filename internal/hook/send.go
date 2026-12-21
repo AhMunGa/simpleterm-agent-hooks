@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
@@ -34,6 +33,7 @@ type Event struct {
 	Replay             bool   // a request sent again to a connection that opened while it waits
 	Fast               bool   // to a relay: the tunnels were asked first and this link needs the push now (if/relay-http#fast)
 	NoTunnel           bool   // to a relay: no tunnel link was there to ask; a link with tunnel_routing=1 needs the push now
+	WaitSec            int64  // a copy with a nonce: the seconds from its ts until the hook stops waiting (wait_sec)
 }
 
 func (h *Hook) newEvent(ev, rid string) *Event {
@@ -52,7 +52,7 @@ func (h *Hook) plain(l *links.Link, e *Event) (string, wire.Meta) {
 	}
 	w := wire.Event{Rid: e.Rid, Ev: e.Ev, App: h.App, Nonce: e.Nonce, Host: jsonx.TextAll(l.Label), Cwd: h.CwdF,
 		Title: e.TitleF, HasTitle: e.Ev == "notify", Msg: e.MsgF, HasMsg: !e.NoMsg, TS: e.TS,
-		Spec: spec, Tunnel: l.Tunnel, Decide: e.Nonce != "", WaitOv: e.WaitOv, Replay: e.Replay}
+		Spec: spec, Tunnel: l.Tunnel, Decide: e.Nonce != "", WaitOv: e.WaitOv, Replay: e.Replay, WaitSec: e.WaitSec}
 	if e.Ev == "usage" {
 		w.UsageV1, w.UsageV2 = e.UsageV1, e.UsageV2
 	}
@@ -103,20 +103,19 @@ type answer struct {
 	err   string // the error code of a 400
 	tries int    // the tries it took (post)
 
-	// A tunnel's routing fields (if/ssh-tunnel-http#routing), each only in its own form.
-	skipAll bool     // skip_all_relays: no relay link gets the event
-	skipIDs []string // skip_relay_links: this device's own relay links
-	holdSec int      // hold_sec, 1 to 330: the relays get it after the hold, unless the tunnel saw it
-	routed  bool     // the answer carried one of them: the tunnel routes this event
+	// A tunnel's routing field (if/ssh-tunnel-http#routing): skip_relay_links, this device's own
+	// relay links, which have the event already.
+	skipIDs []string
+	routed  bool // the answer carried it: the tunnel routes this event
 }
 
 func (a answer) ok() bool { return a.code == 200 }
 
-// maxHold is the longest hold_sec a tunnel asks for (if/ssh-tunnel-http#routing).
-const maxHold = 330
-
-// readRoute takes the routing fields of a tunnel's 200 answer. A value not in its form is
-// left out, as absent; the first of a key given twice counts.
+// readRoute takes the routing field of a tunnel's 200 answer, skip_relay_links: ids of 32
+// lowercase hex, each once, links.Max at most. One not in its form is left out, as absent; the
+// first of a key given twice counts. No other field is read: an app's answer leaves out only the
+// relay links of the device that has the event, and every other relay link gets it (a duplicate,
+// never a missed alert).
 func (a *answer) readRoute(resp string) {
 	seen := map[string]bool{}
 	for _, f := range jsonx.Facts(resp) {
@@ -124,40 +123,20 @@ func (a *answer) readRoute(resp string) {
 			continue
 		}
 		seen[f.P] = true
-		switch n, ok := strings.CutPrefix(f.P, "skip_relay_links."); {
-		case f.P == "skip_all_relays":
-			a.skipAll = f.T == 'r' && f.V == "true"
-		case f.P == "hold_sec":
-			if f.T == 'r' && jsonx.IsDigits(f.V) {
-				v, ok := sys.Uint(f.V)
-				if !ok || v > maxHold {
-					v = maxHold
-				}
-				a.holdSec = int(v)
-			}
-		case ok && jsonx.IsDigits(n) && f.T == 's' && wire.IsHex(f.V, 32) && len(a.skipIDs) < links.Max &&
-			!slices.Contains(a.skipIDs, f.V):
+		if n, ok := strings.CutPrefix(f.P, "skip_relay_links."); ok && jsonx.IsDigits(n) && f.T == 's' &&
+			wire.IsHex(f.V, 32) && len(a.skipIDs) < links.Max && !slices.Contains(a.skipIDs, f.V) {
 			a.skipIDs = append(a.skipIDs, f.V)
 		}
 	}
-	a.routed = a.skipAll || len(a.skipIDs) > 0 || a.holdSec > 0
+	a.routed = len(a.skipIDs) > 0
 }
 
 // route is what the tunnels' answers to one event say of its relay links
 // (if/ssh-tunnel-http#routing).
 type route struct {
-	skipAll bool
-	skip    map[string]bool // relay link ids left out
-	hold    int             // seconds; 0: no hold
-	holders []*links.Link   // the tunnels that hold it, asked after the hold
-	fast    bool            // a relay link left needs the push now (if/relay-http#fast)
-	away    bool            // no tunnel was asked: a relay link with tunnel_routing=1 needs the push now
-}
-
-// told is one tunnel's answer to an event.
-type told struct {
-	l *links.Link
-	a answer
+	skip map[string]bool // relay link ids left out
+	fast bool            // a relay link left needs the push now (if/relay-http#fast)
+	away bool            // no tunnel was asked: a relay link with tunnel_routing=1 needs the push now
 }
 
 // routeOf reads the answers of the tunnels the event went to. A relay link left gets it with
@@ -167,30 +146,23 @@ type told struct {
 // Without a tunnel to ask, or after an app that took it without a word of routing, the app may
 // still tell the relay it showed it (seen, also from the terminal's own alerts), so the relay
 // waits for that as before, except to a relay link whose app would have a tunnel here if it were
-// connected (tunnel_routing=1, away). Of several holds the shortest counts.
-func routeOf(ts []told) route {
-	rt := route{skip: map[string]bool{}, away: len(ts) == 0}
+// connected (tunnel_routing=1, away). told are the answers of the tunnels asked.
+func routeOf(told []answer) route {
+	rt := route{skip: map[string]bool{}, away: len(told) == 0}
 	took, routed := 0, 0
-	for _, t := range ts {
-		if !t.a.ok() {
+	for _, a := range told {
+		if !a.ok() {
 			continue
 		}
 		took++
-		if t.a.routed {
+		if a.routed {
 			routed++
 		}
-		rt.skipAll = rt.skipAll || t.a.skipAll
-		for _, id := range t.a.skipIDs {
+		for _, id := range a.skipIDs {
 			rt.skip[id] = true
 		}
-		if t.a.holdSec > 0 {
-			rt.holders = append(rt.holders, t.l)
-			if rt.hold == 0 || t.a.holdSec < rt.hold {
-				rt.hold = t.a.holdSec
-			}
-		}
 	}
-	rt.fast = (len(ts) > 0 && took == 0) || (took > 0 && routed == took)
+	rt.fast = (len(told) > 0 && took == 0) || (took > 0 && routed == took)
 	return rt
 }
 
@@ -299,9 +271,7 @@ func (h *Hook) post(ctx context.Context, l *links.Link, ev, body string, limit t
 	push := ""
 	switch code {
 	case 200:
-		// A tunnel's "held": true (it holds the request back for a wait the user is looking at)
-		// counts as suppressed: nothing more is sent there. A tunnel that opens later still gets the
-		// request as a replay (relink.go).
+		// A tunnel answers sent or suppressed and asks for nothing more (if/ssh-tunnel-http#push).
 		if push = keep(jsonx.GetMap(resp, "push")["push"], lower); push != "" {
 			a.push = push
 		}
@@ -336,28 +306,13 @@ func (h *Hook) post(ctx context.Context, l *links.Link, ev, body string, limit t
 	}
 	words := []string{"ingest ev=" + ev, "link=" + l.Short(), "http=" + code3(code), "push=" + push}
 	if a.routed {
-		words = append(words, "route="+a.routeWords())
+		words = append(words, "route=skip"+strconv.Itoa(len(a.skipIDs)))
 	}
 	if tries > 1 {
 		words = append(words, "tries="+strconv.Itoa(tries))
 	}
 	h.log(words...)
 	return a
-}
-
-// routeWords are a tunnel's routing fields for the log: skip-all, skip<n>, hold<s>.
-func (a answer) routeWords() string {
-	var w []string
-	if a.skipAll {
-		w = append(w, "skip-all")
-	}
-	if len(a.skipIDs) > 0 {
-		w = append(w, "skip"+strconv.Itoa(len(a.skipIDs)))
-	}
-	if a.holdSec > 0 {
-		w = append(w, "hold"+strconv.Itoa(a.holdSec))
-	}
-	return strings.Join(w, ",")
 }
 
 func code3(c int) string {
@@ -482,25 +437,23 @@ func (h *Hook) sendNow(ev string) int {
 		return 0
 	}
 	h.RidUsed = true
-	return h.deliver(&Job{Kind: "send", Ev: h.newEvent(ev, h.Rid), Scope: "all", Hold: h.holdRelays(ev, h.Rid), Sync: true})
+	return h.deliver(&Job{Kind: "send", Ev: h.newEvent(ev, h.Rid), Scope: "all", Hold: h.holdRelays(ev, h.Rid)})
 }
 
 // deliver sends a job's event. Tunnels go first, and their answers say which relay links
-// still get it (if/ssh-tunnel-http#routing): none when the user has it on a device that
-// needs no other, not that device's own, and after a hold only when the tunnel that held it
-// did not see it. A relay link left gets it with fast where nothing would tell the relay it
-// was seen; otherwise the relay holds the push a few seconds to hear the app's seen, so a
-// device that is connected gets no second alert.
+// still get it (if/ssh-tunnel-http#routing): not the relay links of a device that has it there.
+// A relay link left gets it with fast where nothing would tell the relay it was seen; otherwise
+// the relay holds the push a few seconds to hear the app's seen, so a device that is connected
+// gets no second alert.
 //
-// It gives the number of links that took the event (HTTP 200). A job the caller waits for
-// (Sync: simpleterm notify --strict) knows that it arrived once a tunnel took it: a hold that
-// tunnel asks for then goes on in the background child, with the relay links it leaves.
+// It gives the number of links that took the event (HTTP 200), for a caller that waits for it
+// (sendNow: simpleterm notify --strict).
 func (h *Hook) deliver(j *Job) int {
 	tunnels, relays := h.loadLinks()
 	var mu sync.Mutex
-	var ts []told
+	var told []answer
 	took := 0
-	each := func(h *Hook, ls []*links.Link, e *Event) (n int) {
+	each := func(ls []*links.Link, e *Event) (n int) {
 		var wg sync.WaitGroup
 		for _, l := range ls {
 			wg.Go(func() {
@@ -515,7 +468,7 @@ func (h *Hook) deliver(j *Job) int {
 					_ = sys.Write(j.File, j.Text+"\n")
 				}
 				if l.Tunnel {
-					ts = append(ts, told{l, a})
+					told = append(told, a)
 				}
 			})
 		}
@@ -523,57 +476,23 @@ func (h *Hook) deliver(j *Job) int {
 		return n
 	}
 	if j.Scope != "relay" {
-		each(h, tunnels, j.Ev)
+		each(tunnels, j.Ev)
 	}
-	// Beside the other sends of the child (a hold may last minutes), with a copy of the run.
-	var wg sync.WaitGroup
-	c := *h
-	c.jobs = nil
 	// The relay links, unless the session's level keeps the event from them (holdRelays).
-	if j.Hold {
-		relays = nil
-	}
-	if j.Scope != "tunnel" && len(relays) > 0 {
-		rt := j.route(h)
+	if !j.Hold && j.Scope != "tunnel" && len(relays) > 0 {
+		rt := j.route()
 		if j.Scope != "relay" {
-			rt = routeOf(ts)
+			rt = routeOf(told)
 		}
-		if j.Sync && took > 0 && rt.hold > 0 && !rt.skipAll {
-			h.holdLater(j.Ev, rt)
-		} else {
-			wg.Go(func() { c.toRelays(j.Ev, relays, rt, each) })
-		}
-	}
-	wg.Wait()
-	// The log is trimmed for a run that wrote to it.
-	if atomic.LoadInt32(&c.logged) != 0 {
-		atomic.StoreInt32(&h.logged, 1)
+		h.toRelays(j.Ev, relays, rt, each)
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	return took
 }
 
-// holdLater hands the relay links' part of event e, which a tunnel holds (route rt), to the
-// background child: it waits out the hold there and asks the tunnels that held it, as deliver
-// would have (only for an event the session's level leaves to the relay links).
-func (h *Hook) holdLater(e *Event, rt route) {
-	var files []string
-	for _, l := range rt.holders {
-		files = append(files, l.File)
-	}
-	c := *e
-	c.Fast = rt.fast
-	h.log("route ev="+e.Ev, "hold"+strconv.Itoa(rt.hold)+": in the background")
-	h.later(Job{Kind: "send", Ev: &c, Scope: "relay", Skip: rt.ids(), N: int64(rt.hold), A: files})
-}
-
 // toRelays sends event e to the relay links route rt leaves.
-func (h *Hook) toRelays(e *Event, relays []*links.Link, rt route, each func(*Hook, []*links.Link, *Event) int) {
-	if rt.skipAll {
-		h.log("route ev="+e.Ev, "skip-all")
-		return
-	}
+func (h *Hook) toRelays(e *Event, relays []*links.Link, rt route, each func([]*links.Link, *Event) int) {
 	var left []*links.Link
 	for _, l := range relays {
 		if rt.skip[l.ID] {
@@ -587,80 +506,12 @@ func (h *Hook) toRelays(e *Event, relays []*links.Link, rt route, each func(*Hoo
 	}
 	c := *e
 	c.Fast, c.NoTunnel = rt.fast, rt.away
-	if rt.hold > 0 {
-		if h.holdSeen(e, rt) {
-			return
-		}
-		// Sent minutes later, with the time it goes: a receiver takes no event more than
-		// 5 minutes off. The same rid.
-		now := time.Now()
-		h.Now, h.TS = now.Unix(), now.Unix()
-		c = *retimed(&c, now)
-		c.Fast = true
-	}
 	// The relay cooldown starts before the relay answers (it may wait seconds for a seen), and is
 	// put back when no relay link took the event.
 	undo := h.cooled(&c)
-	if each(h, left, &c) == 0 {
+	if each(left, &c) == 0 {
 		undo()
 	}
-}
-
-// retimed is a copy of event e with the time t: ts, and tms where its fields have one.
-func retimed(e *Event, t time.Time) *Event {
-	c := *e
-	c.TS = itoa(t.Unix())
-	if e.Spec != nil {
-		s := *e.Spec
-		s.Lines = slices.Clone(s.Lines)
-		for k := range s.Lines {
-			if s.Lines[k].P == "tms" {
-				s.Lines[k].V = itoa(t.UnixMilli())
-			}
-		}
-		c.Spec = &s
-	}
-	return &c
-}
-
-// holdSeen waits out a tunnel's hold, then asks each tunnel that held event e whether the
-// user saw it there (if/ssh-tunnel-http#hold-check). Only 200 with seen true counts: an
-// unknown rid, an app without the check, no answer or a tunnel that is gone means the relays
-// get it (a duplicate, never a missed alert).
-func (h *Hook) holdSeen(e *Event, rt route) bool {
-	d := time.Duration(rt.hold) * time.Second
-	if ms, ok := sys.Uint(sys.TestEnv("HOLD_MS")); ok {
-		d = time.Duration(ms) * time.Millisecond
-	}
-	h.log("hold ev="+e.Ev, "sec="+strconv.Itoa(rt.hold), "tunnels="+strconv.Itoa(len(rt.holders)))
-	time.Sleep(d)
-	var seen atomic.Bool
-	var wg sync.WaitGroup
-	for _, l := range rt.holders {
-		wg.Go(func() {
-			// The connection may have ended meanwhile, and its port be another's now.
-			if now, _ := links.Load(l.File, h.runDir()); now == nil || now.URL != l.URL {
-				h.log("hold-check link="+l.Short(), "gone")
-				return
-			}
-			code, resp := l.Do(context.Background(), "GET", "/v1/hold-check?rid="+e.Rid, "", 5*time.Second, 4096)
-			s := false
-			if code == 200 {
-				for _, f := range jsonx.Facts(resp) {
-					if f.P == "seen" {
-						s = f.T == 'r' && f.V == "true"
-						break
-					}
-				}
-			}
-			h.log("hold-check link="+l.Short(), "http="+code3(code), "seen="+strconv.FormatBool(s))
-			if s {
-				seen.Store(true)
-			}
-		})
-	}
-	wg.Wait()
-	return seen.Load()
 }
 
 // testInt is test-only number SIMPLETERM_HOOK_TEST_<name>, def outside tests.

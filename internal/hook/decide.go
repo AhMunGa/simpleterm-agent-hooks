@@ -82,7 +82,9 @@ const (
 //	503 service-disabled     the wait on this link ends; the link gets nothing for relayPause
 //	no answer                a tunnel's connection ended: the wait on it ends; a relay: again 2 s later
 //	408, other 5xx           asks again 2 s later (a 408 comes from a proxy, never the relay)
-func (h *Hook) poll(ctx context.Context, l *links.Link, rid, nonce string, deadline time.Time) verdict {
+//
+// step is one long poll's seconds (pollWait), read by the caller before the poll goes beside it.
+func (h *Hook) poll(ctx context.Context, l *links.Link, rid, nonce string, deadline time.Time, step int64) verdict {
 	none := verdict{r: "none", x: "none"}
 	pause := func(d time.Duration) bool {
 		if left := time.Until(deadline); d > left {
@@ -90,7 +92,6 @@ func (h *Hook) poll(ctx context.Context, l *links.Link, rid, nonce string, deadl
 		}
 		return pollPause(ctx, d)
 	}
-	step := h.pollWait()
 	limited := 0 // 429s in a row
 	for ctx.Err() == nil {
 		left := int64(time.Until(deadline) / time.Second)

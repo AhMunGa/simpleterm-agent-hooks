@@ -459,8 +459,6 @@ func (a *asker) run(ctx context.Context, cancel func()) int {
 			a.fail("cannot write " + h.runDir())
 		}
 		h.RidUsed = true
-		// agent-hook.conf is read once, before the polls read it side by side.
-		h.pollWait()
 		a.deadline = deadline
 		if len(ls) > 0 {
 			a.startGuard()

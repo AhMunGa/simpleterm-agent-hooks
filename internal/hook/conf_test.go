@@ -4,9 +4,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 )
 
 // The read vectors of SimpleTerm if/hook-conf-vectors#read-vectors.
@@ -55,6 +58,14 @@ func TestConfVectors(t *testing.T) {
 			}
 			continue
 		}
+		if v.Key == "poll_wait" {
+			// No key since 0.19.0: R21-R23 are how an older plugin read it. A long poll is 25 s,
+			// whatever the file says.
+			if keyOf(v.Key) != nil || h.pollWait() != pollStep {
+				t.Errorf("%s poll_wait: a key, or a poll of %d s", v.ID, h.pollWait())
+			}
+			continue
+		}
 		switch k := keyOf(v.Key); {
 		case k == nil:
 			t.Errorf("%s: no reader for key %s (%s)", v.ID, v.Key, v.What)
@@ -97,11 +108,8 @@ func TestConfKeys(t *testing.T) {
 		big := k.name + "=" + itoa(k.hi+1) + "\n"
 		hb := &Hook{Agent: "claude", conf: &big}
 		want := k.hi + 1
-		switch {
-		case k.cap:
+		if k.cap {
 			want = k.hi
-		case k.outside:
-			want, _ = strconv.ParseInt(k.def, 10, 64)
 		}
 		if got := hb.confSecs(k.name); got != want {
 			t.Errorf("%s above the app's range: %d, want %d", k.name, got, want)
@@ -224,7 +232,10 @@ func TestConfEdit(t *testing.T) {
 		{"set and reset at once", "codex_wait=30 # half\nusage_ask=off\n",
 			map[string]*string{"codex_wait": nil, "usage_ask": p("on")}, "# half\nusage_ask=on\n", ""},
 		{"all or nothing: one refused, none written", "claude_wait=1\n",
-			map[string]*string{"claude_wait": p("2"), "poll_wait": p("0")}, "", "invalid-value"},
+			map[string]*string{"claude_wait": p("2"), "agy_wait": p("111")}, "", "invalid-value"},
+		{"poll_wait is no key since 0.19.0", "poll_wait=7\n", map[string]*string{"poll_wait": p("25")}, "", "invalid-key"},
+		{"a poll_wait line stays as a line the hooks do not read", "poll_wait=7\n",
+			map[string]*string{"claude_wait": p("90")}, "poll_wait=7\nclaude_wait=90\n", ""},
 		{"a key the file does not have", "", map[string]*string{"claude": p("1")}, "", "invalid-key"},
 		{"a key of another case", "", map[string]*string{"CLAUDE_WAIT": p("1")}, "", "invalid-key"},
 		{"leading zeros", "", map[string]*string{"claude_wait": p("090")}, "", "invalid-value"},
@@ -255,7 +266,7 @@ func TestConfEdit(t *testing.T) {
 }
 
 func TestConfValues(t *testing.T) {
-	text := "\xef\xbb\xbfclaude_wait = '90' # x\r\nfoo=1\nusage_ask=\nusage_ask=off\n# poll_wait=3\nauto_update=yes\n"
+	text := "\xef\xbb\xbfclaude_wait = '90' # x\r\nfoo=1\nusage_ask=\nusage_ask=off\npoll_wait=3\nauto_update=yes\n"
 	got := ConfValues(text)
 	want := map[string]string{"claude_wait": "90", "usage_ask": "", "auto_update": "yes"}
 	if len(got) != len(want) {
@@ -265,5 +276,36 @@ func TestConfValues(t *testing.T) {
 		if g, ok := got[k]; !ok || g != v {
 			t.Errorf("%s: %q %v, want %q", k, g, ok, v)
 		}
+	}
+}
+
+// One long poll is 25 seconds, whatever agent-hook.conf says (poll_wait is no key since 0.19.0); a
+// test build takes 1 to 25 from SIMPLETERM_HOOK_TEST_POLL_WAIT, a released one never.
+func TestPollWait(t *testing.T) {
+	askHome(t)
+	h := New("claude", "")
+	if err := sys.MkPrivate(h.StDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.StDir, "agent-hook.conf"), []byte("poll_wait=7\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	was := sys.Testing
+	t.Cleanup(func() { sys.Testing = was })
+	for _, c := range []struct {
+		testing bool
+		env     string
+		want    int64
+	}{
+		{false, "", 25}, {false, "3", 25}, {true, "", 25}, {true, "3", 3}, {true, "0", 25}, {true, "26", 25}, {true, "x", 25},
+	} {
+		sys.Testing = c.testing
+		t.Setenv("SIMPLETERM_HOOK_TEST_POLL_WAIT", c.env)
+		if got := h.pollWait(); got != c.want {
+			t.Errorf("test build %v, %q: %d, want %d", c.testing, c.env, got, c.want)
+		}
+	}
+	if _, ok := Settings()["poll_wait"]; ok {
+		t.Error("settings name poll_wait")
 	}
 }

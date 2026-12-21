@@ -78,8 +78,9 @@ func asEvent(h *Hook, ev string, asks bool) {
 }
 
 // Where the levels do not apply (no file, a later format, no line of the agent's own), the relay
-// links are at needs-reply; where they apply, at the session's level. Explicit all and none lines
-// are as before.
+// links are at the file's default line, else needs-reply; where they apply, at the session's
+// level, else the default line's, else needs-reply. Explicit all and none lines are as before, and
+// a session's line always wins over the default.
 func TestLevelWithoutFile(t *testing.T) {
 	type c struct {
 		ev   string
@@ -103,6 +104,28 @@ func TestLevelWithoutFile(t *testing.T) {
 			[]c{{"done", false, none}, {"error", false, none}, {"question", false, none}}},
 		{"none", "v=1\nagent\tclaude-code\tv=1\nclaude-code\ts1\t-\tnone\t100\n", "none",
 			[]c{{"done", true, held}, {"question", false, held}, {"permission", false, held}, {"resolved", false, none}}},
+		// The default line: the device's default level, for a session without a line of its own.
+		{"default all, no agent line", "v=1\ndefault\tall\n", "all",
+			[]c{{"done", false, none}, {"error", false, none}, {"question", false, none}}},
+		{"default none, no agent line", "v=1\ndefault\tnone\n", "none",
+			[]c{{"done", true, held}, {"question", false, held}, {"permission", false, held}, {"auth", false, held},
+				{"notify", false, none}, {"resolved", false, none}, {"test", false, none}, {"usage", false, none}}},
+		{"default none, another agent's line only", "v=1\ndefault\tnone\nagent\tcodex\tv=1\nclaude-code\ts1\t-\tall\t100\n", "none",
+			[]c{{"question", false, held}}},
+		{"default all, the agent's line, no session line", "v=1\nagent\tclaude-code\tv=1\ndefault\tall\n", "all",
+			[]c{{"done", false, none}, {"error", false, none}}},
+		{"default none, the session's line all wins", "v=1\ndefault\tnone\nagent\tclaude-code\tv=1\nclaude-code\ts1\t-\tall\t100\n", "all",
+			[]c{{"done", false, none}, {"question", false, none}}},
+		{"default all, the session's line none wins", "v=1\ndefault\tall\nagent\tclaude-code\tv=1\nclaude-code\ts1\t-\tnone\t100\n", "none",
+			[]c{{"done", true, held}, {"question", false, held}}},
+		{"default needs-reply", "v=1\ndefault\tneeds-reply\n", "needs-reply",
+			[]c{{"done", false, held}, {"done", true, none}, {"question", false, none}}},
+		{"the last default line that is read counts", "v=1\ndefault\tnone\ndefault\tall\ndefault\tloud\n", "all",
+			[]c{{"done", false, none}}},
+		{"a default line of another form is not read", "v=1\ndefault\tloud\ndefault\tall\tx\ndefault\t\nDEFAULT\tall\n", "needs-reply",
+			[]c{{"done", false, held}, {"question", false, none}}},
+		{"a default line in a later format is not read", "v=2\ndefault\tall\n", "needs-reply",
+			[]c{{"done", false, held}}},
 	} {
 		t.Run(f.name, func(t *testing.T) {
 			h := costRun(t)
@@ -126,6 +149,41 @@ func TestLevelWithoutFile(t *testing.T) {
 				t.Errorf("state alerts %+v, want %s", ps, f.alerts)
 			}
 		})
+	}
+}
+
+// The default line decides before the route: at none a done goes to no relay link, also one with
+// tunnel_routing=1 and no tunnel here (its app is away); at all it goes there, with fast.
+func TestDefaultLevelRouting(t *testing.T) {
+	for _, c := range []struct {
+		text     string
+		n        int
+		withFast bool
+	}{{"v=1\ndefault\tnone\n", 0, false}, {"v=1\ndefault\tall\n", 1, true}} {
+		ra := newFake(t)
+		h := costRun(t)
+		costLink(t, h, idR, ra.URL, true, false)
+		costAlerts(t, h, c.text)
+		asEvent(h, "done", false)
+		h.deliver(&Job{Kind: "send", Ev: h.newEvent("done", h.Rid), Scope: "all", Hold: h.holdRelays("done", h.Rid)})
+		if g := ra.got("/v1/ingest"); len(g) != c.n || (c.n > 0 && fast(g[0].body) != c.withFast) {
+			t.Errorf("%q: relay %+v", c.text, g)
+		}
+	}
+}
+
+// A script's alerts (simpleterm notify, simpleterm ask) are of no agent session: a default line
+// keeps none of them from the relay links.
+func TestDefaultLevelScript(t *testing.T) {
+	h := costRun(t)
+	costLink(t, h, idR, "http://127.0.0.1:1", false, false)
+	costAlerts(t, h, "v=1\ndefault\tnone\n")
+	h.App = "script"
+	for _, ev := range []string{"notify", "permission", "question"} {
+		asEvent(h, ev, false)
+		if h.holdRelays(ev, h.Rid) {
+			t.Errorf("a script's %s kept back", ev)
+		}
 	}
 }
 
@@ -320,7 +378,7 @@ func TestServiceDisabled(t *testing.T) {
 		d := newDisabled(t, "service_disabled")
 		h, l := retryHome(t, d.URL, false)
 		start := time.Now()
-		v := h.poll(context.Background(), l, "0123456789abcdef", testNonce, time.Now().Add(30*time.Second))
+		v := h.poll(context.Background(), l, "0123456789abcdef", testNonce, time.Now().Add(30*time.Second), pollStep)
 		if v.r != "none" || d.hits("/v1/decision") != 1 || time.Since(start) > 5*time.Second {
 			t.Errorf("%+v after %d polls, %v", v, d.hits("/v1/decision"), time.Since(start))
 		}
@@ -420,7 +478,7 @@ func TestRelayCooldown(t *testing.T) {
 	})
 	t.Run("kept from every relay by the tunnel", func(t *testing.T) {
 		h, ra, tu := setup(t, "", "")
-		tu.set(func(f *fakeLink) { f.answer = "{\"ok\":true,\"push\":\"sent\",\"skip_all_relays\":true}" })
+		tu.set(func(f *fakeLink) { f.answer = "{\"ok\":true,\"push\":\"sent\",\"skip_relay_links\":[\"" + idR + "\"]}" })
 		send(h, 1000, "done", false)
 		tu.set(func(f *fakeLink) { f.answer = "{\"ok\":true,\"push\":\"sent\"}" })
 		send(h, 1010, "done", false)

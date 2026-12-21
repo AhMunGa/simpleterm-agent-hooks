@@ -228,7 +228,6 @@ func askRequest(t *testing.T, ls ...*reqLink) (*request, context.CancelFunc) {
 		t.Fatal(err)
 	}
 	h.RidUsed = true
-	h.pollWait()
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &request{h: h, ev: ev, mode: "shared", id: h.Spec.S("req.id"), win: h.Spec.S("req.win"), ctx: ctx,
 		got: make(chan gotVerdict, 4*links.Max), w: &claudeWindow{h: h}, links: ls, deadline: time.Now().Add(30 * time.Second)}
@@ -282,6 +281,7 @@ func TestReplay(t *testing.T) {
 		Rid, Nonce string
 		Replay     bool
 		TS         int64
+		WaitSec    int64 `json:"wait_sec"`
 		Req        struct{ ID, Win string }
 	}
 	if err := json.Unmarshal([]byte(p), &j); err != nil {
@@ -289,6 +289,10 @@ func TestReplay(t *testing.T) {
 	}
 	if !j.Replay || j.Rid != r.h.Rid || j.Req.ID != r.id || len(j.Nonce) != 32 || j.TS < time.Now().Unix()-5 {
 		t.Errorf("the replay: %s", p)
+	}
+	// The time its hook still waits, from its own ts: the request's 30 s less what went by.
+	if left := r.deadline.Unix() - j.TS; j.WaitSec < 1 || j.WaitSec > 30 || j.WaitSec != left {
+		t.Errorf("wait_sec %d, %d s left from its ts: %s", j.WaitSec, left, p)
 	}
 	// "replay" comes after the other v2 fields, before ts.
 	if k := strings.Index(p, ",\"replay\":true"); k < strings.Index(p, "\"req\":") || k > strings.Index(p, ",\"ts\":") {

@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -105,5 +106,36 @@ func TestScriptNoLevel(t *testing.T) {
 	h.common()
 	if !h.Al.Synced {
 		t.Error("claude: not read")
+	}
+}
+
+// doctor's alerts: the file's state, its lines and the level of its default line, null without one.
+func TestAlertsDoctor(t *testing.T) {
+	askHome(t)
+	h := New("notify", "")
+	if a := Alerts(); a.File != "none" || a.Default != nil {
+		t.Errorf("no file: %+v", a)
+	}
+	if err := sys.MkPrivate(h.StDir); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ text, want string }{
+		{"v=1\ndefault\tnone\nagent\tcodex\tv=1\n", "none"},
+		{"v=1\nagent\tcodex\tv=1\ndefault\tall\n", "all"},
+		{"v=1\nagent\tcodex\tv=1\nagent\tclaude-code\tv=1\n", ""},
+		{"v=1\ndefault\tloud\nagent\tcodex\tv=1\n", ""},
+	} {
+		if err := os.WriteFile(h.alertFile(), []byte(c.text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		a := Alerts()
+		b, _ := json.Marshal(a)
+		got := ""
+		if a.Default != nil {
+			got = *a.Default
+		}
+		if a.File != "ok" || a.Lines != 2 || got != c.want || (c.want == "" && !strings.Contains(string(b), "\"default\":null")) {
+			t.Errorf("%q: %s", c.text, b)
+		}
 	}
 }

@@ -196,7 +196,7 @@ func (r *request) replay(l *links.Link) {
 	h.TS = h.Now
 	h.respec()
 	e := h.newEvent(r.ev, h.Rid)
-	e.WaitOv, e.Replay, e.Nonce = "", true, newNonce()
+	e.WaitOv, e.Replay, e.Nonce, e.WaitSec = "", true, newNonce(), r.waitSec()
 	k := &reqLink{l: l, rid: h.Rid, inflight: true}
 	r.links = append(r.links, k)
 	// The guard of simpleterm ask hears of it before it goes.

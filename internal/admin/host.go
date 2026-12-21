@@ -262,6 +262,7 @@ type State struct {
 	Values          map[string]string `json:"values"`   // agent-hook.conf's keys that have a line, the value as read
 	Settings        map[string]any    `json:"settings"` // agent-hook.conf as the hooks take it
 	Alerts          File              `json:"alerts"`
+	AlertsDefault   *string           `json:"alertsDefault"` // the level of session-alerts' default line, null: none (needs-reply)
 	Links           []LinkState       `json:"links"`
 }
 
@@ -284,7 +285,9 @@ func HostState() State {
 	var conf []byte
 	out.Conf, conf = readFile(filepath.Join(d, "agent-hook.conf"), maxConf)
 	out.Values = hook.ConfValues(string(conf))
-	out.Alerts, _ = readFile(filepath.Join(d, "session-alerts"), maxConf)
+	var alerts []byte
+	out.Alerts, alerts = readFile(filepath.Join(d, "session-alerts"), maxConf)
+	out.AlertsDefault = alertsDefault(out.Alerts, alerts)
 	out.Links = linkStates(filepath.Join(d, "links"), filepath.Join(d, "run"))
 	return out
 }
@@ -857,11 +860,26 @@ func ReinstallSet(in io.Reader) Reply {
 
 // --- session-alerts ---------------------------------------------------------------------------
 
+// alertsDefault is the level of the default line of session-alerts f, b as readFile read it: nil
+// without one, or for a file that cannot be read.
+func alertsDefault(f File, b []byte) *string {
+	if f.Error != "" {
+		return nil
+	}
+	if d := hook.AlertsDefault(string(b), f.Cut && !bytes.HasSuffix(b, []byte("\n"))); d != "" {
+		return &d
+	}
+	return nil
+}
+
 // AlertsSet makes the app's write of session-alerts (if/session-alerts-file#writing-app):
-// {"agents": [...], "set": {"agent", "sid", "marker", "level", "at"}}, each optional. It edits
-// the file as it is under the lock the hooks' rewrites take too, so neither loses the other's
-// change; at is the line's time (default: now). A symbolic link is followed and stays; the file
-// is mode 600 (as the hooks write it), a new one has the header first.
+// {"agents": [...], "set": {"agent", "sid", "marker", "level", "at"}, "default": level or null},
+// at least one of them. It edits the file as it is under the lock the hooks' rewrites take too, so
+// neither loses the other's change; at is the line's time (default: now). "default" sets the
+// device's default level, the level of every session without a line of its own (all, needs-reply,
+// none), and null removes it (needs-reply); without the key the default line stays as it is. A
+// symbolic link is followed and stays; the file is mode 600 (as the hooks write it), a new one has
+// the header first.
 func AlertsSet(in io.Reader) Reply {
 	var req struct {
 		Agents []string `json:"agents"`
@@ -872,11 +890,24 @@ func AlertsSet(in io.Reader) Reply {
 			Level  string `json:"level"`
 			At     *int64 `json:"at"`
 		} `json:"set"`
+		// Absent: nil; null: the bytes null.
+		Default json.RawMessage `json:"default"`
 	}
 	if r, ok := request(in, &req); !ok {
 		return r
 	}
 	e := hook.AlertEdit{Agents: req.Agents}
+	if len(req.Default) > 0 {
+		var d *string
+		if json.Unmarshal(req.Default, &d) != nil || (d != nil && *d == "") {
+			return refuse(hook.ErrAlertsDefault.Error())
+		}
+		v := ""
+		if d != nil {
+			v = *d
+		}
+		e.Default = &v
+	}
 	if s := req.Set; s != nil {
 		at := time.Now().Unix()
 		if s.At != nil {
@@ -887,7 +918,7 @@ func AlertsSet(in io.Reader) Reply {
 		}
 		e.Set = &hook.AlertSet{Agent: s.Agent, Sid: s.Sid, Marker: s.Marker, Level: s.Level, At: at}
 	}
-	if len(e.Agents) == 0 && e.Set == nil {
+	if len(e.Agents) == 0 && e.Set == nil && e.Default == nil {
 		return refuse("bad-request", "field", "set")
 	}
 	if err := e.Check(); err != nil {
@@ -933,5 +964,5 @@ func AlertsSet(in io.Reader) Reply {
 	if changed && string(b) != text {
 		return refuse("verify-failed", "path", tilde(p))
 	}
-	return done(map[string]any{"changed": changed, "file": f})
+	return done(map[string]any{"changed": changed, "file": f, "default": alertsDefault(f, b)})
 }

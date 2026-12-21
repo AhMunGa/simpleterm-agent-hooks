@@ -2,6 +2,7 @@ package hook
 
 import (
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -37,12 +38,11 @@ const (
 
 // confKey is a key of agent-hook.conf: how the hooks take its value and what conf set writes.
 type confKey struct {
-	name    string
-	kind    int
-	def     string // the canonical default, written by a reset that cannot remove the line; "" none
-	lo, hi  int64  // the seconds conf set writes (the app's range)
-	cap     bool   // the hooks take a larger value as hi
-	outside bool   // the hooks take a value outside lo-hi as the default
+	name string
+	kind int
+	def  string // the canonical default, written by a reset that cannot remove the line; "" none
+	hi   int64  // the most seconds conf set writes (the app's range is 0 to hi)
+	cap  bool   // the hooks take a larger value as hi
 }
 
 // day is the most seconds conf set writes for a key the hooks do not bound (a typo of
@@ -50,7 +50,8 @@ type confKey struct {
 const day = 86400
 
 // confKeys are the keys of the file (if/hook-conf-file#keys, and relay_cooldown), in the order
-// conf set changes them.
+// conf set changes them. poll_wait is none since 0.19.0: a long poll is pollStep, and a line of it
+// is kept as any line the hooks do not read.
 var confKeys = [...]confKey{
 	{name: "usage", kind: kFlag, def: "1"},
 	{name: "usage_ask", kind: kWord, def: "on"},
@@ -59,7 +60,6 @@ var confKeys = [...]confKey{
 	{name: "codex_wait", def: "60", hi: 540, cap: true},
 	{name: "opencode_wait", def: "540", hi: 540, cap: true},
 	{name: "agy_wait", def: "0", hi: 110, cap: true}, // its hook's timeout is 120 s
-	{name: "poll_wait", def: "25", lo: 1, hi: 25, outside: true},
 	{name: "bg_done_after", def: "600", hi: day},
 	{name: "codex_goal_check", def: "5", hi: day},
 	{name: "done_delay", hi: day}, // 3 on Claude Code and Grok Build, 0 on the others (doneDelay)
@@ -81,7 +81,7 @@ func keyOf(name string) *confKey {
 func (k *confKey) secs(v string, def int64) int64 {
 	n, ok := sys.Uint(v)
 	switch {
-	case !ok, k.outside && (n < k.lo || n > k.hi):
+	case !ok:
 		return def
 	case k.cap && n > k.hi:
 		return k.hi
@@ -99,7 +99,7 @@ func (k *confKey) canonical(v string) bool {
 		return v == "on" || v == "off"
 	}
 	n, ok := sys.Uint(v)
-	return ok && (v == "0" || v[0] != '0') && n >= k.lo && n <= k.hi
+	return ok && (v == "0" || v[0] != '0') && n <= k.hi
 }
 
 // --- reading ---------------------------------------------------------------------------------
@@ -212,8 +212,21 @@ func (h *Hook) waitCap(agent string) int64 {
 	return h.confSecs("claude_wait")
 }
 
-// pollWait is one long-poll's seconds: 1 to 25.
-func (h *Hook) pollWait() int64 { return h.confSecs("poll_wait") }
+// pollStep is one long poll's seconds: the most a tunnel or the relay holds a poll before it
+// answers pending (if/ssh-tunnel-http#decision), so a decision comes at once and a wait costs the
+// fewest requests.
+const pollStep = 25
+
+// pollWait is one long poll's seconds: pollStep. A test build (-tags hooktest) takes 1 to 25 from
+// SIMPLETERM_HOOK_TEST_POLL_WAIT, also in a run without SIMPLETERM_HOOK_TEST=1: the suite's mock
+// relays answer a poll the hook gave up only when it is over, and are waited for at every case's
+// end (tests/run_tests.py). A released program never reads it.
+func (h *Hook) pollWait() int64 {
+	if n, ok := sys.Uint(os.Getenv("SIMPLETERM_HOOK_TEST_POLL_WAIT")); sys.Testing && ok && n >= 1 && n <= pollStep {
+		return n
+	}
+	return pollStep
+}
 
 // doneDelay is the seconds a done waits: 3 where a newer event of the session may come within
 // moments.

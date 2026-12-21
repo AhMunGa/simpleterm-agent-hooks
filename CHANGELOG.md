@@ -18,12 +18,15 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 - **`scan` no longer reports `channel` or `direct`:** every plugin follows `release`, and a Copilot plugin installed without the marketplace reads as missing.
 - **A failed Claude Code turn writes only `error` to the screen,** with no `idle` before it.
 - **Every link takes answers and decisions on questions:** a link file's `fmt` line is no longer read, and `link set` changes only `tunnel_routing`.
-- **Held requests are sent once:** a tunnel's `held` answer counts as `suppressed`; the hook no longer sends the request again every 5 seconds.
+- **Each event goes to the app's tunnel once:** `held` counts as `suppressed`, and no `hold_sec` is waited out: the relays get the event at once.
+- **The app knows how long a request waits:** each copy a device can decide carries `wait_sec`, the seconds its hook still waits ([What it sends](README.md#what-it-sends)).
+- **Closed-app pushes follow the device's default alert level:** `alerts set` takes `"default"` for sessions without their own level ([Admin commands](README.md#admin-commands)).
+- **A long poll is always 25 seconds:** `poll_wait` is no longer read, and `conf set` refuses it ([Configuration](README.md#configuration)).
 - **A relay with status pushes off gets none for a minute:** after `status-disabled` no done, error or notify goes there, while approvals and questions do.
 - **A relay that refuses a decision poll is not asked again,** and repeated 429s back off from 2 to 16 seconds ([Retries](README.md#what-it-sends)).
 - **Long Korean questions keep their choice buttons on a phone:** the alert's text is cut to 100 characters before a question would be dropped.
 - **Script alerts open where they ran:** `simpleterm notify`, `simpleterm ask` and `doctor --send-test` tell the app their tab and tmux or herdr pane.
-- **Done and error pushes start at "needs reply":** until the app has turned on alert levels for an agent, a relay link gets only questions, approvals and sign-ins.
+- **Done and error pushes start at "needs reply":** until the app sets a level or the device's default, a relay link gets only questions, approvals and sign-ins.
 - **Idle reminders stay in the app:** Claude Code's and Grok Build's `idle_prompt` reaches the app over SSH and no longer pushes to the phone.
 - **Pushes arrive about 4 seconds sooner while the app is closed,** for a device whose link file says `tunnel_routing=1` ([Tunnel first](README.md#through-the-ssh-connection-inside-tmux-too)).
 - **A relay switched off is left alone:** on `service_disabled` the hook stops retrying and waiting there, and skips that relay for a minute.
