@@ -619,6 +619,9 @@ func (h *Hook) claude() {
 				h.sessTurn("idle", "")
 			}
 		}
+		if h.Event != "PostCompact" {
+			h.sessModel()
+		}
 	case "Stop":
 		// A title's Stop writes nothing: a pause still on the screen keeps its mark.
 		h.noteTurn()
@@ -646,6 +649,7 @@ func (h *Hook) codex() {
 		h.usageReport()
 		if h.Event == "SessionStart" {
 			h.sessStart()
+			h.sessModel()
 		}
 	case "UserPromptSubmit":
 		// The turn before ended on a failure still watched, with no hook: the state
@@ -987,6 +991,7 @@ func (h *Hook) copilot() {
 		if f := h.sessFile(); f != "" && !sys.IsFile(f+".json") {
 			h.sessTurn("idle", "")
 		}
+		h.sessModel()
 	case "agentStop":
 		// A subagent's own stop is not the session's.
 		if h.AgentID != "" {

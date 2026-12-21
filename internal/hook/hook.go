@@ -86,8 +86,10 @@ type Hook struct {
 	BgVal, UsageSeq string
 
 	AV, AVS string
-	Tab     *tabid.Tab
-	Al      alertState
+	// The model and effort the session uses, as far as known (model.go).
+	Mdl, Eff string
+	Tab      *tabid.Tab
+	Al       alertState
 
 	procs     *tabid.Look
 	input     string
@@ -96,6 +98,9 @@ type Hook struct {
 	jobs      []Job
 	askReport usage.Report
 	answered  bool // the agent has its answer (Antigravity always gets one)
+	tail      string
+	tailRead  bool // tail holds the end of the agent's record (recTail)
+	mdlRead   bool // Mdl and Eff are filled (modelInfo)
 	retry     bool // a relay link's ingest is tried again (post): the background child, notify --strict
 }
 

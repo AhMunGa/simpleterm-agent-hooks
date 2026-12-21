@@ -8416,12 +8416,35 @@ def t_v2_sessions(s):
     os.utime(beat, (fut, fut))
     s.run("claude", ev("SessionEnd", reason="exit"), env)
     s.check("session: a late SessionEnd (newer .beat) does not mark it ended", not (sd / (sid + ".ended")).exists())
+    # mdl and eff (SimpleTerm if/session-record#fields, if/hook-events-identification#model): SessionStart names the
+    # model before any prompt, its effort comes from the settings; PostModelSwitch rewrites them, the state stays.
+    cl = s.home / ".claude"
+    cl.mkdir(exist_ok=True)
+    (cl / "settings.json").write_text(json.dumps({"effortLevel": "high", "modelSettings": {"claude-opus-5-5": {"effortLevel": "xhigh"}}}))
+    menv = dict(env, CLAUDE_CODE_EFFORT_LEVEL="", CLAUDE_CONFIG_DIR="")
+    ms = "6a0d1c2e-0000-4000-8000-00000000a0de"
+    mev = lambda name, **kw: json.dumps(dict({"session_id": ms, "cwd": "/home/me/api", "hook_event_name": name}, **kw))
+    s.run("claude", mev("SessionStart", source="startup", model="claude-opus-5-5"), menv)
+    j = json.loads((sd / (ms + ".json")).read_text()) if (sd / (ms + ".json")).exists() else {}
+    s.check("session: SessionStart's model and the settings' effort before any prompt",
+            j.get("mdl") == "claude-opus-5-5" and j.get("eff") == "xhigh" and j.get("state") == "idle", str(j))
+    s.run("claude", mev("PostModelSwitch", from_model="claude-opus-5-5", to_model="claude-fable-5-2"), menv)
+    j = json.loads((sd / (ms + ".json")).read_text())
+    s.check("session: PostModelSwitch rewrites mdl and eff, the state stays",
+            j.get("mdl") == "claude-fable-5-2" and j.get("eff") == "high" and j.get("state") == "idle", str(j))
+    s.run("claude", mev("UserPromptSubmit", prompt="go"), menv)
+    j = json.loads((sd / (ms + ".json")).read_text())
+    s.check("session: a prompt keeps the model it cannot read again", j.get("mdl") == "claude-fable-5-2" and j.get("state") == "running", str(j))
+    for f in sd.glob(ms + ".*"):
+        f.unlink()
     # Codex 0.165's SessionEnd: session_id, transcript_path, cwd, hook_event_name and reason
     # ("other", the only value) [measured]; nothing printed.
     cd = s.home / ".simpleterm" / "sessions" / "codex"
     cx = "019a5c3e-0000-7000-8000-00000000c0de"
     cev = lambda name, **kw: json.dumps(dict({"session_id": cx, "transcript_path": None, "cwd": "/w/repo", "hook_event_name": name}, **kw))
     s.run("codex", cev("UserPromptSubmit", turn_id="t1", prompt="Fix it", model="gpt-5.5", permission_mode="default"), env)
+    j = json.loads((cd / (cx + ".json")).read_text()) if (cd / (cx + ".json")).exists() else {}
+    s.check("session: codex record has the hook's model", j.get("mdl") == "gpt-5.5", str(j))
     rc, out, err, el = s.run("codex", cev("SessionEnd", reason="other"), env)
     s.check("session: codex .ended at SessionEnd, nothing printed",
             (cd / (cx + ".json")).exists() and (cd / (cx + ".ended")).exists() and out.strip() == "" and el < 3, "%r %.2fs" % (out, el))
