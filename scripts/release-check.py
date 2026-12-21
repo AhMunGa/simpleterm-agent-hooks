@@ -104,24 +104,7 @@ CHANGELOG_HASH = re.compile(r"\b(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,4
 CHANGELOG_UNRELEASED = "## Unreleased"
 
 
-def outside_comments(line, comment, n):
-    """The parts of a CHANGELOG.md line that are outside HTML comments (inline code taken out first, so a `<!--` in it
-    opens nothing), and the comment after it: the number of the line where one that is still open began, or None."""
-    seen, rest = [], re.sub(r"`[^`]*`", "", line)
-    while rest:
-        if comment is None:
-            k = rest.find("<!--")
-            if k < 0:
-                seen.append(rest)
-                break
-            seen.append(rest[:k])
-            rest, comment = rest[k + 4:], n
-        else:
-            k = rest.find("-->")
-            if k < 0:
-                break
-            rest, comment = rest[k + 3:], None
-    return "".join(seen), comment
+outside_comments = RN.outside_comments
 
 
 def changelog_read(item):

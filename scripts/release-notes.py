@@ -43,11 +43,56 @@ def fenced(line, fence):
     return fence
 
 
+def outside_comments(line, comment, n=0):
+    """The parts of a CHANGELOG.md line that are outside HTML comments (inline code taken out first, so a `<!--` in it
+    opens nothing), and the comment after it: the number of the line where one that is still open began, or None."""
+    seen, rest = [], re.sub(r"`[^`]*`", "", line)
+    while rest:
+        if comment is None:
+            k = rest.find("<!--")
+            if k < 0:
+                seen.append(rest)
+                break
+            seen.append(rest[:k])
+            rest, comment = rest[k + 4:], n
+        else:
+            k = rest.find("-->")
+            if k < 0:
+                break
+            rest, comment = rest[k + 3:], None
+    return "".join(seen), comment
+
+
 def section(text, version):
     """The lines under the heading of version (a leading v ignored), or None when no heading names it."""
     want = re.compile(r"^ {0,3}(#{1,6})[ \t]+\[?[vV]?%s\]?(?=[ \t]|$)" % re.escape(version.lstrip("vV")))
-    out, level, fence = None, 0, None
-    for line in text.splitlines():
+    out, level, fence, comment = None, 0, None, None
+    for n, line in enumerate(text.splitlines(), 1):
+        if comment is not None:
+            # A line that starts inside an HTML comment is neither a heading nor a fence, matching release-check.py.
+            seen, comment = outside_comments(line, comment, n)
+            if out is not None:
+                out.append(line)
+            if comment is not None or not seen.strip():
+                continue
+            line = seen
+        elif fence is None:
+            seen, comment = outside_comments(line, comment, n)
+            if comment is not None and not seen.strip():
+                if out is not None:
+                    out.append(line)
+                continue
+            if "<!--" in line and not FENCE.match(line):
+                if out is not None:
+                    out.append(line)
+                h = HEADING.match(seen)
+                if out is not None and h and len(h.group(1)) <= level:
+                    out.pop()
+                    break
+                m = want.match(seen) if out is None else None
+                if m:
+                    out, level = [], len(m.group(1))
+                continue
         if fence is None:
             h = HEADING.match(line)
             if out is not None and h and len(h.group(1)) <= level:

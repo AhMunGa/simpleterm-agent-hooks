@@ -9814,6 +9814,11 @@ def t_release_notes(s):
                      ("v1.2.0.1", "a longer version")]:
         s.check("release notes: %s gives none" % why, rn.notes(NOTES_CHANGELOG, tag) is None, str(rn.notes(NOTES_CHANGELOG, tag)))
     s.check("release notes: no heading inside a code block", rn.section("```\n## 2.0.0\n```\n", "2.0.0") is None)
+    s.check("release notes: no heading inside an HTML comment",
+            rn.section("<!--\n## 2.0.0\n- hidden\n-->\n", "2.0.0") is None)
+    s.check("release notes: a fence inside an HTML comment does not hide a release",
+            rn.notes("<!--\n```\ncommented fence\n-->\n## 2.0.0 - 2099-01-01\n\n- **Visible:** yes.\n", "v2.0.0")
+            is not None)
     s.check("release notes: CRLF lines", rn.notes(NOTES_CHANGELOG.replace("\n", "\r\n"), "v1.2.0", "o/r") == NOTES_WANT)
 
     # The released sections, as scripts/release-check.py pins them (RELEASED), and as their release pages show them.
@@ -9940,9 +9945,9 @@ def t_changelog_rule(s):
         (cl_with("the next thing", "## Unreleased"), "9.17.0", ["no heading here"], "Unreleased inside a bullet"),
         (cl_with("the next thing", "`## Unreleased` and <!-- a note --> the next thing"), "9.17.0", [],
          "Unreleased in code and a comment inside a line"),
-        # (A fence inside a comment opens none here; release-notes.py, which makes the release's page, still reads one.)
+        # A fence inside a comment opens none in either release-check.py or release-notes.py (shared outside_comments).
         (cl_with("  on as many lines as it likes.\n", "  on as many lines as it likes.\n```\na fence in a comment\n"), "9.17.0",
-         ["finds no notes for v9.17.0"], "a fence inside a comment"),
+         [], "a fence inside a comment"),
         (cl_with("  on as many lines as it likes.\n-->", "  on as many lines as it likes. --> ## Unreleased"), "9.17.0",
          ["no heading here"], "Unreleased after a comment's end"),
     ]:
