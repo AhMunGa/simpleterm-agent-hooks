@@ -121,6 +121,9 @@ func Size(path string) int64 {
 // folders under the profile are the user's).
 func Private(st os.FileInfo) bool { return ownFile(st) && (Windows || st.Mode().Perm()&0o077 == 0) }
 
+// Own tells whether a file is this user's (on Windows: true, as Private).
+func Own(st os.FileInfo) bool { return ownFile(st) }
+
 // IsFile tells whether path is a plain file (links followed).
 func IsFile(path string) bool { return path != "" && Size(path) >= 0 }
 
@@ -230,12 +233,16 @@ func Replace(path, text string, mode os.FileMode) error { return replace(path, t
 func Put(path, text string) error { return replace(path, text, 0o600, false) }
 
 func replace(path, text string, mode os.FileMode, flush bool) error {
+	return replaceBytes(path, []byte(text), mode, flush)
+}
+
+func replaceBytes(path string, data []byte, mode os.FileMode, flush bool) error {
 	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp*")
 	if err != nil {
 		return err
 	}
 	tmp := f.Name()
-	_, err = f.WriteString(text)
+	_, err = f.Write(data)
 	if err == nil && flush {
 		err = f.Sync()
 	}

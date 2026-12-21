@@ -59,7 +59,6 @@ type Hook struct {
 	// type, and the subagent it came from.
 	FP, Tool, NType, AgentID string
 	ReqIn, ToolUseID         string // the request's and the call's id in the event
-	Hb                       heldInfo
 
 	// Whose kept waits these are (waits.go): the event's own session, and m or
 	// a<subagent>.

@@ -213,6 +213,18 @@ func Load(file, runDir string) (l *Link, why string) {
 	if err != nil {
 		return nil, ""
 	}
+	if l, why = Parse(file, text); l == nil {
+		return nil, why
+	}
+	if _, err := os.Stat(Revoked(runDir, l.ID)); err == nil {
+		return nil, ""
+	}
+	return l, ""
+}
+
+// Parse reads the text of link file file as Load does, revoked or not. why says what is wrong
+// with it: version, fields or relay.
+func Parse(file, text string) (l *Link, why string) {
 	l = &Link{File: file}
 	v := ""
 	for _, line := range strings.Split(text, "\n") {
@@ -250,9 +262,6 @@ func Load(file, runDir string) (l *Link, why string) {
 		return nil, "fields"
 	case !urlOK(l.URL):
 		return nil, "relay"
-	}
-	if _, err := os.Stat(Revoked(runDir, l.ID)); err == nil {
-		return nil, ""
 	}
 	return l, ""
 }

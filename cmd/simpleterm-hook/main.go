@@ -38,7 +38,13 @@ const help = `usage: simpleterm-hook <command>
                                              (no file: the requests on standard input)
   doctor [--json] [--send-test]              find out why no alert arrives
   self-update [--check|--rollback|--install]
-  version [--json]
+  version [--json]                           (--json: with the caps of the commands below)
+
+  For the app, JSON on standard output (README.md, "Admin commands"):
+  state [--json]                             what the app reads of this host
+  setup [--json]                             make ~/.simpleterm, its host group and session-alerts
+  link put|set|rm                            write, change or delete link files (JSON on standard input)
+  conf set | alerts set | reinstall set      change the app's files (JSON on standard input)
   hook <agent>[@<version>] [event]           run by the agents (event JSON on standard input; a program
                                              below <version> reads it and does nothing)
 `
@@ -101,6 +107,42 @@ func usageCmd(a []string) int {
 		return hook.UsageAsk(n, f["json"] != "")
 	}
 	return hook.UsageVendor(n, f["json"] != "")
+}
+
+// adminCmd runs an admin command for the app (README.md, "Admin commands"): one JSON answer on
+// standard output, exit 1 when it was refused.
+func adminCmd(a []string) int {
+	sub := func(n int, names string) string {
+		if len(a) == n+1 && strings.Contains(" "+names+" ", " "+a[n]+" ") {
+			return a[n]
+		}
+		return ""
+	}
+	var r admin.Reply
+	switch a[0] + " " + sub(1, "put set rm") {
+	case "link put":
+		r = admin.LinkPut(os.Stdin)
+	case "link set":
+		r = admin.LinkSet(os.Stdin)
+	case "link rm":
+		r = admin.LinkRm(os.Stdin)
+	default:
+		switch a[0] + " " + sub(1, "set") {
+		case "conf set":
+			r = admin.ConfSet(os.Stdin)
+		case "alerts set":
+			r = admin.AlertsSet(os.Stdin)
+		case "reinstall set":
+			r = admin.ReinstallSet(os.Stdin)
+		default:
+			return misuse()
+		}
+	}
+	fmt.Println(r.JSON())
+	if !r.OK() {
+		return 1
+	}
+	return 0
 }
 
 // imageCmd is "image preview [--max <px>] [<file>]". With a file it writes that file's
@@ -189,6 +231,22 @@ func run(a []string) int {
 		for _, g := range s.Agents {
 			fmt.Printf("%-12s %-10s %s %s\n", g.Agent, g.State, g.Version, g.Channel)
 		}
+	case "state":
+		if _, ok := options(a[1:], "json", ""); !ok {
+			return misuse()
+		}
+		fmt.Println(usage.JSON(admin.HostState()))
+	case "setup":
+		if _, ok := options(a[1:], "json", ""); !ok {
+			return misuse()
+		}
+		r := admin.Setup()
+		fmt.Println(r.JSON())
+		if !r.OK() {
+			return 1
+		}
+	case "link", "conf", "alerts", "reinstall":
+		return adminCmd(a)
 	case "doctor":
 		f, ok := options(a[1:], "json send-test", "")
 		if !ok {
@@ -231,7 +289,7 @@ func run(a []string) int {
 		}
 	case "version", "--version", "-v":
 		if arg(1) == "--json" {
-			fmt.Printf("{\"v\":1,\"version\":%q}\n", version.Version)
+			fmt.Println(admin.VersionJSON())
 		} else {
 			fmt.Println("simpleterm-hook " + version.Version)
 		}

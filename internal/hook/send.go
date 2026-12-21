@@ -101,7 +101,6 @@ type answer struct {
 	push  string // the push result, http<code> without one, seal
 	code  int
 	err   string // the error code of a 400
-	held  bool   // the app holds the request back for a wait the user is looking at
 	tries int    // the tries it took (post)
 
 	// A tunnel's routing fields (if/ssh-tunnel-http#routing), each only in its own form.
@@ -239,9 +238,23 @@ var retrySleep = func(ctx context.Context, d time.Duration) bool {
 
 // retryOK tells whether an ingest that got code is tried again: no answer (a connection that
 // failed or broke, a time limit) or a 5xx, such as Cloud Run's 502 and 503 while an instance
-// starts or goes. Never another answer: a 4xx (400, 401, 403, 410, 413, 429) says the same
-// again, and a 429 asks for less.
-func retryOK(code int) bool { return code == 0 || code >= 500 }
+// starts or goes. Never another answer: a 4xx (400, 401, 403, 404, 405, 409, 410, 413, 429) says
+// the same again, and a 429 asks for less.
+//
+// What /v1/ingest answers (if/relay-http) and what the hook does:
+//
+//	200                    taken (push says what the relay did)
+//	400 invalid-nh         a request's nonce the relay does not take: sent once more without (sealPost)
+//	400 others, 401, 403,
+//	404, 405, 409, 413     refused for good: not tried again
+//	410 revoked            refused for good, and the link is marked revoked (run/<id>.revoked)
+//	429 rate-limited       not tried again
+//	503 service-disabled   not tried again; the link gets nothing for relayPause (run/<id>.paused)
+//	503 status-disabled    not tried again; the link gets no status push for relayPause
+//	                       (run/<id>.status-paused), its input waits still go
+//	no answer, 408, 5xx    tried again (the background child, notify --strict): 3 tries at most (a
+//	                       408 comes from a proxy, never the relay)
+func retryOK(code int) bool { return code == 0 || code == 408 || code >= 500 }
 
 // retryMin is the least time a retry needs left before the post's limit to be worth trying.
 const retryMin = time.Second
@@ -256,6 +269,12 @@ const retryMin = time.Second
 // though its answer was lost pushes nothing twice. A tunnel is never tried again: its port
 // may be another program's by now.
 func (h *Hook) post(ctx context.Context, l *links.Link, ev, body string, limit time.Duration) answer {
+	// A relay that refused a status push (503 status-disabled) within relayPause gets none: it
+	// would refuse it again. Its approvals, questions and sign-ins still go.
+	if !l.Tunnel && statusEvent(ev) && h.statusIsOff(l) {
+		h.log("ingest ev="+ev, "link="+l.Short(), "status-disabled: skipped")
+		return answer{push: "status-paused"}
+	}
 	if limit <= 0 || limit > 20*time.Second {
 		limit = 20 * time.Second
 	}
@@ -265,7 +284,7 @@ func (h *Hook) post(ctx context.Context, l *links.Link, ev, body string, limit t
 	end := time.Now().Add(limit)
 	code, resp := l.Do(ctx, "POST", "/v1/ingest", body, limit, 4096)
 	tries := 1
-	for h.retry && !l.Tunnel && retryOK(code) && !disabled(code, resp) && tries <= len(retryWaits) {
+	for h.retry && !l.Tunnel && retryOK(code) && !disabled(code, resp) && !statusOff(code, resp) && tries <= len(retryWaits) {
 		d := retryJitter(retryWaits[tries-1])
 		if time.Until(end)-d < retryMin || ctx.Err() != nil {
 			break
@@ -281,11 +300,12 @@ func (h *Hook) post(ctx context.Context, l *links.Link, ev, body string, limit t
 	push := ""
 	switch code {
 	case 200:
-		g := jsonx.GetMap(resp, "push", "held")
-		if push = keep(g["push"], lower); push != "" {
+		// An older app's "held": true (it holds the request back for a wait the user is looking at)
+		// counts as suppressed: nothing more is sent there. A tunnel that opens later still gets the
+		// request as a replay (relink.go).
+		if push = keep(jsonx.GetMap(resp, "push")["push"], lower); push != "" {
 			a.push = push
 		}
-		a.held = g["held"] == "true"
 		if l.Tunnel {
 			a.readRoute(resp)
 		}
@@ -294,8 +314,17 @@ func (h *Hook) post(ctx context.Context, l *links.Link, ev, body string, limit t
 	case 400:
 		a.err = keep(jsonx.GetMap(resp, "error")["error"], lower+strings.ToUpper(lower))
 	case 503:
-		if !l.Tunnel && disabled(code, resp) {
+		switch {
+		case l.Tunnel:
+		case disabled(code, resp):
 			h.relayOff(l)
+		case statusOff(code, resp):
+			// The relay takes no status push now (done, error, info, notify): no status push goes
+			// to this link for relayPause, while its approvals, questions and sign-ins still do.
+			// The log says push=status-disabled.
+			push = "status-disabled"
+			a.push = push
+			h.statusPause(l)
 		}
 	}
 	// The last event to a tunnel and its answer: a usage ask needs the app connected
@@ -373,6 +402,37 @@ func disabled(code int, resp string) bool {
 	return e == "service_disabled" || e == "service-disabled"
 }
 
+// statusOff tells whether an answer is a relay's 503 status-disabled (if/relay-http#switches): its
+// operator turned the status pushes off (done, error, info, notify). It is never tried again,
+// and the link's status pushes stop for relayPause (statusPause), the time the relay takes to
+// read the switch again; its input waits (permission, question, auth), test, resolved and usage
+// still go.
+func statusOff(code int, resp string) bool {
+	return code == 503 && jsonx.GetMap(resp, "error")["error"] == "status-disabled"
+}
+
+// statusEvent tells whether a relay's status switch refuses event ev: the kinds a device may
+// mute.
+func statusEvent(ev string) bool {
+	return ev == "done" || ev == "error" || ev == "info" || ev == "notify"
+}
+
+// statusPause marks relay link l as taking no status push for relayPause:
+// run/<link id>.status-paused.
+func (h *Hook) statusPause(l *links.Link) {
+	h.log("link="+l.Short(), "status-disabled: no status push for "+strconv.Itoa(int(relayPause/time.Second))+"s")
+	_ = sys.Write(h.run(l.ID+".status-paused"), itoa(time.Now().Unix())+"\n")
+}
+
+// statusIsOff tells whether relay link l answered status-disabled within relayPause.
+func (h *Hook) statusIsOff(l *links.Link) bool {
+	if l.Tunnel {
+		return false
+	}
+	a, ok := sys.Age(h.run(l.ID + ".status-paused"))
+	return ok && a > -time.Minute && a < relayPause
+}
+
 // relayOff marks relay link l as off for relayPause: run/<link id>.paused.
 func (h *Hook) relayOff(l *links.Link) {
 	h.log("link="+l.Short(), "service-disabled: not sent to for "+strconv.Itoa(int(relayPause/time.Second))+"s")
@@ -442,7 +502,6 @@ func (h *Hook) sendNow(ev string) int {
 func (h *Hook) deliver(j *Job) int {
 	tunnels, relays := h.loadLinks()
 	var mu sync.Mutex
-	var held []*links.Link
 	var ts []told
 	took := 0
 	each := func(h *Hook, ls []*links.Link, e *Event) (n int) {
@@ -461,9 +520,6 @@ func (h *Hook) deliver(j *Job) int {
 				}
 				if l.Tunnel {
 					ts = append(ts, told{l, a})
-					if a.held && l.Fmt2 {
-						held = append(held, l)
-					}
 				}
 			})
 		}
@@ -473,8 +529,7 @@ func (h *Hook) deliver(j *Job) int {
 	if j.Scope != "relay" {
 		each(h, tunnels, j.Ev)
 	}
-	// Beside a held request's wait below (a hold may last minutes), with a copy of the run:
-	// that wait sets the run's time.
+	// Beside the other sends of the child (a hold may last minutes), with a copy of the run.
 	var wg sync.WaitGroup
 	c := *h
 	c.jobs = nil
@@ -490,11 +545,6 @@ func (h *Hook) deliver(j *Job) int {
 		} else {
 			wg.Go(func() { c.toRelays(j.Ev, relays, rt, each) })
 		}
-	}
-	// An undecidable request that a tunnel holds back for a wait the user is looking
-	// at is told again while it is open (if/ssh-tunnel-wait#held-undecidable).
-	if len(held) > 0 && j.Ev.Spec != nil && (j.Ev.Spec.Has("req.wait", "none") || h.Hb.Kind == "claude_ask") {
-		h.heldWait(j.Ev, held)
 	}
 	wg.Wait()
 	// The log is trimmed for a run that wrote to it.
@@ -613,6 +663,37 @@ func (h *Hook) holdSeen(e *Event, rt route) bool {
 	}
 	wg.Wait()
 	return seen.Load()
+}
+
+// testInt is test-only number SIMPLETERM_HOOK_TEST_<name>, def outside tests.
+func testInt(name string, def int64) int64 {
+	if n, ok := sys.Uint(sys.TestEnv(name)); ok {
+		return n
+	}
+	return def
+}
+
+// tunnelProbe is true if a tunnel answered (if/ssh-tunnel-http#probe): HTTP 404 with
+// error unknown, and not shown:false, to a decision poll of an unknown rid.
+func (h *Hook) tunnelProbe() bool {
+	tunnels, _ := h.loadLinks()
+	got := make([]bool, len(tunnels))
+	var wg sync.WaitGroup
+	for k, l := range tunnels {
+		wg.Go(func() {
+			code, resp := l.Do(context.Background(), "GET", "/v1/decision?rid="+wire.RandHex(8)+"&wait=0", "", 5*time.Second, 4096)
+			h.log("probe link="+l.Short(), "http="+code3(code))
+			g := jsonx.GetMap(resp, "error", "shown")
+			got[k] = code == 404 && g["error"] == "unknown" && g["shown"] != "false"
+		})
+	}
+	wg.Wait()
+	for _, g := range got {
+		if g {
+			return true
+		}
+	}
+	return false
 }
 
 // --- states ---------------------------------------------------------------------
