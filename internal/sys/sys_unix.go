@@ -48,13 +48,14 @@ func (g *Group) Kill() {
 // Close lets go of the group.
 func (g *Group) Close() {}
 
-// Alive tells whether process pid runs.
+// Alive tells whether process pid runs. One that ended and waits to be collected does not, though
+// it still takes a signal.
 func Alive(pid int) bool {
 	if pid <= 1 {
 		return false
 	}
 	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
+	return (err == nil || errors.Is(err, syscall.EPERM)) && !ended(pid)
 }
 
 // OnEnd calls fn once when the agent ends this process (TERM, INT, HUP).

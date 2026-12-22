@@ -7,3 +7,9 @@ func Table() Procs {
 	}
 	return PS{"ps"}
 }
+
+// ended: pid is over and only waits to be collected.
+func ended(pid int) bool {
+	_, over, ok := ProcFS{"/proc"}.stat(pid)
+	return ok && over
+}

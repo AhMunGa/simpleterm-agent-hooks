@@ -8529,7 +8529,7 @@ def tab_bin(root, procs=None, tmux=None, linux=None, container=False, zellij=Non
     if linux is not None:
         for pid, p in merged({1: {"ppid": 0, "comm": "init"}}, linux).items():
             d = root / "proc" / str(pid)
-            write(d / "stat", "%d (%s) S %d 0 0\n" % (pid, p["comm"], p.get("ppid", 1)))
+            write(d / "stat", "%d (%s) %s %d 0 0\n" % (pid, p["comm"], p.get("state", "S"), p.get("ppid", 1)))
             write(d / "status", "Name:\t%s\nUid:\t%d\t%d\t%d\t%d\n" % ((p["comm"],) + (os.getuid(),) * 4))
             (d / "cmdline").write_bytes(("\0".join(p.get("args", p["comm"]).split(" ")) + "\0").encode())
             (d / "environ").write_bytes("".join("%s=%s\0" % kv for kv in p.get("env", {}).items()).encode())
@@ -8668,6 +8668,11 @@ def t_v2_tab(s):
         zj_env = {"ZELLIJ": "0", "ZELLIJ_PANE_ID": "3", "ZELLIJ_SESSION_ID": "bbfe833db359", "ZELLIJ_SESSION_NAME": "work",
                   "LC_SIMPLETERM_TAB": MK_C, "SIMPLETERM": "1"}
         case("tb-zellij", zj_env, dict(mux, n=2, cl=[MK_A, MK_B]), "zellij", "terminal_3", "bbfe833db359", procs=zj, zellij=2)
+        # A client that ended and that nobody collected (a container without an init) is none, nor is a herdr's.
+        case("tb-zellij-ended", zj_env, dict(mux, n=2, cl=[MK_A, MK_B]), "zellij", "terminal_3", "bbfe833db359", zellij=2,
+             linux=merged(zj, {405: {"comm": "zellij", "args": "", "state": "Z"}}))
+        case("tb-herdr-ended", dict(hd_env, HERDR_SESSION=""), dict(mux, n=1, cl=[MK_C]), "herdr", "w1:p1",
+             linux=merged(hd, {307: {"comm": "herdr", "args": "", "state": "Z"}}))
         case("tb-zellij-others", zj_env, dict(mux, n=1, cl=[]), "zellij", "terminal_3", "bbfe833db359", procs=zj, zellij=1)
         case("tb-zellij-detached", zj_env, dict(mux, n=0, cl=[]), "zellij", "terminal_3", "bbfe833db359", procs=zj, zellij=0)
         case("tb-zellij-fail", zj_env, mux, "zellij", "terminal_3", "bbfe833db359", procs=zj)

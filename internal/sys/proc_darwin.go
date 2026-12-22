@@ -24,10 +24,12 @@ const (
 	kernProcUID   = 5
 	kernProcArgs2 = 49
 	kinfoSize     = 648 // struct kinfo_proc, 64-bit
+	offStat       = 36
 	offPid        = 40
 	offComm       = 243
 	offPpid       = 560
 	offTdev       = 572
+	statZombie    = 5 // SZOMB
 )
 
 func sysctl(mib ...int32) []byte {
@@ -69,6 +71,12 @@ func one(pid int) []byte {
 		return nil
 	}
 	return b
+}
+
+// ended: pid is over and only waits to be collected.
+func ended(pid int) bool {
+	b := one(pid)
+	return b != nil && b[offStat] == statZombie
 }
 
 func (kernProcs) Get(pid int) (Proc, bool) {
@@ -157,7 +165,7 @@ func (kernProcs) Named(name string) []int {
 	b := sysctl(ctlKern, kernProc, kernProcUID, int32(os.Getuid()))
 	var out []int
 	for ; len(b) >= kinfoSize; b = b[kinfoSize:] {
-		if p := kinfo(b); p.Comm == name {
+		if p := kinfo(b); p.Comm == name && b[offStat] != statZombie {
 			out = append(out, p.Pid)
 		}
 	}
