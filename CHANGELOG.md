@@ -21,6 +21,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 - **An agent stopped by an error reaches your phone at "needs reply" too:** it waits for you as one that asks does.
 - **An agent in Zellij is known by its own pane:** the app took it for the tab that started Zellij, where an approval could go into another pane.
 - **A Zellij or herdr pane in a container without an init names its tabs:** programs that had ended there still counted as clients or as a waiting agent.
+- **A turn after one you stopped with Esc shows as working:** its start was left out, as four agents never tell that Esc ended the one before.
 - **An agent started with `sudo` in tmux, screen or herdr is no longer taken for the tab's own:** `sudo` hides the pane, so the app answers it in the terminal only.
 - **A herdr pane names the tabs the app opened on it too:** chat, approvals and alerts find their tab, not only one where you typed `herdr`.
 - **The install commands name a release, not a branch:** an agent keeps the plugin you installed until you install another ([Install](README.md#the-plugins)).
