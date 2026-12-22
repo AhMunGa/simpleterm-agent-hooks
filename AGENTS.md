@@ -4,6 +4,12 @@
 to the SimpleTerm app. [README.md](README.md) is the reference: "Development" has the commands, "Releasing" the steps.
 This file is what to do before a push.
 
+## Before the first public release
+
+Only the latest program, plugins, app and relay exist: replace an old form outright, with no detection of an older
+version, no fallback and no order in which the parts are deployed. From the first public release on, new fields are
+optional and an old form stays while both exist.
+
 ## Before you push: check here, not on CI
 
 For a code change CI runs one `test` job on each of Linux, macOS and Windows for about 10 minutes, so a fault it

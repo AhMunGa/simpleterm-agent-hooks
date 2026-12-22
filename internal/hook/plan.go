@@ -19,8 +19,8 @@ import (
 // plan?" picker is answered only in its own window. The question gets one end: terminal
 // when the picker closed (screen watch, tmux and herdr only) or the session went on, gone
 // at the session's end. Record run/pq.<session>.<rid>: the question's req.id, plan
-// fingerprint, cwd (JSON-escaped), sid, app, and norelay when the level kept it from the
-// relays; whoever renames it first sends the end. The screen text is only tested against
+// fingerprint, cwd (JSON-escaped), sid, app, and relay with the ids of the relay links the levels
+// kept it from (norelay: every one); whoever renames it first sends the end. The screen text is only tested against
 // the marker; it is never stored, logged or sent.
 
 // planPrint is the fingerprint of a plan: the SHA-256 of its text.
@@ -30,9 +30,13 @@ func (h *Hook) planOpen(plan string) {
 	if len(h.Links) == 0 {
 		return
 	}
-	relay := "relay"
-	if s, _ := sys.Head(h.run("alh."+h.Rid), 64); strings.HasSuffix(strings.TrimSpace(s), " 1") {
-		relay = "norelay"
+	// The send's own answer for this rid (holdRelays).
+	hold, relay := h.holdRelays("question", h.Rid), "relay"
+	if len(hold) > 0 {
+		relay += " " + strings.Join(hold.ids(), " ")
+		if len(hold) == len(h.relayLinks()) {
+			relay = "norelay"
+		}
 	}
 	if sys.Write(h.run("pq."+h.Sid+"."+h.Rid), strings.Join([]string{h.Spec.S("req.id"), planPrint(plan), h.Cwd, h.RawSid, h.App, relay}, "\n")+"\n") != nil {
 		return
@@ -84,12 +88,17 @@ func (h *Hook) planEnd(sid, rid, out string) bool {
 		c.AT, c.App = append(a, wire.Param{K: "sid", V: qs}), app
 	}
 	h.log("plan-end rid="+rid, "out="+out)
-	scope := "all"
-	if sys.LineOf(rec, 6) == "norelay" {
-		scope = "tunnel"
+	scope, hold := "all", holds{}
+	if w := strings.Fields(sys.LineOf(rec, 6)); len(w) > 0 {
+		if w[0] == "norelay" {
+			scope = "tunnel"
+		}
+		for _, id := range w[1:] {
+			hold[id] = true
+		}
 	}
 	c.facts()
-	c.later(Job{Kind: "send", Ev: c.resultEvent("req", cleanID(sys.LineOf(rec, 1)), rid, out, ""), Scope: scope})
+	c.later(Job{Kind: "send", Ev: c.resultEvent("req", cleanID(sys.LineOf(rec, 1)), rid, out, ""), Scope: scope, Hold: hold})
 	h.adopt(c)
 	return true
 }

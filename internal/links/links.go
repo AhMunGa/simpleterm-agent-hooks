@@ -31,7 +31,13 @@ type Link struct {
 	// (tunnel_routing=1): with no tunnel link here, nobody will tell the relay that it showed the
 	// event (if/relay-http#fast).
 	TunnelRouting bool
+	// The level (alerts) of a relay link's device: what it gets of the sessions that have no level
+	// of their own (if/link-files#alerts). "": none said, or not a level.
+	Alerts string
 }
+
+// IsLevel tells whether v names an alert level (if/session-alerts-file#levels).
+func IsLevel(v string) bool { return v == "all" || v == "needs-reply" || v == "none" }
 
 // Short is the start of the link's id, for names and the log.
 func (l *Link) Short() string { return l.ID[:8] }
@@ -250,6 +256,10 @@ func Parse(file, text string) (l *Link, why string) {
 			l.Tunnel = val == "tunnel"
 		case "tunnel_routing":
 			l.TunnelRouting = val == "1"
+		case "alerts":
+			if l.Alerts = ""; IsLevel(val) {
+				l.Alerts = val
+			}
 		}
 	}
 	switch {

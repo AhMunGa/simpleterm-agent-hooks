@@ -426,7 +426,10 @@ func (h *Hook) send(ev, rid, scope, file, text string) {
 		h.RidUsed = true
 	}
 	// Decided now, so that the run's later steps read it.
-	hold := scope != "tunnel" && h.holdRelays(ev, rid)
+	var hold holds
+	if scope != "tunnel" {
+		hold = h.holdRelays(ev, rid)
+	}
 	h.later(Job{Kind: "send", Ev: h.newEvent(ev, rid), Scope: scope, Hold: hold, File: file, Text: text})
 }
 
@@ -478,8 +481,9 @@ func (h *Hook) deliver(j *Job) int {
 	if j.Scope != "relay" {
 		each(tunnels, j.Ev)
 	}
-	// The relay links, unless the session's level keeps the event from them (holdRelays).
-	if !j.Hold && j.Scope != "tunnel" && len(relays) > 0 {
+	// The relay links, but those the levels keep the event from (holdRelays).
+	relays = slices.DeleteFunc(relays, func(l *links.Link) bool { return j.Hold[l.ID] })
+	if j.Scope != "tunnel" && len(relays) > 0 {
 		rt := j.route()
 		if j.Scope != "relay" {
 			rt = routeOf(told)
@@ -604,7 +608,10 @@ func (h *Hook) sendAgain(ev, scope string) {
 	if h.Spec != nil {
 		h.respec()
 	}
-	hold := scope != "tunnel" && h.holdRelays(ev, h.Rid)
+	var hold holds
+	if scope != "tunnel" {
+		hold = h.holdRelays(ev, h.Rid)
+	}
 	h.deliver(&Job{Ev: h.newEvent(ev, h.Rid), Scope: scope, Hold: hold})
 }
 

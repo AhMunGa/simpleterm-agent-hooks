@@ -200,9 +200,8 @@ func Tab() TabState {
 
 // AlertState is the file of the sessions' alert levels.
 type AlertState struct {
-	File    string  `json:"file"` // none, ok, newer or unreadable
-	Lines   int     `json:"lines"`
-	Default *string `json:"default"` // the level of its default line (all, needs-reply, none), null without one
+	File  string `json:"file"` // none, ok, newer or unreadable
+	Lines int    `json:"lines"`
 }
 
 // Alerts looks at ~/.simpleterm/session-alerts.
@@ -219,9 +218,5 @@ func Alerts() AlertState {
 	case head != "v=1":
 		return AlertState{File: "newer"}
 	}
-	out := AlertState{File: "ok", Lines: strings.Count(rest, "\n")}
-	if d := AlertsDefault(s, sys.Size(h.alertFile()) > alertsMax && !strings.HasSuffix(s, "\n")); d != "" {
-		out.Default = &d
-	}
-	return out
+	return AlertState{File: "ok", Lines: strings.Count(rest, "\n")}
 }

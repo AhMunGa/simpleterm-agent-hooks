@@ -1,4 +1,4 @@
-# Session alert vectors, copied verbatim from the SimpleTerm interface specs (main c4083d8fe); tests/run_tests.py
+# Session alert vectors, copied verbatim from the SimpleTerm interface specs (2026-12-22); tests/run_tests.py
 # reads them for the sh and the PowerShell hook (t_alerts_vectors, t_alerts_relay). Notation: if/session-alerts-file#vectors
 # (\t is a TAB, \n an LF; a file with the header v=1 also holds the agent lines of claude-code, codex and opencode
 # right after the header unless the row says otherwise). Do not edit a row here: change the spec, then copy it again.
@@ -93,7 +93,7 @@ W12 hook, screen-change state of opencode ses_b without bg, marker tmux %3, now 
    after  unchanged
 W13 hook of codex without its agent line, done of c1, marker -, now 200
    before "v=1\nagent\tclaude-code\tv=1\ncodex\tc1\t-\tnone\t100\n"   (these agent lines only)
-   after  the done goes to the relay links; state carries "alerts":"all"
+   after  the done goes to a relay link by its device's level (none said: kept back); state carries "alerts":"default"
 W14 hook, running event of claude-code s1 resumed at marker tmux %2, now 200
    before "v=1\nclaude-code\ts1\ttmux %1\tall\t100\ncodex\tc1\t-\tnone\t150\n"
    after  "v=1\ncodex\tc1\t-\tnone\t150\nclaude-code\ts1\ttmux %2\tall\t100\n"
@@ -167,8 +167,8 @@ S2 permission kept back at none
    count file unchanged; one log line
 S3 done with turn.asks true at needs-reply
    sent to the relay links; no count, no log line
-S4 file not in use, or without the hook's own agent line
-   nothing kept back: no count, no log line; state has "alerts":"all" and the stored counts
+S4 file not in use, or without the hook's own agent line; claude-code done, a relay link whose file says no level
+   kept back at needs-reply: counted and logged; state has "alerts":"default" and the counts
 S5 no relay link, done at none
    nothing kept back: no count, no log line
 S6 permission sent at needs-reply, level changed to none, the request ends

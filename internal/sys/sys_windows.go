@@ -1,6 +1,7 @@
 package sys
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -197,3 +198,12 @@ func (w *winProcs) Args(pid int) string {
 func (w *winProcs) TTY(int) string                 { return "" }
 func (w *winProcs) Env(int, string) (string, bool) { return "", false }
 func (w *winProcs) Named(string) []int             { return nil }
+
+// NoSpace tells whether err says that the disk is full: ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL,
+// ERROR_DISK_QUOTA_EXCEEDED.
+func NoSpace(err error) bool {
+	return errors.Is(err, syscall.Errno(39)) || errors.Is(err, syscall.Errno(112)) || errors.Is(err, syscall.Errno(1295))
+}
+
+// ReadOnly tells whether err says that the disk takes no writes: ERROR_WRITE_PROTECT.
+func ReadOnly(err error) bool { return errors.Is(err, syscall.Errno(19)) }
