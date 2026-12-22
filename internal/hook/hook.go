@@ -6,7 +6,6 @@
 package hook
 
 import (
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -146,11 +145,11 @@ func (h *Hook) trimLog() {
 	if atomic.LoadInt32(&h.logged) == 0 {
 		return
 	}
-	b, err := os.ReadFile(h.logFile())
+	s, err := sys.Read(h.logFile())
 	if err != nil {
 		return
 	}
-	if t, cut := lastLines(string(b), 200); cut {
+	if t, cut := lastLines(s, 200); cut {
 		_ = sys.Replace(h.logFile(), t, 0o600)
 	}
 }

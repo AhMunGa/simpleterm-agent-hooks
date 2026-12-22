@@ -82,7 +82,7 @@ func (w *relinker) run(ctx context.Context) {
 // changed tells whether a file that could not be read has changed since.
 func (w *relinker) changed() bool {
 	for id, s := range w.failed {
-		st, err := os.Stat(filepath.Join(w.dir, id+".conf"))
+		st, err := sys.Stat(filepath.Join(w.dir, id+".conf"))
 		if err != nil {
 			delete(w.failed, id)
 			continue
@@ -111,7 +111,7 @@ func (w *relinker) look(ctx context.Context, first bool) {
 			continue
 		}
 		f := filepath.Join(w.dir, e.Name())
-		st, err := os.Stat(f)
+		st, err := sys.Stat(f)
 		if err != nil || !st.Mode().IsRegular() {
 			continue
 		}

@@ -11,6 +11,9 @@ import (
 	"time"
 )
 
+// replacing: a rename here is one step for every reader.
+func replacing(string) bool { return false }
+
 // Hidden keeps a console window from opening (Windows).
 func Hidden(*exec.Cmd) {}
 
