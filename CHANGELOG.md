@@ -10,6 +10,10 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
   the section becomes the release's notes (scripts/release-notes.py), and release-binaries.yml refuses a tag without it.
 -->
 
+## Unreleased
+
+- **A herdr pane names the tabs the app opened on it too:** chat, approvals and alerts find their tab, not only one where you typed `herdr`.
+
 ## 0.19.0 - 2026-12-22
 
 - **The app sets a server up in one tap, without SFTP:** everything it reads and changes here goes through the program over SSH ([Admin commands](README.md#admin-commands)).

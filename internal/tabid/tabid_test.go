@@ -110,6 +110,8 @@ func TestHerdrClientsByServer(t *testing.T) {
 		client(10, "herdr", mkA, map[string]string{}),
 		client(11, "herdr --session s2", mkB, map[string]string{}),
 		client(12, "herdr server", mkC, map[string]string{}),
+		// A command of its own, not a client.
+		client(13, "herdr agent wait x --until idle", mkC, map[string]string{}),
 		// The hook, its agent and the pane's shell, under the server.
 		{sys.Proc{Pid: 20, Ppid: 21, Comm: "sh"}, "sh -c x", "", nil},
 		{sys.Proc{Pid: 21, Ppid: 22, Comm: "claude"}, "claude", "ttys009", nil},
@@ -135,6 +137,27 @@ func TestHerdrClientsByServer(t *testing.T) {
 		if d.t.St != "c" || d.t.Why != "mux" || d.t.N != c.n || !reflect.DeepEqual(d.t.Cl, c.cl) {
 			t.Errorf("%s: %+v, want n=%d cl=%v", c.name, d.t, c.n, c.cl)
 		}
+	}
+}
+
+// The app attaches a tab to herdr with `herdr client`: that tab looks at the pane as one
+// where the user typed `herdr` does.
+func TestHerdrClientOfTheApp(t *testing.T) {
+	if sys.Windows {
+		t.Skip("no client is looked for there, and these are no absolute paths")
+	}
+	procs := table{
+		client(10, "herdr", mkA, map[string]string{}),
+		client(11, "/opt/homebrew/bin/herdr client", mkB, map[string]string{}),
+		client(12, "herdr server", mkC, map[string]string{}),
+		{sys.Proc{Pid: 20, Ppid: 21, Comm: "sh"}, "sh -c x", "", nil},
+		{sys.Proc{Pid: 21, Ppid: 12, Comm: "claude"}, "claude", "ttys009", nil},
+	}
+	env := map[string]string{"HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1", "HERDR_SOCKET_PATH": "/home/u/.config/herdr/herdr.sock"}
+	d := &detector{in: Input{Agent: "claude"}, p: procs, home: "/home/u", start: 20, env: func(k string) string { return env[k] }}
+	d.run()
+	if d.t.N != 2 || !reflect.DeepEqual(d.t.Cl, []string{mkA, mkB}) {
+		t.Errorf("%+v, want both tabs", d.t)
 	}
 }
 
