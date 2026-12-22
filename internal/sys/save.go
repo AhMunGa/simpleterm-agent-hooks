@@ -2,6 +2,7 @@ package sys
 
 import (
 	"errors"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -98,10 +99,13 @@ const lockStale = 10 * time.Second
 // Lock takes lock file path for the writers of one file, waiting up to wait for another holder:
 // each of them reads the file, changes it and renames the new one over it while holding the
 // lock, so that no change is lost between another's read and rename. A lock whose holder (the
-// pid it holds) has ended, or that is older than lockStale, is taken over. unlock is never nil.
+// pid it holds) has ended, or that is older than lockStale, is taken over. A caller that gets
+// ErrBusy does not have the lock: it leaves its change out rather than write over another's.
+// unlock is never nil.
 func Lock(path string, wait time.Duration) (unlock func(), err error) {
 	none := func() {}
-	me := strconv.Itoa(os.Getpid()) + "\n"
+	// The pid, and a word of this lock's own: unlock removes no other.
+	me := strconv.Itoa(os.Getpid()) + " " + strconv.FormatUint(rand.Uint64(), 36) + "\n"
 	end := time.Now().Add(wait)
 	for takeovers := 0; ; {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
@@ -111,42 +115,80 @@ func Lock(path string, wait time.Duration) (unlock func(), err error) {
 				_ = os.Remove(path)
 				return none, err
 			}
-			return func() { _ = Remove(path) }, nil
+			return func() {
+				// A holder that stood still for longer than lockStale (a laptop asleep) may have
+				// lost it to another, whose lock stays.
+				if s, err := Head(path, 64); s == me || err != nil && !errors.Is(err, os.ErrNotExist) {
+					_ = Remove(path)
+				}
+			}, nil
 		}
-		if !errors.Is(err, os.ErrExist) {
+		held := errors.Is(err, os.ErrExist)
+		// (Windows: a lock just removed that a reader still has open refuses a new one for a moment.)
+		if !held && (!Windows || !errors.Is(err, os.ErrPermission)) {
 			return none, err
 		}
-		if takeovers < 3 && lockGone(path) {
+		if held && takeovers < 3 && lockGone(path) {
 			takeovers++
-			breakLock(path)
+			removeGone(path, lockGone)
 			continue
 		}
 		if !time.Now().Before(end) {
-			return none, ErrBusy
+			if held {
+				err = ErrBusy
+			}
+			return none, err
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 }
 
-// breakLock removes a lock that holds no lock, under a second lock (path.break): of two
-// processes that found it gone, one removes it, and finds it gone again first, so that a lock
-// the other has taken since is kept. A breaker left by a process that ended counts for nothing
-// after lockStale.
-func breakLock(path string) {
+// Take is Claim where a file that is there counts for nothing once old says so: that one is
+// removed first (removeGone), so that of several callers that find it old at once, one gets it.
+// A caller that cannot find out within a fifth of a second gets it too (a full disk, a folder shut
+// to the user, a removeGone that ended or stands still halfway): what is claimed so is done twice
+// rather than never.
+func Take(path, text string, old func(path string) bool) bool {
+	for range 100 {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			_, _ = f.WriteString(text)
+			_ = f.Close()
+			return true
+		}
+		if errors.Is(err, os.ErrExist) {
+			if !old(path) {
+				return false
+			}
+			if removeGone(path, old) {
+				continue
+			}
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	return true
+}
+
+// removeGone removes a file that counts for nothing (gone), under a second lock (path.break): of
+// two processes that found it gone, one removes it, and finds it gone again first, so that the
+// file the other has made since is kept. It tells whether this one had the second lock. A
+// breaker left by a process that ended counts for nothing after lockStale.
+func removeGone(path string, gone func(path string) bool) bool {
 	b := path + ".break"
 	f, err := os.OpenFile(b, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		if st, err := os.Lstat(b); err == nil && time.Since(st.ModTime()) > lockStale {
 			_ = Remove(b)
 		}
-		return
+		return false
 	}
 	_ = f.Close()
-	// (A lock that is not there any more may be taken by another process at once: never removed.)
-	if _, err := os.Lstat(path); err == nil && lockGone(path) {
+	// (One that is not there any more may be made by another process at once: never removed.)
+	if _, err := os.Lstat(path); err == nil && gone(path) {
 		_ = Remove(path)
 	}
 	_ = Remove(b)
+	return true
 }
 
 // lockGone tells whether a lock file holds no lock: its holder ended, or it is stale. A lock
@@ -159,7 +201,8 @@ func lockGone(path string) bool {
 	if age := time.Since(st.ModTime()); age > lockStale || age < -time.Minute {
 		return true
 	}
-	s, _ := Head(path, 32)
-	pid, ok := Uint(strings.TrimSpace(s))
+	s, _ := Head(path, 64)
+	s, _, _ = strings.Cut(strings.TrimSpace(s), " ")
+	pid, ok := Uint(s)
 	return ok && !Alive(int(pid))
 }

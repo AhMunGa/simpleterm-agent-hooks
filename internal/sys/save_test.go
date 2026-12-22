@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -151,9 +153,62 @@ func TestLock(t *testing.T) {
 		t.Fatalf("a stale lock: %v", err)
 	}
 	unlock()
+	// Its holder comes back after another took it over: that one's lock stays.
+	first, err := Lock(p, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(p, old, old)
+	second, err := Lock(p, 0)
+	if err != nil {
+		t.Fatalf("a stale lock: %v", err)
+	}
+	first()
+	if _, err := Lock(p, 0); !errors.Is(err, ErrBusy) {
+		t.Errorf("the first holder removed the second's lock: %v", err)
+	}
+	second()
+	if _, err := os.Stat(p); err == nil {
+		t.Error("unlock left the file")
+	}
 	// No folder: an error at once, no wait.
 	start = time.Now()
 	if _, err := Lock(filepath.Join(p, "no", "lock"), time.Second); err == nil || time.Since(start) > 500*time.Millisecond {
 		t.Errorf("%v after %v", err, time.Since(start))
+	}
+}
+
+// Several find the same old file at once: one gets it, as when there is none.
+func TestTakeTogether(t *testing.T) {
+	d := t.TempDir()
+	p := filepath.Join(d, "taken")
+	old := func(f string) bool { return Line(f, 1) == "old" }
+	for _, there := range []string{"", "old\n"} {
+		_ = os.Remove(p)
+		if there != "" {
+			if err := os.WriteFile(p, []byte(there), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var wg sync.WaitGroup
+		var got atomic.Int32
+		for range 8 {
+			wg.Go(func() {
+				if Take(p, "new\n", old) {
+					got.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		if got.Load() != 1 || Line(p, 1) != "new" {
+			t.Errorf("there was %q: %d of 8 got it, the file says %q", there, got.Load(), Line(p, 1))
+		}
+	}
+	if es, _ := os.ReadDir(d); len(es) != 1 {
+		t.Errorf("left behind: %v", es)
+	}
+	// Where no file can be made each gets it.
+	if !Take(filepath.Join(d, "no", "taken"), "", old) {
+		t.Error("nothing to claim in: refused")
 	}
 }

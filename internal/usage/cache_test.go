@@ -2,6 +2,7 @@ package usage
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 )
 
 func home(t *testing.T) string {
@@ -95,7 +98,11 @@ func TestCacheStale(t *testing.T) {
 	}
 }
 
+// Writers of one entry lose none of each other's windows, also when they all find the same lock
+// left behind.
 func TestCacheTogether(t *testing.T) {
+	defer func(w time.Duration) { lockWait = w }(lockWait)
+	lockWait = time.Minute // however slow the machine: no value is left out here
 	c, a := CacheIn(home(t)), DefaultAccount("claude")
 	if err := os.MkdirAll(c.Dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -120,6 +127,29 @@ func TestCacheTogether(t *testing.T) {
 	es, _ := os.ReadDir(c.Dir)
 	if len(es) != 1 {
 		t.Errorf("left behind: %v", es)
+	}
+}
+
+// A writer that does not get the lock leaves its value out and the entry as it is.
+func TestCacheBusy(t *testing.T) {
+	defer func(w time.Duration) { lockWait = w }(lockWait)
+	lockWait = 30 * time.Millisecond
+	c, a := CacheIn(home(t)), DefaultAccount("claude")
+	c.Seen(a, Report{Windows: []Window{win("w1", "1", 1000)}})
+	unlock, err := sys.Lock(c.file(a)+".lk", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	was, _ := os.ReadFile(c.file(a))
+	if _, err := c.Answered(a, Report{Windows: []Window{win("w1", "2", 2000)}}, "ask", 2000, ""); !errors.Is(err, sys.ErrBusy) {
+		t.Errorf("a held lock: %v", err)
+	}
+	if b, _ := os.ReadFile(c.file(a)); string(b) != string(was) {
+		t.Errorf("written without the lock: %s", b)
+	}
+	unlock()
+	if _, err := c.Answered(a, Report{Windows: []Window{win("w1", "2", 2000)}}, "ask", 2000, ""); err != nil {
+		t.Error(err)
 	}
 }
 

@@ -4701,26 +4701,28 @@ def t_v2_usage(s):
 # A stand-in Claude Code (or Codex) for the usage ask: answers --version with the file version (else a measured
 # version), get_usage with the file reply (or none), counts its runs and --version runs, notes its environment and
 # folder, and waits for its input to end, as the real one does; with the file linger it then stays, with a child.
+# What a case reads while it runs is put there whole: a file being written reads empty.
 FAKE_ASKER = """#!/bin/sh
 d=$HOME/..
+put() { printf '%s\\n' "$2" >"$d/$1.$$.new" && mv -f "$d/$1.$$.new" "$d/$1"; }
 if [ "$1" = --version ]; then
   echo x >>"$d/vcalls"
   if [ -f "$d/version" ]; then cat "$d/version"; elif [ "${0##*/}" = codex ]; then echo "codex-cli 0.165.0"; else echo "2.1.316 (Claude Code)"; fi
   exit 0
 fi
 n=$(cat "$d/asks" 2>/dev/null || echo 0)
-echo $((n + 1)) >"$d/asks"
-echo "exe=$0 probe=${SIMPLETERM_PROBE:-} simpleterm=${SIMPLETERM:-} pwd=$(pwd)" >"$d/ask.env"
+put asks $((n + 1))
+put ask.env "exe=$0 probe=${SIMPLETERM_PROBE:-} simpleterm=${SIMPLETERM:-} pwd=$(pwd)"
 read -r l
 [ -f "$d/delay" ] && sleep "$(cat "$d/delay")"
 [ -f "$d/reply" ] && cat "$d/reply"
 [ -f "$d/reply2" ] && { read -r l2; read -r l3; cat "$d/reply2"; }
 cat >/dev/null
-if [ -f "$d/linger" ]; then sleep 600 & echo $! >"$d/child"; wait; fi
+if [ -f "$d/linger" ]; then sleep 600 & put child $!; wait; fi
 if [ -f "$d/stubborn" ]; then
-  echo $$ >"$d/agentpid"
-  sleep 600 & echo $! >"$d/child"
-  ( sleep 601 & echo $! >"$d/grand" ) &
+  put agentpid $$
+  sleep 600 & put child $!
+  ( sleep 601 & put grand $! ) &
   trap '' TERM
   while :; do sleep 1; done
 fi

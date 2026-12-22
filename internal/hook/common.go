@@ -126,16 +126,20 @@ func (h *Hook) cachedVersion(agent string) string {
 	return v
 }
 
-// measureVersion starts the child, one at a time (a lock left by one that never
-// ended holds a minute).
+// measureVersion starts the child that measures an agent's version, one at a time.
 func (h *Hook) measureVersion(agent, exe string) {
-	lock := h.run("ver." + agent + ".lock")
-	if a, ok := sys.Age(lock); ok && a > time.Minute {
-		_ = os.Remove(lock)
-	}
-	if sys.Claim(lock, "") {
+	if h.takeVersion(agent) {
 		h.later(Job{Kind: "version", A: []string{agent, exe}})
 	}
+}
+
+// takeVersion is true for the one run that measures an agent's version now (runVersion, which
+// removes the mark). One left by a run that never ended holds a minute.
+func (h *Hook) takeVersion(agent string) bool {
+	return sys.Take(h.run("ver."+agent+".lock"), "", func(f string) bool {
+		a, ok := sys.Age(f)
+		return ok && a > time.Minute
+	})
 }
 
 // codexMode is the last turn's approval and sandbox policy from the rollout, as
