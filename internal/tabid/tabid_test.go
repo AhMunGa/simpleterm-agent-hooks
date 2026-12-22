@@ -447,7 +447,7 @@ func TestMemo(t *testing.T) {
 	d := &detector{in: Input{Agent: "claude"}, p: newMemo(c), start: 100, env: func(k string) string { return env[k] }}
 	d.root, d.proc = t.TempDir(), t.TempDir()
 	d.run()
-	if d.t.St != "a" {
+	if d.t.Why != "mux" {
 		t.Errorf("%+v", d.t)
 	}
 	for k, n := range c.n {
@@ -870,6 +870,8 @@ func TestMuxInherited(t *testing.T) {
 		{"in Zellij", under(p(70, 1, "zellij", "/opt/homebrew/bin/zellij --server /tmp/z/contract_version_1/bbfe833db359")), zellijEnv, mux("zellij", "terminal_3", "bbfe833db359", "")},
 		{"in Zellij before the session id", under(p(70, 1, "zellij", "zellij --server /tmp/z/w")),
 			map[string]string{"LC_SIMPLETERM_TAB": mkA, "ZELLIJ": "0", "ZELLIJ_PANE_ID": "3", "ZELLIJ_SESSION_NAME": "w"}, mux("zellij", "terminal_3", "w", "")},
+		{"in Zellij, no number of a pane", under(p(70, 1, "zellij", "zellij --server /tmp/z/w")), map[string]string{"LC_SIMPLETERM_TAB": mkA, "ZELLIJ": "0"}, mux("zellij", "", "", "")},
+		{"in Zellij, its variables dropped (sudo)", under(p(70, 1, "zellij", "zellij --server /tmp/z/w")), map[string]string{"LC_SIMPLETERM_TAB": mkA}, mux("zellij", "", "", "")},
 		{"Zellij variables outside Zellij", under(), zellijEnv, inherited},
 		{"Zellij variables under a Zellij client only", under(p(70, 1, "zellij", "zellij attach w")), zellijEnv, inherited},
 		// One inside the other, each keeping the other's variables: the nearest server's pane.
@@ -878,8 +880,9 @@ func TestMuxInherited(t *testing.T) {
 		{"tmux and Zellij, a parent that cannot be read", table{p(100, 90, "sh", "sh -c hook"), p(90, 999, "claude", "claude")}, both, mux("unknown", "", "", "")},
 		// No variables: abduco and dtach among the ancestors, else the marker.
 		{"inside abduco", under(p(70, 1, "abduco", "abduco -c w zsh")), map[string]string{"LC_SIMPLETERM_TAB": mkA}, mux("", "", "", "")},
-		{"a tmux server without its variables", under(p(70, 1, "tmux", "tmux new -s w")), map[string]string{"LC_SIMPLETERM_TAB": mkA},
-			Tab{St: "a", Tm: mkA, N: -1}},
+		{"a tmux server without its variables", under(p(70, 1, "tmux", "tmux new -s w")), map[string]string{"LC_SIMPLETERM_TAB": mkA}, mux("tmux", "", "", "")},
+		{"a tab of an sshd started in a tmux pane", under(p(70, 60, "sshd-session", "sshd-session: u@ttys001"), p(60, 50, "sshd", "sshd -D"), p(50, 1, "tmux", "tmux new -s w")),
+			map[string]string{"LC_SIMPLETERM_TAB": mkA}, Tab{St: "a", Tm: mkA, N: -1}},
 	} {
 		env := c.env
 		d := &detector{in: Input{Agent: "claude"}, p: newMemo(c.procs), start: 100, env: func(k string) string { return env[k] }}
@@ -895,17 +898,37 @@ func TestMuxInherited(t *testing.T) {
 	if d.run(); d.t.Mux != "herdr" || d.t.Pane != "w1:p1" || d.t.Why != "mux" {
 		t.Errorf("OpenCode 2.x bound to one TUI: %+v", d.t)
 	}
+	// With the variables of two multiplexers, the TUI's ancestors say which count, whatever
+	// the service runs under.
+	for _, c := range []struct {
+		server fake
+		want   Tab
+	}{
+		{p(41, 1, "tmux: server", "tmux"), mux("tmux", "%3", "", "/tmp/tmux-501/default")},
+		{p(41, 1, "zellij", "zellij --server /tmp/z/w"), mux("zellij", "terminal_3", "bbfe833db359", "")},
+	} {
+		procs := append(under(p(70, 1, "zellij", "zellij --server /tmp/z/x")), p(40, 41, "opencode", "opencode"), c.server)
+		d := &detector{in: Input{Agent: "opencode", OC2: true, Claims: "one", Pid: 40}, off: true, p: newMemo(procs), start: 100, env: func(k string) string { return both[k] }}
+		if d.run(); !reflect.DeepEqual(d.t, c.want) {
+			t.Errorf("OpenCode 2.x, its TUI under %s: %+v, want %+v", c.server.Comm, d.t, c.want)
+		}
+	}
 }
 
 func TestZellijClient(t *testing.T) {
-	for args, want := range map[string]bool{
-		"zellij": true, "zellij -s work": true, "zellij attach work": true, "zellij a -c work": true,
-		"zellij --config-dir /c attach work": true, "/opt/homebrew/bin/zellij -l action": true,
-		"zellij --server /tmp/z/w": false, "zellij -s work action list-panes": false, "zellij events": false,
-		"zellij subscribe -p 1": false, "zellij ls": false, "zellij run -- top": false,
+	type got struct {
+		shows, other bool
+		sess         string
+	}
+	for args, want := range map[string]got{
+		"zellij": {true, false, ""}, "zellij -s work": {true, false, "work"}, "zellij --session=work": {true, false, "work"},
+		"zellij attach work": {true, false, "work"}, "zellij a -c work": {true, false, "work"}, "zellij attach": {true, false, ""},
+		"zellij --config-dir /c attach work": {true, false, "work"}, "/opt/homebrew/bin/zellij -l action": {true, false, ""},
+		"zellij --server /tmp/z/w": {}, "zellij -s work action list-panes": {}, "zellij events": {}, "zellij ls": {}, "zellij run -- top": {},
+		"zellij terminal work": {false, true, ""}, "zellij web --start": {false, true, ""}, "zellij watch work": {false, true, ""},
 	} {
-		if got := zellijClient(args); got != want {
-			t.Errorf("%q: %v, want %v", args, got, want)
+		if shows, other, sess := zellijClient(args); (got{shows, other, sess}) != want {
+			t.Errorf("%q: %v %v %q, want %v", args, shows, other, sess, want)
 		}
 	}
 }

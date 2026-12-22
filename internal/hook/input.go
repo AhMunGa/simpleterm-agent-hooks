@@ -59,7 +59,7 @@ func wanted(agent string) []string {
 		w := f("hook_event_name notification_type tool_name tool_input.command tool_input.file_path tool_input.url tool_input.description " +
 			"tool_input.questions.0.question session_id cwd message last_assistant_message error transcript_path context_tokens model " +
 			"to_model effort prompt source stop_hook_active is_interrupt agent_id tool_use_id prompt_id permission_mode agent_type agent_name " +
-			"agent_background parent_agent_id reason request_id parent_session_id message_id title turn_by oc_tab.bind oc_tab.bg oc_tab.st oc_tab.n view_state")
+			"agent_background parent_agent_id reason request_id parent_session_id message_id title turn_by oc_tab.bind oc_tab.bg oc_tab.st oc_tab.n oc_tab.pid view_state")
 		for k := range 8 {
 			w = append(w, "oc_tab.cl."+strconv.Itoa(k))
 		}
@@ -202,6 +202,10 @@ func (h *Hook) parse() {
 			h.OC.St = v == "true"
 		case "oc_tab.n":
 			h.OC.N = v
+		case "oc_tab.pid":
+			if n, ok := sys.Uint(v); ok {
+				h.OC.Pid = int(n)
+			}
 		case "toolUseId", "tool_use_id", "toolCallId":
 			h.ToolUseID = v
 		case "toolCall.args.ArtifactMetadata.RequestFeedback":

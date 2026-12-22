@@ -35,8 +35,8 @@ it, and it ends by itself.
 
 "Alert only" means the device shows that the agent is waiting; you answer in the terminal.
 Codex's "Implement this plan?" alert closes on the device when the picker closes: the hook watches its own pane in
-tmux, herdr or Zellij when it runs in the Codex screen, the session's next hook ends it, and answer 2 ends it through the
-approved plan it reads; in a plain tab and under Codex's shared server, 3 and Esc end it at the session's next prompt.
+tmux or herdr when it runs in the Codex screen, the session's next hook ends it, and answer 2 ends it through the
+approved plan it reads; in a plain tab, in Zellij and under Codex's shared server, 3 and Esc end it at the session's next prompt.
 Not in tmux 3.3a-12.el10 to 3.3a-14.el10 (RHEL, AlmaLinux and Rocky Linux 10), whose server can abort on the pane
 read: there the session's next hook ends it ([Known limitations](#known-limitations)).
 Which answers a request takes is in the request itself (`req.can`, see [Event format v2](#event-format-v2)):

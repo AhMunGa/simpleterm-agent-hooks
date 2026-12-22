@@ -189,7 +189,7 @@ func testSeconds(name string, def float64) time.Duration {
 	return time.Duration(def * float64(time.Second))
 }
 
-// planWatch reads the hook's own pane every second (tmux) or 2 (herdr, Zellij) and sends terminal
+// planWatch reads the hook's own pane every second (tmux) or 2 (herdr) and sends terminal
 // after the picker was seen once and then missed twice in a row. It ends without a send
 // when the question ended elsewhere, a newer watch of the session took over, the picker
 // was not seen within 10 s, 3 reads in a row failed, or 1 hour passed

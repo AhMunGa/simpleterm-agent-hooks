@@ -239,10 +239,9 @@ type choice struct {
 	orig                  int // the agent's own index of the chosen scope
 }
 
-// inTab: Claude Code passes terminal sequences on, and the session is in SimpleTerm.
-// inTab: Claude Code writes the hook's state into the terminal the app reads. Not in Zellij: it
-// sends an OSC 9 of any pane on (0.46.1, measured), as a notice the user reads, and the app would
-// take it for the tab's own agent.
+// inTab: Claude Code passes terminal sequences on, and the session is in SimpleTerm. Not in
+// Zellij: it sends an OSC 9 of any pane on (0.46.1, measured), as a notice the user reads, and
+// the app would take it for the tab's own agent.
 func (h *Hook) inTab() bool {
 	return h.Agent == "claude" && os.Getenv("SIMPLETERM") == "1" && os.Getenv("ZELLIJ") == ""
 }
