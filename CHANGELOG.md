@@ -26,6 +26,8 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 - **Script alerts open where they ran:** `simpleterm notify`, `simpleterm ask` and `doctor --send-test` tell the app their tab and tmux or herdr pane.
 - **A failed Claude Code turn shows only its error on the tab,** without a moment of idle before it.
 - **Two devices changing one server keep each other's changes:** a setting or a session's level is written as its own line, and the file's other lines stay.
+- **A request whose wait ends at once still reaches the phone:** with `claude_wait=0` it never did, and on a slow machine it sometimes did not.
+- **Hooks that run at the same time no longer overwrite each other:** the level you just picked in the app and the newest usage stay.
 - **A setting that could not be saved says why:** a full disk, a read-only one and a missing permission are told apart ([Admin commands](README.md#admin-commands)).
 - **No push waits for the app to let go of it:** an event goes to the app's tunnel once and to the relays at once.
 - **A relay switched off is left alone:** the hook stops retrying and waiting there, and skips that relay for a minute.

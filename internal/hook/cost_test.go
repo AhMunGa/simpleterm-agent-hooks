@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -594,5 +595,53 @@ func TestSubagentStop(t *testing.T) {
 	h.claude()
 	if !sys.IsFile(h.run(h.Sid + ".res")) {
 		t.Error("the session's own Stop ended no turn")
+	}
+}
+
+// Two copies of a hook run at the same time for a question asked before, more than 30 seconds
+// ago: one of them tells it.
+func TestOnceTogether(t *testing.T) {
+	h := costRun(t)
+	for range 20 {
+		if err := os.WriteFile(h.run("dd.k"), []byte(itoa(h.Now-60)+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		var got atomic.Int32
+		for range 4 {
+			c := h.fork()
+			wg.Go(func() {
+				if c.once("k") {
+					got.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		if got.Load() != 1 {
+			t.Fatalf("%d of 4 tell it", got.Load())
+		}
+	}
+}
+
+// While an app's write holds session-alerts, a hook reads its session's level, the move of its
+// line too, and writes nothing: it could take away the level just picked. The next event moves it.
+func TestAlertsBusy(t *testing.T) {
+	h := costRun(t)
+	const text = "v=1\nagent\tclaude-code\tv=1\nclaude-code\ts0\ttmux %1\tnone\t100\n"
+	costAlerts(t, h, text)
+	h.Now = 200
+	h.Al.Mk = "tmux %1"
+	unlock, err := sys.Lock(WriteLock(h.StDir), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.alertLevel(true, false, true)
+	if b, _ := os.ReadFile(h.alertFile()); string(b) != text || h.Al.Found != "none" || !h.Al.Applies {
+		t.Errorf("busy: level %q, file %q", h.Al.Found, b)
+	}
+	unlock()
+	h.alertLevel(true, false, true)
+	if b, _ := os.ReadFile(h.alertFile()); !strings.Contains(string(b), "claude-code\ts1\ttmux %1\tnone\t200\n") || h.Al.Found != "none" {
+		t.Errorf("free: level %q, file %q", h.Al.Found, b)
 	}
 }

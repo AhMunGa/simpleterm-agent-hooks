@@ -557,6 +557,65 @@ func runJobsHere(t *testing.T) {
 	t.Cleanup(func() { spawnFed = old })
 }
 
+// A wait that ends by itself takes the sends still under way with it. A relay link that did not say
+// by then that it has the request gets it once more in the background, under the same rid and with
+// nothing to decide; no other does.
+func TestWaitEndsUnheard(t *testing.T) {
+	ra, rb := newFake(t), newFake(t)
+	r, k, cancel := routeRequest(t, "shared", map[string]*fakeLink{"ra": ra, "rb": rb})
+	defer cancel()
+	const rid = "0123456789abcdef"
+	on := func(name string, set func(*reqLink)) {
+		k[name].marked, k[name].rid = true, rid
+		set(k[name])
+	}
+	// As after relaysLater, the deadline past: ra's send had not left, rb's was answered.
+	on("ra", func(k *reqLink) { k.inflight = true })
+	on("rb", func(k *reqLink) { k.took, k.ans = true, answer{code: 200, push: "sent"} })
+	r.alertUnheard()
+	k["ra"].inflight = false // (No send of the test's is under way.)
+	if len(r.h.jobs) != 1 {
+		t.Fatalf("jobs %+v", r.h.jobs)
+	}
+	r.h.jobs[0].do()
+	g := ra.got("/v1/ingest")
+	if len(g) != 1 {
+		t.Fatalf("unheard: %d sends", len(g))
+	}
+	var b struct{ Rid, Ev, Nh string }
+	if err := json.Unmarshal([]byte(g[0].body), &b); err != nil || b.Rid != rid || b.Ev != "question" || b.Nh != "" {
+		t.Errorf("unheard: %s", g[0].body)
+	}
+	if g := rb.got("/v1/ingest"); len(g) != 0 {
+		t.Errorf("answered: %+v", g)
+	}
+	// A refusal is an answer; a link the levels keep it from was never one of the request's; one
+	// left to the background child already (alertRelays) is only marked.
+	for name, c := range map[string]struct {
+		set  func(*reqLink)
+		want int
+	}{
+		"no answer":  {func(k *reqLink) { k.took, k.ans = true, answer{push: "http000"} }, 1},
+		"a 503":      {func(k *reqLink) { k.took, k.ans = true, answer{code: 503, push: "http503"} }, 1},
+		"refused":    {func(k *reqLink) { k.took, k.ans = true, answer{code: 410, push: "http410"} }, 0},
+		"held":       {func(k *reqLink) { k.marked = false }, 0},
+		"left to it": {func(k *reqLink) {}, 0},
+	} {
+		r.h.jobs = nil
+		*k["ra"] = reqLink{l: k["ra"].l}
+		on("ra", c.set)
+		if r.alertUnheard(); len(r.h.jobs) != c.want {
+			t.Errorf("%s: %d jobs, want %d", name, len(r.h.jobs), c.want)
+		}
+		// Its end is told to a link the copy went to.
+		if c.want == 1 && !k["ra"].told() {
+			t.Errorf("%s: hears no end", name)
+		}
+	}
+	k["ra"].again = false
+	r.h.jobs = nil
+}
+
 // mode hidden: where a tunnel took it, the relays it leaves get an alert (no nonce), with
 // fast where it routes; where none took it, the relay is decidable, with fast.
 func TestHiddenRoutes(t *testing.T) {

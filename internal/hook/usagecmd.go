@@ -220,7 +220,7 @@ func UsageAsk(agent string, asJSON bool) int {
 			why = "no_command"
 		} else {
 			p, why = h.askReady(agent, exe, func(exe string) {
-				if f := h.run("ver." + agent + ".lock"); sys.Claim(f, "") {
+				if h.takeVersion(agent) {
 					h.runVersion(agent, exe)
 				}
 			})
@@ -268,7 +268,7 @@ func UsageVendor(agent string, asJSON bool) int {
 		why, t.Retry = "recent", next-h.Now
 	default:
 		t.Asked = true
-		_ = sys.Write(gate, itoa(h.Now+300)+" "+w[1]+"\n")
+		_ = sys.Put(gate, itoa(h.Now+300)+" "+w[1]+"\n")
 		ans := usage.AskVendor(a, w[1])
 		why, t.Retry = ans.Fail, ans.Retry
 		// Nothing was sent without a login.
@@ -277,12 +277,14 @@ func UsageVendor(agent string, asJSON bool) int {
 		if ans.Login != "" {
 			refused = ans.Login
 		}
-		_ = sys.Write(gate, itoa(h.Now+max(300, ans.Retry))+" "+refused+"\n")
+		_ = sys.Put(gate, itoa(h.Now+max(300, ans.Retry))+" "+refused+"\n")
 		res := why
 		first(&res, "ok")
 		h.log("usage-vendor", agent, res)
 		if why == "" {
-			_, _ = c.Answered(a, ans.Report, "vendor", time.Now().Unix(), "")
+			if _, err := c.Answered(a, ans.Report, "vendor", time.Now().Unix(), ""); err != nil {
+				h.log("usage-vendor", agent, "not-kept")
+			}
 		} else {
 			// The cache has the words of if/usage-ask#run.
 			_, _ = c.Failed(a, map[string]string{usage.Locked: usage.Locked, usage.NoLogin: usage.Auth, usage.Expired: usage.Auth,

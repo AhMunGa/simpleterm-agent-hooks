@@ -320,8 +320,8 @@ func (h *Hook) alertMarker() string {
 	return mk
 }
 
-// alertLockWait is how long a hook waits for the lock of the writers of session-alerts before it
-// writes without it, as before the lock: an app's write holds it for milliseconds.
+// alertLockWait is how long a hook waits for the lock of the writers of session-alerts: an app's
+// write holds it for milliseconds.
 const alertLockWait = 300 * time.Millisecond
 
 // alertLevel reads the file for this session and, with move, clean or refresh,
@@ -332,8 +332,14 @@ func (h *Hook) alertLevel(move, clean, refresh bool) {
 		return
 	}
 	// A change: once more under the lock that the app's writes take too (alerts set), from the
-	// file as it is then, so that neither loses the other's change.
-	unlock, _ := sys.Lock(WriteLock(h.StDir), alertLockWait)
+	// file as it is then, so that neither loses the other's change. Without the lock nothing is
+	// written: the level is the one just found, and the session's next event makes the move (its
+	// next start the cleanup).
+	unlock, err := sys.Lock(WriteLock(h.StDir), alertLockWait)
+	if err != nil {
+		h.log("alerts not-written")
+		return
+	}
 	defer unlock()
 	h.alertPass(f, move, clean, refresh, true)
 }

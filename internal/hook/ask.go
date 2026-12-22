@@ -204,15 +204,12 @@ func (h *Hook) askReady(agent, exe string, measure func(exe string)) (p askPlan,
 		}
 	}
 	// The slot is taken at once: turn ends of several sessions may come together.
-	lock := p.slot + ".lk"
-	if a, ok := sys.Age(lock); ok && a > 5*time.Minute {
-		_ = os.Remove(lock)
-	}
-	if !sys.Claim(lock, "") {
+	unlock, err := sys.Lock(p.slot+".lk", 0)
+	if err != nil {
 		return p, "recent"
 	}
-	defer os.Remove(lock)
-	if h.askRecent(p.slot) || sys.Write(p.slot, itoa(h.Now)+"\n") != nil {
+	defer unlock()
+	if h.askRecent(p.slot) || sys.Put(p.slot, itoa(h.Now)+"\n") != nil {
 		return p, "recent"
 	}
 	return p, ""
@@ -284,7 +281,10 @@ func (h *Hook) runAsk(p askPlan) (usage.Entry, string) {
 		e, _ := c.Failed(p.acct, fail)
 		return e, fail
 	}
-	e, _ := c.Answered(p.acct, r, "ask", at, p.ver)
+	e, err := c.Answered(p.acct, r, "ask", at, p.ver)
+	if err != nil {
+		h.log("usage-ask", agent, "not-kept")
+	}
 	h.askReport = r
 	return e, ""
 }

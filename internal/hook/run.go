@@ -221,15 +221,11 @@ func (h *Hook) inline() {
 // once is true for the first delivery of an event within 30 seconds: a copy of the plugin
 // configured another way runs the same hook again, with the same timestamp.
 func (h *Hook) once(key string) bool {
-	f := h.run("dd." + key)
-	if sys.Claim(f, itoa(h.Now)+"\n") {
+	if sys.Take(h.run("dd."+key), itoa(h.Now)+"\n", func(f string) bool {
+		t, ok := sys.Uint(sys.Line(f, 1))
+		return ok && h.Now-t > 30
+	}) {
 		return true
-	}
-	if t, ok := sys.Uint(sys.Line(f, 1)); ok && h.Now-t > 30 {
-		_ = os.Remove(f)
-		if sys.Claim(f, itoa(h.Now)+"\n") {
-			return true
-		}
 	}
 	h.log("duplicate", h.Event)
 	return false

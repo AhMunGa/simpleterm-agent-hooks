@@ -108,21 +108,23 @@ func marshal(v any) string {
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
-// change edits the account's entry under a lock (one left behind holds 10 seconds) and
-// replaces the file in one step when something changed.
+// lockWait is how long a writer waits for the others of the same entry; each has it for
+// milliseconds.
+var lockWait = 2 * time.Second
+
+// change edits the account's entry under a lock and replaces the file in one step when something
+// changed. A writer that does not get the lock leaves its value out (sys.ErrBusy): written
+// without it, it could take away a newer one, and usage is read again within minutes.
 func (c Cache) change(a Account, fn func(*Entry)) (Entry, error) {
 	if err := sys.MkPrivate(c.Dir); err != nil {
 		return Entry{}, err
 	}
 	f := c.file(a)
-	lock := f + ".lk"
-	for k := 0; !sys.Claim(lock, "") && k < 40; k++ {
-		if age, ok := sys.Age(lock); ok && age > 10*time.Second {
-			_ = os.Remove(lock)
-		}
-		time.Sleep(25 * time.Millisecond)
+	unlock, err := sys.Lock(f+".lk", lockWait)
+	if err != nil {
+		return Entry{}, err
 	}
-	defer os.Remove(lock)
+	defer unlock()
 	e, ok := load(f)
 	was := ""
 	if ok {
@@ -140,7 +142,8 @@ func (c Cache) change(a Account, fn func(*Entry)) (Entry, error) {
 	if now == was {
 		return e, nil
 	}
-	return e, sys.Replace(f, now+"\n", 0o600)
+	// Not flushed to the disk (Put): a cache, and the others wait meanwhile.
+	return e, sys.Put(f, now+"\n")
 }
 
 func (e *Entry) windows() (out []Window) {
