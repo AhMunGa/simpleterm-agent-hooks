@@ -64,6 +64,22 @@ func TestFactsLongPath(t *testing.T) {
 	}
 }
 
+func TestCutMiddle(t *testing.T) {
+	for _, c := range []struct {
+		in, want   string
+		maxU, maxB int
+	}{
+		{"make all", "make all", 8, 8},
+		{strings.Repeat("a", 30) + strings.Repeat("b", 30), strings.Repeat("a", 18) + " … 30 characters … " + strings.Repeat("b", 12), 49, 99},
+		{strings.Repeat("가", 60), strings.Repeat("가", 6) + " … 50 characters … " + strings.Repeat("가", 4), 99, 53},
+		{strings.Repeat(`\n`, 60), strings.Repeat(`\n`, 6) + " … 50 characters … " + strings.Repeat(`\n`, 4), 29, 99},
+	} {
+		if got, cut := CutMiddle(c.in, c.maxU, c.maxB); got != c.want || cut != (c.in != c.want) {
+			t.Errorf("%q: %q %v, want %q", c.in, got, cut, c.want)
+		}
+	}
+}
+
 // FuzzFacts: no input makes the reader panic, and every string of a valid document reads as
 // encoding/json reads it.
 func FuzzFacts(f *testing.F) {
@@ -77,6 +93,9 @@ func FuzzFacts(f *testing.F) {
 			_, _, _, _ = Decode(l.V), Path(l.V), Norm(l.V, true), Notify(l.V, 64, 256)
 			if c := Cut(l.V, 10, 40); len(c) > len(l.V) {
 				t.Errorf("cut made %q longer", l.V)
+			}
+			if c, _ := CutMiddle(Norm(l.V, true), 40, 60); len(c) > 60 || !json.Valid([]byte("\""+c+"\"")) {
+				t.Errorf("%q cut to %q", l.V, c)
 			}
 		}
 		var doc map[string]any

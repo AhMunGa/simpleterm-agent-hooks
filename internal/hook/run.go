@@ -569,8 +569,17 @@ func (h *Hook) newTurn(prompt string) {
 		h.usageReport()
 		h.printState("running", "")
 	}
-	h.sendState("running", nil)
+	h.turnRuns()
 	h.sessTurn("running", prompt)
+}
+
+// turnRuns sends the state of a turn that starts, though it is the one sent last: Claude Code,
+// Codex, Copilot CLI and Antigravity CLI run no hook for a turn that Esc ended, and an app that
+// saw it end by itself would show this one at rest.
+func (h *Hook) turnRuns() {
+	h.StForce = true
+	h.sendState("running", nil)
+	h.StForce = false
 }
 
 func (h *Hook) claude() {
@@ -816,7 +825,11 @@ func (h *Hook) agy() {
 		// Antigravity has no prompt hook, and this one comes for a person's prompt, a
 		// background task's report and a scheduled run alike.
 		h.noteTurn()
-		h.sendState("running", nil)
+		if in.Invocation == "0" { // the turn's first model call
+			h.turnRuns()
+		} else {
+			h.sendState("running", nil)
+		}
 		h.sessTurn("running", in.LastInput)
 		h.usageAsk()
 	case "Stop":

@@ -8,6 +8,7 @@ package jsonx
 import (
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Line is one value: path ("a.0.b"), type and text. Facts use 's' (string,
@@ -399,23 +400,7 @@ func Cut(s string, maxU, maxB int) string {
 	}
 	i, u := 0, 0
 	for i < len(s) {
-		step := 1
-		switch c := s[i]; {
-		case c == '\\':
-			step = 2
-			if i+1 < len(s) && s[i+1] == 'u' {
-				step = 6
-				if v := hex4(s, i+2); v >= 0xD800 && v <= 0xDBFF {
-					step = 12
-				}
-			}
-		case c >= 0xF0:
-			step = 4
-		case c >= 0xE0:
-			step = 3
-		case c >= 0xC0:
-			step = 2
-		}
+		step := unitLen(s, i)
 		if u+1 > maxU || i+step > maxB || i+step > len(s) {
 			break
 		}
@@ -423,6 +408,61 @@ func Cut(s string, maxU, maxB int) string {
 		u++
 	}
 	return s[:i]
+}
+
+// unitLen is the bytes of the unit of normalized content at i.
+func unitLen(s string, i int) int {
+	switch c := s[i]; {
+	case c == '\\':
+		if i+1 < len(s) && s[i+1] == 'u' {
+			if v := hex4(s, i+2); v >= 0xD800 && v <= 0xDBFF {
+				return 12
+			}
+			return 6
+		}
+		return 2
+	case c >= 0xF0:
+		return 4
+	case c >= 0xE0:
+		return 3
+	case c >= 0xC0:
+		return 2
+	}
+	return 1
+}
+
+// Gap stands in a text CutMiddle cut, between its start and its end: how many characters are
+// left out there.
+func Gap(n int) string { return " … " + strconv.Itoa(n) + " characters … " }
+
+// CutMiddle is Cut for a text the user approves: what is over the limits is left out of its
+// middle, with a Gap in place, and it tells whether anything was. Three parts of five are the
+// start and two the end: the start says what runs and on what, and the end is long enough for the
+// last command of a line, which is as much a part of what is approved.
+func CutMiddle(s string, maxU, maxB int) (string, bool) {
+	if len(Cut(s, maxU, maxB)) == len(s) {
+		return s, false
+	}
+	var at []int
+	for i := 0; i < len(s); i += unitLen(s, i) {
+		at = append(at, i)
+	}
+	gap := Gap(len(at))
+	u, b := max(maxU-utf8.RuneCountInString(gap), 0), max(maxB-len(gap), 0)
+	head := Cut(s, u*3/5, b*3/5)
+	from := len(at)
+	for u, b = u-u*3/5, b-b*3/5; from > 0 && len(at)-from < u && len(s)-at[from-1] <= b; {
+		from--
+	}
+	tail := ""
+	if from < len(at) {
+		tail = s[at[from]:]
+	}
+	left := from
+	for i := 0; i < len(head); i += unitLen(head, i) {
+		left--
+	}
+	return head + Gap(left) + tail, true
 }
 
 // Trim normalizes escaped content to one line and cuts it.
