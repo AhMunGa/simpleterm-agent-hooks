@@ -580,6 +580,7 @@ class Suite:
             src = shutil.which(u, path="/usr/bin:/bin")
             if src:
                 os.symlink(src, self.bin / u)
+        self.bin_had = set(p.name for p in self.bin.iterdir())
         self.relay = None
         self.mocks = []  # the addresses of the case's mock relays
         SUITES.append(self)
@@ -814,6 +815,15 @@ class Suite:
             if not pids or hard:
                 break
             wait_for(lambda: self.running() == {}, 2, 0.2)
+
+    def tidy(self):
+        """Takes the agents a case put on the suite's PATH away again, with the files that say what a stand-in answers
+        and when (FAKE_ASKER): left there, the hooks of every later case ask it for the usage, and wait out its delay."""
+        for p in self.bin.iterdir():
+            if p.name not in self.bin_had:
+                unlink_q(p)
+        for name in ASKER_FILES:
+            unlink_q(self.tmp / name)
 
     def settle(self, what, but=(), timeout=60):
         """Waits until what this case started has ended (the hooks and what they left in the background:
@@ -4702,6 +4712,7 @@ def t_v2_usage(s):
 # version), get_usage with the file reply (or none), counts its runs and --version runs, notes its environment and
 # folder, and waits for its input to end, as the real one does; with the file linger it then stays, with a child.
 # What a case reads while it runs is put there whole: a file being written reads empty.
+ASKER_FILES = ("asks", "ask.env", "reply", "reply2", "delay", "vcalls", "version", "linger", "child", "stubborn", "agentpid", "grand")
 FAKE_ASKER = """#!/bin/sh
 d=$HOME/..
 put() { printf '%s\\n' "$2" >"$d/$1.$$.new" && mv -f "$d/$1.$$.new" "$d/$1"; }
@@ -4784,11 +4795,6 @@ def t_usage_ask_deadline(s):
                 len(u) == 1 and u[0].get("uq", {}).get("err") == "timeout", str([x.get("uq") for x in u]))
         s.settle("the ask")
     finally:
-        # The stand-in never answers: left on the suite's PATH, every later Claude Code Stop with a tunnel would ask
-        # it and wait out the 60 seconds (the usage cases come after this one).
-        for f in (s.bin / "claude", s.home / ".simpleterm" / "run" / "ver.claude"):
-            if f.is_symlink() or f.exists():
-                f.unlink()
         tun.terminate()
         tun.wait(5)
 
@@ -5084,8 +5090,6 @@ def t_v2_usage_ask_gate(s):
         setup(conf_text=b"done_delay=0\nusage_ask=yes please   # ask\nusage_ask=off\n")
         s.check("ask conf: the key's first line decides (\"yes please\", then off) -> asked", asked(), "%d asks; log %s" % (asks(), s.log_text()[-300:]))
     finally:
-        if fake.is_symlink():
-            fake.unlink()
         tun.terminate()
         tun.wait(5)
 
@@ -13188,7 +13192,7 @@ def run_suite(suite, cases, lock):
         suite.case = t.__name__
         t0 = time.time()
         UNDER_WAY[suite] = (t.__name__, time.monotonic())
-        for step in (lambda: t(suite), suite.reap, suite.screen_report):
+        for step in (lambda: t(suite), suite.reap, suite.tidy, suite.screen_report):
             try:
                 step()
             except Exception as e:  # report and continue with the next case
