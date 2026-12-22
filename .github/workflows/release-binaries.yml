@@ -14,9 +14,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Before anything is built: the tag names version.go's version, the manifests are not ahead of it, and CHANGELOG.md
-      # has its notes (a section with a bullet that says what changed, every bullet one line). A tag without them fails
-      # here, in seconds, and no release goes out: fix it on main and tag again (README.md, "Releasing").
+      # A release is a commit of main, as reviewed and tested there. The tags are for the check below, and
+      # --force because checkout fetches an annotated tag as its commit, which a fetch of tags does not replace by itself.
+      - name: The tag is on main
+        run: git fetch -q --tags --force origin main && git merge-base --is-ancestor HEAD FETCH_HEAD
+      # Before anything is built: the tag names version.go's version, the manifests are neither ahead of it nor behind a
+      # change of the plugins, and CHANGELOG.md has its notes (a section with a bullet that says what changed, every
+      # bullet one line). A tag without them fails here, in seconds, and no release goes out: fix it on main and tag the
+      # next patch number, as a pushed tag stays (README.md, "Releasing").
       - name: The tag's version has its notes in CHANGELOG.md
         run: python3 -I scripts/release-check.py "$GITHUB_REF_NAME"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0

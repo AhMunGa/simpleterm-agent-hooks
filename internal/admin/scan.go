@@ -3,11 +3,13 @@
 package admin
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,11 +22,20 @@ import (
 )
 
 const (
+	repo        = "AhMunGa/simpleterm-agent-hooks"
 	market      = "simpleterm-agent-hooks"
 	claudeName  = "simpleterm@" + market
 	copilotName = "simpleterm-copilot"
-	specRelease = "github:AhMunGa/simpleterm-agent-hooks#release::path:plugins/opencode"
 	maxRead     = 1 << 20
+)
+
+var (
+	// OpenCode's package spec of the plugin: at a commit, a tag or a branch.
+	reSpec = regexp.MustCompile(`"(github:([0-9A-Za-z-]{1,39}/simpleterm-agent-hooks)#([0-9A-Za-z][0-9A-Za-z._/-]{0,99})::path:plugins/opencode)"`)
+	reRef  = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._/-]{0,99}$`)
+	reHash = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	// This repository in the addresses git takes.
+	reOurs = regexp.MustCompile(`(?i)^(?:(?:https?|ssh|git)://(?:[^/@]*@)?(?:www\.)?github\.com/|(?:[^/@:]+@)?github\.com:)` + repo + `(?:\.git)?/?$`)
 )
 
 // Agent is one agent of the scan (SimpleTerm if/hook-binary#scan).
@@ -33,6 +44,8 @@ type Agent struct {
 	State     string `json:"state"` // installed, missing or unknown
 	Via       string `json:"via,omitempty"`
 	Version   string `json:"version,omitempty"`
+	Ref       string `json:"ref,omitempty"`      // what the agent follows, by its own record: a commit, a tag or a branch
+	NotOurs   bool   `json:"not_ours,omitempty"` // from another address than this repository's: a fork, a folder
 	Bin       string `json:"bin,omitempty"`
 	Off       bool   `json:"off,omitempty"`
 	DaemonOff bool   `json:"daemon_off,omitempty"`
@@ -115,6 +128,35 @@ func manifestIn(root, dir string, rel ...string) string {
 	return manifestVersion(filepath.Join(append([]string{dir}, rel...)...))
 }
 
+// source is where an agent's record says a plugin or its marketplace comes from.
+type source struct {
+	Kind string `json:"source"`
+	URL  string `json:"url"`
+	Repo string `json:"repo"` // owner/name on GitHub, in place of an address
+	Ref  string `json:"ref"`
+}
+
+// from takes over what the record says: that the plugin is not from this repository, or the ref
+// it follows here, "HEAD" where none is named (or none this reads), as the default branch moves.
+// A record that names no source says neither, and one in git without its address counts as ours:
+// a field an agent renamed must not end every update.
+func (a *Agent) from(s source) {
+	git := false
+	switch strings.ToLower(s.Kind) {
+	case "git", "github", "url":
+		git = true
+	}
+	switch {
+	case s.Kind == "":
+	case s.URL != "" && !reOurs.MatchString(s.URL), s.Repo != "" && !strings.EqualFold(s.Repo, repo), s.URL == "" && !git:
+		a.NotOurs = true
+	case !reRef.MatchString(s.Ref):
+		a.Ref = "HEAD"
+	default:
+		a.Ref = s.Ref
+	}
+}
+
 func (s *scanner) claude() *Agent {
 	dir := usage.AccountOf("claude").Dir
 	a := &Agent{Agent: "claude-code", State: "missing", Bin: exe(s.in(".local", "bin", "claude"))}
@@ -148,6 +190,12 @@ func (s *scanner) claude() *Agent {
 		if !numbered(a.Version) {
 			a.Version = manifestIn(filepath.Join(dir, "plugins"), mine[0].Path, ".claude-plugin", "plugin.json")
 		}
+		var known map[string]struct {
+			Source source `json:"source"`
+		}
+		t, _ = read(filepath.Join(dir, "plugins", "known_marketplaces.json"))
+		_ = json.Unmarshal([]byte(t), &known)
+		a.from(known[market].Source)
 	}
 	return a
 }
@@ -185,7 +233,10 @@ func (s *scanner) codex() *Agent {
 	a.Untrusted = true
 	const sep = "\x00"
 	hooks := "hooks" + sep + "state" + sep + claudeName + ":"
+	from := "marketplaces" + sep + market + sep
 	m := toml(t)
+	a.from(source{Kind: tomlStr(m[from+"source_type"]), URL: tomlStr(m[from+"source"]), Ref: tomlStr(m[from+"ref"])})
+	a.Off = m["plugins"+sep+claudeName+sep+"enabled"] == "false"
 	for k, v := range m {
 		switch {
 		case k == "features"+sep+"daemon_auto_start":
@@ -233,12 +284,22 @@ func (s *scanner) grok(claude *Agent) *Agent {
 				Subdir  string `json:"subdir"`
 			} `json:"plugins"`
 			Path string `json:"path"`
+			Kind struct {
+				Type string `json:"type"`
+				URL  string `json:"url"`
+				Ref  string `json:"git_ref"`
+			} `json:"kind"`
+			// A plugin of a marketplace: its kind is the marketplace's copy here (measured, Grok 1.0.104).
+			Market struct {
+				URL string `json:"source_url_or_path"`
+			} `json:"marketplace"`
 		}
 		if json.Unmarshal(raw, &r) != nil {
 			continue
 		}
 		if p, has := r.Plugins["simpleterm"]; has {
 			a.State, a.Version = "installed", cleanVersion(p.Version)
+			a.from(source{Kind: r.Kind.Type, URL: cmp.Or(r.Market.URL, r.Kind.URL), Ref: r.Kind.Ref})
 			if !numbered(a.Version) {
 				// The entry names its folder and the plugin's place in it (measured, Grok 1.0.104).
 				a.Version = manifestIn(filepath.Join(dir, "installed-plugins"), r.Path, filepath.FromSlash(p.Subdir), ".claude-plugin", "plugin.json")
@@ -258,7 +319,7 @@ func (s *scanner) grok(claude *Agent) *Agent {
 	} else if m["claude_compat\x00imported"] != "true" {
 		a.State = claude.State
 		if a.State == "installed" {
-			a.Via, a.Version = "claude-code", claude.Version
+			a.Via, a.Version, a.Ref, a.NotOurs = "claude-code", claude.Version, claude.Ref, claude.NotOurs
 		}
 	}
 	return a
@@ -288,16 +349,26 @@ func (s *scanner) opencode() *Agent {
 	if a.Bin == "" && !sys.IsDir(conf) {
 		return nil
 	}
-	named := false
+	spec, best := "", 0
 	for _, f := range [...]string{"opencode.json", "opencode.jsonc"} {
 		t, ok := read(filepath.Join(conf, f))
 		if !ok {
 			a.State = "unknown"
 		}
-		t = strings.ReplaceAll(uncomment(t), "\\/", "/")
-		named = named || strings.Contains(t, "\""+specRelease+"\"")
+		for _, m := range reSpec.FindAllStringSubmatch(strings.ReplaceAll(uncomment(t), "\\/", "/"), -1) {
+			// Of several, one of ours, and of those the one that can move: the app replaces it.
+			rank, ref := 3, m[3]
+			if m[2] != repo {
+				rank, ref = 1, ""
+			} else if reHash.MatchString(ref) {
+				rank = 2
+			}
+			if rank > best {
+				spec, best, a.Ref, a.NotOurs = m[1], rank, ref, rank == 1
+			}
+		}
 	}
-	if !named {
+	if spec == "" {
 		if sys.IsFile(filepath.Join(conf, "plugins", "simpleterm", "index.js")) {
 			a.State, a.Version = "installed", manifestVersion(filepath.Join(conf, "plugins", "simpleterm", "package.json"))
 		}
@@ -305,7 +376,7 @@ func (s *scanner) opencode() *Agent {
 	}
 	a.State = "installed"
 	// Its cache: a folder named by the spec, in it one numbered folder per install.
-	dir := s.in(".cache", "opencode", "npm", "git-"+market+"-"+wire.Sha256(specRelease)[:12])
+	dir := s.in(".cache", "opencode", "npm", "git-"+market+"-"+wire.Sha256(spec)[:12])
 	last := -1
 	es, _ := os.ReadDir(dir)
 	for _, e := range es {
@@ -364,10 +435,14 @@ func (s *scanner) copilot() *Agent {
 		a.State, a.Version = "installed", manifestVersion(m)
 		var set struct {
 			Enabled map[string]any `json:"enabledPlugins"`
+			Markets map[string]struct {
+				Source source `json:"source"`
+			} `json:"extraKnownMarketplaces"`
 		}
 		t, _ := read(filepath.Join(dir, "settings.json"))
 		if json.Unmarshal([]byte(uncomment(t)), &set) == nil {
 			a.Off = set.Enabled[copilotName+"@"+market] == false
+			a.from(set.Markets[market].Source)
 		}
 	}
 	return a
