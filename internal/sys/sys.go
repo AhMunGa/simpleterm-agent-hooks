@@ -402,20 +402,26 @@ func (p ProcFS) file(pid int, name string) string {
 	return filepath.Join(p.Dir, strconv.Itoa(pid), name)
 }
 
-// Get reads stat: "pid (comm) state ppid ...", where comm may hold blanks and
-// brackets.
 func (p ProcFS) Get(pid int) (Proc, bool) {
+	q, _, ok := p.stat(pid)
+	return q, ok
+}
+
+// stat reads "pid (comm) state ppid ...", where comm may hold blanks and brackets. ended: the
+// process is over and only waits to be collected, which in a container without an init
+// nobody does.
+func (p ProcFS) stat(pid int) (q Proc, ended, ok bool) {
 	s, err := Head(p.file(pid, "stat"), 1024)
 	a, b := strings.IndexByte(s, '('), strings.LastIndexByte(s, ')')
 	if err != nil || a < 0 || b < a {
-		return Proc{}, false
+		return Proc{}, false, false
 	}
 	f := strings.Fields(s[b+1:])
 	if len(f) < 2 {
-		return Proc{}, false
+		return Proc{}, false, false
 	}
 	pp, ok := Uint(f[1])
-	return Proc{pid, int(pp), s[a+1 : b]}, ok
+	return Proc{pid, int(pp), s[a+1 : b]}, f[0] == "Z", ok
 }
 
 func (p ProcFS) Args(pid int) string {
@@ -456,7 +462,7 @@ func (p ProcFS) Named(name string) []int {
 		if st, err := os.Stat(filepath.Join(p.Dir, e.Name())); err != nil || !ownFile(st) {
 			continue
 		}
-		if q, ok := p.Get(int(pid)); ok && q.Comm == name {
+		if q, ended, ok := p.stat(int(pid)); ok && !ended && q.Comm == name {
 			out = append(out, int(pid))
 		}
 	}
