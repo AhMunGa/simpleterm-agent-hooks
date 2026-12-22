@@ -227,6 +227,11 @@ var retrySleep = func(ctx context.Context, d time.Duration) bool {
 //	                       408 comes from a proxy, never the relay)
 func retryOK(code int) bool { return code == 0 || code == 408 || code >= 500 }
 
+// leaveWait is how long the exit of an agent is held for a tunnel that does not answer: the SSH
+// connection of a device that is asleep stays open for a while, and its port takes a request and
+// says nothing.
+const leaveWait = 2 * time.Second
+
 // retryMin is the least time a retry needs left before the post's limit to be worth trying.
 const retryMin = time.Second
 
@@ -251,6 +256,9 @@ func (h *Hook) post(ctx context.Context, l *links.Link, ev, body string, limit t
 	}
 	if l.Tunnel {
 		limit = min(limit, 5*time.Second)
+		if h.leaving {
+			limit = min(limit, leaveWait)
+		}
 	}
 	end := time.Now().Add(limit)
 	code, resp := l.Do(ctx, "POST", "/v1/ingest", body, limit, 4096)
@@ -529,6 +537,7 @@ func testInt(name string, def int64) int64 {
 // tunnelProbe is true if a tunnel answered (if/ssh-tunnel-http#probe): HTTP 404 with
 // error unknown, and not shown:false, to a decision poll of an unknown rid.
 func (h *Hook) tunnelProbe() bool {
+	h.allow(5*time.Second + runLimit)
 	tunnels, _ := h.loadLinks()
 	got := make([]bool, len(tunnels))
 	var wg sync.WaitGroup
@@ -553,7 +562,7 @@ func (h *Hook) tunnelProbe() bool {
 
 // sendState sends a state (if/event-v2-turn#state) to the tunnels when the
 // session's state changed, one a second at most: a change within the second goes a
-// second later unless another replaced it. A turn's end starts the comparison over:
+// second later unless another replaced it, but for the session's end, which goes at once. A turn's end starts the comparison over:
 // a state that ends a turn (turn: its fields) is followed by whatever state comes
 // next. A subagent's start or stop is an event of its own: sent each time, at once.
 func (h *Hook) sendState(st string, turn []wire.Param) {
@@ -585,7 +594,8 @@ func (h *Hook) sendState(st string, turn []wire.Param) {
 		cmp = "-"
 	}
 	_ = sys.Write(file, cmp+" "+itoa(h.Now)+" "+rid+"\n")
-	if len(was) > 1 && was[1] == itoa(h.Now) {
+	// (Not the session's end: no other state follows it, and the agent waits for this run.)
+	if st != "ended" && len(was) > 1 && was[1] == itoa(h.Now) {
 		h.later(Job{Kind: "state", A: []string{rid}})
 		return
 	}

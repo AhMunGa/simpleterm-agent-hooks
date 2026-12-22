@@ -51,13 +51,13 @@ func New(agent, mode string) *Hook {
 // event to its end, so the agent's write does not fail, and prints only the answer Antigravity
 // gets from every run (allow leaves a tool call to its own policy). No alert, record or decision.
 func Skip(agent, mode string, stdin io.Reader) {
+	h := &Hook{Agent: agent, Mode: mode}
+	h.guard()
 	// Codex's notify passes its event as an argument and may leave standard input open.
 	if agent != "codex-notify" {
 		_ = readInput(stdin)
 	}
-	if agent == "agy" {
-		(&Hook{Agent: agent, Mode: mode}).agyDefault()
-	}
+	h.agyDefault()
 }
 
 // Run is a hook: simpleterm-hook hook <agent> [event]. It prints only what the agent
@@ -65,8 +65,10 @@ func Skip(agent, mode string, stdin io.Reader) {
 func Run(agent, mode string, args []string, stdin io.Reader) {
 	h := New(agent, mode)
 	if h == nil {
+		Skip(agent, mode, stdin)
 		return
 	}
+	h.guard()
 	defer h.finish()
 	// Copilot runs postToolUse after every tool call, for nothing but ending a kept wait.
 	if h.Agent == "copilot" && h.Mode == "postToolUse" && !hasWaits(h.runDir(), "copilot") {
@@ -207,10 +209,13 @@ func (h *Hook) finish() {
 func (h *Hook) inline() {
 	jobs := h.jobs
 	h.jobs = nil
+	// A relay may hold a request for some seconds.
+	h.allow(9 * time.Second)
 	var wg sync.WaitGroup
 	for k := range jobs {
 		switch jobs[k].Kind {
 		case "send", "state", "results":
+			jobs[k].H.leaving = true
 			wg.Go(jobs[k].do)
 		default:
 			h.jobs = append(h.jobs, jobs[k])

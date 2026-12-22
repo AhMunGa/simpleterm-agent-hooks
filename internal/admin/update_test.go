@@ -3,6 +3,7 @@ package admin
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -181,9 +182,15 @@ func TestUpdateOverAPlainFile(t *testing.T) {
 
 	// The new program runs, but not through the command.
 	plain()
-	answers = func(string) (string, string) { return "", "" }
+	real := runs
+	runs = func(file, v string) error {
+		if filepath.Base(file) == pointer {
+			return errors.New("silent")
+		}
+		return real(file, v)
+	}
 	err := Update(false)
-	answers = current
+	runs = real
 	if err == nil {
 		t.Error("an update that does not answer: no error")
 	}

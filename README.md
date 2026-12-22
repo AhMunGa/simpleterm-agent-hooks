@@ -558,6 +558,16 @@ standard output (`~/.zshenv`, `BASH_ENV`, or a login profile when Codex uses `-l
 can end up in the developer context of a resumed or forked session.** Print from those files
 only in an interactive shell (zsh: `[[ -o interactive ]] && …`).
 
+### How long a hook holds the agent
+
+An agent waits for its hook. A run takes about 20 ms and hands what it sends to a child of its own, so neither a relay nor
+a device that does not answer holds the agent. Two runs wait on purpose: a permission request, for the answer from your
+device ([Configuration](#configuration)), and the end of a session, whose last state goes out before the agent takes the
+hook with it (at most 2 seconds for an SSH connection that does not answer). Any other run that is not over after 5
+seconds ends by itself, with exit code 0 and, for Antigravity, `allow`: a full disk, a broken file or a hook that was killed
+never stops an agent. Ten agents that call a tool each second use about 8 % of one core (measured in a Linux container on
+Apple silicon), and a run 20 MB while it lasts.
+
 ## Event format v2
 
 Every event carries the v1 fields and the fields of format v2 after them (the numeric `v` is 1). The contract is in the SimpleTerm app's specs (`index/if-agent-events`:
