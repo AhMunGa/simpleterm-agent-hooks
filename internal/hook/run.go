@@ -248,8 +248,9 @@ func (h *Hook) askLater(j *Job) {
 }
 
 // copilotClear: Copilot CLI writes no OSC 7501 clear when it ends (1.0.109), and the app
-// would keep its agent session until a shell prompt. Only in a SimpleTerm session outside a
-// multiplexer, where a clear could end another pane's agent.
+// would keep its agent session until a shell prompt. Only in a SimpleTerm session outside
+// tmux, screen and herdr, where a clear could end another pane's agent. (Zellij 0.46.1 keeps
+// each pane's own state, measured: the clear ends this pane's.)
 func copilotClear() {
 	if os.Getenv("SIMPLETERM") != "1" || os.Getenv("TMUX")+os.Getenv("STY")+os.Getenv("HERDR_ENV") != "" {
 		return

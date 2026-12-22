@@ -1549,6 +1549,9 @@ def t_background_screen_values(s):
                                                     "last_assistant_message": "x", "background_tasks": []}),
                               dict(st, **(extra or {})))
         s.check("screen: nothing to clear for %s" % label, seqs(out4) == "\x1b]9;simpleterm:state=done\x07", repr(out4))
+    # Zellij sends an OSC 9 of any pane on to its terminal: no value at all.
+    out = stop("b75-zellij", tr, {"ZELLIJ": "0", "ZELLIJ_PANE_ID": "3"})
+    s.check("screen: inside Zellij no value goes out", seqs(out) == "", repr(out))
     # herdr: TMUX and STY are not set there, so the check holds and the value goes out (it changes nothing there:
     # SimpleTerm if/terminal-signals-bg#plugin).
     out = stop("b75-herdr", tr, {"HERDR_ENV": "1", "HERDR_PANE_ID": "w2:p1"})
@@ -3951,6 +3954,7 @@ def t_grok(s):
     s.run("claude", cancel, cenv)
     s.check("grok: a late StopCancelled of the turn before leaves the running turn open",
             gmark()[3:5] == ["open", "p97"], repr(gmark()))
+    s.settle("the StopCancelled hook's background work")
     s.ctl("/_ctl/reset", {})
     only_camel = json.dumps({"hookEventName": "stop", "sessionId": "gk-2", "cwd": "/w/g", "timestamp": "t9", "reason": "end_turn",
                              "lastAssistantMessage": "camel only"})
@@ -3961,6 +3965,7 @@ def t_grok(s):
     # Grok 1.0.70 (measured with a local model stub): the Stop after starting a
     # background shell lists it in backgroundTasks; its completion starts a turn
     # (promptId task-completed-<id>); that turn's Stop has backgroundTasks [].
+    s.settle("the camelCase Stop hook's background work")
     s.ctl("/_ctl/reset", {})
     task = {"id": "48d7f629-d7ca-4ac8-94ac-419eb88970a7", "type": "shell", "status": "running",
             "command": "sleep 20; echo bgdone > bgdone.txt"}
@@ -6733,9 +6738,12 @@ def t_plan_watch(s):
                 len(t_end) == 1 and len(r_end) == 1 and args.splitlines()[:1] == ["pane read w1:p2 --source visible --format text"],
                 "%r %s" % (args[:200], s.log_text()[-300:]))
 
-        # --- no pane of its own: a plain tab, and Codex's shared server (another screen's variables).
+        # --- no pane of its own: a plain tab, and Codex's shared server (another screen's variables). Nor in Zellij, whose
+        # read of a pane is where the user scrolled to: a picker that is not on it may still be up.
+        zellij_chain = merged(screen_chain, {80: {"ppid": 72, "comm": "-zsh"}, 72: {"ppid": 1, "comm": "zellij", "args": "zellij --server /tmp/z/w"}})
         for k, (name, chain, mux) in enumerate((("plain", screen_chain, {}), ("shared", daemon_chain, tm_env),
-                                                 ("shared-herdr", daemon_chain, hd_env))):
+                                                 ("shared-herdr", daemon_chain, hd_env),
+                                                 ("zellij", zellij_chain, {"ZELLIJ": "0", "ZELLIJ_PANE_ID": "4"}))):
             setup()
             rid = "a0a0a0a0a0a0a0f%d" % k
             root = fakes("nowatch-" + name, [PW_DIALOG], PW_IDLE, chain=chain)
@@ -7024,6 +7032,9 @@ def t_v2_link_waits(s):
 
         def tun_of(sid):  # (by session: a tunnel that answers late records after the next case's reset)
             return [r for r in tun_ingests("permission") if (r.get("plain_json") or {}).get("sid") == sid]
+
+        def sent_of(sids):
+            return [r for r in tun_ingests() if (r.get("plain_json") or {}).get("sid") in sids]
         setup({"push": "sent"}, {"push": "sent"})
         rc, out, err, el = s.run("claude", sub)
         s.settle("a subagent's request")
@@ -7039,7 +7050,7 @@ def t_v2_link_waits(s):
             rc, out, err, el = s.run("opencode", json.dumps(dict(oc_sub, hook_event_name=name, **more)))
             s.settle("an OpenCode subagent's " + name)
             s.check("waits: an OpenCode subagent's %s (a child session's) is not sent" % name,
-                    out.strip() == "" and el < 5 and not tun_ingests() and not s.records("/v1/ingest")
+                    out.strip() == "" and el < 5 and not sent_of(("ses_child1", "ses_root1")) and not s.records("/v1/ingest")
                     and "skip subagent " + name in s.log_text(), "%r %.2fs %s %s" % (out, el, tun_ingests(), s.log_text()[-300:]))
         short = {"SIMPLETERM_HOOK_TEST": "1"}
         # The main thread's request (shared) keeps claude_wait: the relay's allow after its 4 s is applied.
@@ -8193,6 +8204,10 @@ def t_v2_mux(s):
             ("mx-tmux-no-pane", {"TMUX": tmux["TMUX"]}, "tmux", None),
             ("mx-tmux-in-herdr", dict(herdr, **tmux), "tmux", "%13"),
             ("mx-screen-in-herdr", dict(herdr, STY="4242.pts-0.box"), "screen", None),
+            ("mx-zellij", {"ZELLIJ": "0", "ZELLIJ_PANE_ID": "3"}, "zellij", "terminal_3"),
+            ("mx-zellij-no-pane", {"ZELLIJ": "0"}, "zellij", None),
+            ("mx-zellij-bad-pane", {"ZELLIJ": "0", "ZELLIJ_PANE_ID": "plugin_1"}, "zellij", None),
+            ("mx-zellij-no-env", {"ZELLIJ_PANE_ID": "3"}, None, None),
         ]
         for sid, env, _, _ in cases:
             s.run("claude", v2_perm(session=sid), env)
@@ -8217,7 +8232,8 @@ def t_v2_mux(s):
         sd = s.home / ".simpleterm" / "sessions" / "claude-code"
         tctl("/_ctl/reset", {})
         tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, push="suppressed", unknown_error="unknown")}})
-        recs = (("mx-rec-herdr", herdr, "herdr", "w1:p3"), ("mx-rec-tmux", tmux, "tmux", "%13"), ("mx-rec-none", {}, None, None))
+        recs = (("mx-rec-herdr", herdr, "herdr", "w1:p3"), ("mx-rec-tmux", tmux, "tmux", "%13"), ("mx-rec-none", {}, None, None),
+                ("mx-rec-zellij", {"ZELLIJ": "0", "ZELLIJ_PANE_ID": "3"}, "zellij", "terminal_3"))
         for sid, env, _, _ in recs:
             s.run("claude", json.dumps({"session_id": sid, "cwd": "/w", "hook_event_name": "UserPromptSubmit", "prompt": "go"}), dict(env, SIMPLETERM="1"))
         wait_for(lambda: len(plains(tctl("/_ctl/records")["records"], "state")) >= len(recs), 10)
@@ -8327,11 +8343,19 @@ def merged(*ds):
     return r
 
 
-def tab_bin(root, procs=None, tmux=None, linux=None, container=False):
+TAB_ZELLIJ = r"""#!/bin/sh
+# A stand-in zellij: its session's clients, as "zellij action list-clients" prints them.
+[ "$*" = "action list-clients" ] || exit 2
+cat "${0%/*}/zellij.d/clients"
+"""
+
+
+def tab_bin(root, procs=None, tmux=None, linux=None, container=False, zellij=None):
     """Stand-ins of the reads the tab identity makes (SimpleTerm if/hook-tab-identity#other-process), in folder
     root: procs {pid: dict(ppid, comm, args, env {name: value}, tty)} for ps; tmux (pane, its session id,
     [(client pid, session id)]); linux {pid: dict(ppid, comm, args, env, fd {n: target})} as proc/ (proc/1
-    exists, so the hook reads /proc as on Linux); container: root/.dockerenv."""
+    exists, so the hook reads /proc as on Linux); container: root/.dockerenv; zellij: how many clients the pane's
+    Zellij session has."""
     shutil.rmtree(root, ignore_errors=True)
     root.mkdir(parents=True)
     write(root / "ps", TAB_PS).chmod(0o755)
@@ -8345,6 +8369,10 @@ def tab_bin(root, procs=None, tmux=None, linux=None, container=False):
             write(d / "env", "".join("%s=%s\n" % kv for kv in p["env"].items()))
         if "tty" in p:
             write(d / "tty", p["tty"] + "\n")
+    write(root / "zellij", TAB_ZELLIJ).chmod(0o755)
+    if zellij is not None:
+        write(root / "zellij.d" / "clients", "CLIENT_ID  ZELLIJ_PANE_ID RUNNING_COMMAND\n"
+              + "".join("%-10d terminal_%d     vim 7 notes\n" % (k + 1, k) for k in range(zellij)))
     if tmux:
         write(root / "tmux.d" / ("pane." + tmux[0]), tmux[1] + "\n")
         write(root / "tmux.d" / "clients", "".join("%s:%s\n" % c for c in tmux[2]))
@@ -8450,8 +8478,12 @@ def t_v2_tab(s):
         case("tb-tmux-fail", tm_env, mux, "tmux", "%3", None, sock, procs=clients)
         case("tb-tmux-quote", {"TMUX": '/tmp/a"b,1,0', "TMUX_PANE": "%3"}, mux, "tmux", "%3", procs=tm_chain)
         case("tb-tmux-long", {"TMUX": "/" + "s" * 256 + ",1,0", "TMUX_PANE": "%3"}, mux, "tmux", "%3", procs=tm_chain)
-        # A tmux server among the ancestors without TMUX is no multiplexer (rule 2): the marker decides.
-        case("tb-tmux-novar", {"LC_SIMPLETERM_TAB": MK_A}, {"st": "a", "tm": MK_A},
+        # A tmux server among the ancestors without TMUX (sudo drops it and keeps the marker): in tmux, the pane not known.
+        # Past an sshd it is the server of the pane that sshd was started in: the marker decides.
+        case("tb-tmux-novar-sshd", {"LC_SIMPLETERM_TAB": MK_A}, {"st": "a", "tm": MK_A},
+             procs=merged(chain, {80: {"ppid": 83, "comm": "-zsh"}, 83: {"ppid": 84, "comm": "sshd-session", "args": "sshd-session: u"},
+                                  84: {"ppid": 1, "comm": "/opt/homebrew/bin/tmux", "args": "tmux new -s w"}}))
+        case("tb-tmux-novar", {"LC_SIMPLETERM_TAB": MK_A}, mux, "tmux",
              procs=merged(chain, {80: {"ppid": 84, "comm": "-zsh"}, 84: {"ppid": 1, "comm": "/opt/homebrew/bin/tmux", "args": "tmux new -s w"}}))
         # The same on Linux (/proc): the server is "tmux: server".
         lx = {100: {"ppid": 90, "comm": "sh"}, 90: {"ppid": 80, "comm": "claude"}, 80: {"ppid": 84, "comm": "bash"},
@@ -8475,6 +8507,30 @@ def t_v2_tab(s):
         # Only the pane's server: no client of the session.
         case("tb-herdr-noprocs", hd_env, dict(mux, n=0, cl=[]), "herdr", "w1:p1", "s2",
              procs=merged(chain, {80: {"ppid": 302, "comm": "-zsh"}, 302: {"comm": "herdr", "args": "/opt/homebrew/bin/herdr server"}}))
+        # Zellij: a pane's marker is that of the tab that started the session. It counts its clients and names none, so
+        # their markers go only when the user has just as many client processes.
+        zj = merged(chain, {80: {"ppid": 402, "comm": "-zsh"},
+                            401: {"comm": "zellij", "args": "zellij attach work", "tty": "ttys031", "env": {"LC_SIMPLETERM_TAB": MK_A}},
+                            402: {"comm": "/opt/homebrew/bin/zellij", "args": "/opt/homebrew/bin/zellij --server /tmp/zellij-501/contract_version_1/bbfe833db359",
+                                  "env": {"LC_SIMPLETERM_TAB": MK_C}},
+                            403: {"comm": "zellij", "args": "zellij -s work action subscribe -p 1", "tty": "ttys033", "env": {"LC_SIMPLETERM_TAB": MK_C}},
+                            404: {"comm": "zellij", "args": "zellij", "tty": "ttys034", "env": {"LC_SIMPLETERM_TAB": MK_B}}})
+        zj_env = {"ZELLIJ": "0", "ZELLIJ_PANE_ID": "3", "ZELLIJ_SESSION_ID": "bbfe833db359", "ZELLIJ_SESSION_NAME": "work",
+                  "LC_SIMPLETERM_TAB": MK_C, "SIMPLETERM": "1"}
+        case("tb-zellij", zj_env, dict(mux, n=2, cl=[MK_A, MK_B]), "zellij", "terminal_3", "bbfe833db359", procs=zj, zellij=2)
+        case("tb-zellij-others", zj_env, dict(mux, n=1, cl=[]), "zellij", "terminal_3", "bbfe833db359", procs=zj, zellij=1)
+        case("tb-zellij-detached", zj_env, dict(mux, n=0, cl=[]), "zellij", "terminal_3", "bbfe833db359", procs=zj, zellij=0)
+        case("tb-zellij-fail", zj_env, mux, "zellij", "terminal_3", "bbfe833db359", procs=zj)
+        # As many clients as the session counts, but not surely its own: one names another session, or a window or a
+        # browser's server of Zellij's may be the one it counts.
+        case("tb-zellij-elsewhere", dict(zj_env, ZELLIJ_SESSION_NAME="other"), dict(mux, n=2, cl=[]), "zellij", "terminal_3", "bbfe833db359",
+             procs=zj, zellij=2)
+        case("tb-zellij-window", zj_env, dict(mux, n=2, cl=[]), "zellij", "terminal_3", "bbfe833db359", zellij=2,
+             procs=merged(zj, {405: {"comm": "zellij", "args": "zellij terminal work", "env": {"LC_SIMPLETERM_TAB": MK_C}}}))
+        case("tb-zellij-outside", zj_env, {"st": "c", "why": "daemon"}, "unknown", procs=chain)
+        case("tb-zellij-in-tmux", dict(zj_env, **tm_env), dict(mux, n=2, cl=[MK_A, MK_B]), "zellij", "terminal_3", "bbfe833db359", procs=zj, zellij=2)
+        case("tb-tmux-in-zellij", dict(zj_env, **tm_env), dict(mux, n=1, cl=[MK_A]), "tmux", "%3", None, sock,
+             procs=clients, tmux=("%3", "$1", [(201, "$1")]))
         # screen: detected by STY; its clients are not listed in phase 1.
         case("tb-screen", {"STY": "400.w", "LC_SIMPLETERM_TAB": MK_C}, mux, "screen", procs=sc_chain)
         # The variables of a pane the hook does not run in (AhMunGa/simple-term#1590): outside any multiplexer (an app
@@ -9062,7 +9118,8 @@ def t_opencode_tui(s):
     if not NODE or IS_WIN:
         return
     env = {"LC_SIMPLETERM_TAB": MK_A, "SIMPLETERM": "1", "TMUX": "/tmp/tmux-501/default,77,0", "TMUX_PANE": "%3",
-           "HERDR_TAB_ID": "w1:t1", "OPENCODE_OTHER": "x", "HERDR_SOCKET_PATH": "/x" * 600}
+           "HERDR_TAB_ID": "w1:t1", "OPENCODE_OTHER": "x", "HERDR_SOCKET_PATH": "/x" * 600, "ZELLIJ": "0", "ZELLIJ_PANE_ID": "3",
+           "ZELLIJ_SESSION_ID": "bbfe833db359"}
 
     def run(steps, **kw):
         sc = dict({"env": env, "route": {"type": "session", "sessionID": "ses_A"}, "tabs": ["ses_A", "ses_B"],
@@ -9090,7 +9147,7 @@ def t_opencode_tui(s):
     s.check("opencode tui: the claim's fields (the tab's values only, a long one left out) at this TUI's location",
             first.get("v") == 1 and isinstance(first.get("pid"), int) and first["pid"] > 1 and isinstance(first.get("t"), int)
             and first.get("tab") == MK_A and first.get("st") is True
-            and first.get("env") == {"TMUX": env["TMUX"], "TMUX_PANE": "%3"}
+            and first.get("env") == {k: env[k] for k in ("TMUX", "TMUX_PANE", "ZELLIJ", "ZELLIJ_PANE_ID", "ZELLIJ_SESSION_ID")}
             and cl[0].get("rpc") == "simpleterm-tab" and cl[0].get("opts") == {"location": {"directory": "/w/proj"}}, str(cl[:1]))
     q, c2 = at(calls, "quiet"), at(calls, "connected")
     s.check("opencode tui: no claim while nothing changes; server.connected sends it again",
@@ -9134,7 +9191,7 @@ def oc_capture_hook(s):
     hook.write_text(
         "#!/bin/sh\n"
         "in=$(cat)\n"
-        "e=$(awk 'BEGIN { for (k in ENVIRON) if (k ~ /^(LC_SIMPLETERM_TAB|SIMPLETERM|TMUX|TMUX_PANE|STY|HERDR_[A-Z_]+)$/)"
+        "e=$(awk 'BEGIN { for (k in ENVIRON) if (k ~ /^(LC_SIMPLETERM_TAB|SIMPLETERM|TMUX|TMUX_PANE|STY|HERDR_[A-Z_]+|ZELLIJ[A-Z_]*)$/)"
         " printf \"%s=%s\\001\", k, ENVIRON[k] }')\n"
         "printf '%s\\t%s\\n' \"$e\" \"$in\" >>\"$SIMPLETERM_OC_CAPTURE\"\n")
     hook.chmod(0o755)
@@ -9166,7 +9223,7 @@ def t_opencode_tabs(s):
     d = str(s.tmp)
     hook, cap, got = oc_capture_hook(s)
     svc = {"LC_SIMPLETERM_TAB": MK_C, "SIMPLETERM": "1", "TMUX": "/tmp/tmux-501/first,1,0", "TMUX_PANE": "%0",
-           "HERDR_TAB_ID": "w9:t9", "HERDR_WORKSPACE_ID": "w9", "HERDR_STARTUP_CWD": "/x"}
+           "HERDR_TAB_ID": "w9:t9", "HERDR_WORKSPACE_ID": "w9", "HERDR_STARTUP_CWD": "/x", "ZELLIJ": "0", "ZELLIJ_PANE_ID": "9"}
     env = dict(svc, SIMPLETERM_HOOK_TEST="1", SIMPLETERM_OC_HOOK=str(hook), SIMPLETERM_OC_CAPTURE=str(cap))
     n = [0]
 
@@ -9198,7 +9255,7 @@ def t_opencode_tabs(s):
         t = r[0][1].get("oc_tab", {}) if r else {}
         return len(r) == 1 and t.get("bind") == "one" and isinstance(t.get("pid"), int) and t.get("bg") == bg and t.get("st") is st
 
-    tm = {"TMUX": "/tmp/tmux-501/default,77,0", "TMUX_PANE": "%3"}
+    tm = {"TMUX": "/tmp/tmux-501/default,77,0", "TMUX_PANE": "%3", "ZELLIJ": "0", "ZELLIJ_PANE_ID": "3"}
     A = claim("$p0", "ses_1", ["ses_2", "ses_4"], env_=tm)
     B = claim("$p1", "ses_3", ["ses_2"], tab=MK_B, st=False)
     calls, rows = run([A, B] + [ask(x) for x in ("ses_1", "ses_4", "ses_2", "ses_3", "ses_1c", "ses_9")], wait=6000)
@@ -10606,7 +10663,7 @@ def al_run(s, agent, kind, sid, marker, now, bg=False):
 
 def t_alerts_vectors(s):
     """SimpleTerm if/session-alerts-file#vectors and if/session-alerts-hook#vectors, from tests/fixtures/session-alerts/vectors.txt:
-    the markers (M1-M10) from the hook environment, the lookups (R1-R13 and the hook lookups of W8-W10, W20, W29) and every
+    the markers (M1-M11) from the hook environment, the lookups (R1-R13 and the hook lookups of W8-W10, W20, W29) and every
     hook edit (W1-W4, W11-W34 but the app writes W19, W26, W34; W13 is in t_alerts_relay) through a real hook run: the
     file after it byte for byte, "unchanged" also as not written (same inode). The PowerShell hook serves no OpenCode."""
     secs = al_sections()
@@ -10623,6 +10680,8 @@ def t_alerts_vectors(s):
             env.update(HERDR_ENV="1", HERDR_PANE_ID=kv["pane"])
             if "msess" in kv:
                 env["HERDR_SESSION"] = kv["msess"]
+        elif kv.get("mux") == "zellij":
+            env.update(ZELLIJ="0", ZELLIJ_PANE_ID=kv["pane"].replace("terminal_", ""), ZELLIJ_SESSION_ID=kv["msess"])
         elif kv.get("mux") == "screen":
             env["STY"] = "4242.pts-0.box"
         tab = json.loads(kv["tab"]) if "tab" in kv and not kv.get("mux") else None

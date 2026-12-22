@@ -108,6 +108,7 @@ type Hook struct {
 type ocTab struct {
 	Claims, N, Cl string
 	Bg, St        bool
+	Pid           int // of the one TUI
 }
 
 func (h *Hook) run(name string) string { return filepath.Join(h.StDir, "run", name) }

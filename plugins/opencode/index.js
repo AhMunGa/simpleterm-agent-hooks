@@ -465,7 +465,8 @@ function inLane(sessionID, work) {
 // claims the root session on its screen (cur) and the ones it showed that are
 // still tabs (seen), with its tab's values; a session's hooks run with the
 // values of the one TUI it is bound to (#binding, #hook-input).
-const TAB_NAMES = ["TMUX", "TMUX_PANE", "STY", "HERDR_ENV", "HERDR_PANE_ID", "HERDR_SESSION", "HERDR_SOCKET_PATH"];
+const TAB_NAMES = ["TMUX", "TMUX_PANE", "STY", "HERDR_ENV", "HERDR_PANE_ID", "HERDR_SESSION", "HERDR_SOCKET_PATH",
+  "ZELLIJ", "ZELLIJ_PANE_ID", "ZELLIJ_SESSION_ID", "ZELLIJ_SESSION_NAME", "ZELLIJ_SOCKET_DIR"];
 // Taken out of the service's environment for every hook while claims come.
 const TAB_STRIP = ["LC_SIMPLETERM_TAB", "SIMPLETERM", ...TAB_NAMES, "HERDR_TAB_ID", "HERDR_WORKSPACE_ID", "HERDR_STARTUP_CWD"];
 const MARKER = /^st1-[0-9a-f]{16}$/;

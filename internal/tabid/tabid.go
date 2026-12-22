@@ -27,8 +27,10 @@ type Input struct {
 	// with the markers Cl) or "" (none).
 	OC2    bool
 	Claims string
-	N      string
-	Cl     string
+	// Pid is the TUI of Claims "one".
+	Pid int
+	N   string
+	Cl  string
 }
 
 // Tab is the multiplexer fields, the tab field, and what the session record
@@ -209,23 +211,165 @@ func only(v string, max int, extra string) string {
 	return v
 }
 
-// mux: tmux and screen come first. herdr (0.9.5, measured) drops their variables
-// from its panes, so with both a tmux or screen was started inside a herdr pane
-// and is the nearer one.
-func (d *detector) mux() {
-	t := &d.t
-	switch {
-	case d.in.OC2 && d.in.Claims != "one":
-		t.Mux = "unknown"
-	case d.env("TMUX") != "":
-		t.Mux, t.Pane = "tmux", d.env("TMUX_PANE")
-		t.MSock, _, _ = strings.Cut(d.env("TMUX"), ",")
-	case d.env("STY") != "":
-		t.Mux = "screen"
-	case d.env("HERDR_ENV") == "1" && d.env("HERDR_PANE_ID") != "":
-		t.Mux, t.Pane = "herdr", d.env("HERDR_PANE_ID")
-		t.MSess = d.env("HERDR_SESSION")
+// kind is one multiplexer whose panes the hook names.
+type kind struct {
+	name string
+	// vars reads the variables it gives its panes: the pane, its session and its server's
+	// socket, and false where they are not there.
+	vars func(env func(string) string) (pane, sess, sock string, ok bool)
+	// server tells its server from its other processes of the same command name.
+	server func(d *detector, pid int) bool
+	// clients counts the tabs that look at the pane; nil: none is looked for.
+	clients func(d *detector)
+	// screen is the command that prints the bottom of the hook's own pane, nil where none does;
+	// every is how often it may run.
+	screen func(pane string) []string
+	every  time.Duration
+}
+
+// kinds are the multiplexers in the order that decides when the ancestors do not: herdr
+// (0.9.5, measured) drops the variables of tmux and screen from its panes, so with both a
+// tmux or screen was started inside a herdr pane and is the nearer one. (Set in init: their
+// functions read it.)
+var kinds []kind
+
+func init() {
+	kinds = []kind{
+		{
+			name: "tmux",
+			vars: func(env func(string) string) (string, string, string, bool) {
+				sock, _, _ := strings.Cut(env("TMUX"), ",")
+				return env("TMUX_PANE"), "", sock, env("TMUX") != ""
+			},
+			// The server is "tmux: server" on Linux; on macOS it keeps the command line of the
+			// client that started it (measured, tmux 3.6a), so a tmux process with no terminal
+			// is the server.
+			server: func(d *detector, pid int) bool { return d.p.TTY(pid) == "" },
+			clients: func(d *detector) {
+				sock, _, _ := strings.Cut(d.env("TMUX"), ",")
+				d.tmuxClients(sock, d.env("TMUX_PANE"))
+			},
+			screen: func(pane string) []string {
+				sock, _, _ := strings.Cut(os.Getenv("TMUX"), ",")
+				if sock == "" || os.Getenv("TMUX_PANE") != pane {
+					return nil
+				}
+				return []string{Tool("tmux"), "-u", "-S", sock, "capture-pane", "-p", "-t", pane}
+			},
+			every: time.Second,
+		},
+		{
+			name: "screen",
+			vars: func(env func(string) string) (string, string, string, bool) {
+				return "", "", "", env("STY") != ""
+			},
+			server: func(d *detector, pid int) bool { return strings.HasPrefix(d.p.Args(pid), "SCREEN") },
+		},
+		{
+			name: "herdr",
+			vars: func(env func(string) string) (string, string, string, bool) {
+				return env("HERDR_PANE_ID"), env("HERDR_SESSION"), "", env("HERDR_ENV") == "1" && env("HERDR_PANE_ID") != ""
+			},
+			server:  func(d *detector, pid int) bool { sub, _ := d.herdrArgs(pid); return sub == "server" },
+			clients: func(d *detector) { d.herdrClients(d.env("HERDR_SESSION")) },
+			screen: func(pane string) []string {
+				return []string{Tool("herdr"), "pane", "read", pane, "--source", "visible", "--format", "text"}
+			},
+			every: 2 * time.Second,
+		},
+		{
+			// Zellij (0.46.1, measured) gives a pane its number and its session's name and id. The
+			// name is the one the session had when the pane opened; the id stays through a rename,
+			// and Zellij's own commands take it from this environment. A Zellij before the id has
+			// the name alone.
+			name: "zellij",
+			vars: func(env func(string) string) (string, string, string, bool) {
+				pane := ""
+				if _, ok := sys.Uint(env("ZELLIJ_PANE_ID")); ok {
+					pane = "terminal_" + env("ZELLIJ_PANE_ID")
+				}
+				sess := env("ZELLIJ_SESSION_ID")
+				if sess == "" {
+					sess = env("ZELLIJ_SESSION_NAME")
+				}
+				return pane, sess, "", env("ZELLIJ") != ""
+			},
+			server:  func(d *detector, pid int) bool { return hasWord(d.p.Args(pid), "--server") },
+			clients: (*detector).zellijClients,
+			// No screen: dump-screen prints where the user has scrolled to, without the lines
+			// below (with --full too), and nothing says that a pane is scrolled. What is not on
+			// it may still be there.
+		},
 	}
+}
+
+func kindOf(name string) *kind {
+	for k := range kinds {
+		if kinds[k].name == name {
+			return &kinds[k]
+		}
+	}
+	return nil
+}
+
+// MuxName is v when it names a multiplexer of an event's mux field, else "".
+func MuxName(v string) string {
+	if v == "unknown" || kindOf(v) != nil {
+		return v
+	}
+	return ""
+}
+
+// ScreenCmd is the command that prints the bottom of the hook's own pane, and how
+// often it may run; nil where there is none.
+func (t Tab) ScreenCmd() ([]string, time.Duration) {
+	k := kindOf(t.Mux)
+	if t.Pane == "" || k == nil || k.screen == nil {
+		return nil, 0
+	}
+	return k.screen(t.Pane), k.every
+}
+
+func hasWord(args, w string) bool {
+	for _, f := range strings.Fields(args) {
+		if f == w {
+			return true
+		}
+	}
+	return false
+}
+
+// mux names the multiplexer by the hook's variables. With those of several (one was started
+// inside a pane of the other), near, the nearest server above the hook, says which; where
+// that is not known, the order of kinds, but beside Zellij nothing does: tmux, screen and
+// Zellij each leave the others' variables in their panes.
+func (d *detector) mux(near string) {
+	t := &d.t
+	if d.in.OC2 && d.in.Claims != "one" {
+		t.Mux = "unknown"
+		return
+	}
+	var set []*kind
+	for k := range kinds {
+		if _, _, _, ok := kinds[k].vars(d.env); ok {
+			set = append(set, &kinds[k])
+		}
+	}
+	if len(set) == 0 {
+		return
+	}
+	is := set[0]
+	for _, k := range set {
+		if k.name == near {
+			is = k
+		}
+	}
+	if len(set) > 1 && is.name != near && set[len(set)-1].name == "zellij" {
+		t.Mux = "unknown"
+		return
+	}
+	t.Mux = is.name
+	t.Pane, t.MSess, t.MSock, _ = is.vars(d.env)
 	t.Pane = only(t.Pane, 64, "%._:-")
 	t.MSess = only(t.MSess, 64, "._-")
 	// A path is sent as it is or not at all: printable ASCII but " and \.
@@ -258,7 +402,15 @@ func (d *detector) unclear(why string) {
 func (d *detector) run() {
 	t := &d.t
 	t.N = -1
-	d.mux()
+	near, read := "", false
+	if !d.in.OC2 {
+		near, read = d.up(d.start)
+	} else if d.in.Pid > 0 {
+		// An OpenCode 2.x hook has the variables of the TUI it is bound to, not of its service:
+		// that TUI's ancestors say which of them count.
+		near, read = d.up(d.in.Pid)
+	}
+	d.mux(near)
 	// Rule 1: a host shared by several tabs.
 	if d.in.OC2 && d.in.Claims != "one" {
 		d.unclear("daemon")
@@ -292,37 +444,23 @@ func (d *detector) run() {
 	// app started from one of its panes, a nohup run whose pane closed) keeps the variables
 	// of a pane it no longer runs in, as does one inside another multiplexer (abduco or
 	// dtach, which set none). Ancestors that cannot be read leave the variables as they are.
-	near, read := "", false
-	if !d.in.OC2 {
-		// (An OpenCode 2.x hook has the variables of the TUI it is bound to, not of its service.)
-		near, read = d.up(d.start)
-	}
-	if t.Mux != "" && read && near != t.Mux {
+	// A server above a hook that has none of its variables (sudo drops them and keeps the
+	// marker) is still the hook's.
+	if read && near != t.Mux {
 		if near == "" {
 			d.inherited()
 			return
 		}
 		d.unclear("mux")
 		d.noScope()
-		t.Mux = ""
-		if near == "tmux" || near == "screen" || near == "herdr" {
-			t.Mux = near
-		}
+		t.Mux = MuxName(near)
 		return
 	}
 	if t.Mux != "" {
 		d.unclear("mux")
-		switch t.Mux {
-		case "tmux":
-			sock, _, _ := strings.Cut(d.env("TMUX"), ",")
-			d.tmuxClients(sock, d.env("TMUX_PANE"))
-		case "herdr":
-			d.herdrClients(d.env("HERDR_SESSION"))
+		if k := kindOf(t.Mux); k != nil && k.clients != nil {
+			k.clients(d)
 		}
-		return
-	}
-	if near == "abduco" || near == "dtach" {
-		d.unclear("mux")
 		return
 	}
 	// Rules 3 and 4: the marker, a container, an app that predates the marker, or
@@ -376,24 +514,18 @@ func (d *detector) herdrArgs(pid int) (sub, sess string) {
 	return "", sess
 }
 
-// server is the kind of multiplexer server process p is, "" for none. The tmux
-// server is "tmux: server" on Linux; on macOS it keeps the command line of the
-// client that started it (measured, tmux 3.6a), so a tmux process with no terminal
-// is the server. abduco and dtach masters have no terminal either.
+// server is the kind of multiplexer server process p is, "" for none. abduco and dtach
+// masters have no terminal; they give their panes no variable, so they are no kinds.
 func (d *detector) server(p sys.Proc) string {
 	switch b := sys.Base(p.Comm); b {
 	case "tmux: server":
 		return "tmux"
-	case "tmux", "abduco", "dtach":
+	case "abduco", "dtach":
 		if d.p.TTY(p.Pid) == "" {
 			return b
 		}
-	case "screen":
-		if strings.HasPrefix(d.p.Args(p.Pid), "SCREEN") {
-			return b
-		}
-	case "herdr":
-		if sub, _ := d.herdrArgs(p.Pid); sub == "server" {
+	default:
+		if k := kindOf(b); k != nil && k.server(d, p.Pid) {
 			return b
 		}
 	}
@@ -407,6 +539,11 @@ func (d *detector) up(pid int) (string, bool) {
 		p, ok := d.p.Get(pid)
 		if !ok {
 			return "", false
+		}
+		// The way into the machine: an sshd started in a pane has that pane's server above all
+		// its sessions, which are in no multiplexer.
+		if strings.HasPrefix(sys.Base(p.Comm), "sshd") {
+			return "", true
 		}
 		if s := d.server(p); s != "" {
 			return s, true
@@ -470,6 +607,101 @@ func (d *detector) herdrClients(sess string) {
 		if sub, s := d.herdrArgs(pid); (sub == "" || sub == "client") && s == sess {
 			d.cand(pid)
 		}
+	}
+}
+
+// zellijTakes are the options of zellij that take a value, before its command.
+var zellijTakes = set("--max-panes --data-dir -s --session -l --layout --layout-string -n --new-session-with-layout " +
+	"-c --config --config-dir")
+
+// zellijOnce are the commands of zellij (and their short names) that show no session.
+var zellijOnce = set("action ac list-sessions ls list-aliases la kill-session k delete-session d kill-all-sessions ka " +
+	"delete-all-sessions da run r plugin p edit e pipe subscribe events prompt setup help")
+
+// zellijClient reads a zellij process's arguments. shows: it shows a session to someone (no
+// command, or attach), named sess ("" when they do not say). other: it may show one that its
+// arguments do not tell apart from others (a window of its own, a browser's server, a watcher).
+// Neither: the server, or a command such as action.
+func zellijClient(args string) (shows, other bool, sess string) {
+	f := strings.Fields(args)
+	for i := 1; i < len(f); i++ {
+		switch a := f[i]; {
+		case a == "--server":
+			return false, false, ""
+		case zellijTakes[a]:
+			if i++; (a == "-s" || a == "--session") && i < len(f) {
+				sess = f[i]
+			}
+		case strings.HasPrefix(a, "--session="):
+			sess = a[len("--session="):]
+		case strings.HasPrefix(a, "-"):
+		case a == "attach" || a == "a":
+			for _, w := range f[i+1:] {
+				if w == "--" || w == "options" {
+					break
+				}
+				if !strings.HasPrefix(w, "-") {
+					return true, false, w
+				}
+			}
+			return true, false, sess
+		case a == "options":
+			return true, false, sess
+		default:
+			// A value with a blank comes split, and its next word stands here.
+			return false, !zellijOnce[a], ""
+		}
+	}
+	return true, false, sess
+}
+
+// zellijClients: Zellij (0.46.1, measured) counts a session's clients and names no process of
+// theirs, and a client can leave the session its arguments name for another. So the markers are
+// taken only where nothing speaks against every client process of the user being on this
+// session: as many as it counts, none that names another, and none of a kind that may be one
+// unseen. Otherwise the count goes alone.
+func (d *detector) zellijClients() {
+	if d.off {
+		return
+	}
+	l, err := sys.Output(2*time.Second, Tool("zellij"), "action", "list-clients")
+	if err != nil {
+		return
+	}
+	n, head := 0, false
+	sys.Lines(l, func(s string) {
+		f := strings.Fields(s)
+		if len(f) == 0 {
+			return
+		}
+		if _, ok := sys.Uint(f[0]); ok && head {
+			n++
+		}
+		head = head || f[0] == "CLIENT_ID"
+	})
+	if !head {
+		return
+	}
+	// A name with a blank comes split: its first word is compared.
+	name, _, _ := strings.Cut(d.env("ZELLIJ_SESSION_NAME"), " ")
+	var pids []int
+	sure := true
+	for _, pid := range d.p.Named("zellij") {
+		shows, other, sess := zellijClient(d.p.Args(pid))
+		if other || (sess != "" && sess != name) {
+			sure = false
+		}
+		if shows {
+			pids = append(pids, pid)
+		}
+	}
+	if !sure || len(pids) != n {
+		d.t.N = n
+		return
+	}
+	d.t.N = 0
+	for _, pid := range pids {
+		d.cand(pid)
 	}
 }
 
@@ -641,7 +873,7 @@ func (d *detector) step(pid int) (sys.Proc, bool) {
 	b := strings.ToLower(strings.TrimPrefix(sys.Base(p.Comm), "-"))
 	switch {
 	case strings.HasPrefix(b, "sshd") || b == "login" || b == "init" || b == "systemd" || b == "launchd" || winRoot[b],
-		strings.HasPrefix(b, "tmux") || b == "screen" || b == "herdr" || b == "abduco" || b == "dtach":
+		strings.HasPrefix(b, "tmux") || b == "abduco" || b == "dtach" || kindOf(b) != nil:
 		return p, false
 	}
 	return p, true
@@ -967,9 +1199,7 @@ func (d *detector) daemon(host int) {
 			d.t.Judged = true
 			mark, read = d.p.Env(tui, marker)
 			d.t.Bound = read && MarkOK(mark)
-			if mux == "tmux" || mux == "screen" || mux == "herdr" {
-				d.t.BMux = mux
-			}
+			d.t.BMux = MuxName(mux)
 		}
 	}
 	// Not tied by its arguments: n and cl of the candidates stand. Ancestors or

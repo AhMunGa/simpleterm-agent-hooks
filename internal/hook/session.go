@@ -9,6 +9,7 @@ import (
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
@@ -154,14 +155,6 @@ func (h *Hook) sessTitle() string {
 	return ""
 }
 
-func muxName(v string) string {
-	switch v {
-	case "tmux", "screen", "herdr", "unknown":
-		return v
-	}
-	return ""
-}
-
 // sessWrite writes the session's record (state running or idle, "" for the one it had;
 // prompt JSON-escaped), 4096 bytes at most. It keeps started_at, the last prompt, a title
 // and the model it cannot find again from the record before.
@@ -232,7 +225,7 @@ func (h *Hook) sessWrite(state, prompt string) {
 		// The hook's variables are another TUI's: the multiplexer of the session's TUI,
 		// the one tied by its arguments or, for a new record, the only TUI. Otherwise
 		// the one the record had.
-		mux = muxName(was["mux"])
+		mux = tabid.MuxName(was["mux"])
 		if t.Judged && (t.Tied || old == "") {
 			mux = t.BMux
 		}
@@ -242,11 +235,11 @@ func (h *Hook) sessWrite(state, prompt string) {
 		// many); afterwards only an event bound to one TUI without bg changes it.
 		switch {
 		case h.OC.Claims == "one" && (!h.OC.Bg || old == ""):
-			mux = muxName(t.Mux)
+			mux = tabid.MuxName(t.Mux)
 		case old == "":
 			mux = "unknown"
 		default:
-			mux = muxName(was["mux"])
+			mux = tabid.MuxName(was["mux"])
 		}
 	}
 	str("mux", mux)
