@@ -55,7 +55,7 @@ func (h *Hook) again() bool {
 // message for a person and the server's answer (error_details) are read together.
 func (h *Hook) told() fault.Told {
 	in := &h.In
-	t := fault.Told{Text: jsonx.Decode(in.ErrText) + "\n" + jsonx.Decode(h.Last)}
+	t := fault.Told{Text: strings.TrimSpace(jsonx.Decode(in.ErrText) + "\n" + jsonx.Decode(h.Last))}
 	for _, n := range [...]string{in.ErrCode, in.Err} {
 		if n != "" {
 			t.Names = append(t.Names, jsonx.Decode(n))
@@ -179,9 +179,9 @@ func codexTold(l string) (t fault.Told, say string) {
 	return t, say
 }
 
-// verdict is what a record says of a turn: fail with what the agent told, over (it ended
+// turnVerdict is what a record says of a turn: fail with what the agent told, over (it ended
 // without an error, or was stopped), end (the session went on), "" nothing yet.
-type verdict struct {
+type turnVerdict struct {
 	V    string
 	Told fault.Told
 	Say  string
@@ -189,7 +189,7 @@ type verdict struct {
 
 // copilotLine judges a line of Copilot's record for a turn: fail, or end (another turn, or a
 // reply from byte cut on, as one before is the turn's own).
-func copilotLine(l, turn string, at, cut int64) (r verdict) {
+func copilotLine(l, turn string, at, cut int64) (r turnVerdict) {
 	switch {
 	case strings.Contains(l, "\"type\":\"session.error\""):
 		if m := reOrigin.FindStringSubmatch(l); m != nil && turn != "" && turn != "-" && m[1] != turn {
@@ -205,7 +205,7 @@ func copilotLine(l, turn string, at, cut int64) (r verdict) {
 }
 
 // codexLine judges a line of a Codex rollout for a turn: fail or over.
-func codexLine(l, turn string) (r verdict) {
+func codexLine(l, turn string) (r turnVerdict) {
 	switch {
 	case !strings.Contains(l, "\"turn_id\":\""+turn+"\""):
 	case strings.Contains(l, "\"type\":\"task_complete\""):
@@ -222,7 +222,7 @@ func codexLine(l, turn string) (r verdict) {
 
 // recordScan reads a record from an offset and gives the turn's verdict and where to read on.
 // mode cx: Codex; cop: Copilot, the first verdict; copend: Copilot, how the last turn read ended.
-func recordScan(mode, file string, off int64, turn string, cut int64) (r verdict, next int64, ok bool) {
+func recordScan(mode, file string, off int64, turn string, cut int64) (r turnVerdict, next int64, ok bool) {
 	size := sys.Size(file)
 	if size < off {
 		return r, off, false
@@ -239,7 +239,7 @@ func recordScan(mode, file string, off int64, turn string, cut int64) (r verdict
 		v := copilotLine(l, turn, off+int64(at), cut)
 		if mode == "copend" {
 			if v.V == "end" {
-				r = verdict{}
+				r = turnVerdict{}
 			} else if v.V != "" {
 				r = v
 			}
@@ -315,7 +315,7 @@ func (h *Hook) runFailWatch(j *Job) {
 		f := strings.Fields(sys.Line(mark, 1))
 		return len(f) > 0 && f[0] == h.Rid
 	}
-	r, ok := verdict{}, true
+	r, ok := turnVerdict{}, true
 	for end := time.Now().Add(120 * time.Second); ok && r.V == "" && time.Now().Before(end); {
 		time.Sleep(500 * time.Millisecond)
 		if !mine() {

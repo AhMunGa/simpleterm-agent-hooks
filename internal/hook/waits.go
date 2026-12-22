@@ -280,12 +280,17 @@ func (h *Hook) turnOther() bool {
 // waitEnds: the session's ending hooks end its kept waits (if/relay-wait-ends#agents):
 // the waiting call's tool end, a turn end, the next prompt, OpenCode's answer events of
 // that request, for a sub-agent's wait its own end; the session end says gone. Never a
-// notification, a tool start, a view event, or a hook of another session.
+// notification, a tool start (but Antigravity CLI's), a view event, or a hook of another session.
 func (h *Hook) waitEnds() {
 	switch h.Event {
 	case "PostToolUse", "PostToolUseFailure", "postToolUse":
 		if h.Agent != "agy" && h.Agent != "opencode" {
 			h.endWaits("terminal", true, "")
+		}
+	case "PreToolUse":
+		// agy runs its calls one after the other: the call before was answered.
+		if h.Agent == "agy" {
+			h.endWaits("terminal", false, "")
 		}
 	case "UserPromptSubmit", "userPromptSubmitted", "StopFailure", "agentStop", "PreInvocation":
 		h.endWaits("terminal", false, "")

@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	sumKinds = "d0675c3ed17304035acc7e1f8aa195c04bb335bf572e242b8d7cd05f320ec73d"
+	sumKinds = "16060a736f6259602174783b3d2d01fc8c682701a6868b27ef6218609b0b3755"
 	sumCases = "2f74e9f7d987d11dcd29399fea17ade0c14579bbfdd0116a4a5e55ea7cfbf824"
 )
 
@@ -81,6 +81,15 @@ func TestTableIsWhole(t *testing.T) {
 			if !known[v] {
 				t.Errorf("%s: unknown kind %s", k, v)
 			}
+		}
+	}
+}
+
+// Bedrock's throttling speaks of tokens, as a too long conversation does.
+func TestThrottled(t *testing.T) {
+	for _, text := range []string{"API Error: 429 Too many tokens, please wait before trying again.", "Too many tokens per day, please wait before trying again."} {
+		if f := Of(Told{Text: text}, time.Now()); f.Kind != Limit {
+			t.Errorf("%s: %s", text, f.Kind)
 		}
 	}
 }

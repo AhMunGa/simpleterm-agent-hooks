@@ -391,12 +391,15 @@ func (h *Hook) handle() {
 	key := h.Agent + ":" + h.Event
 	late := false
 	switch key {
+	case "agy:PreToolUse":
+		// Any call: the one before it is over, answered or allowed.
+		h.agyCallOver()
 	case "agy:PreInvocation":
 		// It runs before every model call; only the first of a turn is its start. A later one
 		// still ends the session's kept waits (the answer to ask_question) and heals the usage
 		// entry (usageAsk).
 		late = h.In.Invocation != "" && h.In.Invocation != "0"
-		h.agyCallsOver()
+		h.agyCallOver()
 		if late {
 			h.usageAsk()
 			if !hasWaits(h.runDir(), "agy."+h.AwSid) {
@@ -745,6 +748,10 @@ func (h *Hook) opencode() {
 		}
 	case "StopFailure":
 		h.noteTurn()
+		if b := h.In.TurnBy; b == "schedule" || b == "user" {
+			h.PromptBy = b
+			h.turnMark()
+		}
 		h.failed(h.told(), h.Last)
 		h.sessTurn("idle", "")
 	case "StopCancelled":
@@ -789,12 +796,12 @@ func (h *Hook) agy() {
 			}
 			h.MsgF = "approve " + h.Tool + ": " + d
 			if h.waitCap("agy") <= 0 {
-				h.agyCall(d)
+				h.agyCall()
 				return
 			}
 			if h.tunnelProbe() {
 				h.log("permission tunnel-answered: no request")
-				h.agyCall(d)
+				h.agyCall()
 				return
 			}
 			h.ask("agy_tool")
@@ -815,7 +822,7 @@ func (h *Hook) agy() {
 func (h *Hook) agyStop() {
 	in := &h.In
 	h.noteTurn()
-	h.agyCallsOver()
+	h.agyCallOver()
 	if in.Err == "null" {
 		in.Err = ""
 	}
@@ -837,6 +844,8 @@ func (h *Hook) agyStop() {
 	h.Last = ""
 	if in.Err != "" {
 		// The text is Google's API error, and no field tells the kind.
+		t, _ := readAgyTurn(inputFile(h.TPath))
+		h.TurnBy = t.by
 		h.failed(fault.Told{Text: jsonx.Decode(in.Err)}, in.Err)
 	} else if in.FullyIdle == "true" || in.FullyIdle == "false" {
 		// A turn a schedule woke rests while a schedule is left, and its last one is the quiet

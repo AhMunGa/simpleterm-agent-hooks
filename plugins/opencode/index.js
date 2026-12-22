@@ -926,6 +926,7 @@ export default {
               oc: "2",
               error: String(err.type || "error"),
               ...failureOf(err),
+              ...(by ? { turn_by: by } : {}),
               last_assistant_message: String(err.message || ""),
             }
           : {

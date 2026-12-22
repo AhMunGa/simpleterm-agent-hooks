@@ -3736,7 +3736,8 @@ def t_agy(s):
     s.run("agy", agy_stop(error="quota exceeded", terminationReason="ERROR"), args=("Stop",))
     rec = wait_for(lambda: ingests(s), 20)
     s.check("agy: Stop with error -> error", rec and rec[0]["body"]["ev"] == "error"
-            and rec[0]["plain_json"].get("msg") == "ERROR: quota exceeded", str(rec)[:200])
+            and rec[0]["plain_json"].get("msg") == "quota exceeded"
+            and rec[0]["plain_json"]["turn"].get("err") == {"kind": "limit"}, str(rec)[:200])
     shutil.rmtree(s.home / ".simpleterm" / "links")
     rc, out, err, el = s.run("agy", agy_input(), args=("PreToolUse",))
     s.check("agy: nothing set up still answers allow", out.strip() == '{"decision":"allow"}' and rc == 0, out)
@@ -3903,7 +3904,7 @@ def t_grok(s):
     rec = wait_for(lambda: ingests(s, "error"), 20)
     s.check("grok: StopFailure -> error", rec and rec[0]["body"]["ev"] == "error"
             and rec[0]["plain_json"].get("msg") == "Rate limited"
-            and rec[0]["plain_json"]["turn"].get("err") == {"kind": "limit"}, str(rec)[:200])
+            and rec[0]["plain_json"]["turn"].get("err") == {"kind": "limit", "http": 429}, str(rec)[:200])
     # Ctrl+C or a rejected permission ends a Grok turn with StopCancelled instead of Stop (measured on 1.0.77, reason
     # user_interrupt or permission_rejected): the turn is over, as at Claude Code's Esc,
     # so the report that comes next starts a turn of its own.
@@ -6631,13 +6632,33 @@ def t_agy_window(s):
     s.settle("the look after the next model call")
     s.check("agy window: the next model call ends the look", not ingests(s, "question"), str(ingests(s))[:200])
 
-    # Two calls side by side: the window is the one's it names.
+    # Two calls of one answer run one after the other: the first was allowed, the window is the second's.
+    def cmds():
+        return [((r.get("plain_json") or {}).get("req") or {}).get("ask", {}).get("cmd") for r in ingests(s, "question")]
+
     setup()
-    call("two", [AGY_WINDOW] * 12, AGY_WORK, "aw-5", {"CommandLine": "rm -rf dist"}, idx=4, every="1")
+    call("two", [AGY_WINDOW] * 6, AGY_WORK, "aw-5", {"CommandLine": "ls"}, idx=4, every="1")
     call("two", [], AGY_WORK, "aw-5", {"CommandLine": "npm test"}, idx=5, every="1")
     s.settle("the looks of two calls")
-    cmds = [((r.get("plain_json") or {}).get("req") or {}).get("ask", {}).get("cmd") for r in ingests(s, "question")]
-    s.check("agy window: of two calls the one the window names is told", cmds == ["npm test"], str(cmds))
+    s.check("agy window: of two calls the last one's is told", cmds() == ["npm test"], str(cmds()))
+
+    # Both ask: the second's hook ends the first's question, though a window is open all the time.
+    setup()
+    call("both", [], AGY_WINDOW, "aw-6", {"CommandLine": "rm -rf dist"}, idx=4)
+    wait_for(lambda: len(cmds()) == 1, 20)
+    call("both", [], AGY_WINDOW, "aw-6", {"CommandLine": "npm test"}, idx=5)
+    wait_for(lambda: len(cmds()) == 2, 20)
+    s.check("agy window: the next call ends the question before it", cmds() == ["rm -rf dist", "npm test"] and ends() == ["terminal"],
+            "%s %s" % (cmds(), ends()))
+    s.run("agy", json.dumps({"conversationId": "aw-6", "workspacePaths": ["/w/agyproj"], "invocationNum": 1}), args=("PreInvocation",))
+    s.settle("the look at the second call's window")
+    s.check("agy window: the next model call ends the last one", ends() == ["terminal", "terminal"], str(ends()))
+
+    setup()
+    call("closed", [AGY_WINDOW, AGY_WINDOW], "FAIL", "aw-7")
+    wait_for(ends, 20)
+    s.settle("the look at a pane that closed")
+    s.check("agy window: its pane closed with it", len(cmds()) == 1 and ends() == ["gone"], "%s %s" % (cmds(), ends()))
 
 
 def t_plan_watch(s):
@@ -7738,7 +7759,7 @@ def t_v2_state_turns(s):
             ("background", lambda sid: turn(lambda x: oc(x, "UserPromptSubmit", "running"),
                                             lambda x: oc(x, "Stop", "background", last_assistant_message="t", background_tasks=task), sid)),
             ("error", lambda sid: turn(lambda x: oc(x, "UserPromptSubmit", "running"), lambda x: oc(x, "StopFailure", "error", error="APIError", message="x"), sid)),
-            ("auth", lambda sid: turn(lambda x: oc(x, "UserPromptSubmit", "running"), lambda x: oc(x, "StopFailure", "auth", error="ProviderAuthError", message="x"), sid)),
+            ("auth", lambda sid: turn(lambda x: oc(x, "UserPromptSubmit", "running"), lambda x: oc(x, "StopFailure", "auth", error="provider.auth", message="x"), sid)),
         ]
         copilot = [
             ("done", lambda sid: turn(lambda x: cop(x, "userPromptSubmitted", "running", prompt="go on"),
@@ -9677,7 +9698,8 @@ def t_opencode_js(s):
     s.check("opencode 2.x: succeeded -> done, failed -> error",
             wait_for(lambda: ingests(s, "done") and ingests(s, "error"), 20)
             and ingests(s, "done")[0]["plain_json"].get("msg") == "Ship it"
-            and ingests(s, "error")[0]["plain_json"].get("msg") == "provider: overloaded", str(ingests(s))[:300])
+            and ingests(s, "error")[0]["plain_json"].get("msg") == "overloaded"
+            and ingests(s, "error")[0]["plain_json"]["turn"].get("err") == {"kind": "service"}, str(ingests(s))[:300])
     # An input form: data is {form: {id, sessionID, title, fields}} (OpenCode 2.x schema, form.ts).
     s.setup([(LINK_A, {"push": "disabled"})])
     form = {"id": "evt_5", "type": "form.created", "location": {"directory": d},

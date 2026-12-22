@@ -354,6 +354,19 @@ func (t Tab) ScreenCmd() ([]string, time.Duration) {
 	return k.screen(t.Pane), k.every
 }
 
+// InPane tells by the variables alone, with no look at other processes, whether this run may be
+// in a pane whose screen can be read (ScreenCmd says so for sure).
+func InPane() bool {
+	for _, k := range kinds {
+		if k.screen != nil {
+			if pane, _, _, ok := k.vars(os.Getenv); ok && pane != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func hasWord(args, w string) bool {
 	for _, f := range strings.Fields(args) {
 		if f == w {

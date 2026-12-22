@@ -100,14 +100,14 @@ func TestLinkLevels(t *testing.T) {
 		name, text, a, b, alerts string
 		cases                    []c
 	}{
-		{"no file, no level", "", "", "", "default", []c{{"done", false, "ab"}, {"error", false, "ab"}, {"done", true, ""},
+		{"no file, no level", "", "", "", "default", []c{{"done", false, "ab"}, {"error", false, ""}, {"done", true, ""},
 			{"question", false, ""}, {"permission", false, ""}, {"auth", false, ""}, {"notify", false, ""}, {"resolved", false, ""}}},
 		{"a later format", "v=2\nagent\tclaude-code\tv=1\nclaude-code\ts1\t-\tall\t100\n", "", "", "default",
 			[]c{{"done", false, "ab"}, {"question", false, ""}}},
 		{"another agent's line only", "v=1\nagent\tcodex\tv=1\nclaude-code\ts1\t-\tall\t100\n", "", "", "default",
 			[]c{{"done", false, "ab"}}},
 		{"the agent's line, no session line", agent, "", "", "default",
-			[]c{{"done", false, "ab"}, {"error", false, "ab"}, {"done", true, ""}, {"question", false, ""}}},
+			[]c{{"done", false, "ab"}, {"error", false, ""}, {"done", true, ""}, {"question", false, ""}}},
 		// Two devices: a phone at none keeps nothing from a tablet.
 		{"none and all", agent, "none", "all", "default", []c{{"done", false, "a"}, {"error", false, "a"}, {"done", true, "a"},
 			{"question", false, "a"}, {"permission", false, "a"}, {"auth", false, "a"}, {"notify", false, ""}, {"resolved", false, ""}, {"test", false, ""}, {"usage", false, ""}}},
