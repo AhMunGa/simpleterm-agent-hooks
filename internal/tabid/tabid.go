@@ -377,7 +377,11 @@ func (d *detector) mux(near string) {
 			is = k
 		}
 	}
-	if len(set) > 1 && is.name != near && slices.ContainsFunc(set, func(k *kind) bool { return k.name == "zellij" || k.name == "orca" }) {
+	chat := d.orcaChat()
+	if chat {
+		is = kindOf("orca")
+	}
+	if len(set) > 1 && !chat && is.name != near && slices.ContainsFunc(set, func(k *kind) bool { return k.name == "zellij" || k.name == "orca" }) {
 		t.Mux = "unknown"
 		return
 	}
@@ -459,7 +463,7 @@ func (d *detector) run() {
 	// dtach, which set none). Ancestors that cannot be read leave the variables as they are.
 	// A server above a hook that has none of its variables (sudo drops them and keeps the
 	// marker) is still the hook's.
-	if read && near != t.Mux && !(near == "" && d.orcaChat()) {
+	if read && near != t.Mux && !d.orcaChat() {
 		if near == "" {
 			d.inherited()
 			return
@@ -549,9 +553,10 @@ func (d *detector) server(p sys.Proc) string {
 }
 
 // orcaChat: the hook's agent is a chat Orca draws. It runs below Orca's own process, which goes by
-// another name on each system, and no terminal could have handed its key on.
+// another name on each system, and maybe below the tmux Orca was started in; no terminal could
+// have handed its key on.
 func (d *detector) orcaChat() bool {
-	return d.t.Mux == "orca" && strings.HasPrefix(d.env("ORCA_PANE_KEY"), "structured-agent-session-")
+	return strings.HasPrefix(d.env("ORCA_PANE_KEY"), "structured-agent-session-")
 }
 
 // up is the nearest multiplexer server at or above pid, by command names only;
