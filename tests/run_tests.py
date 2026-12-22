@@ -6569,6 +6569,77 @@ PW_NEAR = [
 ]
 
 
+AGY_WINDOW = ("● Bash(npm test)\n\n╭──────────────────────────────────────╮\n│ Command                              │\n│   npm test                           │\n"
+              "│ Do you want to run it?               │\n│ › 1. Yes                             │\n│   2. No                              │\n"
+              "╰──────────────────────────────────────╯\n esc to cancel                    ⚑ 1 needs you\n")
+AGY_WORK = "● Bash(npm test)\n\n  Running…\n\n> \n esc to cancel\n"
+
+
+def t_agy_window(s):
+    """SimpleTerm if/hook-events#agy-window: agy's PreToolUse runs before it is known whether agy asks. In a tmux or
+    herdr pane the hook looks at its own pane from the call on: a window is one question a phone can only show, ended
+    when it closed; a call agy allows by itself, or a window quoted above the input, is nothing."""
+    chain = {100: {"ppid": 90, "comm": "sh"}, 90: {"ppid": 80, "comm": "agy", "args": "agy"},
+             80: {"ppid": 70, "comm": "-zsh"}, 70: {"ppid": 1, "comm": "tmux", "args": "tmux new -s w"}}
+    tm_env = {"TMUX": str(s.tmp / "tmux-sock") + ",4242,0", "TMUX_PANE": "%5"}
+
+    def call(name, screens, last, sid, args=None, tool="run_command", first="2", idx=3, every="0.2"):
+        root = s.tmp / "aw" / name
+        if not root.exists():
+            tab_bin(root, procs=chain)
+            write(root / "tmux", PW_FAKE).chmod(0o755)
+            for k, scr in enumerate(screens, 1):
+                write(root / "screens" / str(k), scr)
+            write(root / "screens" / "last", last)
+        env = dict(tm_env, SIMPLETERM_HOOK_TEST="1", SIMPLETERM_HOOK_TEST_IDBIN=str(root), SIMPLETERM_HOOK_TEST_IDPPID="100",
+                   SIMPLETERM_HOOK_TEST_PW_EVERY=every, SIMPLETERM_HOOK_TEST_PW_FIRST=first)
+        return s.run("agy", agy_input(tool, args, {"conversationId": sid, "stepIdx": idx}), env, args=("PreToolUse",))
+
+    def setup():
+        s.setup([(LINK_A, {"push": "sent"})])
+
+    def ends():
+        return [((r.get("plain_json") or {}).get("res") or {}).get("out") for r in ingests(s, "resolved")]
+
+    setup()
+    rc, out, err, el = call("open", [AGY_WORK, AGY_WINDOW, AGY_WINDOW], AGY_WORK, "aw-1")
+    s.check("agy window: the hook answers at once, agy decides", out.strip() == '{"decision":"allow"}' and el < 3, "%s %.2fs" % (out, el))
+    rec = wait_for(lambda: ingests(s, "question"), 20)
+    wait_for(ends, 20)
+    s.settle("the look at agy's window")
+    p = rec[0].get("plain_json") or {} if rec else {}
+    req = p.get("req") or {}
+    s.check("agy window: one question that names the command, answered in the terminal alone",
+            len(ingests(s, "question")) == 1 and req.get("win") == "shell" and (req.get("ask") or {}).get("cmd") == "npm test"
+            and req.get("wait") == "none" and "nonce" not in p and p.get("pane") == "%5", str(p)[:400])
+    s.check("agy window: its end once it closed", ends() == ["terminal"], str(ends()))
+    s.check("agy window: the screen never reaches the log", "npm test" not in s.log_text(), s.log_text()[-300:])
+
+    setup()
+    call("allowed", [], AGY_WORK, "aw-2")
+    s.settle("the look at a call agy allowed")
+    s.check("agy window: a call agy allows by itself is nothing", not ingests(s), str(ingests(s))[:200])
+
+    setup()
+    call("quoted", [], AGY_WINDOW + "\n  That is the window.\n\n> \n  ? for shortcuts\n", "aw-3")
+    s.settle("the look at a quoted window")
+    s.check("agy window: one quoted in the conversation is nothing", not ingests(s), str(ingests(s))[:200])
+
+    setup()
+    call("next", [AGY_WORK] * 5, AGY_WINDOW, "aw-4", first="30")
+    s.run("agy", json.dumps({"conversationId": "aw-4", "workspacePaths": ["/w/agyproj"], "invocationNum": 1}), args=("PreInvocation",))
+    s.settle("the look after the next model call")
+    s.check("agy window: the next model call ends the look", not ingests(s, "question"), str(ingests(s))[:200])
+
+    # Two calls side by side: the window is the one's it names.
+    setup()
+    call("two", [AGY_WINDOW] * 12, AGY_WORK, "aw-5", {"CommandLine": "rm -rf dist"}, idx=4, every="1")
+    call("two", [], AGY_WORK, "aw-5", {"CommandLine": "npm test"}, idx=5, every="1")
+    s.settle("the looks of two calls")
+    cmds = [((r.get("plain_json") or {}).get("req") or {}).get("ask", {}).get("cmd") for r in ingests(s, "question")]
+    s.check("agy window: of two calls the one the window names is told", cmds == ["npm test"], str(cmds))
+
+
 def t_plan_watch(s):
     """SimpleTerm if/relay-resolved#sender: the end of Codex's plan question. A screen watch in the hook's own tmux or herdr
     pane (not Codex's shared server) sends one request-level resolved terminal once the picker was seen and then
@@ -13217,7 +13288,7 @@ TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t
          t_usage_claude, t_usage_window, t_usage_claude_big, t_usage_claude_huge, t_usage_relay_policy, t_usage_delivery, t_usage_codex, t_notify,
          t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
-         t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_plan_approved, t_v2_link_waits, t_v2_window, t_v2_not_sent,
+         t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_agy_window, t_plan_approved, t_v2_link_waits, t_v2_window, t_v2_not_sent,
          t_v2_state, t_v2_state_turns, t_sub_sessions, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
          t_v2_versions, t_v2_claude_question_once, t_alerts_vectors, t_alerts_file, t_alerts_relay, t_relay_cost,
          t_ask_remote, t_ask_devices, t_ask_choices, t_ask_timeout, t_ask_signal, t_ask_unreachable, t_ask_args, t_ask_tty,
@@ -13236,6 +13307,7 @@ WIN_SKIP = {
     "t_v2_usage_ask": "its stand-in agents are #!/bin/sh scripts",
     "t_v2_usage_ask_gate": "its stand-in agents are #!/bin/sh scripts (native-install links)",
     "t_v2_usage_ask_refresh": "its stand-in agents are #!/bin/sh scripts",
+    "t_agy_window": "its tmux and ps stand-ins are #!/bin/sh scripts with POSIX process data (tab_bin)",
     "t_plan_watch": "its tmux, herdr and ps stand-ins are #!/bin/sh scripts with POSIX process data (tab_bin)",
     "t_plan_approved": "its tmux, herdr and ps stand-ins are #!/bin/sh scripts with POSIX process data (tab_bin)",
     "t_v2_tab": "its ps, tmux and herdr stand-ins are #!/bin/sh scripts with POSIX process data (tab_bin)",

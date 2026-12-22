@@ -29,7 +29,7 @@ it, and it ends by itself.
 | Claude Code | permission, question, plan, done, error, sign-in | allow, allow for a suggested scope, deny, deny with a reason, answer a question, approve a plan (default or accept edits) or ask for changes; the terminal prompt stays open, first answer wins (waits up to 540 s) | yes | context; 5-hour, 7-day and per-model limits by [asking Claude Code](#asking-the-agent-for-its-limits) |
 | Codex | permission, plan, done, sign-in | allow, deny, deny with a reason: in the connected app, or from another device when no app is connected (Codex hides its prompt while a hook waits, up to 60 s) | Codex sends OSC 7501 itself | context, limits (the rollout and [asking Codex](#asking-the-agent-for-its-limits)), plan |
 | GitHub Copilot CLI | permission and question (alerts), plan, done, error, sign-in | not yet: its permission hook also runs for calls that never prompt, so it is not used until those can be told apart | no | premium requests, chat and completions quota (from its session events and its own cache) |
-| Antigravity CLI (`agy`) | question, plan, done, error, sign-in; commands, file writes and edits, reads outside the workspace, MCP calls with `agy_wait` | opt-in (`agy_wait`, only while the app is not connected): allow, deny, deny with a reason, approve a plan | agy sends OSC 7501 itself | limits by [asking agy](#asking-the-agent-for-its-limits) (1.5.22 and later) |
+| Antigravity CLI (`agy`) | question, plan, done, error, sign-in; commands, file writes and edits, reads outside the workspace, MCP calls in tmux and herdr, or with `agy_wait` | opt-in (`agy_wait`, only while the app is not connected): allow, deny, deny with a reason, approve a plan | agy sends OSC 7501 itself | limits by [asking agy](#asking-the-agent-for-its-limits) (1.5.22 and later) |
 | Grok Build | permission, question and plan (alerts), idle question, done, error, sign-in | no: a Grok hook can block but not approve | no | session tokens and cost |
 | OpenCode 2.x | permission, question (input form, alert), done, error, sign-in | allow, always (the pattern), deny, deny with a reason; device or terminal, first answer wins | the TUI sends OSC 7501 itself | no |
 
@@ -179,8 +179,12 @@ hook before it calls the model: about 14 ms at a turn's start and 8 ms at each l
 alone, on an Apple silicon Mac).
 
 agy has no "waiting for permission" event: its `PreToolUse` hook runs before every tool call,
-before agy decides whether to ask. So by default the plugin only alerts for agy's own questions
-(`ask_question`), a plan waiting for review, and when the agent stops. To answer from the device
+before agy decides whether to ask. In tmux and herdr the hook therefore looks at agy's own pane
+after such a call (every second in tmux, every two in herdr, at most until the call is over): a
+prompt that opens is an alert, answered in the terminal, and the alert ends when the prompt closes.
+What the pane shows is only tested for the prompt, never stored or sent. Elsewhere the plugin only
+alerts for agy's own questions (`ask_question`), a plan waiting for review, and when the agent
+stops. To answer from the device
 (`run_command`, `write_file`, `edit_file`, `call_mcp_tool`, and `read_file` of a path outside the
 workspace folders: agy asks before those reads only), set `agy_wait` (seconds, at most 110) in
 `~/.simpleterm/agent-hook.conf`: such a call then first asks the SSH tunnel whether
@@ -302,6 +306,7 @@ app.
 | Codex `SubagentStart`, `SubagentStop` | `sub_start`, `sub_stop` (SSH tunnel only) | none |
 | Codex `SessionEnd` | `state` `ended` (SSH tunnel only) and the session record's `.ended`. Codex runs it when it exits normally (`/quit`, Ctrl+D, Ctrl+C, the end of `codex exec`), not when killed by a signal (an SSH drop); by default (its shared daemon) only when the conversation is closed there, about 30 minutes later, or the daemon stops. It gives the hook 3 seconds at most | none |
 | agy `PreToolUse` `run_command`, `write_file`, `edit_file`, `call_mcp_tool`, `read_file` outside the workspace (only with `agy_wait` and no app connected) | `permission` | none |
+| the same calls without that, in tmux or herdr, when agy's own prompt opens within 10 s | `question`, ended when the prompt closed | none |
 | agy `PreToolUse` `ask_question` | `question` | none |
 | agy `PreToolUse`/`PostToolUse` `write_file` of a plan for review | none (the next `Stop` is the review) | none |
 | agy `PreInvocation` (the first of a turn, `invocationNum` 0) | `state` `running` (SSH tunnel only) | none |

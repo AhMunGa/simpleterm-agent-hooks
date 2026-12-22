@@ -396,6 +396,7 @@ func (h *Hook) handle() {
 		// still ends the session's kept waits (the answer to ask_question) and heals the usage
 		// entry (usageAsk).
 		late = h.In.Invocation != "" && h.In.Invocation != "0"
+		h.agyCallsOver()
 		if late {
 			h.usageAsk()
 			if !hasWaits(h.runDir(), "agy."+h.AwSid) {
@@ -775,9 +776,10 @@ func (h *Hook) agy() {
 		case "run_command", "write_file", "edit_file", "read_file", "call_mcp_tool":
 			// This hook runs before every call, before agy's permission policy: only with
 			// agy_wait > 0 (opt-in), and then only when no tunnel answers (an app that is
-			// connected sees agy's own prompt), does a request go out and wait. agy asks before
-			// a read only outside the workspace.
-			if len(h.Links) == 0 || h.waitCap("agy") <= 0 || (h.Tool == "read_file" && h.inWorkspace(in.Path)) {
+			// connected sees agy's own prompt), does a request go out and wait. Else the pane is
+			// looked at for the window (agyCall). agy asks before a read only outside the
+			// workspace.
+			if len(h.Links) == 0 || (h.Tool == "read_file" && h.inWorkspace(in.Path)) {
 				return
 			}
 			d := in.Detail
@@ -786,8 +788,13 @@ func (h *Hook) agy() {
 				d = in.Server + "/" + in.MTool
 			}
 			h.MsgF = "approve " + h.Tool + ": " + d
+			if h.waitCap("agy") <= 0 {
+				h.agyCall(d)
+				return
+			}
 			if h.tunnelProbe() {
 				h.log("permission tunnel-answered: no request")
+				h.agyCall(d)
 				return
 			}
 			h.ask("agy_tool")
@@ -808,6 +815,7 @@ func (h *Hook) agy() {
 func (h *Hook) agyStop() {
 	in := &h.In
 	h.noteTurn()
+	h.agyCallsOver()
 	if in.Err == "null" {
 		in.Err = ""
 	}

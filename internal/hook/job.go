@@ -164,6 +164,8 @@ func (j *Job) do() {
 		h.askLater(j)
 	case "plan":
 		h.planWatch(j.A[0])
+	case "agywin":
+		h.agyWatch(j)
 	case "done", "bgdone", "goal":
 		h.lateDone(j)
 	case "ask":
