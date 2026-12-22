@@ -2605,6 +2605,17 @@ def t_small_audit_fixes(s):
     s.settle("the hooks' background work (the PreToolUse reports' ask_delay)")
     s.check("AskUserQuestion: another question or another session is another alert", len(ingests(s, "question")) == 3,
             str([r["plain_json"].get("msg") for r in ingests(s)]))
+    # The wait (1 s, from the hook's start) over before the send left, as on a machine slow to start the hook: the hook
+    # took the question, so the PreToolUse report leaves it, and it is told all the same, once and with nothing to decide.
+    q3 = {"questions": [{"question": "And which queue?", "header": "Queue", "options": [{"label": "NATS"}], "multiSelect": False}]}
+    p = s.popen(list(s.argv) + ["claude"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=s.env(st), cwd=str(s.tmp))
+    time.sleep(2.1)
+    p.communicate(cc_event("au1", "PermissionRequest", tool_name="AskUserQuestion", tool_input=q3).encode(), timeout=60)
+    s.run("claude", cc_event("au1", "PreToolUse", tool_name="AskUserQuestion", tool_input=q3), st)
+    s.settle("the hooks' background work (the late question)")
+    late = [r for r in ingests(s, "question") if r["plain_json"].get("msg") == "And which queue?"]
+    s.check("AskUserQuestion: the wait over before the question left -> told all the same, once, nothing to decide",
+            len(late) == 1 and "nh" not in late[0]["body"], str([r["body"] for r in late])[:300])
     _, out, _, _ = s.run("claude", cc_event("au1", "PreToolUse", tool_name="AskUserQuestion", tool_input=q), st)
     s.check("AskUserQuestion: the badge still says waiting for the repeat", seqs(out) == "\x1b]9;simpleterm:state=waiting\x07", repr(out))
 

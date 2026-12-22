@@ -34,6 +34,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 - **Model and effort stay right after a `/clear` or an `/effort`** in Claude Code, and Grok Build's and Antigravity CLI's effort reaches the app too.
 - **Pushes arrive about 4 seconds sooner while the app is closed,** for a device whose link file says `tunnel_routing=1` ([Tunnel first](README.md#through-the-ssh-connection-inside-tmux-too)).
 - **A relay switched off is left alone:** on `service_disabled` the hook stops retrying and waiting there, and skips that relay for a minute.
+- **A question is no longer lost when its wait ends first:** on a slow machine or network the phone hears of it all the same.
 - **Hooks that run at the same time no longer overwrite each other:** the level you just picked in the app and the newest usage stay.
 - **A loop of short turns pushes once:** a second done (or error) within 45 s goes to the app only, unless you typed that turn ([Configuration](README.md#configuration)).
 

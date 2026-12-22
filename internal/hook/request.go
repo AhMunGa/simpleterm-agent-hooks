@@ -179,6 +179,7 @@ func (h *Hook) wait(ev, mode string) {
 	}
 	if out == "window" && from == nil {
 		h.log("permission no-decision")
+		r.alertUnheard()
 	}
 	h.agyDefault()
 	r.finish(out, nil, "")
@@ -295,6 +296,31 @@ func (r *request) alertRelays(ev string, rt route) {
 	e.WaitOv, e.Fast, e.NoTunnel = "none", rt.fast, !r.tunnels()
 	r.h.later(Job{Kind: "send", Ev: e, Scope: "relay", Hold: r.holds(), Skip: rt.ids()})
 	r.h.flush()
+}
+
+// alertUnheard has the background child send the request once more, as an alert nobody can decide,
+// to every relay link that gave it no answer by the time the wait ended by itself. The end of the
+// wait takes a send still on its way back (its context): one that had not left yet, on a machine
+// slow to start the hook or a network slow to connect, reached nobody, while the agent goes on
+// asking in its own window. No other hook would tell it: this one took the question (askOnce). The
+// copy has the rid of the first, and a relay that got that one after all answers with what it did
+// for it: no second push (if/relay-http#ingest-order).
+func (r *request) alertUnheard() {
+	for _, k := range r.links {
+		if k.l.Tunnel || !k.told() || (k.took && k.ans.ok()) {
+			continue
+		}
+		others := holds{}
+		for _, o := range r.links {
+			if o != k {
+				others[o.l.ID] = true
+			}
+		}
+		e := r.h.newEvent("question", k.rid)
+		e.WaitOv, e.Fast, e.NoTunnel = "none", r.route().fast, !r.tunnels()
+		r.h.log("permission unheard link=" + k.l.Short())
+		r.h.later(Job{Kind: "send", Ev: e, Scope: "relay", Hold: others})
+	}
 }
 
 // pass sends the request to the links of a kind, side by side; fast to a relay link.
