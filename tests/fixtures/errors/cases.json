@@ -1,6 +1,6 @@
 {
- "about": "What agents told of a failed turn against a stub model that answers with each error (simple-term tool/agent_measure/fresh_session/errors.py), and the kind it is. from: hook, what the agent hands its hook or its record; screen, the text of its own OSC 7501. now is the time the text is read at; at, when a limit ends (0: not told). The same bytes are in both repositories: simpleterm-agent-hooks tests/fixtures/errors/cases.json and simple-term test/fixtures/agent_error/cases.json.",
- "measured": "2026-12-23: Claude Code 2.1.355, Grok Build 1.0.104, Antigravity CLI 1.6.2, Copilot CLI 1.0.129, OpenCode 2.4.5",
+ "about": "What agents told of a failed turn against a stub model that answers with each error (simple-term tool/agent_measure/fresh_session/errors.py), and the kind it is. from: hook, what the agent hands its hook or its record; screen, the text of its own OSC 7501. now is the time the text is read at; at, when a limit ends (0: not told); local: the text gives a time of day of the machine's own zone, here UTC, which only the plugin reads. The same bytes are in both repositories: simpleterm-agent-hooks tests/fixtures/errors/cases.json and simple-term test/fixtures/agent_error/cases.json.",
+ "measured": "2026-12-23: Claude Code 2.1.355, Codex 0.179.0, Grok Build 1.0.104, Antigravity CLI 1.6.2, Copilot CLI 1.0.129, OpenCode 2.4.5",
  "now": 1797953122,
  "cases": [
   {
@@ -850,6 +850,171 @@
    "text": "Your input exceeds the context window of this model. Please adjust your input and try again.",
    "kind": "context",
    "http": 400
+  },
+  {
+   "agent": "codex",
+   "case": "e401",
+   "from": "hook",
+   "names": [
+    "http_connection_failed"
+   ],
+   "status": 401,
+   "text": "unexpected status 401 Unauthorized: Incorrect API key provided: stub. You can find your API key at https://platform.openai.com/account/api-keys., url: http://127.0.0.1:8080/v1/responses",
+   "kind": "auth",
+   "http": 401
+  },
+  {
+   "agent": "codex",
+   "case": "e402",
+   "from": "hook",
+   "names": [
+    "http_connection_failed"
+   ],
+   "status": 402,
+   "text": "unexpected status 402 Payment Required: Insufficient credits. Add more to continue., url: http://127.0.0.1:8080/v1/responses",
+   "kind": "billing",
+   "http": 402
+  },
+  {
+   "agent": "codex",
+   "case": "credit",
+   "from": "hook",
+   "names": [
+    "usage_limit_exceeded"
+   ],
+   "text": "Quota exceeded. Check your plan and billing details.",
+   "kind": "billing",
+   "http": 0
+  },
+  {
+   "agent": "codex",
+   "case": "e403",
+   "from": "hook",
+   "names": [
+    "http_connection_failed"
+   ],
+   "status": 403,
+   "text": "unexpected status 403 Forbidden: You do not have access to this resource., url: http://127.0.0.1:8080/v1/responses",
+   "kind": "auth",
+   "http": 403
+  },
+  {
+   "agent": "codex",
+   "case": "e404",
+   "from": "hook",
+   "names": [
+    "model_not_found"
+   ],
+   "text": "The model `stub-model` does not exist or you do not have access to it.",
+   "kind": "config",
+   "http": 0
+  },
+  {
+   "agent": "codex",
+   "case": "e400",
+   "from": "hook",
+   "names": [
+    "other",
+    "invalid_value",
+    "invalid_request_error"
+   ],
+   "text": "Invalid value: 'stub'. Supported values are: 'low', 'medium', and 'high'.",
+   "kind": "config",
+   "http": 0
+  },
+  {
+   "agent": "codex",
+   "case": "e429",
+   "from": "hook",
+   "names": [
+    "response_too_many_failed_attempts"
+   ],
+   "status": 429,
+   "text": "exceeded retry limit, last status: 429 Too Many Requests. Try again later. If this keeps happening, check your provider's rate limits.",
+   "kind": "limit",
+   "http": 429
+  },
+  {
+   "agent": "codex",
+   "case": "limit",
+   "from": "hook",
+   "names": [
+    "usage_limit_exceeded"
+   ],
+   "text": "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 4:23 AM.",
+   "kind": "limit",
+   "http": 0,
+   "at": 1797999780,
+   "local": true
+  },
+  {
+   "agent": "codex",
+   "case": "weekly",
+   "from": "hook",
+   "names": [
+    "usage_limit_exceeded"
+   ],
+   "text": "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 26th, 2026 3:58 AM.",
+   "kind": "limit",
+   "http": 0,
+   "at": 1798257480,
+   "local": true
+  },
+  {
+   "agent": "codex",
+   "case": "e500",
+   "from": "hook",
+   "names": [
+    "internal_server_error"
+   ],
+   "text": "We’re currently experiencing high demand, which may cause temporary errors.",
+   "kind": "service",
+   "http": 0
+  },
+  {
+   "agent": "codex",
+   "case": "e503",
+   "from": "hook",
+   "names": [
+    "server_overloaded"
+   ],
+   "text": "Selected model is at capacity. Please try a different model.",
+   "kind": "service",
+   "http": 0
+  },
+  {
+   "agent": "codex",
+   "case": "e529",
+   "from": "hook",
+   "names": [
+    "http_connection_failed"
+   ],
+   "status": 529,
+   "text": "unexpected status 529 <unknown status code>: Overloaded, url: http://127.0.0.1:8080/v1/responses",
+   "kind": "service",
+   "http": 529
+  },
+  {
+   "agent": "codex",
+   "case": "context",
+   "from": "hook",
+   "names": [
+    "context_window_exceeded"
+   ],
+   "text": "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.",
+   "kind": "context",
+   "http": 0
+  },
+  {
+   "agent": "codex",
+   "case": "cut",
+   "from": "hook",
+   "names": [
+    "other"
+   ],
+   "text": "stream disconnected before completion: Transport error: network error: error decoding response body",
+   "kind": "network",
+   "http": 0
   }
  ]
 }

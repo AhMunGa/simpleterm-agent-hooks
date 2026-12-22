@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -175,6 +176,14 @@ func codexTold(l string) (t fault.Told, say string) {
 	t = fault.Told{Text: jsonx.Decode(say), Status: status(submatch(reCxStatus, l))}
 	if n := submatch(reCxName, l); n != "" {
 		t.Names = []string{n}
+	}
+	// A request the service calls wrong (HTTP 400) comes as its whole answer.
+	var body struct {
+		Error struct{ Message, Type, Code string }
+	}
+	if strings.HasPrefix(t.Text, "{") && json.Unmarshal([]byte(t.Text), &body) == nil && body.Error.Message != "" {
+		t.Text, say = body.Error.Message, jsonx.TextAll(body.Error.Message)
+		t.Names = append(t.Names, body.Error.Code, body.Error.Type)
 	}
 	return t, say
 }

@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	sumKinds = "16060a736f6259602174783b3d2d01fc8c682701a6868b27ef6218609b0b3755"
-	sumCases = "2f74e9f7d987d11dcd29399fea17ade0c14579bbfdd0116a4a5e55ea7cfbf824"
+	sumKinds = "f1ed3fb085bac3c53797a65af8b9b609e89e110c0b7469987664347e792c0ec5"
+	sumCases = "5103f2de1982c7eb103180a9c4acc7ee5dc093cb1e82b26a1f34de2ecb16e188"
 )
 
 type fixture struct {
@@ -39,7 +39,7 @@ func cases(t *testing.T) (fixture, []byte) {
 // What six agents really told, each sorted into the kind it is.
 func TestMeasured(t *testing.T) {
 	f, _ := cases(t)
-	if len(f.Cases) < 80 {
+	if len(f.Cases) < 94 {
 		t.Fatalf("%d cases", len(f.Cases))
 	}
 	for _, c := range f.Cases {
@@ -101,11 +101,13 @@ func TestReset(t *testing.T) {
 	}
 	now := time.Date(2026, 12, 23, 13, 20, 0, 0, seoul)
 	for text, want := range map[string]time.Time{
-		"You've hit your session limit · resets 3:45pm (Asia/Seoul)": time.Date(2026, 12, 23, 15, 45, 0, 0, seoul),
-		"You've hit your session limit · resets 9am (Asia/Seoul)":    time.Date(2026, 12, 24, 9, 0, 0, 0, seoul),
-		"weekly limit reached · resets Dec 27 at 12am (Asia/Seoul)":  time.Date(2026, 12, 27, 0, 0, 0, 0, seoul),
-		"usage limit reached. Try again in 1d 2h":                    now.Add(26 * time.Hour),
-		"rate limit reached. Please retry in 35.5s":                  now.Add(35 * time.Second),
+		"You've hit your session limit · resets 3:45pm (Asia/Seoul)":            time.Date(2026, 12, 23, 15, 45, 0, 0, seoul),
+		"You've hit your session limit · resets 9am (Asia/Seoul)":               time.Date(2026, 12, 24, 9, 0, 0, 0, seoul),
+		"weekly limit reached · resets Dec 27 at 12am (Asia/Seoul)":             time.Date(2026, 12, 27, 0, 0, 0, 0, seoul),
+		"You’ve hit your usage limit. Upgrade to Pro, or try again at 4:23 AM.": time.Date(2026, 12, 24, 4, 23, 0, 0, seoul),
+		"You’ve hit your usage limit, or try again at Dec 26th, 2026 3:58 AM.":  time.Date(2026, 12, 26, 3, 58, 0, 0, seoul),
+		"usage limit reached. Try again in 1d 2h":                               now.Add(26 * time.Hour),
+		"rate limit reached. Please retry in 35.5s":                             now.Add(35 * time.Second),
 		// Told, but not believed.
 		"weekly limit reached · resets Mar 3 at 9am (Asia/Seoul)": {},
 		"usage limit reached, \"resets_at\":1700000000":           {},

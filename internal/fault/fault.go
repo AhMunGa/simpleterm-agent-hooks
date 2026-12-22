@@ -139,7 +139,7 @@ var (
 	reResetStamp = regexp.MustCompile(`quotaResetTimeStamp"?: ?"?([0-9T:.+-]{19,29}Z?)`)
 	reResetIn    = regexp.MustCompile(`(?i)(?:resets_in_seconds"?: ?|retryDelay"?: ?"?)([0-9]{1,7})`)
 	reRetryIn    = regexp.MustCompile(`(?i)(?:retry|try again|resets?) in ((?:[0-9]+d ?)?(?:[0-9]+h ?)?(?:[0-9]+m ?)?(?:[0-9]+(?:\.[0-9]+)?s)?)`)
-	reResetClock = regexp.MustCompile(`(?i)resets (?:at )?(?:([a-z]{3})[a-z]* ([0-9]{1,2}),? (?:at )?)?([0-9]{1,2})(?::([0-9]{2}))? ?(am|pm)(?: \(([A-Za-z_/+-]+)\))?`)
+	reResetClock = regexp.MustCompile(`(?i)(?:resets|try again at) (?:at )?(?:([a-z]{3})[a-z]* ([0-9]{1,2})(?:st|nd|rd|th)?,? (?:20[0-9]{2} )?(?:at )?)?([0-9]{1,2})(?::([0-9]{2}))? ?(am|pm)(?: \(([A-Za-z_/+-]+)\))?`)
 )
 
 // furthest is the latest reset believed: a weekly limit and a day.
@@ -201,8 +201,9 @@ func duration(s string) time.Duration {
 	return days + d
 }
 
-// clock is the next time a clock shows what Claude Code writes: "resets 3:45pm (Asia/Seoul)",
-// "resets Dec 24 at 9am". Without a zone, or one this machine does not know, it is local time.
+// clock is the next time a clock shows what an agent writes. Claude Code: "resets 3:45pm
+// (Asia/Seoul)", "resets Dec 24 at 9am"; Codex: "try again at 4:23 AM", "try again at Dec 26th,
+// 2026 3:58 AM". Without a zone, or one this machine does not know, it is local time.
 func clock(m []string, now time.Time) int64 {
 	zone := now.Location()
 	if m[6] != "" {
