@@ -30,7 +30,7 @@ func NoteServer(sid string, pid int) {
 	}
 	f, p := ownerFile(sid), strconv.Itoa(pid)
 	if sys.Line(f, 1) != p {
-		_ = sys.Put(f, p+"\n")
+		_ = sys.Write(f, p+"\n")
 	}
 }
 

@@ -23,6 +23,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 - **A Zellij or herdr pane in a container without an init names its tabs:** programs that had ended there still counted as clients or as a waiting agent.
 - **An agent started with `sudo` in tmux, screen or herdr is no longer taken for the tab's own:** `sudo` hides the pane, so the app answers it in the terminal only.
 - **A herdr pane names the tabs the app opened on it too:** chat, approvals and alerts find their tab, not only one where you typed `herdr`.
+- **Two hooks at once no longer lose a report:** one that read a state file while the other rewrote it could find it empty or, on Windows, gone.
 
 ## 0.19.0 - 2026-12-22
 

@@ -209,7 +209,7 @@ func (h *Hook) askReady(agent, exe string, measure func(exe string)) (p askPlan,
 		return p, "recent"
 	}
 	defer unlock()
-	if h.askRecent(p.slot) || sys.Put(p.slot, itoa(h.Now)+"\n") != nil {
+	if h.askRecent(p.slot) || sys.Write(p.slot, itoa(h.Now)+"\n") != nil {
 		return p, "recent"
 	}
 	return p, ""

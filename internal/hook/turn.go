@@ -101,7 +101,7 @@ func (h *Hook) noteTool() {
 }
 
 func (h *Hook) noteTurn() {
-	_ = sys.Write(h.run(h.Sid+".res"), itoa(time.Now().Unix())+" turn -\n")
+	_ = sys.Restart(h.run(h.Sid+".res"), itoa(time.Now().Unix())+" turn -\n")
 	for _, e := range [...]string{".goal", ".bg"} {
 		_ = os.Remove(h.run(h.Sid + e))
 	}

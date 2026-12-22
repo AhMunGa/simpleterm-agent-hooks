@@ -58,13 +58,67 @@ func Uint(v string) (int64, bool) {
 	return n, true
 }
 
-// Head is the first n bytes of a file.
-func Head(path string, n int64) (string, error) {
-	var f *os.File
-	err := retry(func() (err error) {
+// Open opens a file for reading, one that another run may be replacing just now too (find). Every
+// read of a file under ~/.simpleterm goes through it.
+func Open(path string) (f *os.File, err error) {
+	err = find(path, func() (err error) {
 		f, err = os.Open(path)
 		return err
 	})
+	return f, err
+}
+
+// Stat is os.Stat as Open opens.
+func Stat(path string) (st os.FileInfo, err error) {
+	err = find(path, func() (err error) {
+		st, err = os.Stat(path)
+		return err
+	})
+	return st, err
+}
+
+// Lstat is os.Lstat as Open opens.
+func Lstat(path string) (st os.FileInfo, err error) {
+	err = find(path, func() (err error) {
+		st, err = os.Lstat(path)
+		return err
+	})
+	return st, err
+}
+
+// find looks at a file until it is found. On Windows a rename over a file is not one step for a
+// reader: it is refused the file for a moment, and now and then finds none there at all, for 56 ms
+// in one of 13,500 replacements on Windows Server 2025. The new file is beside it all that time
+// (replacing), which tells such a file from one that is not there: nobody waits for that one.
+func find(path string, look func() error) error {
+	err := look()
+	for i := 0; Windows && err != nil && i < 20; i++ {
+		if errors.Is(err, os.ErrNotExist) && !replacing(path) {
+			// (Replaced to the end between the two looks.)
+			if err = look(); err == nil || errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+		err = look()
+	}
+	return err
+}
+
+// Read is a whole file.
+func Read(path string) (string, error) {
+	f, err := Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(f)
+	return string(b), err
+}
+
+// Head is the first n bytes of a file.
+func Head(path string, n int64) (string, error) {
+	f, err := Open(path)
 	if err != nil {
 		return "", err
 	}
@@ -75,7 +129,7 @@ func Head(path string, n int64) (string, error) {
 
 // Tail is the last n bytes of a file, and whether more came before them.
 func Tail(path string, n int64) (string, bool, error) {
-	f, err := os.Open(path)
+	f, err := Open(path)
 	if err != nil {
 		return "", false, err
 	}
@@ -96,7 +150,7 @@ func Tail(path string, n int64) (string, bool, error) {
 
 // From is the file from offset off on, at most n bytes.
 func From(path string, off, n int64) (string, error) {
-	f, err := os.Open(path)
+	f, err := Open(path)
 	if err != nil {
 		return "", err
 	}
@@ -110,7 +164,7 @@ func From(path string, off, n int64) (string, error) {
 
 // Size is a plain file's size, -1 when there is none.
 func Size(path string) int64 {
-	st, err := os.Stat(path)
+	st, err := Stat(path)
 	if err != nil || !st.Mode().IsRegular() {
 		return -1
 	}
@@ -166,7 +220,7 @@ func Lines(s string, fn func(string)) {
 
 // EachLine calls fn for every line of a file that can be large, with at most its first MiB.
 func EachLine(path string, fn func([]byte)) {
-	f, err := os.Open(path)
+	f, err := Open(path)
 	if err != nil {
 		return
 	}
@@ -185,7 +239,7 @@ func EachLine(path string, fn func([]byte)) {
 
 // Age is how long ago a file changed; false when there is none.
 func Age(path string) (time.Duration, bool) {
-	st, err := os.Stat(path)
+	st, err := Stat(path)
 	if err != nil {
 		return 0, false
 	}
@@ -194,13 +248,19 @@ func Age(path string) (time.Duration, bool) {
 
 // Newer tells whether a changed after b (false when either is missing).
 func Newer(a, b string) bool {
-	sa, e1 := os.Stat(a)
-	sb, e2 := os.Stat(b)
+	sa, e1 := Stat(a)
+	sb, e2 := Stat(b)
 	return e1 == nil && e2 == nil && sa.ModTime().After(sb.ModTime())
 }
 
-// Write writes a file of the user's only.
-func Write(path, text string) error {
+// Write writes a file of the user's only in one step: another run that reads it meanwhile finds
+// the text before or this one, never an empty file. It may be lost when the machine stops (Replace
+// waits for the disk).
+func Write(path, text string) error { return replace(path, text, 0o600, false) }
+
+// Restart starts a file over in place, for one that other runs add lines to (Append): a line that
+// is being added goes into the same file.
+func Restart(path, text string) error {
 	return retry(func() error { return os.WriteFile(path, []byte(text), 0o600) })
 }
 
@@ -226,11 +286,6 @@ func Claim(path, text string) bool {
 
 // Replace writes a file in one step: a new file next to it, renamed over it.
 func Replace(path, text string, mode os.FileMode) error { return replace(path, text, mode, true) }
-
-// Put writes a file of the user's only in one step, for one that other runs read at any time:
-// they find the text before or this one, where Write lets them find it empty. It may be lost
-// when the machine stops (Replace waits for the disk).
-func Put(path, text string) error { return replace(path, text, 0o600, false) }
 
 func replace(path, text string, mode os.FileMode, flush bool) error {
 	return replaceBytes(path, []byte(text), mode, flush)
@@ -263,8 +318,7 @@ func replaceBytes(path string, data []byte, mode os.FileMode, flush bool) error 
 func Rename(from, to string) error { return retry(func() error { return os.Rename(from, to) }) }
 
 // retry goes on for a moment where another process has the file open: Windows
-// refuses to write or replace it meanwhile (a hook that reads it, a virus scan), or
-// to read it while it is replaced.
+// refuses to write or replace it meanwhile (a hook that reads it, a virus scan).
 func retry(fn func() error) error {
 	err := fn()
 	for i := 0; Windows && err != nil && !errors.Is(err, os.ErrNotExist) && i < 20; i++ {
