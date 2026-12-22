@@ -313,8 +313,15 @@ func init() {
 			// Its terminals run below a process of their own, its chats below Orca itself.
 			server: func(d *detector, pid int) bool {
 				a := d.p.Args(pid)
-				return strings.Contains(a, "/daemon-entry.js ") || strings.Contains(a, "/orcad-server.js") ||
-					strings.Contains(a, "/Orca.app/Contents/MacOS/Orca")
+				for _, s := range [...]string{"/daemon-entry.js ", "/orcad-server.js", "/orcad.js", "/Orca.app/Contents/MacOS/Orca"} {
+					if strings.Contains(a, s) {
+						return true
+					}
+				}
+				// Linux: the app is orca-ide (orca is the GNOME screen reader), its server alone orcad.
+				p, _, _ := strings.Cut(a, " ")
+				b := sys.Base(p)
+				return b == "orca-ide" || b == "orcad"
 			},
 		},
 	}
@@ -542,7 +549,7 @@ func (d *detector) server(p sys.Proc) string {
 			return b
 		}
 	default:
-		if b == "node" || strings.HasPrefix(b, "Orca") || strings.HasPrefix(b, "orca-") {
+		if b == "node" || strings.HasPrefix(b, "Orca") || b == "orcad" || strings.HasPrefix(b, "orca-") {
 			b = "orca"
 		}
 		if k := kindOf(b); k != nil && k.server(d, p.Pid) {
