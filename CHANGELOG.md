@@ -12,6 +12,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 
 ## Unreleased
 
+- **An agent in Orca is known by its own chat or terminal:** its approval or question opens there, with the buttons that answer it.
 - **An agent in Zellij is known by its own pane:** the app took it for the tab that started Zellij, where an approval could go into another pane.
 - **An agent started with `sudo` in tmux, screen or herdr is no longer taken for the tab's own:** `sudo` hides the pane, so the app answers it in the terminal only.
 - **A herdr pane names the tabs the app opened on it too:** chat, approvals and alerts find their tab, not only one where you typed `herdr`.

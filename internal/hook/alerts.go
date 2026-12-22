@@ -301,7 +301,7 @@ func (h *Hook) alertMarker() string {
 		if name != "default" && name != "run:default" {
 			mk += " " + name
 		}
-	case "herdr", "zellij":
+	case "herdr", "zellij", "orca":
 		if t.Pane == "" {
 			break
 		}

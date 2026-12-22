@@ -576,12 +576,12 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   transcript or rollout, `COPILOT_CLI_BINARY_VERSION`, or for OpenCode, Antigravity and Grok Build a
   cached `--version`, run in the background when the executable changes), the session and turn
   ids, the subagent, the working folder, the permission mode, a multiplexer (`tmux`, `screen`,
-  `herdr`, `zellij`; `unknown` for OpenCode 2.x, whose service keeps the first TUI's environment, and in
+  `herdr`, `zellij`, `orca`; `unknown` for OpenCode 2.x, whose service keeps the first TUI's environment, and in
   another agent's shared host, see `tab`) and the id of
   the agent's pane there (`pane`: `TMUX_PANE`, `HERDR_PANE_ID`, `terminal_` and
-  `ZELLIJ_PANE_ID`; for Codex only from a screen that
+  `ZELLIJ_PANE_ID`, in Orca the part of `ORCA_PANE_KEY` after the `:`; for Codex only from a screen that
   runs the hook itself, see [Known limitations](#known-limitations); never for OpenCode 2.x),
-  with which the app ties an event to a herdr, tmux or Zellij session row. Two fields say which
+  with which the app ties an event to a herdr, tmux, Zellij or Orca session row. Two fields say which
   server of that kind the pane is in: `msess`, herdr's named session (`HERDR_SESSION`) or Zellij's
   session (`ZELLIJ_SESSION_ID`, which stays when it is renamed), and `msock`, the
   tmux socket path (the part of `TMUX` before the first comma; SSH tunnel only); for Codex they go

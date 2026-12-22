@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -300,6 +301,29 @@ func init() {
 			// below (with --full too), and nothing says that a pane is scrolled. What is not on
 			// it may still be there.
 		},
+		{
+			// Orca (1.4.316, measured) names a pane by its tab and its leaf in one key, too long for
+			// the field: the leaf alone is an id of its own. A chat has such a key too and no
+			// terminal. No client is looked for (Orca's terminals are seen in Orca) and no screen.
+			name: "orca",
+			vars: func(env func(string) string) (string, string, string, bool) {
+				_, leaf, ok := strings.Cut(env("ORCA_PANE_KEY"), ":")
+				return leaf, "", "", ok && leaf != ""
+			},
+			// Its terminals run below a process of their own, its chats below Orca itself.
+			server: func(d *detector, pid int) bool {
+				a := d.p.Args(pid)
+				for _, s := range [...]string{"/daemon-entry.js ", "/orcad-server.js", "/orcad.js", "/Orca.app/Contents/MacOS/Orca"} {
+					if strings.Contains(a, s) {
+						return true
+					}
+				}
+				// Linux: the app is orca-ide (orca is the GNOME screen reader), its server alone orcad.
+				p, _, _ := strings.Cut(a, " ")
+				b := sys.Base(p)
+				return b == "orca-ide" || b == "orcad"
+			},
+		},
 	}
 }
 
@@ -341,8 +365,8 @@ func hasWord(args, w string) bool {
 
 // mux names the multiplexer by the hook's variables. With those of several (one was started
 // inside a pane of the other), near, the nearest server above the hook, says which; where
-// that is not known, the order of kinds, but beside Zellij nothing does: tmux, screen and
-// Zellij each leave the others' variables in their panes.
+// that is not known, the order of kinds, but beside Zellij and Orca nothing does: tmux, screen,
+// Zellij and Orca each leave the others' variables in their panes.
 func (d *detector) mux(near string) {
 	t := &d.t
 	if d.in.OC2 && d.in.Claims != "one" {
@@ -364,7 +388,7 @@ func (d *detector) mux(near string) {
 			is = k
 		}
 	}
-	if len(set) > 1 && is.name != near && set[len(set)-1].name == "zellij" {
+	if len(set) > 1 && is.name != near && slices.ContainsFunc(set, func(k *kind) bool { return k.name == "zellij" || k.name == "orca" }) {
 		t.Mux = "unknown"
 		return
 	}
@@ -446,7 +470,7 @@ func (d *detector) run() {
 	// dtach, which set none). Ancestors that cannot be read leave the variables as they are.
 	// A server above a hook that has none of its variables (sudo drops them and keeps the
 	// marker) is still the hook's.
-	if read && near != t.Mux {
+	if read && near != t.Mux && !(near == "" && d.orcaChat()) {
 		if near == "" {
 			d.inherited()
 			return
@@ -525,11 +549,23 @@ func (d *detector) server(p sys.Proc) string {
 			return b
 		}
 	default:
+		// On Linux Node names its process after its main thread.
+		if b == "node" || b == "MainThread" || b == "node-MainThread" ||
+			strings.HasPrefix(b, "Orca") || b == "orcad" || strings.HasPrefix(b, "orca-") {
+			b = "orca"
+		}
 		if k := kindOf(b); k != nil && k.server(d, p.Pid) {
 			return b
 		}
 	}
 	return ""
+}
+
+// orcaChat: the hook's agent is a chat Orca draws. Orca's own process, which it runs below, goes by
+// another name on each system. (A tmux that a chat's shell started hands the key on: its server is
+// nearer.)
+func (d *detector) orcaChat() bool {
+	return d.t.Mux == "orca" && strings.HasPrefix(d.env("ORCA_PANE_KEY"), "structured-agent-session-")
 }
 
 // up is the nearest multiplexer server at or above pid, by command names only;
@@ -873,7 +909,7 @@ func (d *detector) step(pid int) (sys.Proc, bool) {
 	b := strings.ToLower(strings.TrimPrefix(sys.Base(p.Comm), "-"))
 	switch {
 	case strings.HasPrefix(b, "sshd") || b == "login" || b == "init" || b == "systemd" || b == "launchd" || winRoot[b],
-		strings.HasPrefix(b, "tmux") || b == "abduco" || b == "dtach" || kindOf(b) != nil:
+		strings.HasPrefix(b, "tmux") || b == "abduco" || b == "dtach" || kindOf(b) != nil || d.server(p) == "orca":
 		return p, false
 	}
 	return p, true

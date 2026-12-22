@@ -846,6 +846,13 @@ func TestMuxInherited(t *testing.T) {
 	mux := func(m, pane, msess, msock string) Tab {
 		return Tab{St: "c", Why: "mux", Mux: m, Pane: pane, MSess: msess, MSock: msock, N: -1}
 	}
+	// Orca 1.4.316: its terminals run below its daemon, under its own Node or its app.
+	leaf := "81280a2b-f802-435b-b7a0-4d67b76cae1e"
+	orcaEnv := map[string]string{"LC_SIMPLETERM_TAB": mkA, "TERM_PROGRAM": "Orca", "ORCA_PANE_KEY": "5e80e60a-d8ac-4eae-9688-0c41f78be507:" + leaf}
+	chatEnv := map[string]string{"ORCA_PANE_KEY": "structured-agent-session-76e33f1b-c69a-4194-beff-19f716d85267:" + leaf}
+	orcaTmux := map[string]string{"TMUX": tmuxEnv["TMUX"], "TMUX_PANE": "%3", "ORCA_PANE_KEY": orcaEnv["ORCA_PANE_KEY"]}
+	daemon := p(70, 1, "node", "/d/orca/runtimes/node-ba70/bin/node --max-semi-space-size=4 /d/orca/0.1.0/daemon-entry.js --socket /d/orca/daemon/daemon-v75.sock")
+	helper := p(70, 1, "Orca Helper", "/Applications/Orca.app/Contents/Frameworks/Orca Helper.app/Contents/MacOS/Orca Helper /d/app.asar.unpacked/daemon-entry.js --socket /d/orca/daemon/daemon-v75.sock")
 	inherited := Tab{St: "c", Why: "daemon", Mux: "unknown", N: -1}
 	for _, c := range []struct {
 		name  string
@@ -878,6 +885,29 @@ func TestMuxInherited(t *testing.T) {
 		{"tmux inside Zellij", under(p(70, 1, "tmux: server", "tmux")), both, mux("tmux", "%3", "", "/tmp/tmux-501/default")},
 		{"Zellij inside tmux", under(p(70, 1, "zellij", "zellij --server /tmp/z/w")), both, mux("zellij", "terminal_3", "bbfe833db359", "")},
 		{"tmux and Zellij, a parent that cannot be read", table{p(100, 90, "sh", "sh -c hook"), p(90, 999, "claude", "claude")}, both, mux("unknown", "", "", "")},
+		// Orca: the leaf of its pane key is the pane.
+		{"in an Orca terminal", under(daemon), orcaEnv, mux("orca", leaf, "", "")},
+		{"in a terminal of the Orca app", under(helper), orcaEnv, mux("orca", leaf, "", "")},
+		{"in an Orca chat", under(p(70, 1, "Orca", "/Applications/Orca.app/Contents/MacOS/Orca")), chatEnv, mux("orca", leaf, "", "")},
+		{"in a chat of an Orca started inside tmux", under(p(70, 60, "node", "node /d/orca/orcad-server.js"), p(60, 1, "tmux: server", "tmux")),
+			map[string]string{"TMUX": tmuxEnv["TMUX"], "TMUX_PANE": "%3", "ORCA_PANE_KEY": chatEnv["ORCA_PANE_KEY"]}, mux("orca", leaf, "", "")},
+		{"in a chat of the Linux app started inside tmux", under(p(70, 60, "orca-ide", "/opt/Orca/orca-ide --type=x --serve"), p(60, 1, "tmux: server", "tmux")),
+			map[string]string{"TMUX": tmuxEnv["TMUX"], "TMUX_PANE": "%3", "ORCA_PANE_KEY": chatEnv["ORCA_PANE_KEY"]}, mux("orca", leaf, "", "")},
+		{"in a chat of orcad.js started inside tmux", under(p(70, 60, "node", "node /d/orca/orcad.js serve"), p(60, 1, "tmux: server", "tmux")),
+			map[string]string{"TMUX": tmuxEnv["TMUX"], "TMUX_PANE": "%3", "ORCA_PANE_KEY": chatEnv["ORCA_PANE_KEY"]}, mux("orca", leaf, "", "")},
+		{"in a chat of orcad.js on Linux started inside tmux", under(p(70, 60, "MainThread", "node /d/orca/orcad.js serve"), p(60, 1, "tmux: server", "tmux")),
+			map[string]string{"TMUX": tmuxEnv["TMUX"], "TMUX_PANE": "%3", "ORCA_PANE_KEY": chatEnv["ORCA_PANE_KEY"]}, mux("orca", leaf, "", "")},
+		{"in an Orca terminal on Linux", under(p(70, 1, "MainThread", "/d/orca/node /d/orca/daemon-entry.js --socket /d/s.sock")), orcaEnv, mux("orca", leaf, "", "")},
+		{"in an Orca terminal on Linux, Node 26", under(p(70, 1, "node-MainThread", "/d/orca/node /d/orca/daemon-entry.js --socket /d/s.sock")), orcaEnv, mux("orca", leaf, "", "")},
+		{"in a chat of orcad alone started inside tmux", under(p(70, 60, "orcad", "/usr/lib/orca/orcad serve"), p(60, 1, "tmux: server", "tmux")),
+			map[string]string{"TMUX": tmuxEnv["TMUX"], "TMUX_PANE": "%3", "ORCA_PANE_KEY": chatEnv["ORCA_PANE_KEY"]}, mux("orca", leaf, "", "")},
+		{"tmux started by an Orca chat", under(p(70, 60, "tmux: server", "tmux"), p(60, 1, "node", "node /d/orca/orcad-server.js")),
+			map[string]string{"TMUX": tmuxEnv["TMUX"], "TMUX_PANE": "%3", "ORCA_PANE_KEY": chatEnv["ORCA_PANE_KEY"]}, mux("tmux", "%3", "", "/tmp/tmux-501/default")},
+		{"Orca variables outside Orca", under(), orcaEnv, inherited},
+		{"Orca variables under another node", under(p(70, 1, "node", "node server.js")), orcaEnv, inherited},
+		{"tmux inside an Orca terminal", under(p(70, 1, "tmux: server", "tmux")), orcaTmux, mux("tmux", "%3", "", "/tmp/tmux-501/default")},
+		{"Orca started inside tmux", under(daemon), orcaTmux, mux("orca", leaf, "", "")},
+		{"tmux and Orca, a parent that cannot be read", table{p(100, 90, "sh", "sh -c hook"), p(90, 999, "claude", "claude")}, orcaTmux, mux("unknown", "", "", "")},
 		// No variables: abduco and dtach among the ancestors, else the marker.
 		{"inside abduco", under(p(70, 1, "abduco", "abduco -c w zsh")), map[string]string{"LC_SIMPLETERM_TAB": mkA}, mux("", "", "", "")},
 		{"a tmux server without its variables", under(p(70, 1, "tmux", "tmux new -s w")), map[string]string{"LC_SIMPLETERM_TAB": mkA}, mux("tmux", "", "", "")},
