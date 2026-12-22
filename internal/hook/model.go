@@ -5,9 +5,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
 // The model and effort the session uses as far as the plugin knows them: mdl and eff of
@@ -80,21 +83,33 @@ func (h *Hook) modelInfo() {
 	switch h.Agent {
 	case "claude":
 		pick(&m, &e, h.In.Model, h.In.Effort)
-		tm, te := claudeModel(h.recTail())
+		before, since := h.claudeRecord()
+		om, oe, _ := claudeModel(before)
+		tm, te, set := claudeModel(since)
+		if m == "" && tm == "" && om == "" {
+			// No request and no /model in the record yet: what the session was last told to run.
+			m, set = h.toldModel()
+		}
 		if m == "" {
-			// No model in the input: the transcript's last request says it, and its effort.
+			// No model in the input: the transcript's last word on it, and its effort.
 			m = tm
 			first(&e, te)
+			first(&m, om)
 		}
-		// SessionStart and PostModelSwitch name the model just set: its effort is the one
-		// Claude Code starts it with, then the transcript's (a session without one is new).
-		if e == "" {
+		// SessionStart and PostModelSwitch name the model just set: an effort set since this
+		// process began goes on with it, else it has the one Claude Code starts it with, then
+		// the transcript's, of the same model only (a session without a transcript is new).
+		first(&e, set)
+		if e == "" && m != "" {
 			e = claudeEffort(m, h.DirV)
 		}
-		// The transcript's effort only for its own model, not for one just switched to.
 		if sameModel(m, tm) {
 			first(&e, te)
 		}
+		if sameModel(m, om) {
+			first(&e, oe)
+		}
+		h.keepModel(m, e)
 	case "codex":
 		pick(&m, &e, h.In.Model, "")
 		tm, te := codexModel(h.recTail())
@@ -115,20 +130,94 @@ func (h *Hook) modelInfo() {
 			}
 		}
 	case "grok":
-		m = grokModel(h.recTail())
+		// Its summary.json is there before the first prompt and has the effort; the record names the
+		// model of each prompt only.
+		if wire.IsID(h.RawSid) {
+			sm, se := usage.GrokModel(usage.AccountOf("grok").Dir, h.RawSid)
+			pick(&m, &e, sm, se)
+		}
+		if m == "" {
+			m = grokModel(h.recTail())
+		}
 	case "agy":
-		m, e = agyModel(h.recTail())
+		// Every hook's input names it (1.6.1); before that only the record.
+		if m, e = agyID(jsonx.Decode(h.In.Model)); m == "" {
+			m, e = agyModel(h.recTail())
+		}
 	}
 	h.Mdl, h.Eff = m, e
 }
 
-// sameModel tells whether two Claude model ids name the same model, [1m] aside: transcripts
-// drop it.
-func sameModel(a, b string) bool {
-	a, _, _ = strings.Cut(a, "[")
-	b, _, _ = strings.Cut(b, "[")
-	return a != "" && a == b
+// A Claude Code session's <session>.mdl: line 1 the model it started on or was switched to, 2 its
+// effort, 3 how long the transcript was when this process began. An /effort ends with its
+// process, a resumed session starts on its model's own again [measured 2.1.354], so what the
+// transcript says of the effort counts from there.
+func (h *Hook) keepModel(m, e string) {
+	f := h.run(h.Sid + ".mdl")
+	from := sys.Line(f, 3)
+	switch {
+	case h.Event == "SessionStart" && h.Src != "compact":
+		from = itoa(max(sys.Size(inputFile(h.TPath)), 0))
+	case h.Event != "PostModelSwitch" || m == "":
+		return
+	}
+	_ = sys.Write(f, m+"\n"+e+"\n"+from+"\n")
 }
+
+// claudeRecord is the end of the transcript, parted where this process began.
+func (h *Hook) claudeRecord() (before, since string) {
+	s := h.recTail()
+	if h.Event == "SessionStart" && h.Src != "compact" {
+		return s, ""
+	}
+	from, ok := sys.Uint(sys.Line(h.run(h.Sid+".mdl"), 3))
+	// The tail ends with the file: what is longer than the part since then came before.
+	if n := sys.Size(inputFile(h.TPath)) - from; ok && n >= 0 && n < int64(len(s)) {
+		k := len(s) - int(n)
+		return s[:k], s[k:]
+	}
+	return "", s
+}
+
+// toldModel is the model the session was last told to run: its own mark, or, as it starts after a
+// /clear, that of the session before. Claude Code goes on there in the same process with the same
+// model and effort under a new id, and its SessionStart names none [measured 2.1.354].
+func (h *Hook) toldModel() (model, eff string) {
+	f := h.run(h.Sid + ".mdl")
+	if h.Event == "SessionStart" && h.Src == "clear" {
+		// Named by the folder and taken within two minutes, as bgHandOut's.
+		f = h.run("mdl." + wire.Key(h.Cwd))
+		defer os.Remove(f)
+		if a, ok := sys.Age(f); !ok || a > 2*time.Minute {
+			return "", ""
+		}
+	}
+	if model = sys.Line(f, 1); !mdlOK(model) {
+		return "", ""
+	}
+	return model, effOf(sys.Line(f, 2))
+}
+
+func (h *Hook) modelHandOut() {
+	if h.Agent != "claude" || h.Reason != "clear" {
+		return
+	}
+	if h.modelInfo(); h.Mdl != "" {
+		_ = sys.Write(h.run("mdl."+wire.Key(h.Cwd)), h.Mdl+"\n"+h.Eff+"\n")
+	}
+}
+
+// claudeKey is a Claude model as its ids and its names have in common, [1m] and (1M context)
+// aside: opus-5-6 of claude-opus-5-6 and of Opus 5.6. Transcripts drop the [1m], and the answer
+// to a /model gives the name.
+func claudeKey(v string) string {
+	v, _, _ = strings.Cut(v, "[")
+	v, _, _ = strings.Cut(v, " (")
+	return strings.TrimPrefix(strings.NewReplacer(" ", "-", ".", "-").Replace(strings.ToLower(v)), "claude-")
+}
+
+// sameModel tells whether two Claude models, as ids or names, are the same.
+func sameModel(a, b string) bool { return a != "" && claudeKey(a) == claudeKey(b) }
 
 // claudeMain tells whether an api-request's querySource is the session's own thread: absent
 // on older lines, repl_main_thread (with ":…" after it on 2.1.353), sdk for claude -p.
@@ -136,10 +225,28 @@ func claudeMain(q string) bool {
 	return q == "" || q == "sdk" || q == "repl_main_thread" || strings.HasPrefix(q, "repl_main_thread:")
 }
 
-// claudeModel is the model and effort of the session's last request in transcript tail s:
-// an api-request of its own thread, an answer, or the model a prompt attached
-// (SimpleTerm if/transcript-claude#model).
-func claudeModel(s string) (model, eff string) {
+// What Claude Code answers a /model and an /effort in the transcript, colors and backquotes aside.
+var (
+	reANSI       = regexp.MustCompile("\x1b\\[[0-9;]*m")
+	reSetModel   = regexp.MustCompile("^<local-command-stdout>(?:Set model to|Kept model as) (?:`([^`<\n]+)`|([^`<\n]+?)(?: and saved as your default[^<\n]*| for this session[^<\n]*)?(?:</local-command-stdout>|\n|$))")
+	reSetEffort  = regexp.MustCompile("^<local-command-stdout>Set effort level to ([A-Za-z]+)\\b")
+	reAutoEffort = regexp.MustCompile("^<local-command-stdout>(?:Effort (?:level )?set to auto|Cleared effort)\\b")
+)
+
+// claudeModel is the session's model and effort by the last word of transcript tail s on them: a
+// request of its own thread, an answer, the model a prompt attached, or the answer to a /model or
+// /effort (SimpleTerm if/transcript-claude#model). set is the effort an /effort set for the
+// session: it goes on with every model switched to, while any other effort is its model's own
+// [measured 2.1.354].
+func claudeModel(s string) (model, eff, set string) {
+	// say takes one line's word: a model with no effort named has the session's own, if any.
+	say := func(m, e string) {
+		was := model
+		if pick(&model, &eff, m, ""); !sameModel(model, was) {
+			eff = set
+		}
+		pick(&model, &eff, "", e)
+	}
 	sys.Lines(s, func(l string) {
 		if strings.Contains(l, "\"isSidechain\":true") {
 			return
@@ -148,21 +255,35 @@ func claudeModel(s string) (model, eff string) {
 		case strings.Contains(l, "\"type\":\"api-request\""):
 			g := jsonx.GetMap(l, "type", "querySource", "params.model", "params.output_config.effort")
 			if g["type"] == "api-request" && claudeMain(g["querySource"]) {
-				pick(&model, &eff, g["params.model"], g["params.output_config.effort"])
+				say(g["params.model"], g["params.output_config.effort"])
 			}
 		case strings.Contains(l, "\"type\":\"assistant\""):
 			g := jsonx.GetMap(l, "type", "message.model", "effort")
 			if g["type"] == "assistant" {
-				pick(&model, &eff, g["message.model"], g["effort"])
+				say(g["message.model"], g["effort"])
 			}
 		case strings.Contains(l, "\"type\":\"model\""):
 			g := jsonx.GetMap(l, "type", "attachment.type", "attachment.identity.modelId")
 			if g["type"] == "attachment" && g["attachment.type"] == "model" {
-				pick(&model, &eff, g["attachment.identity.modelId"], "")
+				say(g["attachment.identity.modelId"], "")
+			}
+		case strings.Contains(l, "local-command-stdout"):
+			g := jsonx.GetMap(l, "type", "message.content")
+			if g["type"] != "user" {
+				return
+			}
+			t := reANSI.ReplaceAllString(jsonx.Decode(g["message.content"]), "")
+			if m := reSetEffort.FindStringSubmatch(t); m != nil {
+				set = effOf(m[1])
+				eff = set
+			} else if reAutoEffort.MatchString(t) {
+				set, eff = "", ""
+			} else if m := reSetModel.FindStringSubmatch(t); m != nil {
+				say(m[1]+m[2], "")
 			}
 		}
 	})
-	return model, eff
+	return model, eff, set
 }
 
 // claudeEffort is the effort Claude Code starts model with: CLAUDE_CODE_EFFORT_LEVEL, else the
@@ -181,6 +302,10 @@ func claudeEffort(model, dir string) string {
 		files = append([]string{filepath.Join(dir, ".claude", "settings.local.json"), filepath.Join(dir, ".claude", "settings.json")}, files...)
 	}
 	base, _, _ := strings.Cut(model, "[")
+	if strings.Contains(base, " ") {
+		// The name the answer to a /model gives; settings go by id.
+		base = "claude-" + claudeKey(base)
+	}
 	per := ""
 	want := []string{"effortLevel"}
 	if base != "" && !strings.Contains(base, ".") {
@@ -293,6 +418,16 @@ var (
 	reAgyLabel = regexp.MustCompile(`(?i)^(.+?)\s*\((none|low|medium|high|xhigh|max)\)$`)
 )
 
+// agyID takes an agy model id apart: the model and the effort it ends with ("" without one).
+func agyID(id string) (model, eff string) {
+	if m := reAgyID.FindStringSubmatch(id); m != nil {
+		pick(&model, &eff, m[1], m[2])
+	} else {
+		pick(&model, &eff, id, "")
+	}
+	return model, eff
+}
+
 // agyModel is the model and effort last named in transcript_full.jsonl tail s: a reply's model
 // id, or the model a prompt switched to (SimpleTerm if/transcript-antigravity#model).
 func agyModel(s string) (model, eff string) {
@@ -303,11 +438,10 @@ func agyModel(s string) (model, eff string) {
 			if g["type"] != "PLANNER_RESPONSE" {
 				return
 			}
-			id := jsonx.Decode(g["model"])
-			if m := reAgyID.FindStringSubmatch(id); m != nil {
-				pick(&model, &eff, m[1], m[2])
-			} else {
-				pick(&model, &eff, id, "")
+			if m, e := agyID(jsonx.Decode(g["model"])); m != "" {
+				model = m
+				first(&e, eff)
+				eff = e
 			}
 		case strings.Contains(l, "Model Selection"):
 			g := jsonx.GetMap(l, "type", "content")
