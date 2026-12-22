@@ -580,6 +580,7 @@ class Suite:
             src = shutil.which(u, path="/usr/bin:/bin")
             if src:
                 os.symlink(src, self.bin / u)
+        self.bin_had = set(p.name for p in self.bin.iterdir())
         self.relay = None
         self.mocks = []  # the addresses of the case's mock relays
         SUITES.append(self)
@@ -814,6 +815,15 @@ class Suite:
             if not pids or hard:
                 break
             wait_for(lambda: self.running() == {}, 2, 0.2)
+
+    def tidy(self):
+        """Takes the agents a case put on the suite's PATH away again, with the files that say what a stand-in answers
+        and when (FAKE_ASKER): left there, the hooks of every later case ask it for the usage, and wait out its delay."""
+        for p in self.bin.iterdir():
+            if p.name not in self.bin_had:
+                unlink_q(p)
+        for name in ASKER_FILES:
+            unlink_q(self.tmp / name)
 
     def settle(self, what, but=(), timeout=60):
         """Waits until what this case started has ended (the hooks and what they left in the background:
@@ -2595,6 +2605,18 @@ def t_small_audit_fixes(s):
     s.settle("the hooks' background work (the PreToolUse reports' ask_delay)")
     s.check("AskUserQuestion: another question or another session is another alert", len(ingests(s, "question")) == 3,
             str([r["plain_json"].get("msg") for r in ingests(s)]))
+    # The wait (1 s, from the hook's start) over before the send left, as on a machine slow to start the hook: the hook
+    # took the question, so the PreToolUse report leaves it, and it is told all the same, once and with nothing to decide.
+    q3 = {"questions": [{"question": "And which queue?", "header": "Queue", "options": [{"label": "NATS"}], "multiSelect": False}]}
+    p = s.popen(list(s.argv) + ["claude"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=s.env(st), cwd=str(s.tmp))
+    time.sleep(2.1)
+    p.communicate(cc_event("au1", "PermissionRequest", tool_name="AskUserQuestion", tool_input=q3).encode(), timeout=60)
+    s.run("claude", cc_event("au1", "PreToolUse", tool_name="AskUserQuestion", tool_input=q3), st)
+    s.settle("the hooks' background work (the late question)")
+    late = [r for r in ingests(s, "question") if r["plain_json"].get("msg") == "And which queue?"]
+    # (A send that left after all, before the end took it, has the same rid: the relay pushes once.)
+    s.check("AskUserQuestion: the wait over before the question left -> told all the same, as one request",
+            late and len(set(r["body"]["rid"] for r in late)) == 1 and [r for r in late if "nh" not in r["body"]], str([r["body"] for r in late])[:300])
     _, out, _, _ = s.run("claude", cc_event("au1", "PreToolUse", tool_name="AskUserQuestion", tool_input=q), st)
     s.check("AskUserQuestion: the badge still says waiting for the repeat", seqs(out) == "\x1b]9;simpleterm:state=waiting\x07", repr(out))
 
@@ -2620,6 +2642,17 @@ def t_small_audit_fixes(s):
     _, out, _, _ = s.run("claude", cc_event("ei2", "PostToolUseFailure", tool_name="Bash", tool_input={"command": "sleep 100"},
                                             error="Interrupted", is_interrupt=True), st)
     s.check("interrupt: ends the pause with bg_clear", seqs(out) == "\x1b]9;simpleterm:state=idle\x07\x1b]9;simpleterm:state=bg_clear\x07", repr(out))
+
+    # claude_wait=0, no wait for a device: the request is told all the same, as one request.
+    s.settle("the background work of the hooks above")
+    s.setup([(LINK_A, {})], conf={"claude_wait": 0})
+    for what, msg, inp in (("a permission", "approve Bash: npm test", perm_input(session="wz1")),
+                           ("a question", "Which database should I use?", cc_event("wz2", "PermissionRequest", tool_name="AskUserQuestion", tool_input=q))):
+        _, out, _, _ = s.run("claude", inp, st)
+        s.settle("the hook's background work")
+        told = [r["body"] for r in ingests(s) if r["plain_json"].get("msg") == msg]
+        s.check("claude_wait=0: %s is told, as one request, the answer left to the terminal" % what,
+                len(set(b["rid"] for b in told)) == 1 and [b for b in told if "nh" not in b] and "decision" not in out, str(told)[:300] + repr(out)[:100])
 
 
 AGENT_PY = (
@@ -4701,26 +4734,29 @@ def t_v2_usage(s):
 # A stand-in Claude Code (or Codex) for the usage ask: answers --version with the file version (else a measured
 # version), get_usage with the file reply (or none), counts its runs and --version runs, notes its environment and
 # folder, and waits for its input to end, as the real one does; with the file linger it then stays, with a child.
+# What a case reads while it runs is put there whole: a file being written reads empty.
+ASKER_FILES = ("asks", "ask.env", "reply", "reply2", "delay", "vcalls", "version", "linger", "child", "stubborn", "agentpid", "grand")
 FAKE_ASKER = """#!/bin/sh
 d=$HOME/..
+put() { printf '%s\\n' "$2" >"$d/$1.$$.new" && mv -f "$d/$1.$$.new" "$d/$1"; }
 if [ "$1" = --version ]; then
   echo x >>"$d/vcalls"
   if [ -f "$d/version" ]; then cat "$d/version"; elif [ "${0##*/}" = codex ]; then echo "codex-cli 0.165.0"; else echo "2.1.316 (Claude Code)"; fi
   exit 0
 fi
 n=$(cat "$d/asks" 2>/dev/null || echo 0)
-echo $((n + 1)) >"$d/asks"
-echo "exe=$0 probe=${SIMPLETERM_PROBE:-} simpleterm=${SIMPLETERM:-} pwd=$(pwd)" >"$d/ask.env"
+put asks $((n + 1))
+put ask.env "exe=$0 probe=${SIMPLETERM_PROBE:-} simpleterm=${SIMPLETERM:-} pwd=$(pwd)"
 read -r l
 [ -f "$d/delay" ] && sleep "$(cat "$d/delay")"
 [ -f "$d/reply" ] && cat "$d/reply"
 [ -f "$d/reply2" ] && { read -r l2; read -r l3; cat "$d/reply2"; }
 cat >/dev/null
-if [ -f "$d/linger" ]; then sleep 600 & echo $! >"$d/child"; wait; fi
+if [ -f "$d/linger" ]; then sleep 600 & put child $!; wait; fi
 if [ -f "$d/stubborn" ]; then
-  echo $$ >"$d/agentpid"
-  sleep 600 & echo $! >"$d/child"
-  ( sleep 601 & echo $! >"$d/grand" ) &
+  put agentpid $$
+  sleep 600 & put child $!
+  ( sleep 601 & put grand $! ) &
   trap '' TERM
   while :; do sleep 1; done
 fi
@@ -4782,11 +4818,6 @@ def t_usage_ask_deadline(s):
                 len(u) == 1 and u[0].get("uq", {}).get("err") == "timeout", str([x.get("uq") for x in u]))
         s.settle("the ask")
     finally:
-        # The stand-in never answers: left on the suite's PATH, every later Claude Code Stop with a tunnel would ask
-        # it and wait out the 60 seconds (the usage cases come after this one).
-        for f in (s.bin / "claude", s.home / ".simpleterm" / "run" / "ver.claude"):
-            if f.is_symlink() or f.exists():
-                f.unlink()
         tun.terminate()
         tun.wait(5)
 
@@ -5082,8 +5113,6 @@ def t_v2_usage_ask_gate(s):
         setup(conf_text=b"done_delay=0\nusage_ask=yes please   # ask\nusage_ask=off\n")
         s.check("ask conf: the key's first line decides (\"yes please\", then off) -> asked", asked(), "%d asks; log %s" % (asks(), s.log_text()[-300:]))
     finally:
-        if fake.is_symlink():
-            fake.unlink()
         tun.terminate()
         tun.wait(5)
 
@@ -13186,7 +13215,7 @@ def run_suite(suite, cases, lock):
         suite.case = t.__name__
         t0 = time.time()
         UNDER_WAY[suite] = (t.__name__, time.monotonic())
-        for step in (lambda: t(suite), suite.reap, suite.screen_report):
+        for step in (lambda: t(suite), suite.reap, suite.tidy, suite.screen_report):
             try:
                 step()
             except Exception as e:  # report and continue with the next case
