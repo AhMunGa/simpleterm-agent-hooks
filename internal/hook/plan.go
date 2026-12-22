@@ -17,7 +17,7 @@ import (
 
 // The end of a Codex plan question (if/relay-resolved#sender). Codex's "Implement this
 // plan?" picker is answered only in its own window. The question gets one end: terminal
-// when the picker closed (screen watch, tmux and herdr only) or the session went on, gone
+// when the picker closed (screen watch, in a multiplexer that reads its pane) or the session went on, gone
 // at the session's end. Record run/pq.<session>.<rid>: the question's req.id, plan
 // fingerprint, cwd (JSON-escaped), sid, app, and relay with the ids of the relay links the levels
 // kept it from (norelay: every one); whoever renames it first sends the end. The screen text is only tested against
@@ -44,16 +44,10 @@ func (h *Hook) planOpen(plan string) {
 	if relay == "norelay" && !h.hasTunnel() {
 		return
 	}
-	t := h.tab()
-	if t.Pane == "" || (t.Mux != "herdr" && (t.Mux != "tmux" || os.Getenv("TMUX_PANE") != t.Pane || tmuxSocket() == "")) {
+	if read, _ := h.tab().ScreenCmd(); read == nil {
 		return
 	}
 	h.later(Job{Kind: "plan", A: []string{h.Rid}})
-}
-
-func tmuxSocket() string {
-	s, _, _ := strings.Cut(os.Getenv("TMUX"), ",")
-	return s
 }
 
 // planEnd ends a question of a session when nobody did yet.
@@ -195,17 +189,18 @@ func testSeconds(name string, def float64) time.Duration {
 	return time.Duration(def * float64(time.Second))
 }
 
-// planWatch reads the hook's own pane every second (tmux) or 2 (herdr) and sends terminal
+// planWatch reads the hook's own pane every second (tmux) or 2 (herdr, Zellij) and sends terminal
 // after the picker was seen once and then missed twice in a row. It ends without a send
 // when the question ended elsewhere, a newer watch of the session took over, the picker
 // was not seen within 10 s, 3 reads in a row failed, or 1 hour passed
 // (if/relay-resolved#limits). 1 per session, 8 per user.
 func (h *Hook) planWatch(rid string) {
-	t, every := h.tab(), 1.0
-	if t.Mux == "herdr" {
-		every = 2
+	t := h.tab()
+	read, every := t.ScreenCmd()
+	if read == nil {
+		return
 	}
-	wait, limit := testSeconds("PW_EVERY", every), testSeconds("PW_READ", 5)
+	wait, limit := testSeconds("PW_EVERY", every.Seconds()), testSeconds("PW_READ", 5)
 	first, life := testSeconds("PW_FIRST", 10), testSeconds("PW_LIFE", 3600)
 	rec, mark, me := h.run("pq."+h.Sid+"."+rid), h.run("pw."+h.Sid), strconv.Itoa(os.Getpid())
 	n := 0
@@ -251,13 +246,7 @@ func (h *Hook) planWatch(rid string) {
 			say("limit")
 			return
 		}
-		var s string
-		var err error
-		if t.Mux == "tmux" {
-			s, err = sys.Output(limit, tabid.Tool("tmux"), "-u", "-S", tmuxSocket(), "capture-pane", "-p", "-t", t.Pane)
-		} else {
-			s, err = sys.Output(limit, tabid.Tool("herdr"), "pane", "read", t.Pane, "--source", "visible", "--format", "text")
-		}
+		s, err := sys.Output(limit, read[0], read[1:]...)
 		picker, ok := planScreen(s)
 		switch {
 		case err != nil || !ok:

@@ -12,6 +12,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 
 ## Unreleased
 
+- **An agent in Zellij is known by its own pane:** the app took it for the tab that started Zellij, where an approval could go into another pane.
 - **A herdr pane names the tabs the app opened on it too:** chat, approvals and alerts find their tab, not only one where you typed `herdr`.
 
 ## 0.19.0 - 2026-12-22

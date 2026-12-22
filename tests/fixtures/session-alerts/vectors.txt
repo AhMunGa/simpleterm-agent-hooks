@@ -14,6 +14,7 @@ M7  mux=herdr pane=w1:p3 msess=dev                            -> herdr w1:p3 dev
 M8  mux=screen tab={"st":"c","why":"mux"}                     -> -
 M9  tab={"st":"a","tm":"st1-0123456789abcdef"}                -> tab st1-0123456789abcdef
 M10 tab={"st":"c","why":"daemon"}                             -> -
+M11 mux=zellij pane=terminal_3 msess=bbfe833db359             -> zellij terminal_3 bbfe833db359
 
 == read if/session-alerts-file#vectors-read
 R1  F="v=1\nclaude-code\ts1\t-\tnone\t100\n"

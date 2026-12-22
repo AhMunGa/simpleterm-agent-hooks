@@ -23,7 +23,8 @@ const TAB_RPC = {
   events: {},
 };
 // The tab's variables the hook reads besides the marker (if/hook-tab-identity#rules).
-const NAMES = ["TMUX", "TMUX_PANE", "STY", "HERDR_ENV", "HERDR_PANE_ID", "HERDR_SESSION", "HERDR_SOCKET_PATH"];
+const NAMES = ["TMUX", "TMUX_PANE", "STY", "HERDR_ENV", "HERDR_PANE_ID", "HERDR_SESSION", "HERDR_SOCKET_PATH",
+  "ZELLIJ", "ZELLIJ_PANE_ID", "ZELLIJ_SESSION_ID", "ZELLIJ_SESSION_NAME", "ZELLIJ_SOCKET_DIR"];
 const VALUE_MAX = 1024; // bytes; a longer value is left out (if/hook-tab-opencode#bytes)
 const SEEN_MAX = 32;
 // A route change raises no TUI event: look every LOOK_MS, and at once on

@@ -301,11 +301,11 @@ func (h *Hook) alertMarker() string {
 		if name != "default" && name != "run:default" {
 			mk += " " + name
 		}
-	case "herdr":
+	case "herdr", "zellij":
 		if t.Pane == "" {
 			break
 		}
-		mk = "herdr " + t.Pane
+		mk = t.Mux + " " + t.Pane
 		if t.MSess != "" {
 			mk += " " + t.MSess
 		}

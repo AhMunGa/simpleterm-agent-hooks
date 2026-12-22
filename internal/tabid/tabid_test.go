@@ -837,6 +837,12 @@ func TestMuxInherited(t *testing.T) {
 	}
 	tmuxEnv := map[string]string{"LC_SIMPLETERM_TAB": mkA, "TMUX": "/tmp/tmux-501/default,9,0", "TMUX_PANE": "%3"}
 	herdrEnv := map[string]string{"LC_SIMPLETERM_TAB": mkA, "HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1", "HERDR_SESSION": "s2"}
+	zellijEnv := map[string]string{"LC_SIMPLETERM_TAB": mkA, "SIMPLETERM": "1", "ZELLIJ": "0", "ZELLIJ_PANE_ID": "3",
+		"ZELLIJ_SESSION_ID": "bbfe833db359", "ZELLIJ_SESSION_NAME": "다른 이름"}
+	both := map[string]string{"TMUX": tmuxEnv["TMUX"], "TMUX_PANE": "%3"}
+	for k, v := range zellijEnv {
+		both[k] = v
+	}
 	mux := func(m, pane, msess, msock string) Tab {
 		return Tab{St: "c", Why: "mux", Mux: m, Pane: pane, MSess: msess, MSock: msock, N: -1}
 	}
@@ -860,6 +866,16 @@ func TestMuxInherited(t *testing.T) {
 		{"tmux variables inside dtach", under(p(70, 1, "dtach", "dtach -c /tmp/d bash")), tmuxEnv, mux("", "", "", "")},
 		// What cannot be read leaves them.
 		{"a parent that cannot be read", table{p(100, 90, "sh", "sh -c hook"), p(90, 999, "claude", "claude")}, tmuxEnv, mux("tmux", "%3", "", "/tmp/tmux-501/default")},
+		// Zellij: the marker in its pane is that of the tab that started its server.
+		{"in Zellij", under(p(70, 1, "zellij", "/opt/homebrew/bin/zellij --server /tmp/z/contract_version_1/bbfe833db359")), zellijEnv, mux("zellij", "terminal_3", "bbfe833db359", "")},
+		{"in Zellij before the session id", under(p(70, 1, "zellij", "zellij --server /tmp/z/w")),
+			map[string]string{"LC_SIMPLETERM_TAB": mkA, "ZELLIJ": "0", "ZELLIJ_PANE_ID": "3", "ZELLIJ_SESSION_NAME": "w"}, mux("zellij", "terminal_3", "w", "")},
+		{"Zellij variables outside Zellij", under(), zellijEnv, inherited},
+		{"Zellij variables under a Zellij client only", under(p(70, 1, "zellij", "zellij attach w")), zellijEnv, inherited},
+		// One inside the other, each keeping the other's variables: the nearest server's pane.
+		{"tmux inside Zellij", under(p(70, 1, "tmux: server", "tmux")), both, mux("tmux", "%3", "", "/tmp/tmux-501/default")},
+		{"Zellij inside tmux", under(p(70, 1, "zellij", "zellij --server /tmp/z/w")), both, mux("zellij", "terminal_3", "bbfe833db359", "")},
+		{"tmux and Zellij, a parent that cannot be read", table{p(100, 90, "sh", "sh -c hook"), p(90, 999, "claude", "claude")}, both, mux("unknown", "", "", "")},
 		// No variables: abduco and dtach among the ancestors, else the marker.
 		{"inside abduco", under(p(70, 1, "abduco", "abduco -c w zsh")), map[string]string{"LC_SIMPLETERM_TAB": mkA}, mux("", "", "", "")},
 		{"a tmux server without its variables", under(p(70, 1, "tmux", "tmux new -s w")), map[string]string{"LC_SIMPLETERM_TAB": mkA},
@@ -878,6 +894,19 @@ func TestMuxInherited(t *testing.T) {
 	d.root, d.proc = t.TempDir(), t.TempDir()
 	if d.run(); d.t.Mux != "herdr" || d.t.Pane != "w1:p1" || d.t.Why != "mux" {
 		t.Errorf("OpenCode 2.x bound to one TUI: %+v", d.t)
+	}
+}
+
+func TestZellijClient(t *testing.T) {
+	for args, want := range map[string]bool{
+		"zellij": true, "zellij -s work": true, "zellij attach work": true, "zellij a -c work": true,
+		"zellij --config-dir /c attach work": true, "/opt/homebrew/bin/zellij -l action": true,
+		"zellij --server /tmp/z/w": false, "zellij -s work action list-panes": false, "zellij events": false,
+		"zellij subscribe -p 1": false, "zellij ls": false, "zellij run -- top": false,
+	} {
+		if got := zellijClient(args); got != want {
+			t.Errorf("%q: %v, want %v", args, got, want)
+		}
 	}
 }
 

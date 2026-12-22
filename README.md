@@ -35,7 +35,7 @@ it, and it ends by itself.
 
 "Alert only" means the device shows that the agent is waiting; you answer in the terminal.
 Codex's "Implement this plan?" alert closes on the device when the picker closes: the hook watches its own pane in
-tmux or herdr when it runs in the Codex screen, the session's next hook ends it, and answer 2 ends it through the
+tmux, herdr or Zellij when it runs in the Codex screen, the session's next hook ends it, and answer 2 ends it through the
 approved plan it reads; in a plain tab and under Codex's shared server, 3 and Esc end it at the session's next prompt.
 Not in tmux 3.3a-12.el10 to 3.3a-14.el10 (RHEL, AlmaLinux and Rocky Linux 10), whose server can abort on the pane
 read: there the session's next hook ends it ([Known limitations](#known-limitations)).
@@ -223,7 +223,7 @@ the terminal.
 
 The folder has two parts. `index.js` runs in that service. `tui.js` runs in every OpenCode TUI and
 tells the service which session the TUI shows, with that terminal tab's SimpleTerm marker and its
-tmux, screen or herdr pane. The service then sends a session's alerts and requests with the tab of
+tmux, screen, herdr or Zellij pane. The service then sends a session's alerts and requests with the tab of
 the TUI that shows it, and keeps a record for resuming a session that a SimpleTerm tab shows. A
 session that runs in another tab of the TUI is marked so that the app does not move the row to it,
 and a session that several TUIs show at once is sent without a tab. OpenCode 2.4 automations count
@@ -511,7 +511,7 @@ nearest of Claude Code, Codex, Copilot CLI, Antigravity CLI, Grok Build, OpenCod
 among 6 ancestors (over shells); the processes of the same agent right above it are its own (a
 launcher such as npm's `codex.js`, a shared host's chain); another agent within 8 more steps, over
 shells and other programs (`make`, `npm`, a test runner), started it. The walk ends at the way into
-the machine (`sshd`, `login`), a multiplexer (tmux, screen, herdr, abduco, dtach: a pane's processes
+the machine (`sshd`, `login`), a multiplexer (tmux, screen, herdr, Zellij, abduco, dtach: a pane's processes
 are its server's children) and the system's own processes, so an agent in its own pane or tab is
 never another's. A shared host's sessions (`c` `daemon`, see `tab`) are reported as before. A run of one prompt
 that you or a script start (`claude -p`, `codex exec`, `e`, `review` or `mcp-server`, `agy -p`,
@@ -538,7 +538,8 @@ name no sub-agent, so its request stays its session's.
 `sessionEnd` the hook writes `ESC ] 7501 ; state=clear BEL` to its terminal, before anything else
 (but for a Copilot CLI that another agent's session ran), once: only in a SimpleTerm session (`SIMPLETERM=1`), outside tmux, screen and herdr (`TMUX`, `STY`
 and `HERDR_ENV` all empty: there the bytes would reach the multiplexer, and a `clear` passed out of
-one pane could end another pane's agent), and when `/dev/tty` opens (`copilot -p` in a pipe has
+one pane could end another pane's agent; Zellij keeps each pane's own state, so there it ends this
+pane's alone), and when `/dev/tty` opens (`copilot -p` in a pipe has
 none). Otherwise it writes nothing. Copilot runs its hooks in the shell's session, so the write
 lands before Copilot puts the terminal back. The other agents clear their own (Claude Code, Codex,
 Grok Build) or have no end hook (OpenCode, Antigravity CLI).
@@ -575,12 +576,14 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   transcript or rollout, `COPILOT_CLI_BINARY_VERSION`, or for OpenCode, Antigravity and Grok Build a
   cached `--version`, run in the background when the executable changes), the session and turn
   ids, the subagent, the working folder, the permission mode, a multiplexer (`tmux`, `screen`,
-  `herdr`; `unknown` for OpenCode 2.x, whose service keeps the first TUI's environment, and in
+  `herdr`, `zellij`; `unknown` for OpenCode 2.x, whose service keeps the first TUI's environment, and in
   another agent's shared host, see `tab`) and the id of
-  the agent's pane there (`pane`: `TMUX_PANE`, `HERDR_PANE_ID`; for Codex only from a screen that
+  the agent's pane there (`pane`: `TMUX_PANE`, `HERDR_PANE_ID`, `terminal_` and
+  `ZELLIJ_PANE_ID`; for Codex only from a screen that
   runs the hook itself, see [Known limitations](#known-limitations); never for OpenCode 2.x),
-  with which the app ties an event to a herdr or tmux session row. Two fields say which server of
-  that kind the pane is in: `msess`, herdr's named session (`HERDR_SESSION`), and `msock`, the
+  with which the app ties an event to a herdr, tmux or Zellij session row. Two fields say which
+  server of that kind the pane is in: `msess`, herdr's named session (`HERDR_SESSION`) or Zellij's
+  session (`ZELLIJ_SESSION_ID`, which stays when it is renamed), and `msock`, the
   tmux socket path (the part of `TMUX` before the first comma; SSH tunnel only); for Codex they go
   with `pane`. These are for
   diagnosis and records; nothing is switched on or off by a version.
@@ -595,13 +598,14 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   a marker in the environment (`LC_SIMPLETERM_TAB`), and the hook says what it can tell from it:
   `{"st":"a","tm":"st1-…"}` (the marker of the tab the agent runs in), `{"st":"b"}` (no marker, no
   `SIMPLETERM` and no container: not a SimpleTerm tab) or `{"st":"c","why":…}` (it cannot tell:
-  `mux` inside tmux, screen, herdr, abduco or dtach, whose panes keep the environment of the tab
+  `mux` inside tmux, screen, herdr, Zellij, abduco or dtach, whose panes keep the environment of the tab
   that started the server; `daemon` in Codex's daemon, an OpenCode 2.x service or another agent's
   host shared by several tabs; `container`;
-  `refused` for an app that predates the marker; `form` for a marker of another form). Inside tmux
-  and herdr, and for a Codex daemon hook whose session no Codex screen names, it adds `n`, the
+  `refused` for an app that predates the marker; `form` for a marker of another form). Inside tmux,
+  herdr and Zellij, and for a Codex daemon hook whose session no Codex screen names, it adds `n`, the
   number of tabs that look at the pane (or of Codex screens), and `cl`, the markers it could read
-  from them (at most 8). How it reads them is under [Privacy](#privacy). With it the app puts a
+  from them (at most 8). Zellij counts a session's clients and names none, so their markers go only when
+  you have just as many Zellij clients open. How it reads them is under [Privacy](#privacy). With it the app puts a
   request on the row of the tab that asked, and shows a tmux you started yourself as one row with
   its tab. From 0.13.0 (SimpleTerm issue #1415, `if/hook-tab-identity#shared-host`) the hosts other
   agents share between tabs are `{"st":"c","why":"daemon"}` too, with `mux` `unknown` and no
@@ -610,15 +614,16 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   run`), Grok Build's leader (`grok agent leader`, with `use_leader = true`), a Copilot CLI AHP
   host (`copilot --host-ahp`, `copilotd`) and Antigravity CLI's remote control (`agy
   remote-control`). Such a host has the environment of the tab that started it, for every session
-  it runs, so its marker and its `TMUX` or `HERDR_*` would put another tab's alerts on that tab.
+  it runs, so its marker and its `TMUX`, `HERDR_*` or `ZELLIJ*` would put another tab's alerts on that tab.
   The hook tells it from the command names and arguments of the agent that runs the hook and of that
   agent's own processes right above it (see [What it sends](#what-it-sends): an agent that another
   agent's session started sends nothing at all); the app places such a session by its id. Likewise
-  `TMUX`, `STY` and `HERDR_*` count only where that multiplexer's server is the nearest one among the
+  `TMUX`, `STY`, `HERDR_*` and `ZELLIJ*` count only where that multiplexer's server is the nearest one among the
   hook's ancestors (SimpleTerm issue #1590): a process outside it (an app started from one of its
   panes, a run whose pane has closed) is `{"st":"c","why":"daemon"}` with `mux` `unknown` and no
   `pane`, `msess` or `msock`, and one inside another multiplexer is `c` `mux` with that multiplexer
-  and no pane. Ancestors that cannot be read leave the variables as they are.
+  and no pane. With the variables of two (tmux started in a Zellij pane, or the other way round) the
+  nearest server's count. Ancestors that cannot be read leave the variables as they are.
 - **What is asked** (`req`): the window's kind (shell, edit, read, web, mcp, question, plan, form,
   login, other), the tool, the request itself (the command and its description, the file and the
   change as a replacement, a whole new file or a patch, the URL, the MCP server, tool and
@@ -633,7 +638,7 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   a quick question may have), 128 of an option or a scope (42) and 64 of a question's header
   (the SSH tunnel 600, 300 and 96). Before a question would be left out, which would take its
   choice buttons with it, the event's `msg` (the v1 copy of the question) is cut to 100 characters
-  and recorded in `cut`, so a long Korean question in a tmux or herdr pane keeps its choices.
+  and recorded in `cut`, so a long Korean question in a multiplexer's pane keeps its choices.
   A plan or a turn's last message cut inside a fenced code
   block (```` ``` ```` or `~~~`) gets the block closed within its limit. Every link takes the
   v2 decisions and questions: a link file's `fmt` line is not read.
@@ -715,7 +720,7 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   link file without it is at **needs reply**. A script's alerts (`simpleterm notify`,
   `simpleterm ask`) belong to no session: they always go. The
   hook keeps a session's line with the session across `/clear`, a resume and a move between a tab
-  and tmux or herdr, and only rewrites a file that is there (`v=1`, at most 65536 bytes, never
+  and a multiplexer, and only rewrites a file that is there (`v=1`, at most 65536 bytes, never
   through a symbolic link). What the levels kept from every relay link is counted per session in
   `~/.simpleterm/relay-skip/<agent>/<session>` (done, error, info; 7 days) and logged in
   `~/.simpleterm/relay-skip/log` (event, agent and level only, the last 5000 lines). Every `state`,
@@ -945,7 +950,7 @@ later `v=`), `not-set-up`, `no-home`, `absent`, `not-a-link`, `symlink`, `dangli
 
 OpenCode 2.4 and later run every session of a user in one background service on `127.0.0.1`, which keeps
 the session's pending input (its inbox) and its permission requests and question forms. The TUI is a view of it.
-`ctl` lets the SimpleTerm app use that service for the session it shows, in a plain tab, tmux or herdr alike:
+`ctl` lets the SimpleTerm app use that service for the session it shows, in a plain tab, tmux, herdr or Zellij alike:
 send a prompt to steer or to queue, list the queue, drop an item, switch it between steer and queue, stop the
 turn, answer a permission request or a question form, and switch the session's model. The TUI shows each change
 at once.
@@ -1183,12 +1188,13 @@ back to the default) and leaves the rest of the file as it is ([`conf set`](#adm
   sign-in to that agent's vendor (see [Asking the vendor](#asking-the-vendor)).
 - Session records stay on the server, in `~/.simpleterm/sessions` (folder 700, files 600); the app
   reads them over SFTP when you open its resume list.
-- **Other processes** (from 0.8.0, to say which terminal tab an agent runs in): inside tmux and
-  herdr, and in Codex's daemon, the hook's own environment is that of another tab, so the hook
+- **Other processes** (from 0.8.0, to say which terminal tab an agent runs in): inside tmux,
+  herdr and Zellij, and in Codex's daemon, the hook's own environment is that of another tab, so the hook
   looks at processes of your own user. It finds them by process id, parent, command name,
   arguments and terminal only (`/proc` on Linux, the kernel's process list on macOS, `ps` on the BSDs;
   `tmux list-clients` for the clients of
-  the pane's session), one process at a time. From the environment of a tmux or herdr client, or of
+  the pane's session, `zellij action list-clients` for their number), one process at a time. From the
+  environment of a tmux, herdr or Zellij client, or of
   the Codex screen a daemon hook belongs to, it takes one value, `LC_SIMPLETERM_TAB`. The system hands
   out a process's environment only as a whole; the hook picks that value and drops the rest at once
   (when two different values show, none is taken). Whether such a process runs inside a multiplexer is
@@ -1273,7 +1279,7 @@ All six agents run the same program, `%USERPROFILE%\.simpleterm\bin\simpleterm-h
 The tests run every registered command in these shells on Windows. Measured inside the agents on Windows 10:
 Claude Code 2.1.332 runs Git Bash (`bash.exe -c`), Codex 0.172.0 Windows PowerShell 5.1. Antigravity CLI over SSH
 reads no sign-in from the Windows credential store: sign in once inside an SSH session (`agy`). Not on
-Windows: which tab looks at a tmux or herdr pane, and the watch on the Codex plan picker.
+Windows: which tab looks at a tmux, herdr or Zellij pane, and the watch on the Codex plan picker.
 
 ## Known limitations
 
@@ -1341,9 +1347,8 @@ Windows: which tab looks at a tmux or herdr pane, and the watch on the Codex pla
   OpenCode 2.x `opencode run` runs in the background service, so it is told only with
   `--standalone`. An IDE or SDK session of an agent (no terminal) is not a run of one prompt.
 - **The tab of an agent is not always known.** Inside screen, abduco and dtach the hook says only
-  that it is inside a multiplexer; a tmux or herdr client that runs inside another multiplexer is
-  only counted; OpenCode 2.x is always `c` `daemon`; Zellij is not detected, so an agent there
-  reports the tab that started its server; and after `su -`, `env -i` or in a shell the app's
+  that it is inside a multiplexer; a tmux, herdr or Zellij client that runs inside another multiplexer is
+  only counted; OpenCode 2.x is always `c` `daemon`; and after `su -`, `env -i` or in a shell the app's
   line could not reach, the marker is gone and the app falls back to its older rules. The clients
   of a tmux session group's other sessions are not counted. SimpleTerm `if/hook-tab-identity#cut-env`.
 - **Background work that never ends.** A dev server the table of services does not know, or
