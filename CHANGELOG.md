@@ -13,7 +13,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 ## Unreleased
 
 - **An agent in Zellij is known by its own pane:** the app took it for the tab that started Zellij, where an approval could go into another pane.
-- **A Zellij or herdr pane in a container without an init names its tabs:** clients that had ended were still counted, so no tab was named.
+- **A Zellij or herdr pane in a container without an init names its tabs:** programs that had ended there still counted as clients or as a waiting agent.
 - **An agent started with `sudo` in tmux, screen or herdr is no longer taken for the tab's own:** `sudo` hides the pane, so the app answers it in the terminal only.
 - **A herdr pane names the tabs the app opened on it too:** chat, approvals and alerts find their tab, not only one where you typed `herdr`.
 
