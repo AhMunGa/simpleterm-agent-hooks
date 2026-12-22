@@ -6546,7 +6546,7 @@ PW_FAKE = r"""#!/bin/sh
 # screens/last); FAIL exits 1, EMPTY prints nothing, HANG never answers and,
 # like a tmux server, another process keeps its stdout open. Every read's arguments go to args.
 d=${0%/*}
-case " $* " in *" capture-pane "* | *" pane read "*) ;; *) exit 1 ;; esac
+case " $* " in *" capture-pane "* | *" pane read "* | *" list-panes "*) ;; *) exit 1 ;; esac
 printf '%s\n' "$*" >>"$d/args"
 n=$(cat "$d/n" 2>/dev/null)
 n=$((${n:-0} + 1))
@@ -6577,8 +6577,8 @@ AGY_WORK = "● Bash(npm test)\n\n  Running…\n\n> \n esc to cancel\n"
 
 
 def t_agy_window(s):
-    """SimpleTerm if/hook-events#agy-window: agy's PreToolUse runs before it is known whether agy asks. In a tmux or
-    herdr pane the hook looks at its own pane from the call on: a window is one question a phone can only show, ended
+    """SimpleTerm if/hook-events#agy-window: agy's PreToolUse runs before it is known whether agy asks. In a tmux,
+    herdr or Zellij pane the hook looks at its own pane from the call on: a window is one question a phone can only show, ended
     when it closed; a call agy allows by itself, or a window quoted above the input, is nothing."""
     chain = {100: {"ppid": 90, "comm": "sh"}, 90: {"ppid": 80, "comm": "agy", "args": "agy"},
              80: {"ppid": 70, "comm": "-zsh"}, 70: {"ppid": 1, "comm": "tmux", "args": "tmux new -s w"}}
@@ -6653,6 +6653,28 @@ def t_agy_window(s):
     s.run("agy", json.dumps({"conversationId": "aw-6", "workspacePaths": ["/w/agyproj"], "invocationNum": 1}), args=("PreInvocation",))
     s.settle("the look at the second call's window")
     s.check("agy window: the next model call ends the last one", ends() == ["terminal", "terminal"], str(ends()))
+
+    # Zellij prints where the user has scrolled to, but keeps what agy says of itself (OSC 7501).
+    def panes(state):
+        said = [{"id": "sub", "app": "antigravity", "state": "Blocked"}, {"id": None, "app": "antigravity", "state": state, "kind": "Permission"}]
+        return json.dumps([{"id": 5, "is_plugin": True, "program_status": []}, {"id": 4, "is_plugin": False, "program_status": said[1:]},
+                           {"id": 5, "is_plugin": False, "program_status": said}])
+
+    setup()
+    root = s.tmp / "aw" / "zellij"
+    tab_bin(root, procs=merged(chain, {70: {"ppid": 1, "comm": "zellij", "args": "zellij --server /tmp/z/w"}}))
+    write(root / "zellij", PW_FAKE).chmod(0o755)
+    for k, scr in enumerate([panes("Working"), panes("Blocked"), panes("Blocked")], 1):
+        write(root / "screens" / str(k), scr)
+    write(root / "screens" / "last", panes("Working"))
+    s.run("agy", agy_input("run_command", None, {"conversationId": "aw-8", "stepIdx": 3}),
+          {"ZELLIJ": "0", "ZELLIJ_PANE_ID": "5", "SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_IDBIN": str(root), "SIMPLETERM_HOOK_TEST_IDPPID": "100",
+           "SIMPLETERM_HOOK_TEST_PW_EVERY": "0.2", "SIMPLETERM_HOOK_TEST_PW_FIRST": "2"}, args=("PreToolUse",))
+    wait_for(ends, 20)
+    s.settle("the look at agy's window in Zellij")
+    p = (ingests(s, "question") or [{}])[0].get("plain_json") or {}
+    s.check("agy window: in Zellij by what agy told it", p.get("mux") == "zellij" and p.get("pane") == "terminal_5" and ends() == ["terminal"],
+            "%s %s" % (str(p)[:300], ends()))
 
     setup()
     call("closed", [AGY_WINDOW, AGY_WINDOW], "FAIL", "aw-7")

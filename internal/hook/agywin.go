@@ -14,7 +14,7 @@ import (
 
 // Antigravity CLI's own approval window (if/hook-events#agy-window). Its PreToolUse runs for
 // every call, before it is known whether agy asks, and no hook tells that it does. In a
-// multiplexer that reads its pane the hook looks: a window that opens within seconds of a call
+// multiplexer that tells of its pane the hook looks: a window that opens within seconds of a call
 // is that call's, told as a question a phone can only show, and ended when the window closed.
 // A call agy allows by itself sends nothing. agy runs its calls one after the other, and writes
 // the result of one before the next one's hook: run/<session>.aq names the call that may ask
@@ -28,7 +28,7 @@ func (h *Hook) agyCall() {
 		return
 	}
 	// The tab is found by the processes above this one, which the child does not have.
-	if read, _ := h.tab().ScreenCmd(); read == nil {
+	if look, _, _ := h.agyLook(); look == nil {
 		return
 	}
 	if sys.Write(h.run(h.Sid+".aq"), h.Rid+"\n") != nil {
@@ -58,7 +58,19 @@ func agyScreen(s string) (open, ok bool) {
 	return reAgyNeeds.MatchString(last[0] + " " + last[1]), last[1] != ""
 }
 
-// agyWatch reads the hook's own pane every second (tmux) or 2 (herdr) from a call on. It ends
+// agyLook is the command that looks at the hook's own pane, how often it may run, and how its
+// output says whether the window is open: the pane's screen, or where that cannot be trusted
+// (Zellij) what agy told of itself there.
+func (h *Hook) agyLook() (look []string, every time.Duration, read func(string) (open, ok bool)) {
+	t := h.tab()
+	if look, every = t.ScreenCmd(); look != nil {
+		return look, every, agyScreen
+	}
+	look, every = t.ToldCmd()
+	return look, every, func(out string) (bool, bool) { return t.Blocked(out, "antigravity") }
+}
+
+// agyWatch looks at the hook's own pane every second (tmux) or 2 from a call on. It ends
 // without a send when no window opened within 10 s or the call is over (the hook that said so
 // ended what was told). A pane that cannot be read 3 times in a row is gone, and so is its agent.
 func (h *Hook) agyWatch() {
@@ -69,9 +81,8 @@ func (h *Hook) agyWatch() {
 			_ = os.Remove(f)
 		}
 	}()
-	t := h.tab()
-	read, every := t.ScreenCmd()
-	if read == nil || (t.Mux == "tmux" && tabid.TmuxCaptureRisk() != "") {
+	look, every, read := h.agyLook()
+	if look == nil || (h.tab().Mux == "tmux" && tabid.TmuxCaptureRisk() != "") {
 		return
 	}
 	wait, limit := testSeconds("PW_EVERY", every.Seconds()), testSeconds("PW_READ", 5)
@@ -83,12 +94,12 @@ func (h *Hook) agyWatch() {
 		if !mine() || time.Since(start) >= life || (!told && time.Since(start) >= first) {
 			return
 		}
-		s, err := sys.Output(limit, read[0], read[1:]...)
+		s, err := sys.Output(limit, look[0], look[1:]...)
 		// Answered while the pane was read: the window seen may be another call's.
 		if !mine() {
 			return
 		}
-		open, ok := agyScreen(s)
+		open, ok := read(s)
 		switch {
 		case err != nil || !ok:
 			if fail++; fail >= 3 {
