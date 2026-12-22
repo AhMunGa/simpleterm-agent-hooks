@@ -7606,19 +7606,21 @@ def t_v2_state(s):
         ups = json.dumps({"session_id": "st1", "cwd": "/w", "hook_event_name": "UserPromptSubmit", "prompt": "go"})
         s.run("claude", ups)
         wait_for(states, 5)
+        # Esc runs no hook: the next prompt says running again, or an app that saw the turn end shows this one at rest.
         s.run("claude", ups)
+        wait_for(lambda: len(states()) >= 2, 8)
         s.settle("the prompt hook's state send (a second's wait, if one started)")
         st = states()
-        s.check("state: running once (same state not sent again)", [x.get("st") for x in st] == ["running"], str(st)[:300])
+        s.check("state: running for each prompt, once", [x.get("st") for x in st] == ["running", "running"], str(st)[:300])
         s.check("state: not to the relay", not [r for r in s.records("/v1/ingest") if r["body"]["ev"] == "state"])
         # One state a second: a change within the second waits a second, and a newer one replaces it. Each
         # change here comes once the one before was sent, so none replaces another.
         s.run("claude", json.dumps({"session_id": "st1", "cwd": "/w", "hook_event_name": "SubagentStart", "agent_id": "ag1", "agent_type": "explore"}))
-        wait_for(lambda: len(states()) >= 2, 8)
-        s.run("claude", json.dumps({"session_id": "st1", "cwd": "/w", "hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "is_interrupt": True}))
         wait_for(lambda: len(states()) >= 3, 8)
-        s.run("claude", json.dumps({"session_id": "st1", "cwd": "/w", "hook_event_name": "SessionEnd", "reason": "exit"}))
+        s.run("claude", json.dumps({"session_id": "st1", "cwd": "/w", "hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "is_interrupt": True}))
         wait_for(lambda: len(states()) >= 4, 8)
+        s.run("claude", json.dumps({"session_id": "st1", "cwd": "/w", "hook_event_name": "SessionEnd", "reason": "exit"}))
+        wait_for(lambda: len(states()) >= 5, 8)
         st = states()
         s.check("state: sub_start with the subagent", [x for x in st if x.get("st") == "sub_start" and x.get("sub") == {"id": "ag1", "type": "explore"}], str(st)[:400])
         s.check("state: idle after an interrupt, turn end interrupt", [x for x in st if x.get("st") == "idle" and (x.get("turn") or {}).get("end") == "interrupt"], str(st)[:400])
@@ -7747,12 +7749,14 @@ def t_v2_state_turns(s):
             ("Esc, a resume, idle", lambda sid: [cc_start(sid), cc(sid, "SessionStart", "idle", source="resume"), cc_idle(sid, None),
                                                  cc_start(sid)]),
             ("Esc, idle", lambda sid: [cc_start(sid), cc_idle(sid, "question"), cc_idle(sid, None), cc_start(sid)]),
+            ("Esc, no hook", lambda sid: [cc_start(sid), cc_start(sid)]),
             # A subagent's start and stop go each time and leave the comparison alone.
             ("done with a subagent around it", lambda sid: [
                 cc_start(sid), cc(sid, "SubagentStart", "sub_start", agent_id="ag1", agent_type="explore"), cc_stop(sid, "done"),
                 cc(sid, "SubagentStop", "sub_stop", agent_id="ag1", agent_type="explore"), cc_start(sid)]),
         ]
         codex = [
+            ("Esc, no hook", lambda sid: [cx_start(sid), cx_start(sid)]),
             ("done", lambda sid: turn(cx_start, lambda x: cx(x, "Stop", "done", last_assistant_message="Done.", turn_id=tid), sid)),
             ("plan", lambda sid: turn(cx_start, lambda x: cx(x, "Stop", "question", last_assistant_message="Plan.", turn_id=tid,
                                                               transcript_path=str(rollout)), sid)),
@@ -7793,6 +7797,7 @@ def t_v2_state_turns(s):
                                                      error={"message": "boom", "name": "Error"}), sid)),
         ]
         agy = [
+            ("Esc, no hook", lambda sid: [agy_pre(sid), agy_pre(sid, 1), agy_pre(sid)]),
             ("done", lambda sid: turn(agy_pre, lambda x: agy_end(x, "done"), sid)),
             ("background", lambda sid: turn(agy_pre, lambda x: agy_end(x, "background", fullyIdle=False), sid)),
             ("error", lambda sid: turn(agy_pre, lambda x: agy_end(x, "error", error="quota exceeded", terminationReason="ERROR"), sid)),

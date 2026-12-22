@@ -54,7 +54,7 @@ type Hook struct {
 	Fault            fault.Fault // how the turn failed, for its event (failed)
 	UsageV1, UsageV2 string
 	WaitOv           string
-	StForce          bool // a session's start and an OpenCode View send their state though it went last
+	StForce          bool // a session's start, a turn's and an OpenCode View send their state though it went last
 
 	// What the waits look at: the request's fingerprint, its tool, the notification's
 	// type, and the subagent it came from.
