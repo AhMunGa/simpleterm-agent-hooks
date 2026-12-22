@@ -202,8 +202,8 @@ func agentPid() (agent int, shells []int) {
 // resFile holds what the session did since: "<second> turn -" for a prompt,
 // "<second> tool <fingerprint>" for a tool that ran.
 func (h *Hook) resNotes() string {
-	s, _ := os.ReadFile(h.run(h.Sid + ".res"))
-	return string(s)
+	s, _ := sys.Read(h.run(h.Sid + ".res"))
+	return s
 }
 
 // answeredLocally tells whether the agent moved on from a request (answered at the

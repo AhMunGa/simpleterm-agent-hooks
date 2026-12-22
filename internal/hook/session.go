@@ -300,7 +300,7 @@ func (h *Hook) sessEnd() {
 	if f == "" || !hasRecord(f) {
 		return
 	}
-	if st, err := os.Stat(f + ".beat"); err == nil && st.ModTime().After(h.T0) {
+	if st, err := sys.Stat(f + ".beat"); err == nil && st.ModTime().After(h.T0) {
 		return
 	}
 	if h.sessDir(f) {
@@ -320,7 +320,7 @@ func (h *Hook) sessKeep() {
 	for _, ext := range [...]string{".json", ".beat"} {
 		fs, _ := filepath.Glob(filepath.Join(h.StDir, "sessions", "*", "*"+ext))
 		for _, f := range fs {
-			if st, err := os.Stat(f); err == nil {
+			if st, err := sys.Stat(f); err == nil {
 				if b := strings.TrimSuffix(f, ext); st.ModTime().After(last[b]) {
 					last[b] = st.ModTime()
 				}

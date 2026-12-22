@@ -193,7 +193,7 @@ type File struct {
 // readFile reads one of the app's files (links followed), at most limit bytes.
 func readFile(path string, limit int64) (File, []byte) {
 	var f File
-	lst, err := os.Lstat(path)
+	lst, err := sys.Lstat(path)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			f.Exists, f.Error = true, "io"
@@ -226,7 +226,7 @@ func modeText(m os.FileMode) string {
 
 // readAll is up to limit+1 bytes of a file.
 func readAll(path string, limit int64) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := sys.Open(path)
 	if err != nil {
 		return nil, err
 	}
@@ -592,7 +592,7 @@ func LinkRm(in io.Reader) Reply {
 	var gone []string
 	for _, id := range ids {
 		p := filepath.Join(ld, id+".conf")
-		st, err := os.Lstat(p)
+		st, err := sys.Lstat(p)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			absent = append(absent, id)
