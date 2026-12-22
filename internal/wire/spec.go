@@ -717,6 +717,12 @@ func (x *specer) turn() {
 	x.o("turn")
 	x.s1("turn.end", x.p["end"])
 	x.s1("turn.by", x.p["by"])
+	if k := x.p["ekind"]; k != "" {
+		x.o("turn.err")
+		x.s1("turn.err.kind", k)
+		x.r("turn.err.http", x.p["ehttp"])
+		x.r("turn.err.reset", x.p["ereset"])
+	}
 	x.b("turn.asks", x.p["asks"])
 	x.sk("turn.last", x.p["last"])
 	x.b("turn.late", x.p["late"])

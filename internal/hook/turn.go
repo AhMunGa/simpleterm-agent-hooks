@@ -308,6 +308,15 @@ func (h *Hook) turnBy() string {
 
 func (h *Hook) turnParams(end, asks string, late bool) []wire.Param {
 	ps := []wire.Param{{K: "turn", V: "1"}, {K: "end", V: end}, {K: "by", V: h.turnBy()}}
+	if f := h.Fault; end == "error" && f.Kind != "" {
+		ps = at(ps, "ekind", f.Kind)
+		if f.Status > 0 {
+			ps = at(ps, "ehttp", strconv.Itoa(f.Status))
+		}
+		if f.Reset > 0 {
+			ps = at(ps, "ereset", itoa(f.Reset))
+		}
+	}
 	ps = at(ps, "asks", asks)
 	// OpenCode's Last is the session's title, not the last message.
 	if h.Agent != "opencode" {

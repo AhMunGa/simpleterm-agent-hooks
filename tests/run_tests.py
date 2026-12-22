@@ -3902,7 +3902,8 @@ def t_grok(s):
     # The permission prompt's alert above was kept: the StopFailure also ends it (if/relay-wait-ends#agents).
     rec = wait_for(lambda: ingests(s, "error"), 20)
     s.check("grok: StopFailure -> error", rec and rec[0]["body"]["ev"] == "error"
-            and rec[0]["plain_json"].get("msg") == "rate_limit: Rate limited", str(rec)[:200])
+            and rec[0]["plain_json"].get("msg") == "Rate limited"
+            and rec[0]["plain_json"]["turn"].get("err") == {"kind": "limit"}, str(rec)[:200])
     # Ctrl+C or a rejected permission ends a Grok turn with StopCancelled instead of Stop (measured on 1.0.77, reason
     # user_interrupt or permission_rejected): the turn is over, as at Claude Code's Esc,
     # so the report that comes next starts a turn of its own.
@@ -4015,9 +4016,20 @@ def t_opencode_sh(s):
     s.check("opencode sh: a failed turn ends the pause (error, no later done)", evs == ["error"], str(evs))
     s.setup([(LINK_A, {"push": "disabled"})])
     s.run("opencode", json.dumps({"hook_event_name": "StopFailure", "session_id": "oc-1", "cwd": "/w/ocproj",
-                                  "error": "ProviderAuthError", "last_assistant_message": "API key invalid"}))
+                                  "error": "provider.auth", "error_status": "401", "error_code": "invalid_api_key",
+                                  "last_assistant_message": "Incorrect API key provided"}))
     rec = wait_for(lambda: ingests(s), 20)
-    s.check("opencode sh: ProviderAuthError -> auth", rec and rec[0]["body"]["ev"] == "auth", str(rec)[:200])
+    s.check("opencode sh: provider.auth -> auth", rec and rec[0]["body"]["ev"] == "auth"
+            and rec[0]["plain_json"]["turn"].get("err") == {"kind": "auth", "http": 401}, str(rec)[:200])
+    # A usage limit that names its end, as a field (OpenCode) and in the text (Antigravity).
+    at = int(time.time()) + 7200
+    s.setup([(LINK_A, {"push": "disabled"})])
+    s.run("opencode", json.dumps({"hook_event_name": "StopFailure", "session_id": "oc-1", "cwd": "/w/ocproj",
+                                  "error": "provider.quota", "error_status": "429", "error_code": "usage_limit_reached",
+                                  "error_reset": str(at), "last_assistant_message": "The usage limit has been reached"}))
+    rec = wait_for(lambda: ingests(s), 20)
+    s.check("opencode sh: a usage limit -> error with its end", rec and rec[0]["body"]["ev"] == "error"
+            and rec[0]["plain_json"]["turn"].get("err") == {"kind": "limit", "http": 429, "reset": at}, str(rec)[:300])
 
 
 def cop_line(kind, **data):
@@ -4050,22 +4062,27 @@ def cx_line(tid, kind="task_complete", info=None, message=None):
 
 
 def t_auth_end(s):
-    """A turn that failed on a refused sign-in is one `auth` (turn.end error, no req) for every agent that tells it,
-    a 401 that a retry fixed is nothing, and other errors stay as they were (SimpleTerm
-    if/hook-events-turn#turn-end). Copilot CLI and Codex tell it only in their own record as the turn ends: the hook
-    watches it from the turn's first failure."""
+    """A turn that failed is one event of every agent that tells it: `auth` for a refused sign-in, else `error`
+    (turn.end error, turn.err its kind, no req); an error that a retry fixed is nothing (SimpleTerm
+    if/error-kinds). Copilot CLI and Codex tell it only in their own record as the turn ends: the hook watches it
+    from the turn's first failure."""
     # Which event a failure sends, not the level: the suite runs its relays at all (s.env).
     s.setup([(LINK_A, {"push": "disabled"})])
 
     def evs():
         return [r["body"]["ev"] for r in ingests(s) if r["body"]["ev"] in ("auth", "error", "done")]
 
-    def one_auth(label, msg):
-        rec = wait_for(lambda: ingests(s, "auth"), 10)
+    def one(label, kind, msg):
+        ev = "auth" if kind == "auth" else "error"
+        rec = wait_for(lambda: ingests(s, ev), 10)
         s.settle(label)
         p = rec[0]["plain_json"] if rec else {}
-        s.check(label, evs() == ["auth"] and (p.get("turn") or {}).get("end") == "error" and "req" not in p
-                and str(p.get("msg", "")).startswith(msg), "%s %s" % (evs(), str(p)[:300]))
+        turn = p.get("turn") or {}
+        s.check(label, evs() == [ev] and turn.get("end") == "error" and (turn.get("err") or {}).get("kind") == kind
+                and "req" not in p and str(p.get("msg", "")).startswith(msg), "%s %s" % (evs(), str(p)[:300]))
+
+    def one_auth(label, msg):
+        one(label, "auth", msg)
 
     def nothing(label, want=()):
         s.settle(label)
@@ -4107,8 +4124,10 @@ def t_auth_end(s):
             ("unauthorized (a refused token refresh) -> one auth",
              cx_line(tid, info="unauthorized", message="Your access token could not be refreshed because your refresh token has expired."), "auth"),
             ("a retry fixed it (no error) -> nothing", cx_line(tid), None),
-            ("HTTP 403 -> nothing", cx_line(tid, info={"http_connection_failed": {"http_status_code": 403}}, message="unexpected status 403 Forbidden"), None),
-            ("another error (500) -> nothing", cx_line(tid, info="internal_server_error", message="high demand"), None),
+            ("HTTP 403 -> one auth", cx_line(tid, info={"http_connection_failed": {"http_status_code": 403}}, message="unexpected status 403 Forbidden"), "auth"),
+            ("another error (500) -> one error", cx_line(tid, info="internal_server_error", message="high demand"), "service"),
+            ("a usage limit -> one error", cx_line(tid, info="usage_limit_exceeded", message="You've hit your usage limit."), "limit"),
+            ("a word the hook does not know -> one error", cx_line(tid, info="other", message="boom"), "unknown"),
             ("the turn aborted -> nothing", cx_line(tid, kind="turn_aborted"), None))):
         reset()
         write(ro, cx_line(tid, kind="task_started") + "\n")
@@ -4121,7 +4140,8 @@ def t_auth_end(s):
                 not evs() and rc == 0 and out == "" and time.time() - t0 < 30, "%s %r" % (evs(), out))
         add_lines(ro, end)
         if want:
-            one_auth("codex auth: " + label, "Your access" if "unauthorized" in label else "unexpected status 401")
+            one("codex auth: " + label, want, {1: "Your access", 3: "unexpected status 403", 4: "high demand", 5: "You've hit", 6: "boom"}.get(
+                i, "unexpected status 401"))
         else:
             nothing("codex auth: " + label)
     # `codex exec`: SessionEnd right after the failed turn; the watch reads on.
@@ -4174,9 +4194,9 @@ def t_auth_end(s):
     # --- Copilot CLI: errorOccurred for every try; its events.jsonl gets session.error when the turn failed ---
     env = {"COPILOT_CLI": "1", "COPILOT_CLI_BINARY_VERSION": "1.0.114"}
 
-    def cop_err(sid):
+    def cop_err(sid, text="unauthorized: token expired", code="unauthorized"):
         return json.dumps({"sessionId": sid, "timestamp": 1795508226000, "cwd": "/w/proj", "errorContext": "model_call", "recoverable": True,
-                           "error": {"message": "{\"message\":\"unauthorized: token expired\",\"code\":\"unauthorized\"}", "name": "Error"}})
+                           "error": {"message": json.dumps({"message": text, "code": code}), "name": "Error"}})
 
     def sign_in(sid, status=401):
         return cop_line("session.error", errorType="authorization", message="Authorization error. Your credentials may be expired or invalid.",
@@ -4192,7 +4212,7 @@ def t_auth_end(s):
              lambda sid: [turn_end, sign_in(sid, 403)], "auth"),
             ("a retry fixed it (assistant.message) -> nothing", "cop-a3", {},
              lambda sid: [cop_line("assistant.message", messageId="am-1", originatingMessageId="m-" + sid, content="OK", toolRequests=[]), turn_end], None),
-            ("another error (429) -> nothing", "cop-a4", {}, lambda sid: [turn_end, rate(sid)], None),
+            ("another error (429) -> one error", "cop-a4", {}, lambda sid: [turn_end, rate(sid)], "limit"),
             ("a sign-in refused in the next turn is not this turn's", "cop-a5", {},
              lambda sid: [cop_line("user.message", content="again", messageId="m-2-" + sid), sign_in("2-" + sid)], None)):
         reset()
@@ -4203,7 +4223,7 @@ def t_auth_end(s):
         s.check("copilot auth: %s: nothing while it retries" % label, not evs(), str(evs()))
         add_lines(rec_file, *lines(sid))
         if want:
-            one_auth("copilot auth: " + label, "authorization: Authorization error")
+            one("copilot auth: " + label, want, "Authorization error" if want == "auth" else "Failed to get response")
         else:
             nothing("copilot auth: " + label)
     reset()
@@ -4220,7 +4240,7 @@ def t_auth_end(s):
     add_lines(rec_file, cop_line("user.message", content="again", messageId="m-2-cop-a6"))
     s.run("copilot", cop_err("cop-a6"), env, args=("errorOccurred",))
     add_lines(rec_file, turn_end, sign_in("2-cop-a6"))
-    one_auth("copilot auth: the next turn's refused sign-in -> one auth", "authorization: Authorization error")
+    one_auth("copilot auth: the next turn's refused sign-in -> one auth", "Authorization error")
     # A 403 is tried once: the turn's session.error comes right after its one errorOccurred (1.0.114: 1-5 ms after the
     # hook ends), and before it when Copilot does not wait for the hook. The watch reads from the turn's last user.message
     # (the record's last MiB); a session.error is the turn's when its originatingMessageId is that message's id, or by
@@ -4253,7 +4273,7 @@ def t_auth_end(s):
         s.finish(p, 30)
         if sid == "cop-b5":
             add_lines(rec_file, sign_in("x-" + sid))
-        ended("copilot auth: " + label, sid, want, "authorization: Authorization error")
+        ended("copilot auth: " + label, sid, want, "Authorization error")
     # -p: sessionEnd reason error, the record's session.error written just after the hook starts (1.0.114: 0.07 s).
     for label, sid, line, want in (("a refused sign-in -> auth, no error", "cop-p1", sign_in, ["auth"]),
                                    ("another error -> error, no auth", "cop-p2", rate, ["error"]),
@@ -4261,7 +4281,9 @@ def t_auth_end(s):
         reset()
         rec_file = cop_record(s.home / ".copilot", sid)
         for _ in range(3):
-            s.run("copilot", cop_err(sid), env, args=("errorOccurred",))
+            # The last try's own error stands in for a record that says nothing of this turn.
+            s.run("copilot", cop_err(sid, "Rate limit reached", "rate_limit_exceeded") if sid == "cop-p3" else cop_err(sid), env,
+                  args=("errorOccurred",))
         p = s.start("copilot", json.dumps({"sessionId": sid, "timestamp": 1795508228000, "cwd": "/w/proj", "reason": "error"}), env,
                     args=("sessionEnd",))
         time.sleep(0.15)
@@ -4287,7 +4309,7 @@ def t_auth_end(s):
             ("API_KEY_INVALID", "generating and executing: Error 400, Message: API key not valid. Please pass a valid API key., "
                                 "Status: INVALID_ARGUMENT, Details: [reason:API_KEY_INVALID]", "auth"),
             ("Error 403 (PERMISSION_DENIED)", "generating and executing: Error 403, Message: The caller does not have permission, "
-                                              "Status: PERMISSION_DENIED, Details: []", "error"),
+                                              "Status: PERMISSION_DENIED, Details: []", "auth"),
             ("quota", "quota exceeded", "error")):
         reset()
         s.run("agy", agy_stop(error=err, terminationReason="ERROR"), args=("Stop",))

@@ -1,0 +1,855 @@
+{
+ "about": "What agents told of a failed turn against a stub model that answers with each error (simple-term tool/agent_measure/fresh_session/errors.py), and the kind it is. from: hook, what the agent hands its hook or its record; screen, the text of its own OSC 7501. now is the time the text is read at; at, when a limit ends (0: not told). The same bytes are in both repositories: simpleterm-agent-hooks tests/fixtures/errors/cases.json and simple-term test/fixtures/agent_error/cases.json.",
+ "measured": "2026-12-23: Claude Code 2.1.355, Grok Build 1.0.104, Antigravity CLI 1.6.2, Copilot CLI 1.0.129, OpenCode 2.4.5",
+ "now": 1797953122,
+ "cases": [
+  {
+   "agent": "claude-code",
+   "case": "e401",
+   "from": "hook",
+   "names": [
+    "authentication_failed"
+   ],
+   "text": "Invalid API key · Fix external API key",
+   "kind": "auth",
+   "http": 0
+  },
+  {
+   "agent": "claude-code",
+   "case": "e402",
+   "from": "hook",
+   "names": [
+    "unknown"
+   ],
+   "text": "API Error: 402 Your organization has a billing issue. Please check your payment details.",
+   "kind": "billing",
+   "http": 402
+  },
+  {
+   "agent": "claude-code",
+   "case": "credit",
+   "from": "hook",
+   "names": [
+    "billing_error"
+   ],
+   "text": "Credit balance is too low",
+   "kind": "billing",
+   "http": 0
+  },
+  {
+   "agent": "claude-code",
+   "case": "credit",
+   "from": "screen",
+   "names": [],
+   "text": "Credit balance is too low",
+   "kind": "billing",
+   "http": 0
+  },
+  {
+   "agent": "claude-code",
+   "case": "e403",
+   "from": "hook",
+   "names": [
+    "authentication_failed"
+   ],
+   "text": "API Error: 403 Your account does not have access to this resource.",
+   "kind": "auth",
+   "http": 403
+  },
+  {
+   "agent": "claude-code",
+   "case": "e403",
+   "from": "screen",
+   "names": [],
+   "text": "API Error: 403 Your account does not have access to this resource.",
+   "kind": "auth",
+   "http": 403
+  },
+  {
+   "agent": "claude-code",
+   "case": "e404",
+   "from": "hook",
+   "names": [
+    "model_not_found"
+   ],
+   "text": "There's an issue with the selected model (claude-opus-5). It may not exist or you may not have access to it. Run /model to pick a different model.",
+   "kind": "config",
+   "http": 0
+  },
+  {
+   "agent": "claude-code",
+   "case": "e404",
+   "from": "screen",
+   "names": [],
+   "text": "There's an issue with the selected model (claude-opus-5). It may not exist or you may not have access to it. Run /model to pick a different model.",
+   "kind": "config",
+   "http": 0
+  },
+  {
+   "agent": "claude-code",
+   "case": "e400",
+   "from": "hook",
+   "names": [
+    "unknown"
+   ],
+   "text": "API Error: 400 temperature: Input should be less than or equal to 1",
+   "kind": "config",
+   "http": 400
+  },
+  {
+   "agent": "claude-code",
+   "case": "e400",
+   "from": "screen",
+   "names": [],
+   "text": "API Error: 400 temperature: Input should be less than or equal to 1",
+   "kind": "config",
+   "http": 400
+  },
+  {
+   "agent": "claude-code",
+   "case": "e429",
+   "from": "hook",
+   "names": [
+    "rate_limit"
+   ],
+   "text": "API Error: Request rejected (429) · This request would exceed your account's rate limit. Please try again later.",
+   "kind": "limit",
+   "http": 429,
+   "at": 0
+  },
+  {
+   "agent": "claude-code",
+   "case": "e429",
+   "from": "screen",
+   "names": [],
+   "text": "API Error: Request rejected (429) · This request would exceed your account's rate limit. Please try again later.",
+   "kind": "limit",
+   "http": 429,
+   "at": 0
+  },
+  {
+   "agent": "claude-code",
+   "case": "limit",
+   "from": "hook",
+   "names": [
+    "rate_limit"
+   ],
+   "text": "API Error: Request rejected (429) · This request would exceed your account's rate limit. Please try again later.",
+   "kind": "limit",
+   "http": 429,
+   "at": 0
+  },
+  {
+   "agent": "claude-code",
+   "case": "e500",
+   "from": "hook",
+   "names": [
+    "server_error"
+   ],
+   "text": "API Error: 500 Internal server error. This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway (127.0.0.1:8080).",
+   "kind": "service",
+   "http": 500
+  },
+  {
+   "agent": "claude-code",
+   "case": "e500",
+   "from": "screen",
+   "names": [],
+   "text": "API Error: 500 Internal server error. This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway (127.0.0.1:8080).",
+   "kind": "service",
+   "http": 500
+  },
+  {
+   "agent": "claude-code",
+   "case": "e503",
+   "from": "hook",
+   "names": [
+    "server_error"
+   ],
+   "text": "API Error: 503 Service unavailable. This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway (127.0.0.1:8080).",
+   "kind": "service",
+   "http": 503
+  },
+  {
+   "agent": "claude-code",
+   "case": "e503",
+   "from": "screen",
+   "names": [],
+   "text": "API Error: 503 Service unavailable. This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway (127.0.0.1:8080).",
+   "kind": "service",
+   "http": 503
+  },
+  {
+   "agent": "claude-code",
+   "case": "e529",
+   "from": "hook",
+   "names": [
+    "server_error"
+   ],
+   "text": "API Error: 529 Overloaded. This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway (127.0.0.1:8080).",
+   "kind": "service",
+   "http": 529
+  },
+  {
+   "agent": "claude-code",
+   "case": "e529",
+   "from": "screen",
+   "names": [],
+   "text": "API Error: 529 Overloaded. This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway (127.0.0.1:8080).",
+   "kind": "service",
+   "http": 529
+  },
+  {
+   "agent": "claude-code",
+   "case": "context",
+   "from": "hook",
+   "names": [
+    "invalid_request"
+   ],
+   "text": "400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"prompt is too long: 213462 tokens > 200000 maximum\"},\"request_id\":\"req_stub\"}",
+   "kind": "context",
+   "http": 400
+  },
+  {
+   "agent": "claude-code",
+   "case": "context",
+   "from": "screen",
+   "names": [],
+   "text": "Prompt is too long · the request is ~213462 tokens (limit 200000) but this conversation is only ~3295 tokens — the rest is system prompt, tool definitions, and attachment content. A single-exchange conversation cannot be compacted; reduce attached files/tools or start with",
+   "kind": "context",
+   "http": 0
+  },
+  {
+   "agent": "claude-code",
+   "case": "refused",
+   "from": "hook",
+   "names": [
+    "server_error"
+   ],
+   "text": "API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)",
+   "kind": "network",
+   "http": 0
+  },
+  {
+   "agent": "claude-code",
+   "case": "hang",
+   "from": "hook",
+   "names": [
+    "server_error"
+   ],
+   "text": "Request timed out. If the API is slow to answer, or a proxy or gateway holds responses, set API_TIMEOUT_MS above 8000.",
+   "kind": "network",
+   "http": 0
+  },
+  {
+   "agent": "claude-code",
+   "case": "hang",
+   "from": "screen",
+   "names": [],
+   "text": "Request timed out. If the API is slow to answer, or a proxy or gateway holds responses, set API_TIMEOUT_MS above 8000.",
+   "kind": "network",
+   "http": 0
+  },
+  {
+   "agent": "claude-code",
+   "case": "cut",
+   "from": "hook",
+   "names": [
+    "server_error"
+   ],
+   "text": "API Error: Connection to the API was lost (ECONNRESET). This is usually temporary — try again.",
+   "kind": "network",
+   "http": 0
+  },
+  {
+   "agent": "claude-code",
+   "case": "cut",
+   "from": "screen",
+   "names": [],
+   "text": "API Error: Connection to the API was lost (ECONNRESET). This is usually temporary — try again.",
+   "kind": "network",
+   "http": 0
+  },
+  {
+   "agent": "grok",
+   "case": "e401",
+   "from": "hook",
+   "names": [
+    "authentication_failed"
+   ],
+   "text": "Unauthorized (401) from http://127.0.0.1:8080/v1/chat/completions: invalid_request_error: Incorrect API key provided: stub. You can find your API key at https://platform.openai.com/account/api-keys.\n\n  Model:     stub-model\n  Auth:      ApiKey\n  Version:   1.0.104\n  Available: grok-4.6, grok-4.5, stub-model, stub-model-2",
+   "kind": "auth",
+   "http": 0
+  },
+  {
+   "agent": "grok",
+   "case": "e401",
+   "from": "screen",
+   "names": [],
+   "text": "Sign in again",
+   "kind": "auth",
+   "http": 0
+  },
+  {
+   "agent": "grok",
+   "case": "e402",
+   "from": "hook",
+   "names": [
+    "invalid_request"
+   ],
+   "text": "API error (status 402 Payment Required): insufficient_credits: Insufficient credits. Add more to continue.",
+   "kind": "billing",
+   "http": 402
+  },
+  {
+   "agent": "grok",
+   "case": "e402",
+   "from": "screen",
+   "names": [],
+   "text": "Request failed (402): insufficient_credits: Insufficient credits. Add more to continue.",
+   "kind": "billing",
+   "http": 402
+  },
+  {
+   "agent": "grok",
+   "case": "credit",
+   "from": "hook",
+   "names": [
+    "rate_limit"
+   ],
+   "text": "API error (status 429 Too Many Requests): insufficient_quota: You exceeded your current quota, please check your plan and billing details. For more information on this error, read the docs: https://platform.openai.com/docs/guides/error-codes/api-errors.",
+   "kind": "billing",
+   "http": 429
+  },
+  {
+   "agent": "grok",
+   "case": "credit",
+   "from": "screen",
+   "names": [],
+   "text": "insufficient_quota: You exceeded your current quota, please check your plan and billing details. F...ation on this error, read the docs: https://platform.openai.com/docs/guides/error-codes/api-errors.",
+   "kind": "billing",
+   "http": 0
+  },
+  {
+   "agent": "grok",
+   "case": "e403",
+   "from": "hook",
+   "names": [
+    "invalid_request"
+   ],
+   "text": "API error (status 403 Forbidden): invalid_request_error: You do not have access to this resource.",
+   "kind": "auth",
+   "http": 403
+  },
+  {
+   "agent": "grok",
+   "case": "e403",
+   "from": "screen",
+   "names": [],
+   "text": "Request denied (403): invalid_request_error: You do not have access to this resource.",
+   "kind": "auth",
+   "http": 403
+  },
+  {
+   "agent": "grok",
+   "case": "e404",
+   "from": "hook",
+   "names": [
+    "invalid_request"
+   ],
+   "text": "API error (status 404 Not Found): invalid_request_error: The model `stub-model` does not exist or you do not have access to it.\n\n  Model:     stub-model\n  Auth:      ApiKey\n  Version:   1.0.104\n  Available: grok-4.6, grok-4.5, stub-model, stub-model-2",
+   "kind": "config",
+   "http": 404
+  },
+  {
+   "agent": "grok",
+   "case": "e404",
+   "from": "screen",
+   "names": [],
+   "text": "Not found (404): invalid_request_error: The model `stub-model` does not exist or you do not have access to it. Run /model to pick another.",
+   "kind": "config",
+   "http": 404
+  },
+  {
+   "agent": "grok",
+   "case": "e400",
+   "from": "hook",
+   "names": [
+    "invalid_request"
+   ],
+   "text": "API error (status 400 Bad Request): invalid_request_error: Invalid value: 'stub'. Supported values are: 'low', 'medium', and 'high'.",
+   "kind": "config",
+   "http": 400
+  },
+  {
+   "agent": "grok",
+   "case": "e400",
+   "from": "screen",
+   "names": [],
+   "text": "Bad request (400): invalid_request_error: Invalid value: 'stub'. Supported values are: 'low', 'medium', and 'high'.",
+   "kind": "config",
+   "http": 400
+  },
+  {
+   "agent": "grok",
+   "case": "e429",
+   "from": "hook",
+   "names": [
+    "rate_limit"
+   ],
+   "text": "API error (status 429 Too Many Requests): requests: Rate limit reached for requests. Please try again later.",
+   "kind": "limit",
+   "http": 429,
+   "at": 0
+  },
+  {
+   "agent": "grok",
+   "case": "e429",
+   "from": "screen",
+   "names": [],
+   "text": "requests: Rate limit reached for requests. Please try again later.",
+   "kind": "limit",
+   "http": 0,
+   "at": 0
+  },
+  {
+   "agent": "grok",
+   "case": "context",
+   "from": "hook",
+   "names": [
+    "invalid_request"
+   ],
+   "text": "API error (status 400 Bad Request): invalid_request_error: Your input exceeds the context window of this model. Please adjust your input and try again.",
+   "kind": "context",
+   "http": 400
+  },
+  {
+   "agent": "grok",
+   "case": "context",
+   "from": "screen",
+   "names": [],
+   "text": "Bad request (400): invalid_request_error: Your input exceeds the context window of this model. Please adjust your input and try again.",
+   "kind": "context",
+   "http": 400
+  },
+  {
+   "agent": "antigravity",
+   "case": "e401",
+   "from": "hook",
+   "names": [],
+   "text": "generating and executing: Error 401, Message: Request had invalid authentication credentials., Status: UNAUTHENTICATED, Details: []",
+   "kind": "auth",
+   "http": 401
+  },
+  {
+   "agent": "antigravity",
+   "case": "e401",
+   "from": "screen",
+   "names": [],
+   "text": "agent executor error: generating and executing: Error 401, Message: Request had invalid authentication credentials., Status: UNAUTHENTICATED, Details: []",
+   "kind": "auth",
+   "http": 401
+  },
+  {
+   "agent": "antigravity",
+   "case": "e402",
+   "from": "hook",
+   "names": [],
+   "text": "generating and executing: Error 402, Message: Billing is not enabled for this project., Status: FAILED_PRECONDITION, Details: []",
+   "kind": "billing",
+   "http": 402
+  },
+  {
+   "agent": "antigravity",
+   "case": "e402",
+   "from": "screen",
+   "names": [],
+   "text": "agent executor error: generating and executing: Error 402, Message: Billing is not enabled for this project., Status: FAILED_PRECONDITION, Details: []",
+   "kind": "billing",
+   "http": 402
+  },
+  {
+   "agent": "antigravity",
+   "case": "credit",
+   "from": "hook",
+   "names": [],
+   "text": "generating and executing: Error 400, Message: Your prepayment credits are depleted. Please go to AI Studio to manage your project and billing., Status: FAILED_PRECONDITION, Details: []",
+   "kind": "billing",
+   "http": 400
+  },
+  {
+   "agent": "antigravity",
+   "case": "credit",
+   "from": "screen",
+   "names": [],
+   "text": "agent executor error: generating and executing: Error 400, Message: Your prepayment credits are depleted. Please go to AI Studio to manage your project and billing., Status: FAILED_PRECONDITION, Deta…",
+   "kind": "billing",
+   "http": 400
+  },
+  {
+   "agent": "antigravity",
+   "case": "e403",
+   "from": "hook",
+   "names": [],
+   "text": "generating and executing: Error 403, Message: The caller does not have permission, Status: PERMISSION_DENIED, Details: []",
+   "kind": "auth",
+   "http": 403
+  },
+  {
+   "agent": "antigravity",
+   "case": "e403",
+   "from": "screen",
+   "names": [],
+   "text": "agent executor error: generating and executing: Error 403, Message: The caller does not have permission, Status: PERMISSION_DENIED, Details: []",
+   "kind": "auth",
+   "http": 403
+  },
+  {
+   "agent": "antigravity",
+   "case": "e404",
+   "from": "hook",
+   "names": [],
+   "text": "generating and executing: Error 404, Message: models/stub-model is not found for API version v1beta, or is not supported for generateContent., Status: NOT_FOUND, Details: []",
+   "kind": "config",
+   "http": 404
+  },
+  {
+   "agent": "antigravity",
+   "case": "e404",
+   "from": "screen",
+   "names": [],
+   "text": "agent executor error: generating and executing: Error 404, Message: models/stub-model is not found for API version v1beta, or is not supported for generateContent., Status: NOT_FOUND, Details: []",
+   "kind": "config",
+   "http": 404
+  },
+  {
+   "agent": "antigravity",
+   "case": "e400",
+   "from": "hook",
+   "names": [],
+   "text": "generating and executing: Error 400, Message: Request contains an invalid argument., Status: INVALID_ARGUMENT, Details: []",
+   "kind": "config",
+   "http": 400
+  },
+  {
+   "agent": "antigravity",
+   "case": "e400",
+   "from": "screen",
+   "names": [],
+   "text": "agent executor error: generating and executing: Error 400, Message: Request contains an invalid argument., Status: INVALID_ARGUMENT, Details: []",
+   "kind": "config",
+   "http": 400
+  },
+  {
+   "agent": "antigravity",
+   "case": "limit",
+   "from": "hook",
+   "names": [],
+   "text": "generating and executing: Error 429, Message: You exceeded your current quota. Please retry in 2h0m0s., Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.ErrorInfo domain:cloudcode-pa.googleapis.com metadata:map[quotaResetTimeStamp:2026-12-22T17:25:22Z] reason:QUOTA_EXHAUSTED] map[@type:type.googleapis.com/google.rpc.RetryInfo retryDelay:7200s]]",
+   "kind": "limit",
+   "http": 429,
+   "at": 1797960322
+  },
+  {
+   "agent": "antigravity",
+   "case": "limit",
+   "from": "screen",
+   "names": [],
+   "text": "agent executor error: generating and executing: Error 429, Message: You exceeded your current quota. Please retry in 2h0m0s., Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/googl…",
+   "kind": "limit",
+   "http": 429,
+   "at": 1797960322
+  },
+  {
+   "agent": "antigravity",
+   "case": "e500",
+   "from": "hook",
+   "names": [],
+   "text": "generating and executing: Error 500, Message: An internal error has occurred., Status: INTERNAL, Details: []",
+   "kind": "service",
+   "http": 500
+  },
+  {
+   "agent": "antigravity",
+   "case": "e500",
+   "from": "screen",
+   "names": [],
+   "text": "agent executor error: generating and executing: Error 500, Message: An internal error has occurred., Status: INTERNAL, Details: []",
+   "kind": "service",
+   "http": 500
+  },
+  {
+   "agent": "antigravity",
+   "case": "e529",
+   "from": "hook",
+   "names": [],
+   "text": "generating and executing: Error 529, Message: The model is overloaded. Please try again later., Status: UNAVAILABLE, Details: []",
+   "kind": "service",
+   "http": 529
+  },
+  {
+   "agent": "antigravity",
+   "case": "e529",
+   "from": "screen",
+   "names": [],
+   "text": "agent executor error: generating and executing: Error 529, Message: The model is overloaded. Please try again later., Status: UNAVAILABLE, Details: []",
+   "kind": "service",
+   "http": 529
+  },
+  {
+   "agent": "antigravity",
+   "case": "context",
+   "from": "hook",
+   "names": [],
+   "text": "generating and executing: Error 400, Message: The input token count (1213462) exceeds the maximum number of tokens allowed (1048576)., Status: INVALID_ARGUMENT, Details: []",
+   "kind": "context",
+   "http": 400
+  },
+  {
+   "agent": "antigravity",
+   "case": "context",
+   "from": "screen",
+   "names": [],
+   "text": "agent executor error: generating and executing: Error 400, Message: The input token count (1213462) exceeds the maximum number of tokens allowed (1048576)., Status: INVALID_ARGUMENT, Details: []",
+   "kind": "context",
+   "http": 400
+  },
+  {
+   "agent": "antigravity",
+   "case": "cut",
+   "from": "hook",
+   "names": [],
+   "text": "generating and executing: iterateResponseStream: error unmarshalling data data: {\"candidates\": [{\"content\": {\"role\": \"model\", \"parts\": [{\"text\": \"stub reply\"}]}, \"f. error: unexpected end of JSON input",
+   "kind": "network",
+   "http": 0
+  },
+  {
+   "agent": "antigravity",
+   "case": "cut",
+   "from": "screen",
+   "names": [],
+   "text": "agent executor error: generating and executing: iterateResponseStream: error unmarshalling data data: {\"candidates\": [{\"content\": {\"role\": \"model\", \"parts\": [{\"text\": \"stub reply\"}]}, \"f. error: unex…",
+   "kind": "network",
+   "http": 0
+  },
+  {
+   "agent": "copilot",
+   "case": "e401",
+   "from": "hook",
+   "names": [
+    "invalid_api_key",
+    "invalid_request_error",
+    "authentication"
+   ],
+   "status": 401,
+   "text": "Authentication failed with provider at http://127.0.0.1:8080/v1 (HTTP 401).\n  Check your COPILOT_PROVIDER_API_KEY, COPILOT_PROVIDER_API_KEY_COMMAND, or COPILOT_PROVIDER_BEARER_TOKEN.",
+   "kind": "auth",
+   "http": 401
+  },
+  {
+   "agent": "copilot",
+   "case": "e402",
+   "from": "hook",
+   "names": [
+    "insufficient_credits",
+    "insufficient_credits",
+    "query"
+   ],
+   "status": 402,
+   "text": "402 Insufficient credits. Add more to continue.",
+   "kind": "billing",
+   "http": 402
+  },
+  {
+   "agent": "copilot",
+   "case": "e403",
+   "from": "hook",
+   "names": [
+    "permission_denied",
+    "invalid_request_error",
+    "authentication"
+   ],
+   "status": 403,
+   "text": "Authentication failed with provider at http://127.0.0.1:8080/v1 (HTTP 403).\n  Check your COPILOT_PROVIDER_API_KEY, COPILOT_PROVIDER_API_KEY_COMMAND, or COPILOT_PROVIDER_BEARER_TOKEN.",
+   "kind": "auth",
+   "http": 403
+  },
+  {
+   "agent": "copilot",
+   "case": "e404",
+   "from": "hook",
+   "names": [
+    "model_not_found",
+    "invalid_request_error",
+    "query"
+   ],
+   "status": 404,
+   "text": "Model 'stub-model' not found on provider at http://127.0.0.1:8080/v1 (HTTP 404).\n  Check that the model is available on your provider.",
+   "kind": "config",
+   "http": 404
+  },
+  {
+   "agent": "copilot",
+   "case": "e400",
+   "from": "hook",
+   "names": [
+    "invalid_value",
+    "invalid_request_error",
+    "query"
+   ],
+   "status": 400,
+   "text": "400 Invalid value: 'stub'. Supported values are: 'low', 'medium', and 'high'.",
+   "kind": "config",
+   "http": 400
+  },
+  {
+   "agent": "copilot",
+   "case": "limit",
+   "from": "hook",
+   "names": [
+    "usage_limit_reached",
+    "rate_limit"
+   ],
+   "status": 429,
+   "text": "429 The usage limit has been reached",
+   "kind": "limit",
+   "http": 429,
+   "at": 0
+  },
+  {
+   "agent": "copilot",
+   "case": "context",
+   "from": "hook",
+   "names": [
+    "query"
+   ],
+   "text": "The provider rejected the prompt as too long, but automatic recovery could not reduce it. Reduce context before retrying.",
+   "kind": "context",
+   "http": 0
+  },
+  {
+   "agent": "copilot",
+   "case": "cut",
+   "from": "hook",
+   "names": [
+    "query"
+   ],
+   "text": "Failed to get response from the AI model; retried 5 times (total retry wait time: 5.00 seconds) Last error: Failed native model HTTP request: error decoding response body: error reading a body from connection: end of file before message length reached",
+   "kind": "network",
+   "http": 0
+  },
+  {
+   "agent": "opencode",
+   "case": "e401",
+   "from": "hook",
+   "names": [
+    "provider.auth",
+    "invalid_api_key",
+    "invalid_request_error"
+   ],
+   "status": 401,
+   "text": "Incorrect API key provided: stub. You can find your API key at https://platform.openai.com/account/api-keys.",
+   "kind": "auth",
+   "http": 401
+  },
+  {
+   "agent": "opencode",
+   "case": "e402",
+   "from": "hook",
+   "names": [
+    "provider.quota",
+    "insufficient_credits",
+    "insufficient_credits"
+   ],
+   "status": 402,
+   "text": "Insufficient credits. Add more to continue.",
+   "kind": "billing",
+   "http": 402
+  },
+  {
+   "agent": "opencode",
+   "case": "credit",
+   "from": "hook",
+   "names": [
+    "provider.quota",
+    "insufficient_quota",
+    "insufficient_quota"
+   ],
+   "status": 429,
+   "text": "You exceeded your current quota, please check your plan and billing details. For more information on this error, read the docs: https://platform.openai.com/docs/guides/error-codes/api-errors.",
+   "kind": "billing",
+   "http": 429
+  },
+  {
+   "agent": "opencode",
+   "case": "e403",
+   "from": "hook",
+   "names": [
+    "provider.auth",
+    "permission_denied",
+    "invalid_request_error"
+   ],
+   "status": 403,
+   "text": "You do not have access to this resource.",
+   "kind": "auth",
+   "http": 403
+  },
+  {
+   "agent": "opencode",
+   "case": "e404",
+   "from": "hook",
+   "names": [
+    "provider.invalid-request",
+    "model_not_found",
+    "invalid_request_error"
+   ],
+   "status": 404,
+   "text": "The model `stub-model` does not exist or you do not have access to it.",
+   "kind": "config",
+   "http": 404
+  },
+  {
+   "agent": "opencode",
+   "case": "e400",
+   "from": "hook",
+   "names": [
+    "provider.invalid-request",
+    "invalid_value",
+    "invalid_request_error"
+   ],
+   "status": 400,
+   "text": "Invalid value: 'stub'. Supported values are: 'low', 'medium', and 'high'.",
+   "kind": "config",
+   "http": 400
+  },
+  {
+   "agent": "opencode",
+   "case": "limit",
+   "from": "hook",
+   "names": [
+    "provider.quota",
+    "usage_limit_reached"
+   ],
+   "status": 429,
+   "reset": 1797960322,
+   "text": "The usage limit has been reached",
+   "kind": "limit",
+   "http": 429,
+   "at": 1797960322
+  },
+  {
+   "agent": "opencode",
+   "case": "context",
+   "from": "hook",
+   "names": [
+    "provider.invalid-request",
+    "context_length_exceeded",
+    "invalid_request_error"
+   ],
+   "status": 400,
+   "text": "Your input exceeds the context window of this model. Please adjust your input and try again.",
+   "kind": "context",
+   "http": 400
+  }
+ ]
+}

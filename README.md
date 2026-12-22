@@ -142,8 +142,7 @@ Copilot does not read `~/.claude`; do not give it the Claude Code plugin (if you
 `COPILOT_CLI=1` and acts as this plugin, without waiting). Copilot's permission hook runs for every
 tool call, also for those that never prompt (read-only commands, already allowed ones), so the
 plugin does not register it yet and Copilot's permission prompts are alerts: answer them in the
-terminal. Errors that Copilot retries are no alerts; a session that ends on an error is one
-(`copilot -p`).
+terminal. Errors that Copilot retries are no alerts; the turn that ends on one is.
 
 #### Antigravity CLI (`agy`)
 
@@ -298,7 +297,7 @@ app.
 | Codex `PermissionRequest` | `permission`, to the SSH tunnel first; to the relay (waits up to 60 s) only when no tunnel answered, else an alert there | none |
 | Codex `Stop` | `done`, none while a `/goal` is active; a `question` (plan) when the turn ended on "Implement this plan?" | none |
 | Codex `UserPromptSubmit`, `PreToolUse`, `PostToolUse` | none (session records; `state` `running`) | none |
-| Codex `PostModelRequest` (after every model request; any but `failed` ends the hook at once) | `auth` when the turn ends on a refused sign-in: from the turn's first failed request the hook reads the turn's lines in the rollout (`transcript_path`, its last MiB) for 120 s at most, and the turn's `task_complete` with `codex_error_info` `unauthorized` or HTTP 401 is one `auth`. Nothing when a retry fixed it or for another error (Codex's own OSC 7501 shows that) | none |
+| Codex `PostModelRequest` (after every model request; any but `failed` ends the hook at once) | `error` (`auth` for a refused sign-in) when the turn ends on one: from the turn's first failed request the hook reads the turn's lines in the rollout (`transcript_path`, its last MiB) for 120 s at most, and the turn's `task_complete` with an `error` is one event. Nothing when a retry fixed it | none |
 | Codex `SessionStart` (resumed or forked session), `PostCompact` | none (context) | none |
 | Codex `SubagentStart`, `SubagentStop` | `sub_start`, `sub_stop` (SSH tunnel only) | none |
 | Codex `SessionEnd` | `state` `ended` (SSH tunnel only) and the session record's `.ended`. Codex runs it when it exits normally (`/quit`, Ctrl+D, Ctrl+C, the end of `codex exec`), not when killed by a signal (an SSH drop); by default (its shared daemon) only when the conversation is closed there, about 30 minutes later, or the daemon stops. It gives the hook 3 seconds at most | none |
@@ -306,7 +305,7 @@ app.
 | agy `PreToolUse` `ask_question` | `question` | none |
 | agy `PreToolUse`/`PostToolUse` `write_file` of a plan for review | none (the next `Stop` is the review) | none |
 | agy `PreInvocation` (the first of a turn, `invocationNum` 0) | `state` `running` (SSH tunnel only) | none |
-| agy `Stop` (fully idle) | `done` or `error` (`auth` when its error has `Error 401`, `UNAUTHENTICATED` or `API_KEY_INVALID`); after a plan for review a `question` (plan) | none |
+| agy `Stop` (fully idle) | `done` or `error` (`auth` for a refused sign-in); after a plan for review a `question` (plan) | none |
 | agy `Stop` (not fully idle: a background command or a schedule left) | `state` `background` or `scheduled` (SSH tunnel only) | none |
 | Grok `Notification` `permission_prompt` (also "Plan approval requested"), `elicitation_dialog`, `idle_prompt` | `question`, with what is asked from the `PreToolUse` before it (`idle_prompt` once, for a turn whose end no hook told, and to the SSH tunnel only) | none |
 | Grok `SessionStart` | `state` `idle` with the model the session starts on (SSH tunnel only) | none |
@@ -321,7 +320,7 @@ app.
 | Copilot `notification` (permission prompt, question) | `question` (an alert) | none |
 | Copilot `preToolUse` `exit_plan_mode` | `question` (plan) | none |
 | Copilot `agentStop` | `done` (none while background shells or subagents run, as for Claude Code; after a turn a `/every` or `/after` schedule started, none while a schedule is left, and the last one to the SSH tunnel only); a subagent's own stop: `state` `sub_stop` | none |
-| Copilot `errorOccurred` of a model call (every try) | none at once; from the turn's first one the hook reads Copilot's own record (`<COPILOT_HOME or ~/.copilot>/session-state/<sessionId>/events.jsonl`) from the turn's `user.message` for 120 s at most, and the turn's `session.error` (its `originatingMessageId` is that message's id) with `remediation` `sign_in` (or an authentication error with 401) is one `auth`. Nothing when a retry fixed it or for another error | none |
+| Copilot `errorOccurred` of a model call (every try) | none at once; from the turn's first one the hook reads Copilot's own record (`<COPILOT_HOME or ~/.copilot>/session-state/<sessionId>/events.jsonl`) from the turn's `user.message` for 120 s at most, and the turn's `session.error` (its `originatingMessageId` is that message's id) is one `error` (`auth` for a refused sign-in). Nothing when a retry fixed it | none |
 | Copilot `userPromptSubmitted`, `sessionEnd`, `subagentStart`/`Stop` | `state` (SSH tunnel only); `error` when a session ends on one (`auth` when the turn's record says its sign-in was refused) | none; on `sessionEnd` an OSC 7501 `clear` on the terminal (see below) |
 | `simpleterm notify` | `notify` | OSC 777 notification instead |
 | `simpleterm ask` | `permission` (yes or no) or `question` (`--choices` or `--option`), which waits; then `resolved` to every link that got it | none |
@@ -709,8 +708,9 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
 - **Alert levels per session** (SimpleTerm `if/session-alerts-hook`, `if/session-alerts-file`, issue
   AhMunGa/simple-term#1181): the app's bell on a session writes `~/.simpleterm/session-alerts`, and
   the hook reads it before every relay send. **All** sends as before; **needs reply** (the default
-  for an agent the app has enabled) sends only waits (permission, question, plan, sign-in) and a
-  `done` whose last message asks you something; **none** sends nothing to the relay. SSH tunnels and
+  for an agent the app has enabled) sends only waits (permission, question, plan, sign-in), a
+  `done` whose last message asks you something and an `error`, which stops the agent as well;
+  **none** sends nothing to the relay. SSH tunnels and
   terminal signals always get everything, and `resolved` always reaches the relay links that got the
   request. The level you give a session is for every device. A session without a level of its own
   (no file, no line of its agent such as an app that has not written it yet, or no line of the
@@ -1285,8 +1285,6 @@ Windows: which tab looks at a tmux, herdr or Zellij pane, and the watch on the C
 
 - **Copilot CLI answers come from the terminal.** Until its permission hook can tell a call that
   will prompt from one that will not, the plugin does not register it; Copilot's prompts are alerts.
-  An interactive session whose model calls keep failing gets no error alert (Copilot reports each
-  try as recoverable and the session goes on); `copilot -p` gets one when the session ends on it.
 - **OpenCode 2.x questions are alerts** (its input forms are answered over its HTTP server, which a
   plugin cannot reach yet), and OpenCode's last message is not in a turn's end.
 - **Claude Code MCP forms** are alerts without the server's name (the `Notification` has none).

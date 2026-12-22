@@ -574,7 +574,9 @@ func (h *Hook) holdRelays(ev, rid string) holds {
 	cool, kept, loudest := !wants && h.cooling(ev), 0, "none"
 	for _, l := range relays {
 		lvl := h.linkLevel(l)
-		if lvl == "none" || (lvl == "needs-reply" && !wants) {
+		// An agent stopped by an error waits for its person as one that asks does
+		// (if/session-alerts-hook#levels).
+		if lvl == "none" || (lvl == "needs-reply" && !wants && ev != "error") {
 			kept++
 			out[l.ID] = true
 			if lvl != "none" {

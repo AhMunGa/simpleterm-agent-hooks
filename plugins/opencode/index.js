@@ -106,6 +106,24 @@ function take(e, inboxID) {
   else if (it.shell && e.shells.length < 20) e.shells.push(it.shell);
 }
 
+// What a failed execution says beside its type and message: the HTTP status, the server's own
+// code from the answer's body and when a limit ends (epoch seconds; simpleterm-hook sorts it
+// into a kind, SimpleTerm if/error-kinds).
+function failureOf(err) {
+  let body = {};
+  try {
+    body = JSON.parse(err.response.body).error || {};
+  } catch {}
+  const code = body.code || body.type;
+  const reset =
+    Number(body.resets_at) || (err.retryAfterMs > 0 ? (Date.now() + Number(err.retryAfterMs)) / 1000 : 0);
+  return {
+    ...(err.status ? { error_status: String(err.status) } : {}),
+    ...(typeof code === "string" ? { error_code: code } : {}),
+    ...(reset > 0 ? { error_reset: String(Math.round(reset)) } : {}),
+  };
+}
+
 // "schedule" when only schedules' prompts started the execution, or the
 // report of a shell that such an execution started; "user" when a person's
 // prompt is in it (a schedule's prompt that came during a person's turn
@@ -907,6 +925,7 @@ export default {
               cwd,
               oc: "2",
               error: String(err.type || "error"),
+              ...failureOf(err),
               last_assistant_message: String(err.message || ""),
             }
           : {

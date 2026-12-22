@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/fault"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/links"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
@@ -51,6 +52,7 @@ type Hook struct {
 	MsgF, TitleF     string
 	NoMsg            bool
 	XFlags           string
+	Fault            fault.Fault // how the turn failed, for its event (failed)
 	UsageV1, UsageV2 string
 	WaitOv           string
 	StForce          bool // a session's start and an OpenCode View send their state though it went last
