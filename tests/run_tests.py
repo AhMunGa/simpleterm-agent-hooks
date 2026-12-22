@@ -4021,6 +4021,20 @@ def t_opencode_sh(s):
     rec = wait_for(lambda: ingests(s), 20)
     s.check("opencode sh: provider.auth -> auth", rec and rec[0]["body"]["ev"] == "auth"
             and rec[0]["plain_json"]["turn"].get("err") == {"kind": "auth", "http": 401}, str(rec)[:200])
+    # A loop that fails the same way again tells the phone once: no person started that turn.
+    s.setup([(LINK_A, {"push": "disabled"})], conf={"relay_cooldown": 0})
+    def loop(source, err):
+        s.run("claude", json.dumps({"session_id": "cc-loop", "cwd": "/w/repo", "hook_event_name": "UserPromptSubmit",
+                                    "source": source, "prompt": "check"}))
+        s.run("claude", json.dumps({"session_id": "cc-loop", "cwd": "/w/repo", "hook_event_name": "StopFailure", "error": err,
+                                    "last_assistant_message": "API Error"}))
+        s.settle("the loop's error")
+        return [(r["plain_json"]["turn"].get("err") or {}).get("kind") for r in ingests(s, "error")]
+    s.check("an error is told once in a loop", loop("user", "overloaded_error") == ["service"]
+            and loop("loop_wakeup", "overloaded_error") == ["service"], str(ingests(s))[:300])
+    s.check("another error of the loop is told", loop("loop_wakeup", "billing_error") == ["service", "billing"], str(ingests(s))[:300])
+    s.check("the same error of a turn a person started is told", loop("user", "billing_error") == ["service", "billing", "billing"],
+            str(ingests(s))[:300])
     # A usage limit that names its end, as a field (OpenCode) and in the text (Antigravity).
     at = int(time.time()) + 7200
     s.setup([(LINK_A, {"push": "disabled"})])

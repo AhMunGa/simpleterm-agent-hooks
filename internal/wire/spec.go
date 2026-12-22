@@ -722,6 +722,7 @@ func (x *specer) turn() {
 		x.s1("turn.err.kind", k)
 		x.r("turn.err.http", x.p["ehttp"])
 		x.r("turn.err.reset", x.p["ereset"])
+		x.b("turn.err.again", x.p["eagain"])
 	}
 	x.b("turn.asks", x.p["asks"])
 	x.sk("turn.last", x.p["last"])

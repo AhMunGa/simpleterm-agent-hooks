@@ -531,7 +531,7 @@ func (h *Hook) sessionEnd() {
 			h.failed(t, say)
 		}
 	}
-	for _, e := range [...]string{".cerr", ".schedtasks", ".cronids", ".aw.sent"} {
+	for _, e := range [...]string{".cerr", ".fault", ".schedtasks", ".cronids", ".aw.sent"} {
 		_ = os.Remove(h.run(h.Sid + e))
 	}
 	// A watch for a failed turn ends with a Copilot session. Codex keeps the children of

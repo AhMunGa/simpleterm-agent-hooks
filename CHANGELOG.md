@@ -16,6 +16,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 - **Every failed turn says what kind of error it was,** the same for all six agents: usage limit, sign-in, billing, service, network, context or settings.
 - **Copilot CLI and Codex tell every error that ends a turn,** not only a refused sign-in; an error a retry fixes stays silent.
 - **A usage limit says when it ends** where the agent tells it, so the app can name the time.
+- **A loop that keeps failing the same way tells your phone once,** until a turn ends well or you start one yourself.
 - **An agent stopped by an error reaches your phone at "needs reply" too:** it waits for you as one that asks does.
 - **An agent in Zellij is known by its own pane:** the app took it for the tab that started Zellij, where an approval could go into another pane.
 - **An agent started with `sudo` in tmux, screen or herdr is no longer taken for the tab's own:** `sudo` hides the pane, so the app answers it in the terminal only.

@@ -37,6 +37,20 @@ func (h *Hook) fault(t fault.Told, say string) (ev string) {
 	return "error"
 }
 
+// again tells whether the session's last turn ended on the same kind of error and no person
+// started this one (a loop or a schedule that keeps failing): it was told already. The kind is
+// kept in run/<session>.fault until a turn ends well.
+func (h *Hook) again() bool {
+	f := h.run(h.Sid + ".fault")
+	was := sys.Line(f, 1)
+	_ = sys.Write(f, h.Fault.Kind+"\n")
+	switch h.turnBy() {
+	case "schedule", "task", "agent":
+		return was == h.Fault.Kind
+	}
+	return false
+}
+
 // told is what the event's own fields say of its failed turn. Claude Code's and Grok Build's
 // message for a person and the server's answer (error_details) are read together.
 func (h *Hook) told() fault.Told {
