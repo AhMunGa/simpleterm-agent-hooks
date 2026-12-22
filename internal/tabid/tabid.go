@@ -549,7 +549,9 @@ func (d *detector) server(p sys.Proc) string {
 			return b
 		}
 	default:
-		if b == "node" || strings.HasPrefix(b, "Orca") || b == "orcad" || strings.HasPrefix(b, "orca-") {
+		// On Linux Node names its process after its main thread.
+		if b == "node" || b == "MainThread" || b == "node-MainThread" ||
+			strings.HasPrefix(b, "Orca") || b == "orcad" || strings.HasPrefix(b, "orca-") {
 			b = "orca"
 		}
 		if k := kindOf(b); k != nil && k.server(d, p.Pid) {
