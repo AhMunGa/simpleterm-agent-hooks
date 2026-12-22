@@ -3,7 +3,6 @@
  "names": {
   "limit": [
    "usage_limit_reached",
-   "usage_limit_exceeded",
    "quota_exhausted"
   ],
   "auth": [
@@ -47,7 +46,7 @@
   ],
   [
    "billing",
-   "insufficient[_ ]quota|insufficient[_ ]credit|credit balance|credits? (are|is|have been|has been) (depleted|exhausted|used up)|out of credits|used all available credits|billing (issue|is not enabled|is disabled|hard limit)|payment (required|details|method)|spending limit"
+   "insufficient[_ ]quota|insufficient[_ ]credit|credit balance|credits? (are|is|have been|has been) (depleted|exhausted|used up)|out of credits|used all available credits|billing (issue|is not enabled|is disabled|hard limit)|payment (required|details|method)|spending limit|^quota exceeded\\. check your plan and billing"
   ],
   [
    "context",
@@ -89,6 +88,7 @@
  },
  "coarse": {
   "limit": [
+   "usage_limit_exceeded",
    "rate_limit",
    "rate_limit_exceeded",
    "provider.rate-limit",

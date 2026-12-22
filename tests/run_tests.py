@@ -4143,6 +4143,8 @@ def t_auth_end(s):
             ("another error (500) -> one error", cx_line(tid, info="internal_server_error", message="high demand"), "service"),
             ("a usage limit -> one error", cx_line(tid, info="usage_limit_exceeded", message="You've hit your usage limit."), "limit"),
             ("a word the hook does not know -> one error", cx_line(tid, info="other", message="boom"), "unknown"),
+            ("the service's whole answer -> its own message", cx_line(tid, info="other", message=json.dumps(
+                {"error": {"message": "Invalid value: 'x'", "type": "invalid_request_error", "param": None, "code": "invalid_value"}})), "config"),
             ("the turn aborted -> nothing", cx_line(tid, kind="turn_aborted"), None))):
         reset()
         write(ro, cx_line(tid, kind="task_started") + "\n")
@@ -4155,7 +4157,7 @@ def t_auth_end(s):
                 not evs() and rc == 0 and out == "" and time.time() - t0 < 30, "%s %r" % (evs(), out))
         add_lines(ro, end)
         if want:
-            one("codex auth: " + label, want, {1: "Your access", 3: "unexpected status 403", 4: "high demand", 5: "You've hit", 6: "boom"}.get(
+            one("codex auth: " + label, want, {1: "Your access", 3: "unexpected status 403", 4: "high demand", 5: "You've hit", 6: "boom", 7: "Invalid value: 'x'"}.get(
                 i, "unexpected status 401"))
         else:
             nothing("codex auth: " + label)
