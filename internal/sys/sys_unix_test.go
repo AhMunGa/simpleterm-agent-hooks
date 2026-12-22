@@ -5,38 +5,28 @@ package sys
 import (
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 )
 
 // A process that ended and that its parent has not collected takes a signal still, but it runs no
-// more: neither Alive nor Named tells of it.
+// more: neither Alive nor Named tells of it. The process is this test itself, which waits: a sleep of
+// the system's may be one program with many names (Ubuntu 26.04).
 func TestEndedProcess(t *testing.T) {
-	sleep, err := exec.LookPath("sleep")
-	if err != nil {
-		t.Skip("no sleep here")
+	if os.Getenv("SIMPLETERM_TEST_WAITS") != "" {
+		time.Sleep(time.Minute)
+		return
 	}
-	prog := filepath.Join(t.TempDir(), "st-ended")
-	if err := os.Symlink(sleep, prog); err != nil {
-		t.Fatal(err)
-	}
-	c := exec.Command(prog, "60")
+	c := exec.Command(os.Args[0], "-test.run=^TestEndedProcess$")
+	c.Env = append(os.Environ(), "SIMPLETERM_TEST_WAITS=1")
 	if err := c.Start(); err != nil {
 		t.Skip("cannot start a process:", err)
 	}
 	pid := c.Process.Pid
-	name := ""
-	for range 100 { // the child is this program until it runs its own
-		if p, ok := Table().Get(pid); ok && (p.Comm == "st-ended" || p.Comm == "sleep") {
-			name = p.Comm
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if !Alive(pid) || !slices.Contains(Table().Named(name), pid) {
-		t.Errorf("%d (%q) runs, but is not told of", pid, name)
+	p, ok := Table().Get(pid)
+	if !ok || !Alive(pid) || !slices.Contains(Table().Named(p.Comm), pid) {
+		t.Errorf("%d (%q) runs, but is not told of", pid, p.Comm)
 	}
 	_ = c.Process.Kill()
 	for range 100 {
@@ -45,7 +35,7 @@ func TestEndedProcess(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if Alive(pid) || slices.Contains(Table().Named(name), pid) {
+	if Alive(pid) || slices.Contains(Table().Named(p.Comm), pid) {
 		t.Errorf("%d ended, but is told of as running", pid)
 	}
 	if _, ok := Table().Get(pid); !ok {
