@@ -630,9 +630,12 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   (`can`), the scopes Claude Code or OpenCode suggest, the other requests an OpenCode answer also
   settles, and whether the agent's own prompt shows while the hook waits (`wait`: shared, hidden,
   none).
-- **Per link**: the SSH tunnel gets the whole request (32 KiB), the relay a summary (2048 bytes):
+- **Per link**: the SSH tunnel gets the whole request (32 KiB), the relay a summary (2200 bytes):
   each field is cut at its limit, then whole items and objects are left out in a fixed order and
-  the event says what was cut (`cut`). Limits are in bytes, and a Hangul syllable or a CJK
+  the event says what was cut (`cut`). What a tool approval approves (a command, a path, a URL, MCP
+  arguments, a change) is cut in its middle, `npm test && … 230 characters … && git push`, so its end
+  is always there; a relay carries some 1200 bytes of a command, for which the event's `msg` keeps
+  only its start, and fewer where the scopes or the other requests need the room (400 at least). Limits are in bytes, and a Hangul syllable or a CJK
   character takes 3 (0.15.0): a relay keeps 360 bytes of a question (120 of them, the 120 columns
   a quick question may have), 128 of an option or a scope (42) and 64 of a question's header
   (the SSH tunnel 600, 300 and 96). Before a question would be left out, which would take its
@@ -681,7 +684,7 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   the seconds from its `ts` until the hook stops waiting for a decision there, that is its
   `<agent>_wait` (or `simpleterm ask --timeout`) less the time it has waited already, 1 at least (a
   replay's is what is left). The app ends the request's buttons then, without reading
-  `agent-hook.conf`. It is never cut, so a relay's 2048 bytes keep it (16 bytes at most); a copy
+  `agent-hook.conf`. It is never cut, so a relay's 2200 bytes keep it (16 bytes at most); a copy
   nobody decides has none.
 - **Answered in the terminal**: Claude Code keeps its permission hook until the tool it allowed has
   ended, so a hook waiting on the app would go on waiting, and the app go on showing the request,
@@ -1170,8 +1173,8 @@ back to the default) and leaves the rest of the file as it is ([`conf set`](#adm
 - Each alert is encrypted on the server (AES-256-CBC + HMAC-SHA256) with keys that only this
   server's link file and your device hold. The relay sees the event type and ciphertext, not the text.
 - The encrypted alert holds the agent name, the host label you gave in the app, the last folder
-  name of the working directory, and a message of at most 200 characters: the start of the command
-  or file path for a permission request, the question, or the start of the agent's last reply
+  name of the working directory, and a message of at most 200 characters: the command
+  or file path for a permission request (its start and its end), the question, or the start of the agent's last reply
   (OpenCode: the session title). The full tool input and the conversation are never sent.
 - A context report holds only numbers: tokens used, window size, limit percentages, window lengths,
   reset times and the Codex plan name. To compute it the hook reads the end of the agent's
@@ -1180,8 +1183,8 @@ back to the default) and leaves the rest of the file as it is ([`conf set`](#adm
 - Event format v2 (see above) also sends what an agent asks: the command, the file and its change,
   the URL, the MCP call's arguments, the questions, the plan, and the end of a turn's last message
   and background work. The SSH tunnel gets them whole (at most 32 KiB an event); the relay gets
-  a short summary, still encrypted end to end, and no file contents, diffs, MCP arguments or last
-  message. The working folder's full path, the permission mode, the model and the settings folder go
+  a summary, still encrypted end to end (a command of up to 1500 bytes, a longer one's start and
+  end), and no file contents, diffs, MCP arguments or last message. The working folder's full path, the permission mode, the model and the settings folder go
   only to the tunnel.
 - Usage asks: the answer (limits, plan and when they were checked; never an account id, an error text
   or a token) stays in `~/.simpleterm` and goes to the SSH tunnel only. `usage vendor` sends the agent's

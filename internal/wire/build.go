@@ -7,10 +7,11 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 )
 
-// Plaintext sizes (SimpleTerm if/event-v2-limits).
+// Plaintext sizes (SimpleTerm if/event-v2-limits). The relay's is what its envelope of 3072 bytes
+// holds (2207), but for a few.
 const (
 	TunnelMax = 32768
-	RelayMax  = 2048
+	RelayMax  = 2200
 )
 
 // Event is one event as a link's plaintext is made from it. Host, Cwd, Title
@@ -48,6 +49,7 @@ type Meta struct {
 
 type node struct {
 	path, key, v string
+	full         string // v before a limit cut it in its middle
 	gen          string // the path with every index as #
 	t            byte
 	dead         bool
@@ -156,6 +158,62 @@ func (b *builder) shrinkMsg() bool {
 	return true
 }
 
+// approves tells the windows that approve one thing a tool is to do.
+func approves(win string) bool {
+	switch win {
+	case "shell", "edit", "read", "web", "mcp", "other":
+		return true
+	}
+	return false
+}
+
+// shown are the texts of what a tool approval approves, once or always: over a limit they are cut
+// in the middle, with the number of characters left out there (jsonx.CutMiddle), so a part is
+// never taken for the whole.
+var shown = map[string]bool{
+	"req.ask.cmd": true, "req.ask.url": true, "req.ask.text": true, "req.ask.path": true, "req.ask.files.#": true,
+	"req.ask.args": true, "req.ask.change.old": true, "req.ask.change.new": true, "req.ask.change.content": true,
+	"req.ask.change.text": true, "req.scopes.#.label": true,
+}
+
+// msgShort is how many units msg keeps where what is approved needs the room: it repeats its start.
+const msgShort = 40
+
+// askedKeep are the texts that take the room an event has left, and what each keeps while
+// anything else would have to go for it: a long command costs no button, scope or other request.
+var askedKeep = []struct {
+	path string
+	n    int
+}{{"req.ask.cmd", 400}, {"req.ask.url", 400}, {"req.ask.text", 200}}
+
+// asked is the text of askedKeep the approval of win has, nil for none, and what it keeps.
+func (b *builder) asked(win string) (*node, int) {
+	if approves(win) {
+		for _, a := range askedKeep {
+			if n := b.node(a.path); n != nil {
+				return n, a.n
+			}
+		}
+	}
+	return nil, 0
+}
+
+// fit cuts the text n of what is approved to what p has room for in budget, but to no less than
+// keep bytes.
+func (b *builder) fit(n *node, p string, budget, keep int) string {
+	const rec = 40 // the text's record in cut
+	to := max(len(n.v)-(len(p)-budget)-rec, keep)
+	if len(p) <= budget || to >= len(n.v) {
+		return p
+	}
+	if n.full == "" {
+		n.full = n.v
+	}
+	n.v, _ = jsonx.CutMiddle(n.full, 1<<30, to)
+	b.rec(n.path, len(n.full))
+	return b.plain()
+}
+
 // Field limits (SimpleTerm if/event-v2-limits#field-limits) in bytes, for a
 // tunnel and for a relay: 0 no limit, -1 not sent.
 type lim struct{ tunnel, relay int }
@@ -164,13 +222,13 @@ var strLim = map[string]lim{
 	"dir": {1024, -1}, "cfg": {0, -1}, "cfg.path": {1024, -1}, "avs": {0, -1}, "tid": {0, -1}, "pm": {0, -1},
 	"mdl": {0, -1}, "eff": {0, -1},
 	"tms": {0, -1}, "req.nid": {0, -1}, "msock": {256, -1}, "tab": {0, -1}, "bg": {0, -1},
-	"req.tool": {128, 128}, "req.ask.cmd": {8192, 400}, "req.ask.desc": {1024, 200},
+	"req.tool": {128, 128}, "req.ask.cmd": {8192, 1500}, "req.ask.desc": {1024, 200},
 	"req.ask.path": {1024, 256}, "req.ask.file": {1024, 256}, "req.ask.files.#": {1024, 256},
 	"req.ask.change": {0, -1}, "req.ask.change.old": {12288, -1}, "req.ask.change.new": {12288, -1},
 	"req.ask.change.content": {24576, -1}, "req.ask.change.text": {24576, -1},
-	"req.ask.url": {2048, 400}, "req.ask.prompt": {1024, -1},
+	"req.ask.url": {2048, 1500}, "req.ask.prompt": {1024, -1},
 	"req.ask.server": {128, 128}, "req.ask.tool": {128, 128}, "req.ask.args": {4096, -1},
-	"req.ask.msg": {1024, 200}, "req.ask.schema": {8192, -1}, "req.ask.text": {1024, 200},
+	"req.ask.msg": {1024, 200}, "req.ask.schema": {8192, -1}, "req.ask.text": {8192, 1500},
 	// Bytes count a Hangul syllable or a CJK character three times: the relay's question
 	// holds 120 of them (the 120 columns of a quick question, if/relay-push-buttons#choices),
 	// an option 42.
@@ -369,8 +427,16 @@ func Build(e *Event) (string, Meta) {
 		b.title = b.v1("title", e.Title, 64, 256)
 	}
 	if e.HasMsg {
-		b.msg = b.v1("msg", e.Msg, 200, 800)
-		b.msgLen = len(jsonx.Norm(e.Msg, false))
+		if v := jsonx.Norm(e.Msg, false); approves(win) {
+			var cut bool
+			if b.msg, cut = jsonx.CutMiddle(v, 200, 800); cut {
+				b.rec("msg", len(v))
+			}
+			b.msgLen = len(v)
+		} else {
+			b.msg = b.v1("msg", e.Msg, 200, 800)
+			b.msgLen = len(v)
+		}
 	}
 	for _, n := range b.order {
 		if n.dead {
@@ -417,6 +483,11 @@ func Build(e *Event) (string, Meta) {
 			n.kill()
 		} else if c > 0 && len(n.v) > c {
 			b.rec(n.path, len(n.v))
+			if shown[n.gen] && approves(win) {
+				n.full = n.v
+				n.v, _ = jsonx.CutMiddle(n.v, 1<<30, c)
+				continue
+			}
 			n.v = jsonx.Cut(n.v, 1<<30, c)
 			// A plan or a last message cut inside a code block: the block is closed, or the
 			// rest of the text would read as code.
@@ -431,9 +502,18 @@ func Build(e *Event) (string, Meta) {
 			orig[n] = n.live()
 		}
 	}
+	p := b.plain()
+	asked, keep := b.asked(win)
+	if asked != nil && len(p) > budget {
+		if c := jsonx.Cut(b.msg, msgShort, 4*msgShort); b.e.HasMsg && len(c) < len(b.msg) {
+			b.msg, b.msgShrunk = c+"…", true
+			b.rec("msg", b.msgLen)
+			p = b.plain()
+		}
+		p = b.fit(asked, p, budget, keep)
+	}
 	// Step 1: msess (an optional field), then the last item of the first array
 	// that has one; before the first question goes, msg is cut to msgQsUnits units.
-	p := b.plain()
 	for len(p) > budget {
 		if n := b.node("msess"); n != nil {
 			n.kill()
@@ -475,6 +555,9 @@ func Build(e *Event) (string, Meta) {
 			break
 		}
 		p = b.plain()
+	}
+	if asked != nil {
+		p = b.fit(asked, p, budget, 200)
 	}
 	// Step 2: whole objects.
 	for _, name := range [...]string{"req.ask", "req.scopes", "req.modes", "turn", "sub", "req"} {

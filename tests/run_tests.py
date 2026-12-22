@@ -9008,22 +9008,22 @@ def t_v2_tab(s):
         r = json.loads((sd / "cx-rec-sole.json").read_text())
         s.check("tab cx-rec-late-tied: the record takes the multiplexer of the TUI tied to the session by its arguments",
                 r.get("last_prompt") == "tied" and r.get("mux") == "tmux", str(r)[:300])
-        # The relay summary over budget: msess goes first (and is recorded in cut); mux and pane stay.
+        # The relay summary over budget: a long command gives way first; msess, mux and pane stay.
         tctl("/_ctl/reset", {})
         tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, push="suppressed", unknown_error="unknown", max_body=65536)}})
-        big = "".join(chr(0x4E00 + i) for i in range(400))
+        big = "".join(chr(0x4E00 + i) for i in range(600))
         env = {"HERDR_ENV": "1", "HERDR_PANE_ID": "p" * 64, "HERDR_SESSION": "s" * 64}
         sid_big = "tb-big-" + "x" * 121
-        big_in = json.loads(v2_perm(command=big, session=sid_big, cwd="/w/" + "d" * 64))
+        big_in = json.loads(v2_perm(command=big, session=sid_big, cwd="/w/" + "\u6df1" * 64))
         big_in["tool_input"]["description"] = big[:120]
         s.run("claude", json.dumps(big_in), env)
         wait_for(lambda: plains(s.records()).get(sid_big) and plains(tctl("/_ctl/records")["records"]).get(sid_big), 15)
         rel = plains(s.records()).get(sid_big) or ""
         tun_raw = plains(tctl("/_ctl/records")["records"]).get(sid_big) or ""
         jr = json.loads(rel) if rel else {}
-        s.check("tab: relay over budget drops msess first (cut msess 64), keeps mux and pane, within 2048 bytes",
-                bool(rel) and "msess" not in jr and (jr.get("cut") or {}).get("msess") == 64 and jr.get("mux") == "herdr"
-                and jr.get("pane") == "p" * 64 and len(rel.encode()) <= 2048,
+        s.check("tab: relay over budget cuts the command, keeps msess, mux and pane, within 2200 bytes",
+                bool(rel) and jr.get("msess") == "s" * 64 and "msess" not in (jr.get("cut") or {}) and jr.get("mux") == "herdr"
+                and jr.get("pane") == "p" * 64 and len(rel.encode()) <= 2200 and " characters \u2026 " in jr["req"]["ask"]["cmd"],
                 "%d %s" % (len(rel.encode()), json.dumps({k: v for k, v in jr.items() if k not in ("msg", "req", "sid", "cwd", "nonce", "pane")})[:500]))
         s.check("tab: the tunnel keeps msess", json.loads(tun_raw).get("msess") == "s" * 64 if tun_raw else False, tun_raw[:200])
         # Within budget the relay keeps msess.
