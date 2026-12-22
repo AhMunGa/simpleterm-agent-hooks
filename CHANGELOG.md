@@ -28,7 +28,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 - **Script alerts open where they ran:** `simpleterm notify`, `simpleterm ask` and `doctor --send-test` tell the app their tab and tmux or herdr pane.
 - **Done and error pushes start at "needs reply":** until the app sets a level or the device's default, a relay link gets only questions, approvals and sign-ins.
 - **Idle reminders stay in the app and need a turn:** Claude Code's and Grok Build's `idle_prompt` never pushes, and says nothing after a `/model` or `/effort`.
-- **The app knows a new session's model and effort before the first prompt:** Claude Code and Grok Build sessions tell them as they start and at a `/model`.
+- **The app knows a new session's model and effort before the first prompt:** Claude Code and Grok Build sessions tell them as they start, Claude Code also at a `/model`.
 - **Model and effort stay right after a `/clear` or an `/effort`** in Claude Code, and Grok Build's and Antigravity CLI's effort reaches the app too.
 - **Pushes arrive about 4 seconds sooner while the app is closed,** for a device whose link file says `tunnel_routing=1` ([Tunnel first](README.md#through-the-ssh-connection-inside-tmux-too)).
 - **A relay switched off is left alone:** on `service_disabled` the hook stops retrying and waiting there, and skips that relay for a minute.

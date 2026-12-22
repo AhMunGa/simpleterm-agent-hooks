@@ -7486,6 +7486,9 @@ def t_v2_state_turns(s):
         def cc_start(sid, **kw):
             return cc(sid, "UserPromptSubmit", "running", **dict({"prompt": "go on"}, **kw))
 
+        def cc_idle(sid, want):
+            return cc(sid, "Notification", want, notification_type="idle_prompt", message="Claude is waiting for your input")
+
         def cx(sid, name, want, **kw):
             return ("codex", json.dumps(dict({"session_id": sid, "cwd": "/w/repo", "hook_event_name": name}, **kw)), {}, (), want)
 
@@ -7545,6 +7548,11 @@ def t_v2_state_turns(s):
                 cc(sid, "SessionStart", "idle", source="startup", model="claude-opus-5-5"), cc_start(sid),
                 cc(sid, "SessionStart", None, source="compact", model="claude-opus-5-5"), cc_stop(sid, "done"),
                 cc(sid, "SessionStart", "idle", source="resume", model="claude-opus-5-5")]),
+            # Esc while the model writes runs no hook. A resume ends that turn, so no idle_prompt reminds of it; without
+            # one the idle_prompt does, once, and the next prompt's running goes though it was the last state.
+            ("Esc, a resume, idle", lambda sid: [cc_start(sid), cc(sid, "SessionStart", "idle", source="resume"), cc_idle(sid, None),
+                                                 cc_start(sid)]),
+            ("Esc, idle", lambda sid: [cc_start(sid), cc_idle(sid, "question"), cc_idle(sid, None), cc_start(sid)]),
             # A subagent's start and stop go each time and leave the comparison alone.
             ("done with a subagent around it", lambda sid: [
                 cc_start(sid), cc(sid, "SubagentStart", "sub_start", agent_id="ag1", agent_type="explore"), cc_stop(sid, "done"),

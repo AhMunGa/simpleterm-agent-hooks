@@ -108,6 +108,24 @@ func TestModelInfo(t *testing.T) {
 	check("claude effort back to auto", m, e, "claude-opus-5-5", "xhigh")
 	m, e = run("claude", "", `{"session_id":"s1","transcript_path":"`+jrec+`","to_model":"claude-opus-5-5","hook_event_name":"PostModelSwitch"}`, setEffort)
 	check("claude switch after an /effort", m, e, "claude-opus-5-5", "low")
+	// An /effort ends with its process: a resumed session is on its model's own again, until one is set there.
+	resume := `{"session_id":"s1","transcript_path":"` + jrec + `","hook_event_name":"SessionStart","source":"resume"}`
+	maxed := append(lines[:len(lines):len(lines)], local("Set effort level to max (this session only): Maximum capability"))
+	m, e = run("claude", "", resume, maxed...)
+	check("claude resumed after an /effort", m, e, "claude-opus-5-5", "xhigh")
+	m, e = run("claude", "", prompt, maxed...)
+	check("claude resumed, its first prompt", m, e, "claude-opus-5-5", "xhigh")
+	m, e = run("claude", "", prompt, append(maxed[:len(maxed):len(maxed)], setEffort)...)
+	check("claude resumed, a new /effort", m, e, "claude-opus-5-5", "low")
+	// A session without a word of its model in the record: what it started on.
+	fresh := `{"session_id":"s3","transcript_path":"/none","cwd":"/w/c","hook_event_name":"%"}`
+	m, e = run("claude", "", strings.Replace(fresh, `"%"`, `"SessionStart","source":"startup","model":"claude-opus-5-5"`, 1))
+	check("claude fresh", m, e, "claude-opus-5-5", "xhigh")
+	m, e = run("claude", "", strings.Replace(fresh, "%", "UserPromptSubmit", 1))
+	check("claude fresh, its first prompt", m, e, "claude-opus-5-5", "xhigh")
+	m, e = run("claude", "", strings.Replace(fresh, `"%"`, `"SessionEnd","reason":"clear"`, 1))
+	check("claude fresh, /clear", m, e, "claude-opus-5-5", "xhigh")
+	_ = os.Remove(filepath.Join(d, ".simpleterm", "run", "s1.mdl"))
 	// /clear: the new session's SessionStart names no model; it is the one the session before had.
 	m, e = run("claude", "", `{"session_id":"s1","transcript_path":"`+jrec+`","cwd":"/w/c","hook_event_name":"SessionEnd","reason":"clear"}`, lines...)
 	check("claude /clear, the session before", m, e, "claude-opus-5-5", "xhigh")

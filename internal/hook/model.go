@@ -83,27 +83,33 @@ func (h *Hook) modelInfo() {
 	switch h.Agent {
 	case "claude":
 		pick(&m, &e, h.In.Model, h.In.Effort)
-		tm, te, set := claudeModel(h.recTail())
-		if m == "" && tm == "" {
-			// The session after a /clear: its SessionStart names no model [measured 2.1.354].
-			m, set = h.modelHandIn()
+		before, since := h.claudeRecord()
+		om, oe, _ := claudeModel(before)
+		tm, te, set := claudeModel(since)
+		if m == "" && tm == "" && om == "" {
+			// No request and no /model in the record yet: what the session was last told to run.
+			m, set = h.toldModel()
 		}
 		if m == "" {
 			// No model in the input: the transcript's last word on it, and its effort.
 			m = tm
 			first(&e, te)
+			first(&m, om)
 		}
-		// SessionStart and PostModelSwitch name the model just set: an effort set in this
-		// session goes on with it, else it has the one Claude Code starts it with, then the
-		// transcript's (a session without one is new).
+		// SessionStart and PostModelSwitch name the model just set: an effort set since this
+		// process began goes on with it, else it has the one Claude Code starts it with, then
+		// the transcript's, of the same model only (a session without a transcript is new).
 		first(&e, set)
 		if e == "" && m != "" {
 			e = claudeEffort(m, h.DirV)
 		}
-		// The transcript's effort only for its own model, not for one just switched to.
 		if sameModel(m, tm) {
 			first(&e, te)
 		}
+		if sameModel(m, om) {
+			first(&e, oe)
+		}
+		h.keepModel(m, e)
 	case "codex":
 		pick(&m, &e, h.In.Model, "")
 		tm, te := codexModel(h.recTail())
@@ -142,9 +148,56 @@ func (h *Hook) modelInfo() {
 	h.Mdl, h.Eff = m, e
 }
 
-// modelHandOut and modelHandIn pass the model on a /clear: Claude Code goes on in the same process
-// with the same model under a new session id, and tells the new session none. Named by the
-// folder and taken within two minutes, as bgHandOut's.
+// A Claude Code session's <session>.mdl: line 1 the model it started on or was switched to, 2 its
+// effort, 3 how long the transcript was when this process began. An /effort ends with its
+// process, a resumed session starts on its model's own again [measured 2.1.354], so what the
+// transcript says of the effort counts from there.
+func (h *Hook) keepModel(m, e string) {
+	f := h.run(h.Sid + ".mdl")
+	from := sys.Line(f, 3)
+	switch {
+	case h.Event == "SessionStart" && h.Src != "compact":
+		from = itoa(max(sys.Size(inputFile(h.TPath)), 0))
+	case h.Event != "PostModelSwitch" || m == "":
+		return
+	}
+	_ = sys.Write(f, m+"\n"+e+"\n"+from+"\n")
+}
+
+// claudeRecord is the end of the transcript, parted where this process began.
+func (h *Hook) claudeRecord() (before, since string) {
+	s := h.recTail()
+	if h.Event == "SessionStart" && h.Src != "compact" {
+		return s, ""
+	}
+	from, ok := sys.Uint(sys.Line(h.run(h.Sid+".mdl"), 3))
+	// The tail ends with the file: what is longer than the part since then came before.
+	if n := sys.Size(inputFile(h.TPath)) - from; ok && n >= 0 && n < int64(len(s)) {
+		k := len(s) - int(n)
+		return s[:k], s[k:]
+	}
+	return "", s
+}
+
+// toldModel is the model the session was last told to run: its own mark, or, as it starts after a
+// /clear, that of the session before. Claude Code goes on there in the same process with the same
+// model and effort under a new id, and its SessionStart names none [measured 2.1.354].
+func (h *Hook) toldModel() (model, eff string) {
+	f := h.run(h.Sid + ".mdl")
+	if h.Event == "SessionStart" && h.Src == "clear" {
+		// Named by the folder and taken within two minutes, as bgHandOut's.
+		f = h.run("mdl." + wire.Key(h.Cwd))
+		defer os.Remove(f)
+		if a, ok := sys.Age(f); !ok || a > 2*time.Minute {
+			return "", ""
+		}
+	}
+	if model = sys.Line(f, 1); !mdlOK(model) {
+		return "", ""
+	}
+	return model, effOf(sys.Line(f, 2))
+}
+
 func (h *Hook) modelHandOut() {
 	if h.Agent != "claude" || h.Reason != "clear" {
 		return
@@ -152,21 +205,6 @@ func (h *Hook) modelHandOut() {
 	if h.modelInfo(); h.Mdl != "" {
 		_ = sys.Write(h.run("mdl."+wire.Key(h.Cwd)), h.Mdl+"\n"+h.Eff+"\n")
 	}
-}
-
-func (h *Hook) modelHandIn() (model, eff string) {
-	if h.Event != "SessionStart" || h.Src != "clear" {
-		return "", ""
-	}
-	f := h.run("mdl." + wire.Key(h.Cwd))
-	if a, ok := sys.Age(f); ok && a < 2*time.Minute {
-		model, eff = sys.Line(f, 1), effOf(sys.Line(f, 2))
-	}
-	_ = os.Remove(f)
-	if !mdlOK(model) {
-		return "", ""
-	}
-	return model, eff
 }
 
 // claudeKey is a Claude model as its ids and its names have in common, [1m] and (1M context)
@@ -190,7 +228,7 @@ func claudeMain(q string) bool {
 // What Claude Code answers a /model and an /effort in the transcript, colors and backquotes aside.
 var (
 	reANSI       = regexp.MustCompile("\x1b\\[[0-9;]*m")
-	reSetModel   = regexp.MustCompile("^<local-command-stdout>(?:Set model to|Kept model as) ([^<\n]+?)(?: and saved as your default[^<\n]*)?(?:</local-command-stdout>|\n|$)")
+	reSetModel   = regexp.MustCompile("^<local-command-stdout>(?:Set model to|Kept model as) (?:`([^`<\n]+)`|([^`<\n]+?)(?: and saved as your default[^<\n]*| for this session[^<\n]*)?(?:</local-command-stdout>|\n|$))")
 	reSetEffort  = regexp.MustCompile("^<local-command-stdout>Set effort level to ([A-Za-z]+)\\b")
 	reAutoEffort = regexp.MustCompile("^<local-command-stdout>(?:Effort (?:level )?set to auto|Cleared effort)\\b")
 )
@@ -241,7 +279,7 @@ func claudeModel(s string) (model, eff, set string) {
 			} else if reAutoEffort.MatchString(t) {
 				set, eff = "", ""
 			} else if m := reSetModel.FindStringSubmatch(t); m != nil {
-				say(strings.ReplaceAll(m[1], "`", ""), "")
+				say(m[1]+m[2], "")
 			}
 		}
 	})

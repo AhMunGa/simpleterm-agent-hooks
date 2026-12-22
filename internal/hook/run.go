@@ -333,6 +333,7 @@ func (h *Hook) idleAlert() {
 	h.MsgF = h.Last
 	h.prep(nil)
 	h.send("question", h.Rid, "tunnel", "", "")
+	h.turnEnded()
 	h.turnClose()
 }
 
@@ -344,6 +345,12 @@ func (h *Hook) sessBegins() {
 	if h.Src == "compact" {
 		return
 	}
+	// The first prompt's hook was quicker than this one: the session does not rest.
+	if st, err := os.Stat(h.run(h.Sid + ".turn")); err == nil && st.ModTime().After(h.T0) {
+		return
+	}
+	// A turn its last run left open (Esc, then the end) is over.
+	h.turnClose()
 	if f := h.sessFile(); f != "" && !sys.IsFile(f+".json") {
 		h.sessTurn("idle", "")
 	}

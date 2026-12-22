@@ -292,7 +292,7 @@ app.
 | Claude `Stop` with no schedule left, turn started by a schedule | `done` to the SSH tunnel only, at once (the app lists it without an alert); one that ends asking you something is a plain `done` | `done_scheduled` (`done` when it asks) |
 | Claude `PostToolUseFailure` with `is_interrupt` (Esc; not for a subagent's tool, `agent_id` set) | none | idle |
 | Claude `SessionStart` (not of a compaction) | `state` `idle` with the model the session starts on (SSH tunnel only) | none |
-| Claude `PostModelSwitch` | none (the new model with the context, or alone in a `usage` report; SSH tunnel only) | none |
+| Claude `PostModelSwitch` | none (the new model with the context, or alone in a `usage` report, also with `usage=0`; SSH tunnel only) | none |
 | Claude `PostCompact` | none (context) | none |
 | Claude `SessionEnd`, `SubagentStart`, `SubagentStop` | `state` `ended`, `sub_start`, `sub_stop` (SSH tunnel only) | none |
 | Codex `PermissionRequest` | `permission`, to the SSH tunnel first; to the relay (waits up to 60 s) only when no tunnel answered, else an alert there | none |

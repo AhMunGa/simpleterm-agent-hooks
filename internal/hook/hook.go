@@ -53,7 +53,7 @@ type Hook struct {
 	XFlags           string
 	UsageV1, UsageV2 string
 	WaitOv           string
-	StForce          bool // an OpenCode View sends its state though it went last
+	StForce          bool // a session's start and an OpenCode View send their state though it went last
 
 	// What the waits look at: the request's fingerprint, its tool, the notification's
 	// type, and the subagent it came from.
