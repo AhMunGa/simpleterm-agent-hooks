@@ -235,8 +235,8 @@ OpenCode 2.x.
 The plugin sends no alerts until the app links this server. In SimpleTerm, connect a tab to the
 server, open the **Agents** panel and choose **Set up agent alerts**, then **Link this device**
 (relay push must be on in Settings > Notifications). The app writes one link file per device to
-`~/.simpleterm/links/<linkId>.conf`, holding the relay address and the keys for that device: over SFTP, or with
-`simpleterm-hook link put` over the SSH connection itself ([Admin commands](#admin-commands)).
+`~/.simpleterm/links/<linkId>.conf`, holding the relay address and the keys for that device, with `simpleterm-hook link put` over the SSH
+connection itself ([Admin commands](#admin-commands)).
 Revoking the link in the app stops delivery at the relay. Deleting the file stops the hook from
 sending.
 
@@ -862,7 +862,7 @@ by comparing versions:
 
 ```
 $ simpleterm-hook version --json
-{"v":1,"version":"0.18.0","caps":["admin-v1","state","link","conf","alerts","reinstall","setup"]}
+{"v":1,"version":"0.19.0","caps":["admin-v1","state","link","conf","alerts","reinstall","setup"]}
 ```
 
 | Cap | Commands |

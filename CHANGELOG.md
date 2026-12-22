@@ -10,31 +10,30 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
   the section becomes the release's notes (scripts/release-notes.py), and release-binaries.yml refuses a tag without it.
 -->
 
-## Unreleased
+## 0.19.0 - 2026-12-22
 
-- **The app can set up alerts on a server without SFTP:** `state`, `setup`, `link`, `conf`, `alerts` and `reinstall` work as JSON over SSH ([Admin commands](README.md#admin-commands)).
-- **The app changes a setting by its key:** `conf set` takes `{"set":{...}}` and rewrites only those lines, keeping comments, CRLF and other keys ([Admin commands](README.md#admin-commands)).
-- **The app marks a plugin to reinstall by its agent:** `reinstall set` takes `{"add":[...],"remove":[...]}` and edits the mark; `state` lists the agents ([Admin commands](README.md#admin-commands)).
-- **`scan` no longer reports `channel` or `direct`:** every plugin follows `release`, and a Copilot plugin installed without the marketplace reads as missing.
-- **A failed Claude Code turn writes only `error` to the screen,** with no `idle` before it.
-- **Every link takes answers and decisions on questions:** a link file's `fmt` line is no longer read.
-- **Each event goes to the app's tunnel once:** `held` counts as `suppressed`, and no `hold_sec` is waited out: the relays get the event at once.
-- **The app knows how long a request waits:** each copy a device can decide carries `wait_sec`, the seconds its hook still waits ([What it sends](README.md#what-it-sends)).
-- **Each device has its own default alert level:** its link file says it (`alerts=`), so a phone at none keeps no approval from a tablet ([Admin commands](README.md#admin-commands)).
-- **The app knows whether a level is the session's own:** a state says `default` for a session you gave no level.
-- **A failed write says why:** the admin commands tell a full disk (`no-space`) and a read-only one from missing permission ([Admin commands](README.md#admin-commands)).
-- **A long poll is always 25 seconds:** `poll_wait` is no longer read, and `conf set` refuses it ([Configuration](README.md#configuration)).
-- **A relay with status pushes off gets none for a minute:** after `status-disabled` no done, error or notify goes there, while approvals and questions do.
-- **A relay that refuses a decision poll is not asked again,** and repeated 429s back off from 2 to 16 seconds ([Retries](README.md#what-it-sends)).
-- **Long Korean questions keep their choice buttons on a phone:** the alert's text is cut to 100 characters before a question would be dropped.
-- **Script alerts open where they ran:** `simpleterm notify`, `simpleterm ask` and `doctor --send-test` tell the app their tab and tmux or herdr pane.
-- **Done and error pushes start at "needs reply":** until the session or the device has a level, a relay link gets only questions, approvals and sign-ins.
+- **The app sets a server up in one tap, without SFTP:** everything it reads and changes here goes through the program over SSH ([Admin commands](README.md#admin-commands)).
+- **Each device has its own alert level:** a phone set to none no longer silences your tablet, as one shared level per server did ([Configuration](README.md#configuration)).
+- **Done and error pushes start at "needs reply":** until the session or the device has a level, a phone gets pushes only for questions, approvals and sign-ins.
 - **Idle reminders stay in the app and need a turn:** Claude Code's and Grok Build's `idle_prompt` never pushes, and says nothing after a `/model` or `/effort`.
-- **The app knows a session's model and effort before the first prompt:** Claude Code and Grok Build tell them at the start, Claude Code also at a `/model`.
-- **Model and effort stay right after a `/clear` or an `/effort`** in Claude Code, and Grok Build's and Antigravity CLI's effort reaches the app too.
-- **Pushes arrive about 4 seconds sooner while the app is closed,** for a device whose link file says `tunnel_routing=1` ([Tunnel first](README.md#through-the-ssh-connection-inside-tmux-too)).
-- **A relay switched off is left alone:** on `service_disabled` the hook stops retrying and waiting there, and skips that relay for a minute.
 - **A loop of short turns pushes once:** a second done (or error) within 45 s goes to the app only, unless you typed that turn ([Configuration](README.md#configuration)).
+- **Pushes arrive about 4 seconds sooner while the app is closed,** on a server the app reaches over SSH ([Tunnel first](README.md#through-the-ssh-connection-inside-tmux-too)).
+- **The app shows a session's model and effort before the first prompt:** Claude Code and Grok Build tell them at the start, Claude Code also at a `/model`.
+- **Model and effort stay right after a `/clear` or an `/effort`** in Claude Code, and Grok Build's and Antigravity CLI's effort reaches the app too.
+- **The app can count down a waiting request:** each copy you can answer says how many seconds its hook still waits ([What it sends](README.md#what-it-sends)).
+- **Long Korean questions keep their choice buttons on a phone:** the alert's text is cut to 100 characters before a question would be dropped.
+- **Every linked device can answer questions:** a link file's `fmt` line is no longer read.
+- **Script alerts open where they ran:** `simpleterm notify`, `simpleterm ask` and `doctor --send-test` tell the app their tab and tmux or herdr pane.
+- **A failed Claude Code turn shows only its error on the tab,** without a moment of idle before it.
+- **Two devices changing one server keep each other's changes:** a setting or a session's level is written as its own line, and the file's other lines stay.
+- **A setting that could not be saved says why:** a full disk, a read-only one and a missing permission are told apart ([Admin commands](README.md#admin-commands)).
+- **No push waits for the app to let go of it:** an event goes to the app's tunnel once and to the relays at once.
+- **A relay switched off is left alone:** the hook stops retrying and waiting there, and skips that relay for a minute.
+- **A relay with status pushes off gets none for a minute,** while approvals and questions still go there.
+- **A relay that refuses an answer's poll is not asked again,** and repeated "too many requests" back off from 2 to 16 seconds ([Retries](README.md#what-it-sends)).
+- **`poll_wait` is gone from `agent-hook.conf`:** a long poll is always 25 seconds ([Configuration](README.md#configuration)).
+- **`scan` no longer reports `channel` or `direct`:** every plugin follows `release`, and a Copilot plugin installed without the marketplace reads as missing.
+- **Only the program changed:** the plugins' hooks are 0.17.0's, so `simpleterm-hook self-update` is the whole update and a 0.17.0 plugin keeps working.
 
 ## 0.18.0 - 2026-12-21
 
