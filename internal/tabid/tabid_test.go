@@ -891,6 +891,8 @@ func TestMuxInherited(t *testing.T) {
 		{"in an Orca chat", under(p(70, 1, "Orca", "/Applications/Orca.app/Contents/MacOS/Orca")), chatEnv, mux("orca", leaf, "", "")},
 		{"in a chat of an Orca started inside tmux", under(p(70, 60, "node", "node /d/orca/orcad-server.js"), p(60, 1, "tmux: server", "tmux")),
 			map[string]string{"TMUX": tmuxEnv["TMUX"], "TMUX_PANE": "%3", "ORCA_PANE_KEY": chatEnv["ORCA_PANE_KEY"]}, mux("orca", leaf, "", "")},
+		{"tmux started by an Orca chat", under(p(70, 60, "tmux: server", "tmux"), p(60, 1, "node", "node /d/orca/orcad-server.js")),
+			map[string]string{"TMUX": tmuxEnv["TMUX"], "TMUX_PANE": "%3", "ORCA_PANE_KEY": chatEnv["ORCA_PANE_KEY"]}, mux("tmux", "%3", "", "/tmp/tmux-501/default")},
 		{"Orca variables outside Orca", under(), orcaEnv, inherited},
 		{"Orca variables under another node", under(p(70, 1, "node", "node server.js")), orcaEnv, inherited},
 		{"tmux inside an Orca terminal", under(p(70, 1, "tmux: server", "tmux")), orcaTmux, mux("tmux", "%3", "", "/tmp/tmux-501/default")},
