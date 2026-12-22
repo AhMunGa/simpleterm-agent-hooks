@@ -4,10 +4,12 @@
 package tabid
 
 import (
+	"encoding/json"
 	"os"
 	"os/user"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -225,7 +227,10 @@ type kind struct {
 	// screen is the command that prints the bottom of the hook's own pane, nil where none does;
 	// every is how often it may run.
 	screen func(pane string) []string
-	every  time.Duration
+	// told is the command that prints what the agents in its panes say of themselves (OSC 7501),
+	// which it keeps for each pane (Tab.Blocked reads it), nil where none does.
+	told  func() []string
+	every time.Duration
 }
 
 // kinds are the multiplexers in the order that decides when the ancestors do not: herdr
@@ -299,7 +304,9 @@ func init() {
 			clients: (*detector).zellijClients,
 			// No screen: dump-screen prints where the user has scrolled to, without the lines
 			// below (with --full too), and nothing says that a pane is scrolled. What is not on
-			// it may still be there.
+			// it may still be there. What an agent told of itself stands there either way.
+			told:  func() []string { return []string{Tool("zellij"), "action", "list-panes", "--json", "--all"} },
+			every: 2 * time.Second,
 		},
 		{
 			// Orca (1.4.316, measured) names a pane by its tab and its leaf in one key, too long for
@@ -352,6 +359,60 @@ func (t Tab) ScreenCmd() ([]string, time.Duration) {
 		return nil, 0
 	}
 	return k.screen(t.Pane), k.every
+}
+
+// ToldCmd is the command whose output Blocked reads, and how often it may run; nil where the
+// multiplexer keeps nothing its agents say of themselves.
+func (t Tab) ToldCmd() ([]string, time.Duration) {
+	k := kindOf(t.Mux)
+	if t.Pane == "" || k == nil || k.told == nil {
+		return nil, 0
+	}
+	return k.told(), k.every
+}
+
+// Blocked tells from Zellij's list of panes (0.46.1, measured) whether app says in this pane that
+// it waits for the user; ok is false for a list without the pane. The record of an agent that was
+// killed stays: it counts only for one that runs.
+func (t Tab) Blocked(out, app string) (blocked, ok bool) {
+	var panes []struct {
+		ID     int64 `json:"id"`
+		Plugin bool  `json:"is_plugin"`
+		Status []struct {
+			App   string  `json:"app"`
+			ID    *string `json:"id"`
+			State string  `json:"state"`
+		} `json:"program_status"`
+	}
+	if json.Unmarshal([]byte(out), &panes) != nil {
+		return false, false
+	}
+	for _, p := range panes {
+		if p.Plugin || "terminal_"+strconv.FormatInt(p.ID, 10) != t.Pane {
+			continue
+		}
+		for _, s := range p.Status {
+			// One with an id is a part of the program's own (a sub-agent).
+			if s.App == app && s.ID == nil {
+				return strings.EqualFold(s.State, "blocked"), true
+			}
+		}
+		return false, true
+	}
+	return false, false
+}
+
+// InPane tells by the variables alone, with no look at other processes, whether this run may be
+// in a pane that ScreenCmd or ToldCmd can look at.
+func InPane() bool {
+	for _, k := range kinds {
+		if k.screen != nil || k.told != nil {
+			if pane, _, _, ok := k.vars(os.Getenv); ok && pane != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func hasWord(args, w string) bool {

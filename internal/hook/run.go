@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/ctl"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/fault"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
@@ -357,14 +358,6 @@ func (h *Hook) sessBegins() {
 	h.StForce = false
 }
 
-// failed: the turn ended on an error (ev error or auth).
-func (h *Hook) failed(ev, end, msg string) {
-	h.MsgF = msg
-	h.prep(h.turnParams(end, "", false))
-	h.alert(ev)
-	h.turnEnded()
-}
-
 // interrupted: Esc or Ctrl+C ended the turn; no Stop follows.
 func (h *Hook) interrupted() {
 	h.noteTurn()
@@ -372,16 +365,6 @@ func (h *Hook) interrupted() {
 	h.sendState("idle", h.turnParams("interrupt", "", false))
 	h.turnClose()
 	h.sessTurn("idle", "")
-}
-
-func stopError(name string) (ev, end string) {
-	switch name {
-	case "authentication_failed", "oauth_org_not_allowed", "cloud_credential_error":
-		return "auth", "error"
-	case "rate_limit":
-		return "error", "limit"
-	}
-	return "error", "error"
 }
 
 // inWorkspace tells whether a path is inside one of Antigravity's workspace folders. One
@@ -408,11 +391,15 @@ func (h *Hook) handle() {
 	key := h.Agent + ":" + h.Event
 	late := false
 	switch key {
+	case "agy:PreToolUse":
+		// Any call: the one before it is over, answered or allowed.
+		h.agyCallOver()
 	case "agy:PreInvocation":
 		// It runs before every model call; only the first of a turn is its start. A later one
 		// still ends the session's kept waits (the answer to ask_question) and heals the usage
 		// entry (usageAsk).
 		late = h.In.Invocation != "" && h.In.Invocation != "0"
+		h.agyCallOver()
 		if late {
 			h.usageAsk()
 			if !hasWaits(h.runDir(), "agy."+h.AwSid) {
@@ -543,19 +530,15 @@ func (h *Hook) permission() {
 
 func (h *Hook) sessionEnd() {
 	if h.Agent == "copilot" && h.Reason == "error" {
-		if ev, text := h.copilotEnd(); ev != "" {
-			if ev == "error" {
-				text = sys.Line(h.run(h.Sid+".cerr"), 1)
-			}
-			first(&text, "error: the session ended on an error")
+		if t, say, ok := h.copilotEnd(); ok {
 			h.Last, h.TLast = "", ""
-			h.failed(ev, "error", text)
+			h.failed(t, say)
 		}
 	}
-	for _, e := range [...]string{".cerr", ".schedtasks", ".cronids", ".aw.sent"} {
+	for _, e := range [...]string{".cerr", ".fault", ".schedtasks", ".cronids", ".aw.sent"} {
 		_ = os.Remove(h.run(h.Sid + e))
 	}
-	// A watch for a refused sign-in ends with a Copilot session. Codex keeps the children of
+	// A watch for a failed turn ends with a Copilot session. Codex keeps the children of
 	// a hook that ended in time (measured), so the watch of its last turn reads on.
 	if h.Agent != "codex" {
 		_ = os.Remove(h.run(h.Sid + ".aw"))
@@ -668,8 +651,7 @@ func (h *Hook) claude() {
 		h.sessTurn("idle", "")
 	case "StopFailure":
 		h.noteTurn()
-		ev, end := stopError(in.Err)
-		h.failed(ev, end, in.Err+": "+h.Last)
+		h.failed(h.told(), h.Last)
 		h.usageReport()
 		h.printState("error", "")
 		h.turnClose()
@@ -695,7 +677,7 @@ func (h *Hook) codex() {
 		h.newTurn(h.Prompt)
 	case "PostModelRequest":
 		if rollout != "" && wire.IsID(h.Tid) {
-			h.authWatch("cx", rollout, h.Tid)
+			h.failWatch("cx", rollout, h.Tid)
 		}
 	case "Stop":
 		h.noteTurn()
@@ -766,11 +748,11 @@ func (h *Hook) opencode() {
 		}
 	case "StopFailure":
 		h.noteTurn()
-		ev := "error"
-		if strings.Contains(h.In.Err, "Auth") || strings.Contains(h.In.Err, "auth") {
-			ev = "auth"
+		if b := h.In.TurnBy; b == "schedule" || b == "user" {
+			h.PromptBy = b
+			h.turnMark()
 		}
-		h.failed(ev, "error", h.In.Err+": "+h.Last)
+		h.failed(h.told(), h.Last)
 		h.sessTurn("idle", "")
 	case "StopCancelled":
 		// The plugin's report of session.execution.interrupted for the session's own turn
@@ -801,9 +783,10 @@ func (h *Hook) agy() {
 		case "run_command", "write_file", "edit_file", "read_file", "call_mcp_tool":
 			// This hook runs before every call, before agy's permission policy: only with
 			// agy_wait > 0 (opt-in), and then only when no tunnel answers (an app that is
-			// connected sees agy's own prompt), does a request go out and wait. agy asks before
-			// a read only outside the workspace.
-			if len(h.Links) == 0 || h.waitCap("agy") <= 0 || (h.Tool == "read_file" && h.inWorkspace(in.Path)) {
+			// connected sees agy's own prompt), does a request go out and wait. Else the pane is
+			// looked at for the window (agyCall). agy asks before a read only outside the
+			// workspace.
+			if len(h.Links) == 0 || (h.Tool == "read_file" && h.inWorkspace(in.Path)) {
 				return
 			}
 			d := in.Detail
@@ -812,8 +795,13 @@ func (h *Hook) agy() {
 				d = in.Server + "/" + in.MTool
 			}
 			h.MsgF = "approve " + h.Tool + ": " + d
+			if h.waitCap("agy") <= 0 {
+				h.agyCall()
+				return
+			}
 			if h.tunnelProbe() {
 				h.log("permission tunnel-answered: no request")
+				h.agyCall()
 				return
 			}
 			h.ask("agy_tool")
@@ -834,6 +822,7 @@ func (h *Hook) agy() {
 func (h *Hook) agyStop() {
 	in := &h.In
 	h.noteTurn()
+	h.agyCallOver()
 	if in.Err == "null" {
 		in.Err = ""
 	}
@@ -855,12 +844,9 @@ func (h *Hook) agyStop() {
 	h.Last = ""
 	if in.Err != "" {
 		// The text is Google's API error, and no field tells the kind.
-		ev := "error"
-		if strings.Contains(in.Err, "Error 401") || strings.Contains(in.Err, "UNAUTHENTICATED") || strings.Contains(in.Err, "API_KEY_INVALID") {
-			ev = "auth"
-		}
-		first(&in.Ended, "error")
-		h.failed(ev, "error", in.Ended+": "+in.Err)
+		t, _ := readAgyTurn(inputFile(h.TPath))
+		h.TurnBy = t.by
+		h.failed(fault.Told{Text: jsonx.Decode(in.Err)}, in.Err)
 	} else if in.FullyIdle == "true" || in.FullyIdle == "false" {
 		// A turn a schedule woke rests while a schedule is left, and its last one is the quiet
 		// done of if/hook-events-scheduled#scheduled-end; any other turn with only schedules left is done.
@@ -964,8 +950,7 @@ func (h *Hook) grok() {
 		if h.Event == "Stop" {
 			h.stopFlow()
 		} else {
-			ev, end := stopError(in.Err)
-			h.failed(ev, end, in.Err+": "+h.Last)
+			h.failed(h.told(), h.Last)
 			h.turnCleanup()
 			h.turnClose()
 		}
@@ -1048,12 +1033,12 @@ func (h *Hook) copilot() {
 		if in.Recoverable == "true" {
 			_ = sys.Write(h.run(h.Sid+".cerr"), jsonx.Trim(msg, 200, 800)+"\n")
 			if rec := h.copilotRecord(); in.ErrContext == "model_call" && rec != "" {
-				h.authWatch("cop", rec, "")
+				h.failWatch("cop", rec, "")
 			}
 			return
 		}
 		h.noteTurn()
-		h.failed("error", "error", msg)
+		h.failed(h.told(), h.Last)
 		h.sessTurn("idle", "")
 	}
 }

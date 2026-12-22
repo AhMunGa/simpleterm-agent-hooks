@@ -413,9 +413,10 @@ func (x *specer) req(rk string) []int {
 	case "oc_form":
 		win, tool, wait = "question", "question", "none"
 		asID(x.fs("request_id"))
-	case "agy_tool", "agy_ask":
+	case "agy_tool", "agy_ask", "agy_seen":
+		// agy_seen: agy's own window is open (its hook looked), answered there alone.
 		tool, wait = x.fs("toolCall.name"), "hidden"
-		if rk == "agy_ask" {
+		if rk != "agy_tool" {
 			wait = "none"
 		}
 		switch tool {
@@ -489,7 +490,7 @@ func (x *specer) req(rk string) []int {
 	x.put("req.id", 's', id)
 	nid := ""
 	switch rk {
-	case "agy_tool", "agy_ask":
+	case "agy_tool", "agy_ask", "agy_seen":
 		nid = x.fr("stepIdx")
 	case "agy_plan":
 		nid = x.fr("plan.stepIdx")
@@ -615,7 +616,7 @@ func (x *specer) ask(rk, win, tool string) {
 		}
 	case "oc_form":
 		x.askQs("form.fields", qFields{"description", "title", "type", "options", "label", "description", "multiselect"}, false)
-	case "agy_tool", "agy_ask":
+	case "agy_tool", "agy_ask", "agy_seen":
 		switch win {
 		case "shell":
 			x.askShell(x.fs("toolCall.args.CommandLine"), "")
@@ -717,6 +718,13 @@ func (x *specer) turn() {
 	x.o("turn")
 	x.s1("turn.end", x.p["end"])
 	x.s1("turn.by", x.p["by"])
+	if k := x.p["ekind"]; k != "" {
+		x.o("turn.err")
+		x.s1("turn.err.kind", k)
+		x.r("turn.err.http", x.p["ehttp"])
+		x.r("turn.err.reset", x.p["ereset"])
+		x.b("turn.err.again", x.p["eagain"])
+	}
 	x.b("turn.asks", x.p["asks"])
 	x.sk("turn.last", x.p["last"])
 	x.b("turn.late", x.p["late"])

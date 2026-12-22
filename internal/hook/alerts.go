@@ -571,10 +571,14 @@ func (h *Hook) holdRelays(ev, rid string) holds {
 	h.alertLevel(false, false, false)
 	wants := ev == "permission" || ev == "question" || ev == "auth" ||
 		(ev == "done" && h.Spec != nil && h.Spec.Has("turn.asks", "true"))
-	cool, kept, loudest := !wants && h.cooling(ev), 0, "none"
+	// A loop that fails the same way again was told of once.
+	again := h.Spec != nil && h.Spec.Has("turn.err.again", "true")
+	cool, kept, loudest := again || (!wants && h.cooling(ev)), 0, "none"
 	for _, l := range relays {
 		lvl := h.linkLevel(l)
-		if lvl == "none" || (lvl == "needs-reply" && !wants) {
+		// An agent stopped by an error waits for its person as one that asks does
+		// (if/session-alerts-hook#levels).
+		if lvl == "none" || (lvl == "needs-reply" && !wants && ev != "error") {
 			kept++
 			out[l.ID] = true
 			if lvl != "none" {

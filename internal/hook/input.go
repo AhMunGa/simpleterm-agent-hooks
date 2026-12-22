@@ -17,18 +17,21 @@ const maxInput = 262144
 
 // eventFields are values of the event that only its handler reads.
 type eventFields struct {
-	Detail, Desc, Question, Err   string
-	Kind, FirstInput              string // Codex notify
-	CtxTok, Model, Effort         string
-	Interrupt                     bool
-	Status                        string // Codex PostModelRequest
-	TurnBy, View                  string // OpenCode
-	Feedback, Path, Server, MTool string // Antigravity
-	Workspaces                    []string
-	LastInput, Invocation, Steps  string
-	FullyIdle, Ended              string
-	Recoverable, ErrContext       string // Copilot
-	Stamp, Key                    string
+	Detail, Desc, Question, Err string
+	// What a failed turn's event says beside Err: the server's answer (Claude Code, Grok Build),
+	// and as fields its code, HTTP status and the time a limit ends (OpenCode, our plugin's).
+	ErrText, ErrCode, ErrStatus, ErrReset string
+	Kind, FirstInput                      string // Codex notify
+	CtxTok, Model, Effort                 string
+	Interrupt                             bool
+	Status                                string // Codex PostModelRequest
+	TurnBy, View                          string // OpenCode
+	Feedback, Path, Server, MTool         string // Antigravity
+	Workspaces                            []string
+	LastInput, Invocation, Steps          string
+	FullyIdle, Ended                      string
+	Recoverable, ErrContext               string // Copilot
+	Stamp, Key                            string
 }
 
 // readInput reads the event (256 KiB at most). The rest of a larger one is read and
@@ -57,7 +60,7 @@ func wanted(agent string) []string {
 	switch agent {
 	case "claude", "opencode":
 		w := f("hook_event_name notification_type tool_name tool_input.command tool_input.file_path tool_input.url tool_input.description " +
-			"tool_input.questions.0.question session_id cwd message last_assistant_message error transcript_path context_tokens model " +
+			"tool_input.questions.0.question session_id cwd message last_assistant_message error error_details error_code error_status error_reset transcript_path context_tokens model " +
 			"to_model effort prompt source stop_hook_active is_interrupt agent_id tool_use_id prompt_id permission_mode agent_type agent_name " +
 			"agent_background parent_agent_id reason request_id parent_session_id message_id title turn_by oc_tab.bind oc_tab.bg oc_tab.st oc_tab.n oc_tab.pid view_state")
 		for k := range 8 {
@@ -78,7 +81,7 @@ func wanted(agent string) []string {
 		}
 		return w
 	case "grok":
-		return f("hook_event_name hookEventName notificationType sessionId cwd message lastAssistantMessage error reason promptId timestamp " +
+		return f("hook_event_name hookEventName notificationType sessionId cwd message lastAssistantMessage error errorDetails reason promptId timestamp " +
 			"prompt stop_hook_active permissionMode agentId agent_id subagentId agentType subagentType toolName toolUseId transcriptPath transcript_path")
 	case "copilot":
 		return f("hookName hook_event_name hookEventName sessionId session_id cwd transcriptPath transcript_path message notification_type " +
@@ -139,6 +142,14 @@ func (h *Hook) parse() {
 			in.FirstInput = v
 		case "error", "error.name":
 			in.Err = v
+		case "error_details", "errorDetails":
+			in.ErrText = v
+		case "error_code":
+			in.ErrCode = v
+		case "error_status":
+			in.ErrStatus = v
+		case "error_reset":
+			in.ErrReset = v
 		case "transcript_path":
 			h.TPath = v
 		case "transcriptPath":

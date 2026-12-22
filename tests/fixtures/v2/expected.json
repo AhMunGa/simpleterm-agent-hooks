@@ -111,8 +111,8 @@
  },
  "claude_stopfailure": {
   "plain": [
-   "relay2 error {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"error\",\"app\":\"claude-code\",\"host\":\"box-b\",\"cwd\":\"api\",\"msg\":\"rate_limit: API Error: 429\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"872e63d5-f55f-46fa-93db-a0062d1259fb\",\"turn\":{\"end\":\"limit\",\"by\":\"unknown\"},\"ts\":1793232000}",
-   "tunnel error {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"error\",\"app\":\"claude-code\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"rate_limit: API Error: 429\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"872e63d5-f55f-46fa-93db-a0062d1259fb\",\"tid\":\"1a533fe1-0f09-4d71-838d-6ff2442e77c3\",\"dir\":\"/home/me/work/api\",\"pm\":\"default\",\"tab\":{\"st\":\"b\"},\"tms\":1793232000123,\"turn\":{\"end\":\"limit\",\"by\":\"unknown\",\"last\":\"API Error: 429\"},\"ts\":1793232000}"
+   "relay2 error {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"error\",\"app\":\"claude-code\",\"host\":\"box-b\",\"cwd\":\"api\",\"msg\":\"API Error: 429\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"872e63d5-f55f-46fa-93db-a0062d1259fb\",\"turn\":{\"end\":\"error\",\"by\":\"unknown\",\"err\":{\"kind\":\"limit\",\"http\":429}},\"ts\":1793232000}",
+   "tunnel error {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"error\",\"app\":\"claude-code\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"API Error: 429\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"872e63d5-f55f-46fa-93db-a0062d1259fb\",\"tid\":\"1a533fe1-0f09-4d71-838d-6ff2442e77c3\",\"dir\":\"/home/me/work/api\",\"pm\":\"default\",\"tab\":{\"st\":\"b\"},\"tms\":1793232000123,\"turn\":{\"end\":\"error\",\"by\":\"unknown\",\"err\":{\"kind\":\"limit\",\"http\":429},\"last\":\"API Error: 429\"},\"ts\":1793232000}"
   ],
   "stdout": [
    ""
@@ -354,7 +354,8 @@
  },
  "copilot_error": {
   "plain": [
-   "tunnel error {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"error\",\"app\":\"copilot-cli\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"ServerError: model overloaded\",\"fmt\":2,\"pv\":\"@PV@\",\"av\":\"1.0.105\",\"avs\":\"env\",\"sid\":\"246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a\",\"dir\":\"/home/me/work/api\",\"tab\":{\"st\":\"b\"},\"tms\":1793232000123,\"turn\":{\"end\":\"error\",\"by\":\"unknown\",\"last\":\"model overloaded\"},\"ts\":1793232000}"
+   "relay1 error {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"error\",\"app\":\"copilot-cli\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"model overloaded\",\"fmt\":2,\"pv\":\"@PV@\",\"av\":\"1.0.105\",\"sid\":\"246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a\",\"turn\":{\"end\":\"error\",\"by\":\"unknown\",\"err\":{\"kind\":\"service\"}},\"ts\":1793232000}",
+   "tunnel error {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"error\",\"app\":\"copilot-cli\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"model overloaded\",\"fmt\":2,\"pv\":\"@PV@\",\"av\":\"1.0.105\",\"avs\":\"env\",\"sid\":\"246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a\",\"dir\":\"/home/me/work/api\",\"tab\":{\"st\":\"b\"},\"tms\":1793232000123,\"turn\":{\"end\":\"error\",\"by\":\"unknown\",\"err\":{\"kind\":\"service\"},\"last\":\"model overloaded\"},\"ts\":1793232000}"
   ],
   "stdout": [
    ""

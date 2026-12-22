@@ -158,12 +158,14 @@ func (j *Job) do() {
 		h.lateState(j)
 	case "results":
 		h.sendResults(j.To)
-	case "auth":
-		h.runAuthWatch(j)
+	case "fail":
+		h.runFailWatch(j)
 	case "askpre":
 		h.askLater(j)
 	case "plan":
 		h.planWatch(j.A[0])
+	case "agywin":
+		h.agyWatch()
 	case "done", "bgdone", "goal":
 		h.lateDone(j)
 	case "ask":

@@ -3736,7 +3736,8 @@ def t_agy(s):
     s.run("agy", agy_stop(error="quota exceeded", terminationReason="ERROR"), args=("Stop",))
     rec = wait_for(lambda: ingests(s), 20)
     s.check("agy: Stop with error -> error", rec and rec[0]["body"]["ev"] == "error"
-            and rec[0]["plain_json"].get("msg") == "ERROR: quota exceeded", str(rec)[:200])
+            and rec[0]["plain_json"].get("msg") == "quota exceeded"
+            and rec[0]["plain_json"]["turn"].get("err") == {"kind": "limit"}, str(rec)[:200])
     shutil.rmtree(s.home / ".simpleterm" / "links")
     rc, out, err, el = s.run("agy", agy_input(), args=("PreToolUse",))
     s.check("agy: nothing set up still answers allow", out.strip() == '{"decision":"allow"}' and rc == 0, out)
@@ -3902,7 +3903,8 @@ def t_grok(s):
     # The permission prompt's alert above was kept: the StopFailure also ends it (if/relay-wait-ends#agents).
     rec = wait_for(lambda: ingests(s, "error"), 20)
     s.check("grok: StopFailure -> error", rec and rec[0]["body"]["ev"] == "error"
-            and rec[0]["plain_json"].get("msg") == "rate_limit: Rate limited", str(rec)[:200])
+            and rec[0]["plain_json"].get("msg") == "Rate limited"
+            and rec[0]["plain_json"]["turn"].get("err") == {"kind": "limit", "http": 429}, str(rec)[:200])
     # Ctrl+C or a rejected permission ends a Grok turn with StopCancelled instead of Stop (measured on 1.0.77, reason
     # user_interrupt or permission_rejected): the turn is over, as at Claude Code's Esc,
     # so the report that comes next starts a turn of its own.
@@ -4015,9 +4017,34 @@ def t_opencode_sh(s):
     s.check("opencode sh: a failed turn ends the pause (error, no later done)", evs == ["error"], str(evs))
     s.setup([(LINK_A, {"push": "disabled"})])
     s.run("opencode", json.dumps({"hook_event_name": "StopFailure", "session_id": "oc-1", "cwd": "/w/ocproj",
-                                  "error": "ProviderAuthError", "last_assistant_message": "API key invalid"}))
+                                  "error": "provider.auth", "error_status": "401", "error_code": "invalid_api_key",
+                                  "last_assistant_message": "Incorrect API key provided"}))
     rec = wait_for(lambda: ingests(s), 20)
-    s.check("opencode sh: ProviderAuthError -> auth", rec and rec[0]["body"]["ev"] == "auth", str(rec)[:200])
+    s.check("opencode sh: provider.auth -> auth", rec and rec[0]["body"]["ev"] == "auth"
+            and rec[0]["plain_json"]["turn"].get("err") == {"kind": "auth", "http": 401}, str(rec)[:200])
+    # A loop that fails the same way again tells the phone once: no person started that turn.
+    s.setup([(LINK_A, {"push": "disabled"})], conf={"relay_cooldown": 0})
+    def loop(source, err):
+        s.run("claude", json.dumps({"session_id": "cc-loop", "cwd": "/w/repo", "hook_event_name": "UserPromptSubmit",
+                                    "source": source, "prompt": "check"}))
+        s.run("claude", json.dumps({"session_id": "cc-loop", "cwd": "/w/repo", "hook_event_name": "StopFailure", "error": err,
+                                    "last_assistant_message": "API Error"}))
+        s.settle("the loop's error")
+        return [(r["plain_json"]["turn"].get("err") or {}).get("kind") for r in ingests(s, "error")]
+    s.check("an error is told once in a loop", loop("user", "overloaded_error") == ["service"]
+            and loop("loop_wakeup", "overloaded_error") == ["service"], str(ingests(s))[:300])
+    s.check("another error of the loop is told", loop("loop_wakeup", "billing_error") == ["service", "billing"], str(ingests(s))[:300])
+    s.check("the same error of a turn a person started is told", loop("user", "billing_error") == ["service", "billing", "billing"],
+            str(ingests(s))[:300])
+    # A usage limit that names its end, as a field (OpenCode) and in the text (Antigravity).
+    at = int(time.time()) + 7200
+    s.setup([(LINK_A, {"push": "disabled"})])
+    s.run("opencode", json.dumps({"hook_event_name": "StopFailure", "session_id": "oc-1", "cwd": "/w/ocproj",
+                                  "error": "provider.quota", "error_status": "429", "error_code": "usage_limit_reached",
+                                  "error_reset": str(at), "last_assistant_message": "The usage limit has been reached"}))
+    rec = wait_for(lambda: ingests(s), 20)
+    s.check("opencode sh: a usage limit -> error with its end", rec and rec[0]["body"]["ev"] == "error"
+            and rec[0]["plain_json"]["turn"].get("err") == {"kind": "limit", "http": 429, "reset": at}, str(rec)[:300])
 
 
 def cop_line(kind, **data):
@@ -4050,22 +4077,27 @@ def cx_line(tid, kind="task_complete", info=None, message=None):
 
 
 def t_auth_end(s):
-    """A turn that failed on a refused sign-in is one `auth` (turn.end error, no req) for every agent that tells it,
-    a 401 that a retry fixed is nothing, and other errors stay as they were (SimpleTerm
-    if/hook-events-turn#turn-end). Copilot CLI and Codex tell it only in their own record as the turn ends: the hook
-    watches it from the turn's first failure."""
+    """A turn that failed is one event of every agent that tells it: `auth` for a refused sign-in, else `error`
+    (turn.end error, turn.err its kind, no req); an error that a retry fixed is nothing (SimpleTerm
+    if/error-kinds). Copilot CLI and Codex tell it only in their own record as the turn ends: the hook watches it
+    from the turn's first failure."""
     # Which event a failure sends, not the level: the suite runs its relays at all (s.env).
     s.setup([(LINK_A, {"push": "disabled"})])
 
     def evs():
         return [r["body"]["ev"] for r in ingests(s) if r["body"]["ev"] in ("auth", "error", "done")]
 
-    def one_auth(label, msg):
-        rec = wait_for(lambda: ingests(s, "auth"), 10)
+    def one(label, kind, msg):
+        ev = "auth" if kind == "auth" else "error"
+        rec = wait_for(lambda: ingests(s, ev), 10)
         s.settle(label)
         p = rec[0]["plain_json"] if rec else {}
-        s.check(label, evs() == ["auth"] and (p.get("turn") or {}).get("end") == "error" and "req" not in p
-                and str(p.get("msg", "")).startswith(msg), "%s %s" % (evs(), str(p)[:300]))
+        turn = p.get("turn") or {}
+        s.check(label, evs() == [ev] and turn.get("end") == "error" and (turn.get("err") or {}).get("kind") == kind
+                and "req" not in p and str(p.get("msg", "")).startswith(msg), "%s %s" % (evs(), str(p)[:300]))
+
+    def one_auth(label, msg):
+        one(label, "auth", msg)
 
     def nothing(label, want=()):
         s.settle(label)
@@ -4107,8 +4139,10 @@ def t_auth_end(s):
             ("unauthorized (a refused token refresh) -> one auth",
              cx_line(tid, info="unauthorized", message="Your access token could not be refreshed because your refresh token has expired."), "auth"),
             ("a retry fixed it (no error) -> nothing", cx_line(tid), None),
-            ("HTTP 403 -> nothing", cx_line(tid, info={"http_connection_failed": {"http_status_code": 403}}, message="unexpected status 403 Forbidden"), None),
-            ("another error (500) -> nothing", cx_line(tid, info="internal_server_error", message="high demand"), None),
+            ("HTTP 403 -> one auth", cx_line(tid, info={"http_connection_failed": {"http_status_code": 403}}, message="unexpected status 403 Forbidden"), "auth"),
+            ("another error (500) -> one error", cx_line(tid, info="internal_server_error", message="high demand"), "service"),
+            ("a usage limit -> one error", cx_line(tid, info="usage_limit_exceeded", message="You've hit your usage limit."), "limit"),
+            ("a word the hook does not know -> one error", cx_line(tid, info="other", message="boom"), "unknown"),
             ("the turn aborted -> nothing", cx_line(tid, kind="turn_aborted"), None))):
         reset()
         write(ro, cx_line(tid, kind="task_started") + "\n")
@@ -4121,7 +4155,8 @@ def t_auth_end(s):
                 not evs() and rc == 0 and out == "" and time.time() - t0 < 30, "%s %r" % (evs(), out))
         add_lines(ro, end)
         if want:
-            one_auth("codex auth: " + label, "Your access" if "unauthorized" in label else "unexpected status 401")
+            one("codex auth: " + label, want, {1: "Your access", 3: "unexpected status 403", 4: "high demand", 5: "You've hit", 6: "boom"}.get(
+                i, "unexpected status 401"))
         else:
             nothing("codex auth: " + label)
     # `codex exec`: SessionEnd right after the failed turn; the watch reads on.
@@ -4174,9 +4209,9 @@ def t_auth_end(s):
     # --- Copilot CLI: errorOccurred for every try; its events.jsonl gets session.error when the turn failed ---
     env = {"COPILOT_CLI": "1", "COPILOT_CLI_BINARY_VERSION": "1.0.114"}
 
-    def cop_err(sid):
+    def cop_err(sid, text="unauthorized: token expired", code="unauthorized"):
         return json.dumps({"sessionId": sid, "timestamp": 1795508226000, "cwd": "/w/proj", "errorContext": "model_call", "recoverable": True,
-                           "error": {"message": "{\"message\":\"unauthorized: token expired\",\"code\":\"unauthorized\"}", "name": "Error"}})
+                           "error": {"message": json.dumps({"message": text, "code": code}), "name": "Error"}})
 
     def sign_in(sid, status=401):
         return cop_line("session.error", errorType="authorization", message="Authorization error. Your credentials may be expired or invalid.",
@@ -4192,7 +4227,7 @@ def t_auth_end(s):
              lambda sid: [turn_end, sign_in(sid, 403)], "auth"),
             ("a retry fixed it (assistant.message) -> nothing", "cop-a3", {},
              lambda sid: [cop_line("assistant.message", messageId="am-1", originatingMessageId="m-" + sid, content="OK", toolRequests=[]), turn_end], None),
-            ("another error (429) -> nothing", "cop-a4", {}, lambda sid: [turn_end, rate(sid)], None),
+            ("another error (429) -> one error", "cop-a4", {}, lambda sid: [turn_end, rate(sid)], "limit"),
             ("a sign-in refused in the next turn is not this turn's", "cop-a5", {},
              lambda sid: [cop_line("user.message", content="again", messageId="m-2-" + sid), sign_in("2-" + sid)], None)):
         reset()
@@ -4203,7 +4238,7 @@ def t_auth_end(s):
         s.check("copilot auth: %s: nothing while it retries" % label, not evs(), str(evs()))
         add_lines(rec_file, *lines(sid))
         if want:
-            one_auth("copilot auth: " + label, "authorization: Authorization error")
+            one("copilot auth: " + label, want, "Authorization error" if want == "auth" else "Failed to get response")
         else:
             nothing("copilot auth: " + label)
     reset()
@@ -4220,7 +4255,7 @@ def t_auth_end(s):
     add_lines(rec_file, cop_line("user.message", content="again", messageId="m-2-cop-a6"))
     s.run("copilot", cop_err("cop-a6"), env, args=("errorOccurred",))
     add_lines(rec_file, turn_end, sign_in("2-cop-a6"))
-    one_auth("copilot auth: the next turn's refused sign-in -> one auth", "authorization: Authorization error")
+    one_auth("copilot auth: the next turn's refused sign-in -> one auth", "Authorization error")
     # A 403 is tried once: the turn's session.error comes right after its one errorOccurred (1.0.114: 1-5 ms after the
     # hook ends), and before it when Copilot does not wait for the hook. The watch reads from the turn's last user.message
     # (the record's last MiB); a session.error is the turn's when its originatingMessageId is that message's id, or by
@@ -4253,7 +4288,7 @@ def t_auth_end(s):
         s.finish(p, 30)
         if sid == "cop-b5":
             add_lines(rec_file, sign_in("x-" + sid))
-        ended("copilot auth: " + label, sid, want, "authorization: Authorization error")
+        ended("copilot auth: " + label, sid, want, "Authorization error")
     # -p: sessionEnd reason error, the record's session.error written just after the hook starts (1.0.114: 0.07 s).
     for label, sid, line, want in (("a refused sign-in -> auth, no error", "cop-p1", sign_in, ["auth"]),
                                    ("another error -> error, no auth", "cop-p2", rate, ["error"]),
@@ -4261,7 +4296,9 @@ def t_auth_end(s):
         reset()
         rec_file = cop_record(s.home / ".copilot", sid)
         for _ in range(3):
-            s.run("copilot", cop_err(sid), env, args=("errorOccurred",))
+            # The last try's own error stands in for a record that says nothing of this turn.
+            s.run("copilot", cop_err(sid, "Rate limit reached", "rate_limit_exceeded") if sid == "cop-p3" else cop_err(sid), env,
+                  args=("errorOccurred",))
         p = s.start("copilot", json.dumps({"sessionId": sid, "timestamp": 1795508228000, "cwd": "/w/proj", "reason": "error"}), env,
                     args=("sessionEnd",))
         time.sleep(0.15)
@@ -4287,7 +4324,7 @@ def t_auth_end(s):
             ("API_KEY_INVALID", "generating and executing: Error 400, Message: API key not valid. Please pass a valid API key., "
                                 "Status: INVALID_ARGUMENT, Details: [reason:API_KEY_INVALID]", "auth"),
             ("Error 403 (PERMISSION_DENIED)", "generating and executing: Error 403, Message: The caller does not have permission, "
-                                              "Status: PERMISSION_DENIED, Details: []", "error"),
+                                              "Status: PERMISSION_DENIED, Details: []", "auth"),
             ("quota", "quota exceeded", "error")):
         reset()
         s.run("agy", agy_stop(error=err, terminationReason="ERROR"), args=("Stop",))
@@ -6509,7 +6546,7 @@ PW_FAKE = r"""#!/bin/sh
 # screens/last); FAIL exits 1, EMPTY prints nothing, HANG never answers and,
 # like a tmux server, another process keeps its stdout open. Every read's arguments go to args.
 d=${0%/*}
-case " $* " in *" capture-pane "* | *" pane read "*) ;; *) exit 1 ;; esac
+case " $* " in *" capture-pane "* | *" pane read "* | *" list-panes "*) ;; *) exit 1 ;; esac
 printf '%s\n' "$*" >>"$d/args"
 n=$(cat "$d/n" 2>/dev/null)
 n=$((${n:-0} + 1))
@@ -6531,6 +6568,119 @@ PW_NEAR = [
     PW_DIALOG.replace("3. No, stay in Plan mode", "3. No, and tell Codex"),
     PW_DIALOG + "  status line of a multiplexer\n",
 ]
+
+
+AGY_WINDOW = ("● Bash(npm test)\n\n╭──────────────────────────────────────╮\n│ Command                              │\n│   npm test                           │\n"
+              "│ Do you want to run it?               │\n│ › 1. Yes                             │\n│   2. No                              │\n"
+              "╰──────────────────────────────────────╯\n esc to cancel                    ⚑ 1 needs you\n")
+AGY_WORK = "● Bash(npm test)\n\n  Running…\n\n> \n esc to cancel\n"
+
+
+def t_agy_window(s):
+    """SimpleTerm if/hook-events#agy-window: agy's PreToolUse runs before it is known whether agy asks. In a tmux,
+    herdr or Zellij pane the hook looks at its own pane from the call on: a window is one question a phone can only show, ended
+    when it closed; a call agy allows by itself, or a window quoted above the input, is nothing."""
+    chain = {100: {"ppid": 90, "comm": "sh"}, 90: {"ppid": 80, "comm": "agy", "args": "agy"},
+             80: {"ppid": 70, "comm": "-zsh"}, 70: {"ppid": 1, "comm": "tmux", "args": "tmux new -s w"}}
+    tm_env = {"TMUX": str(s.tmp / "tmux-sock") + ",4242,0", "TMUX_PANE": "%5"}
+
+    def call(name, screens, last, sid, args=None, tool="run_command", first="2", idx=3, every="0.2"):
+        root = s.tmp / "aw" / name
+        if not root.exists():
+            tab_bin(root, procs=chain)
+            write(root / "tmux", PW_FAKE).chmod(0o755)
+            for k, scr in enumerate(screens, 1):
+                write(root / "screens" / str(k), scr)
+            write(root / "screens" / "last", last)
+        env = dict(tm_env, SIMPLETERM_HOOK_TEST="1", SIMPLETERM_HOOK_TEST_IDBIN=str(root), SIMPLETERM_HOOK_TEST_IDPPID="100",
+                   SIMPLETERM_HOOK_TEST_PW_EVERY=every, SIMPLETERM_HOOK_TEST_PW_FIRST=first)
+        return s.run("agy", agy_input(tool, args, {"conversationId": sid, "stepIdx": idx}), env, args=("PreToolUse",))
+
+    def setup():
+        s.setup([(LINK_A, {"push": "sent"})])
+
+    def ends():
+        return [((r.get("plain_json") or {}).get("res") or {}).get("out") for r in ingests(s, "resolved")]
+
+    setup()
+    rc, out, err, el = call("open", [AGY_WORK, AGY_WINDOW, AGY_WINDOW], AGY_WORK, "aw-1")
+    s.check("agy window: the hook answers at once, agy decides", out.strip() == '{"decision":"allow"}' and el < 3, "%s %.2fs" % (out, el))
+    rec = wait_for(lambda: ingests(s, "question"), 20)
+    wait_for(ends, 20)
+    s.settle("the look at agy's window")
+    p = rec[0].get("plain_json") or {} if rec else {}
+    req = p.get("req") or {}
+    s.check("agy window: one question that names the command, answered in the terminal alone",
+            len(ingests(s, "question")) == 1 and req.get("win") == "shell" and (req.get("ask") or {}).get("cmd") == "npm test"
+            and req.get("wait") == "none" and "nonce" not in p and p.get("pane") == "%5", str(p)[:400])
+    s.check("agy window: its end once it closed", ends() == ["terminal"], str(ends()))
+    s.check("agy window: the screen never reaches the log", "npm test" not in s.log_text(), s.log_text()[-300:])
+
+    setup()
+    call("allowed", [], AGY_WORK, "aw-2")
+    s.settle("the look at a call agy allowed")
+    s.check("agy window: a call agy allows by itself is nothing", not ingests(s), str(ingests(s))[:200])
+
+    setup()
+    call("quoted", [], AGY_WINDOW + "\n  That is the window.\n\n> \n  ? for shortcuts\n", "aw-3")
+    s.settle("the look at a quoted window")
+    s.check("agy window: one quoted in the conversation is nothing", not ingests(s), str(ingests(s))[:200])
+
+    setup()
+    call("next", [AGY_WORK] * 5, AGY_WINDOW, "aw-4", first="30")
+    s.run("agy", json.dumps({"conversationId": "aw-4", "workspacePaths": ["/w/agyproj"], "invocationNum": 1}), args=("PreInvocation",))
+    s.settle("the look after the next model call")
+    s.check("agy window: the next model call ends the look", not ingests(s, "question"), str(ingests(s))[:200])
+
+    # Two calls of one answer run one after the other: the first was allowed, the window is the second's.
+    def cmds():
+        return [((r.get("plain_json") or {}).get("req") or {}).get("ask", {}).get("cmd") for r in ingests(s, "question")]
+
+    setup()
+    call("two", [AGY_WINDOW] * 6, AGY_WORK, "aw-5", {"CommandLine": "ls"}, idx=4, every="1")
+    call("two", [], AGY_WORK, "aw-5", {"CommandLine": "npm test"}, idx=5, every="1")
+    s.settle("the looks of two calls")
+    s.check("agy window: of two calls the last one's is told", cmds() == ["npm test"], str(cmds()))
+
+    # Both ask: the second's hook ends the first's question, though a window is open all the time.
+    setup()
+    call("both", [], AGY_WINDOW, "aw-6", {"CommandLine": "rm -rf dist"}, idx=4)
+    wait_for(lambda: len(cmds()) == 1, 20)
+    call("both", [], AGY_WINDOW, "aw-6", {"CommandLine": "npm test"}, idx=5)
+    wait_for(lambda: len(cmds()) == 2, 20)
+    s.check("agy window: the next call ends the question before it", cmds() == ["rm -rf dist", "npm test"] and ends() == ["terminal"],
+            "%s %s" % (cmds(), ends()))
+    s.run("agy", json.dumps({"conversationId": "aw-6", "workspacePaths": ["/w/agyproj"], "invocationNum": 1}), args=("PreInvocation",))
+    s.settle("the look at the second call's window")
+    s.check("agy window: the next model call ends the last one", ends() == ["terminal", "terminal"], str(ends()))
+
+    # Zellij prints where the user has scrolled to, but keeps what agy says of itself (OSC 7501).
+    def panes(state):
+        said = [{"id": "sub", "app": "antigravity", "state": "Blocked"}, {"id": None, "app": "antigravity", "state": state, "kind": "Permission"}]
+        return json.dumps([{"id": 5, "is_plugin": True, "program_status": []}, {"id": 4, "is_plugin": False, "program_status": said[1:]},
+                           {"id": 5, "is_plugin": False, "program_status": said}])
+
+    setup()
+    root = s.tmp / "aw" / "zellij"
+    tab_bin(root, procs=merged(chain, {70: {"ppid": 1, "comm": "zellij", "args": "zellij --server /tmp/z/w"}}))
+    write(root / "zellij", PW_FAKE).chmod(0o755)
+    for k, scr in enumerate([panes("Working"), panes("Blocked"), panes("Blocked")], 1):
+        write(root / "screens" / str(k), scr)
+    write(root / "screens" / "last", panes("Working"))
+    s.run("agy", agy_input("run_command", None, {"conversationId": "aw-8", "stepIdx": 3}),
+          {"ZELLIJ": "0", "ZELLIJ_PANE_ID": "5", "SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_IDBIN": str(root), "SIMPLETERM_HOOK_TEST_IDPPID": "100",
+           "SIMPLETERM_HOOK_TEST_PW_EVERY": "0.2", "SIMPLETERM_HOOK_TEST_PW_FIRST": "2"}, args=("PreToolUse",))
+    wait_for(ends, 20)
+    s.settle("the look at agy's window in Zellij")
+    p = (ingests(s, "question") or [{}])[0].get("plain_json") or {}
+    s.check("agy window: in Zellij by what agy told it", p.get("mux") == "zellij" and p.get("pane") == "terminal_5" and ends() == ["terminal"],
+            "%s %s" % (str(p)[:300], ends()))
+
+    setup()
+    call("closed", [AGY_WINDOW, AGY_WINDOW], "FAIL", "aw-7")
+    wait_for(ends, 20)
+    s.settle("the look at a pane that closed")
+    s.check("agy window: its pane closed with it", len(cmds()) == 1 and ends() == ["gone"], "%s %s" % (cmds(), ends()))
 
 
 def t_plan_watch(s):
@@ -7631,7 +7781,7 @@ def t_v2_state_turns(s):
             ("background", lambda sid: turn(lambda x: oc(x, "UserPromptSubmit", "running"),
                                             lambda x: oc(x, "Stop", "background", last_assistant_message="t", background_tasks=task), sid)),
             ("error", lambda sid: turn(lambda x: oc(x, "UserPromptSubmit", "running"), lambda x: oc(x, "StopFailure", "error", error="APIError", message="x"), sid)),
-            ("auth", lambda sid: turn(lambda x: oc(x, "UserPromptSubmit", "running"), lambda x: oc(x, "StopFailure", "auth", error="ProviderAuthError", message="x"), sid)),
+            ("auth", lambda sid: turn(lambda x: oc(x, "UserPromptSubmit", "running"), lambda x: oc(x, "StopFailure", "auth", error="provider.auth", message="x"), sid)),
         ]
         copilot = [
             ("done", lambda sid: turn(lambda x: cop(x, "userPromptSubmitted", "running", prompt="go on"),
@@ -9575,7 +9725,8 @@ def t_opencode_js(s):
     s.check("opencode 2.x: succeeded -> done, failed -> error",
             wait_for(lambda: ingests(s, "done") and ingests(s, "error"), 20)
             and ingests(s, "done")[0]["plain_json"].get("msg") == "Ship it"
-            and ingests(s, "error")[0]["plain_json"].get("msg") == "provider: overloaded", str(ingests(s))[:300])
+            and ingests(s, "error")[0]["plain_json"].get("msg") == "overloaded"
+            and ingests(s, "error")[0]["plain_json"]["turn"].get("err") == {"kind": "service"}, str(ingests(s))[:300])
     # An input form: data is {form: {id, sessionID, title, fields}} (OpenCode 2.x schema, form.ts).
     s.setup([(LINK_A, {"push": "disabled"})])
     form = {"id": "evt_5", "type": "form.created", "location": {"directory": d},
@@ -13186,7 +13337,7 @@ TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t
          t_usage_claude, t_usage_window, t_usage_claude_big, t_usage_claude_huge, t_usage_relay_policy, t_usage_delivery, t_usage_codex, t_notify,
          t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
-         t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_plan_approved, t_v2_link_waits, t_v2_window, t_v2_not_sent,
+         t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_agy_window, t_plan_approved, t_v2_link_waits, t_v2_window, t_v2_not_sent,
          t_v2_state, t_v2_state_turns, t_sub_sessions, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
          t_v2_versions, t_v2_claude_question_once, t_alerts_vectors, t_alerts_file, t_alerts_relay, t_relay_cost,
          t_ask_remote, t_ask_devices, t_ask_choices, t_ask_timeout, t_ask_signal, t_ask_unreachable, t_ask_args, t_ask_tty,
@@ -13205,6 +13356,7 @@ WIN_SKIP = {
     "t_v2_usage_ask": "its stand-in agents are #!/bin/sh scripts",
     "t_v2_usage_ask_gate": "its stand-in agents are #!/bin/sh scripts (native-install links)",
     "t_v2_usage_ask_refresh": "its stand-in agents are #!/bin/sh scripts",
+    "t_agy_window": "its tmux and ps stand-ins are #!/bin/sh scripts with POSIX process data (tab_bin)",
     "t_plan_watch": "its tmux, herdr and ps stand-ins are #!/bin/sh scripts with POSIX process data (tab_bin)",
     "t_plan_approved": "its tmux, herdr and ps stand-ins are #!/bin/sh scripts with POSIX process data (tab_bin)",
     "t_v2_tab": "its ps, tmux and herdr stand-ins are #!/bin/sh scripts with POSIX process data (tab_bin)",
