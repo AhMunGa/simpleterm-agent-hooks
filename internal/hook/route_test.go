@@ -557,9 +557,9 @@ func runJobsHere(t *testing.T) {
 	t.Cleanup(func() { spawnFed = old })
 }
 
-// A wait that ends by itself takes the sends still under way with it. A relay link that gave no
-// answer by then gets the request once more in the background, under the same rid and with nothing
-// to decide; one that took it, one that refused it and one the levels keep it from do not.
+// A wait that ends by itself takes the sends still under way with it. A relay link that did not say
+// by then that it has the request gets it once more in the background, under the same rid and with
+// nothing to decide; no other does.
 func TestWaitEndsUnheard(t *testing.T) {
 	ra, rb := newFake(t), newFake(t)
 	r, k, cancel := routeRequest(t, "shared", map[string]*fakeLink{"ra": ra, "rb": rb})
@@ -577,7 +577,7 @@ func TestWaitEndsUnheard(t *testing.T) {
 	if len(r.h.jobs) != 1 {
 		t.Fatalf("jobs %+v", r.h.jobs)
 	}
-	r.h.jobs[0].H.deliver(&r.h.jobs[0])
+	r.h.jobs[0].do()
 	g := ra.got("/v1/ingest")
 	if len(g) != 1 {
 		t.Fatalf("unheard: %d sends", len(g))
@@ -589,22 +589,30 @@ func TestWaitEndsUnheard(t *testing.T) {
 	if g := rb.got("/v1/ingest"); len(g) != 0 {
 		t.Errorf("answered: %+v", g)
 	}
-	// No HTTP answer: it may hold the request, or not. A refusal is an answer, and a link the
-	// levels keep it from was never one of the request's.
+	// A refusal is an answer; a link the levels keep it from was never one of the request's; one
+	// left to the background child already (alertRelays) is only marked.
 	for name, c := range map[string]struct {
 		set  func(*reqLink)
 		want int
 	}{
-		"no answer": {func(k *reqLink) { k.took, k.ans = true, answer{push: "none"} }, 1},
-		"refused":   {func(k *reqLink) { k.took, k.ans = true, answer{code: 410, push: "revoked"} }, 0},
-		"held":      {func(k *reqLink) { k.marked = false }, 0},
+		"no answer":  {func(k *reqLink) { k.took, k.ans = true, answer{push: "http000"} }, 1},
+		"a 503":      {func(k *reqLink) { k.took, k.ans = true, answer{code: 503, push: "http503"} }, 1},
+		"refused":    {func(k *reqLink) { k.took, k.ans = true, answer{code: 410, push: "http410"} }, 0},
+		"held":       {func(k *reqLink) { k.marked = false }, 0},
+		"left to it": {func(k *reqLink) {}, 0},
 	} {
 		r.h.jobs = nil
+		*k["ra"] = reqLink{l: k["ra"].l}
 		on("ra", c.set)
 		if r.alertUnheard(); len(r.h.jobs) != c.want {
 			t.Errorf("%s: %d jobs, want %d", name, len(r.h.jobs), c.want)
 		}
+		// Its end is told to a link the copy went to.
+		if c.want == 1 && !k["ra"].told() {
+			t.Errorf("%s: hears no end", name)
+		}
 	}
+	k["ra"].again = false
 	r.h.jobs = nil
 }
 

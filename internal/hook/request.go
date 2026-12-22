@@ -25,7 +25,8 @@ type reqLink struct {
 	meta     wire.Meta
 	waiting  bool
 	rejects  int
-	inflight bool // a replay on its way to a tunnel that opened while the request waits
+	inflight bool // a send on its way beside the loop: to a relay, or a replay to a tunnel that opened
+	again    bool // a relay that gets a copy from the background child (alertUnheard)
 }
 
 type gotVerdict struct {
@@ -299,28 +300,33 @@ func (r *request) alertRelays(ev string, rt route) {
 }
 
 // alertUnheard has the background child send the request once more, as an alert nobody can decide,
-// to every relay link that gave it no answer by the time the wait ended by itself. The end of the
-// wait takes a send still on its way back (its context): one that had not left yet, on a machine
-// slow to start the hook or a network slow to connect, reached nobody, while the agent goes on
-// asking in its own window. No other hook would tell it: this one took the question (askOnce). The
-// copy has the rid of the first, and a relay that got that one after all answers with what it did
-// for it: no second push (if/relay-http#ingest-order).
+// to every relay link that did not say it has it when the wait ended by itself (unheard). The end
+// of the wait takes a send still on its way with it (its context): one that had not left yet, on a
+// machine slow to start the hook or a network slow to connect, reached nobody, while the agent
+// goes on asking in its own window. No other hook would tell it: this one took the question
+// (askOnce). The copy has the rid of the first, and a relay that got that one after all answers
+// with what it did for it: no second push (if/relay-http#ingest-order).
 func (r *request) alertUnheard() {
+	var to []Addressed
 	for _, k := range r.links {
-		if k.l.Tunnel || !k.told() || (k.took && k.ans.ok()) {
+		if !k.unheard() {
 			continue
-		}
-		others := holds{}
-		for _, o := range r.links {
-			if o != k {
-				others[o.l.ID] = true
-			}
 		}
 		e := r.h.newEvent("question", k.rid)
 		e.WaitOv, e.Fast, e.NoTunnel = "none", r.route().fast, !r.tunnels()
 		r.h.log("permission unheard link=" + k.l.Short())
-		r.h.later(Job{Kind: "send", Ev: e, Scope: "relay", Hold: others})
+		k.again = true
+		to = append(to, Addressed{k.l.File, e})
 	}
+	if len(to) > 0 {
+		r.h.later(Job{Kind: "results", To: to})
+	}
+}
+
+// unheard tells whether a relay link the request went to gave no answer yet, or one that a send in
+// the background would try again (post): none at all, a proxy's 408 or a 5xx.
+func (k *reqLink) unheard() bool {
+	return !k.l.Tunnel && (k.inflight || (k.took && retryOK(k.ans.code) && k.ans.push != "seal"))
 }
 
 // pass sends the request to the links of a kind, side by side; fast to a relay link.
@@ -657,7 +663,7 @@ func (r *request) finish(out string, from *reqLink, act string) {
 // hold the request). Not a refusal, nor a send that was never made.
 func (k *reqLink) told() bool {
 	switch {
-	case k.took && k.ans.ok(), k.inflight:
+	case k.took && k.ans.ok(), k.inflight, k.again:
 		return true
 	case k.l.Tunnel || !k.marked:
 		return false

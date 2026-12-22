@@ -2614,8 +2614,9 @@ def t_small_audit_fixes(s):
     s.run("claude", cc_event("au1", "PreToolUse", tool_name="AskUserQuestion", tool_input=q3), st)
     s.settle("the hooks' background work (the late question)")
     late = [r for r in ingests(s, "question") if r["plain_json"].get("msg") == "And which queue?"]
-    s.check("AskUserQuestion: the wait over before the question left -> told all the same, once, nothing to decide",
-            len(late) == 1 and "nh" not in late[0]["body"], str([r["body"] for r in late])[:300])
+    # (A send that left after all, before the end took it, has the same rid: the relay pushes once.)
+    s.check("AskUserQuestion: the wait over before the question left -> told all the same, as one request",
+            late and len(set(r["body"]["rid"] for r in late)) == 1 and [r for r in late if "nh" not in r["body"]], str([r["body"] for r in late])[:300])
     _, out, _, _ = s.run("claude", cc_event("au1", "PreToolUse", tool_name="AskUserQuestion", tool_input=q), st)
     s.check("AskUserQuestion: the badge still says waiting for the repeat", seqs(out) == "\x1b]9;simpleterm:state=waiting\x07", repr(out))
 
@@ -2641,6 +2642,17 @@ def t_small_audit_fixes(s):
     _, out, _, _ = s.run("claude", cc_event("ei2", "PostToolUseFailure", tool_name="Bash", tool_input={"command": "sleep 100"},
                                             error="Interrupted", is_interrupt=True), st)
     s.check("interrupt: ends the pause with bg_clear", seqs(out) == "\x1b]9;simpleterm:state=idle\x07\x1b]9;simpleterm:state=bg_clear\x07", repr(out))
+
+    # claude_wait=0, no wait for a device: the request is told all the same, as one request.
+    s.settle("the background work of the hooks above")
+    s.setup([(LINK_A, {})], conf={"claude_wait": 0})
+    for what, msg, inp in (("a permission", "approve Bash: npm test", perm_input(session="wz1")),
+                           ("a question", "Which database should I use?", cc_event("wz2", "PermissionRequest", tool_name="AskUserQuestion", tool_input=q))):
+        _, out, _, _ = s.run("claude", inp, st)
+        s.settle("the hook's background work")
+        told = [r["body"] for r in ingests(s) if r["plain_json"].get("msg") == msg]
+        s.check("claude_wait=0: %s is told, as one request, the answer left to the terminal" % what,
+                len(set(b["rid"] for b in told)) == 1 and [b for b in told if "nh" not in b] and "decision" not in out, str(told)[:300] + repr(out)[:100])
 
 
 AGENT_PY = (
