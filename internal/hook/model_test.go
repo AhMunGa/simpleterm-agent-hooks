@@ -42,6 +42,10 @@ func TestModelInfo(t *testing.T) {
 			h.TPath = rec
 		}
 		h.modelInfo()
+		if err := os.MkdirAll(h.runDir(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		h.modelHandOut()
 		return h.Mdl, h.Eff
 	}
 	check := func(name string, m, e, wm, we string) {
@@ -89,6 +93,47 @@ func TestModelInfo(t *testing.T) {
 	m, e = run("claude", "", `{"session_id":"s1","transcript_path":"`+jrec+`","to_model":"claude-fable-5-2","hook_event_name":"PostModelSwitch"}`, lines...)
 	check("claude switch, no settings", m, e, "claude-fable-5-2", "")
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	// The answers to a /model and an /effort are the last word (2.1.354): the name for the model; an effort
+	// set in the session goes on with the next model, one of the settings is its model's own.
+	local := func(s string) string {
+		return `{"type":"user","message":{"role":"user","content":"<local-command-stdout>` + s + `</local-command-stdout>"},"rowSource":"local","isSidechain":false}`
+	}
+	setModel := local("Set model to `Fable 5.2` and saved as your default for new sessions")
+	setEffort := local("Set effort level to low (saved as your default for new sessions): Quick, straightforward implementation")
+	m, e = run("claude", "", prompt, append(lines, setModel)...)
+	check("claude prompt after a /model", m, e, "Fable 5.2", "high")
+	m, e = run("claude", "", prompt, append(lines, setEffort, setModel)...)
+	check("claude prompt after an /effort and a /model", m, e, "Fable 5.2", "low")
+	m, e = run("claude", "", prompt, append(lines, setEffort, local("Effort level set to auto"))...)
+	check("claude effort back to auto", m, e, "claude-opus-5-5", "xhigh")
+	m, e = run("claude", "", `{"session_id":"s1","transcript_path":"`+jrec+`","to_model":"claude-opus-5-5","hook_event_name":"PostModelSwitch"}`, setEffort)
+	check("claude switch after an /effort", m, e, "claude-opus-5-5", "low")
+	// An /effort ends with its process: a resumed session is on its model's own again, until one is set there.
+	resume := `{"session_id":"s1","transcript_path":"` + jrec + `","hook_event_name":"SessionStart","source":"resume"}`
+	maxed := append(lines[:len(lines):len(lines)], local("Set effort level to max (this session only): Maximum capability"))
+	m, e = run("claude", "", resume, maxed...)
+	check("claude resumed after an /effort", m, e, "claude-opus-5-5", "xhigh")
+	m, e = run("claude", "", prompt, maxed...)
+	check("claude resumed, its first prompt", m, e, "claude-opus-5-5", "xhigh")
+	m, e = run("claude", "", prompt, append(maxed[:len(maxed):len(maxed)], setEffort)...)
+	check("claude resumed, a new /effort", m, e, "claude-opus-5-5", "low")
+	// A session without a word of its model in the record: what it started on.
+	fresh := `{"session_id":"s3","transcript_path":"/none","cwd":"/w/c","hook_event_name":"%"}`
+	m, e = run("claude", "", strings.Replace(fresh, `"%"`, `"SessionStart","source":"startup","model":"claude-opus-5-5"`, 1))
+	check("claude fresh", m, e, "claude-opus-5-5", "xhigh")
+	m, e = run("claude", "", strings.Replace(fresh, "%", "UserPromptSubmit", 1))
+	check("claude fresh, its first prompt", m, e, "claude-opus-5-5", "xhigh")
+	m, e = run("claude", "", strings.Replace(fresh, `"%"`, `"SessionEnd","reason":"clear"`, 1))
+	check("claude fresh, /clear", m, e, "claude-opus-5-5", "xhigh")
+	_ = os.Remove(filepath.Join(d, ".simpleterm", "run", "s1.mdl"))
+	// /clear: the new session's SessionStart names no model; it is the one the session before had.
+	m, e = run("claude", "", `{"session_id":"s1","transcript_path":"`+jrec+`","cwd":"/w/c","hook_event_name":"SessionEnd","reason":"clear"}`, lines...)
+	check("claude /clear, the session before", m, e, "claude-opus-5-5", "xhigh")
+	cleared := `{"session_id":"s2","transcript_path":"/none","cwd":"/w/c","hook_event_name":"SessionStart","source":"clear"}`
+	m, e = run("claude", "", cleared)
+	check("claude /clear, the new session", m, e, "claude-opus-5-5", "xhigh")
+	m, e = run("claude", "", cleared)
+	check("claude /clear, taken once", m, e, "", "")
 
 	// Codex: every hook names the model; the effort is the rollout's, else config.toml's.
 	cinput := `{"session_id":"019a1b55","turn_id":"t1","transcript_path":"` + jrec + `","cwd":"/w","hook_event_name":"UserPromptSubmit","model":"gpt-6-luna","permission_mode":"default","prompt":"hi"}`
@@ -119,6 +164,12 @@ func TestModelInfo(t *testing.T) {
 	m, e = run("grok", "", `{"hook_event_name":"UserPromptSubmit","sessionId":"33333333","transcriptPath":"`+jrec+`"}`,
 		`{"timestamp":1793523600500,"method":"session/update","params":{"sessionId":"33333333","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hi"},"_meta":{"modelId":"grok-4.7","promptIndex":0}}}}`)
 	check("grok", m, e, "grok-4.7", "")
+	// Its summary.json has both from the session's start (1.0.104).
+	t.Setenv("GROK_HOME", filepath.Join(d, "grok"))
+	write(filepath.Join(d, "grok", "sessions", "%2Fw", "33333333", "summary.json"),
+		`{"info":{"id":"33333333","cwd":"/w"},"num_messages":0,"current_model_id":"grok-4.6","reasoning_effort":"high"}`)
+	m, e = run("grok", "", `{"hook_event_name":"SessionStart","sessionId":"33333333","cwd":"/w","source":"new"}`)
+	check("grok start", m, e, "grok-4.6", "high")
 
 	// Antigravity CLI: the first prompt's settings change, then a reply's id.
 	set := `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"\u003cUSER_REQUEST\u003e\nhi\n\u003c/USER_REQUEST\u003e\n\u003cUSER_SETTINGS_CHANGE\u003e\nThe user changed setting ` + "`Model Selection`" + ` from None to Gemini 4 Neon (High). No need to comment on this change.\n\u003c/USER_SETTINGS_CHANGE\u003e"}`
@@ -130,6 +181,8 @@ func TestModelInfo(t *testing.T) {
 	check("agy reply", m, e, "gemini-4-neon", "xhigh")
 	m, e = run("agy", "PreInvocation", ainput, strings.Replace(set, "Gemini 4 Neon (High)", "Orchestrator (Neon)", 1))
 	check("agy label without effort", m, e, "Orchestrator (Neon)", "")
+	m, e = run("agy", "PreInvocation", strings.Replace(ainput, `"invocationNum"`, `"modelName":"gemini-4-carbon-low","invocationNum"`, 1), set)
+	check("agy modelName", m, e, "gemini-4-carbon", "low")
 
 	// OpenCode: its plugin gives none (the app asks the service).
 	m, e = run("opencode", "", `{"hook_event_name":"UserPromptSubmit","session_id":"ses_1"}`)

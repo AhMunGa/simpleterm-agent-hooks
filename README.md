@@ -284,14 +284,16 @@ app.
 | Agent event | Alert (`ev`) | Badge (Claude Code, SimpleTerm sessions only) |
 |---|---|---|
 | Claude `PermissionRequest` | `permission` (waits for your answer, up to 540 s); for `AskUserQuestion` a `question` you can answer on every device | waiting, then running |
-| Claude `PreToolUse` `AskUserQuestion`, `Notification` (idle, elicitation, input needed) | `question` (one per question: the `PermissionRequest` of the same question goes first, the `PreToolUse` one only when none came within `ask_delay`; `idle_prompt` only when no `done` was sent or is pending for the turn, and to the SSH tunnel only) | waiting (idle keeps done; `agent_needs_input`, another session's, leaves the badge) |
+| Claude `PreToolUse` `AskUserQuestion`, `Notification` (idle, elicitation, input needed) | `question` (one per question: the `PermissionRequest` of the same question goes first, the `PreToolUse` one only when none came within `ask_delay`; `idle_prompt` once, for a turn whose end no hook told, such as Esc while the model writes, and to the SSH tunnel only: none after a `/model` or `/effort` of a session without a turn) | waiting (idle keeps done; `agent_needs_input`, another session's, leaves the badge) |
 | Claude `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` | none (context, see below) | running |
 | Claude `Stop` / `StopFailure` | `done` (sent 3 s later on Claude Code, see below; none for a subagent's own `Stop`, with `agent_id`) / `error` or `auth` | done / error (a login error too) |
 | Claude `Stop` with `background_tasks` in flight | none (and no idle question until the next turn), unless the last message asks you something (`question`), only services or tasks that ran before your prompt are left (`done`) | background (+ `bg_working`, see below); waiting (+ `bg_question`) for a question |
 | Claude `Stop` with `session_crons` set, turn started by a schedule | none (a question: `question`) | background, `scheduled: <schedule>` |
 | Claude `Stop` with no schedule left, turn started by a schedule | `done` to the SSH tunnel only, at once (the app lists it without an alert); one that ends asking you something is a plain `done` | `done_scheduled` (`done` when it asks) |
 | Claude `PostToolUseFailure` with `is_interrupt` (Esc; not for a subagent's tool, `agent_id` set) | none | idle |
-| Claude `SessionStart`, `PostCompact`, `PostModelSwitch` | none (context) | none |
+| Claude `SessionStart` (not of a compaction) | `state` `idle` with the model the session starts on (SSH tunnel only) | none |
+| Claude `PostModelSwitch` | none (the new model with the context, or alone in a `usage` report, also with `usage=0`; SSH tunnel only) | none |
+| Claude `PostCompact` | none (context) | none |
 | Claude `SessionEnd`, `SubagentStart`, `SubagentStop` | `state` `ended`, `sub_start`, `sub_stop` (SSH tunnel only) | none |
 | Codex `PermissionRequest` | `permission`, to the SSH tunnel first; to the relay (waits up to 60 s) only when no tunnel answered, else an alert there | none |
 | Codex `Stop` | `done`, none while a `/goal` is active; a `question` (plan) when the turn ended on "Implement this plan?" | none |
@@ -306,7 +308,8 @@ app.
 | agy `PreInvocation` (the first of a turn, `invocationNum` 0) | `state` `running` (SSH tunnel only) | none |
 | agy `Stop` (fully idle) | `done` or `error` (`auth` when its error has `Error 401`, `UNAUTHENTICATED` or `API_KEY_INVALID`); after a plan for review a `question` (plan) | none |
 | agy `Stop` (not fully idle: a background command or a schedule left) | `state` `background` or `scheduled` (SSH tunnel only) | none |
-| Grok `Notification` `permission_prompt` (also "Plan approval requested"), `elicitation_dialog`, `idle_prompt` | `question`, with what is asked from the `PreToolUse` before it (`idle_prompt` only when no `done` was sent or is pending for the turn, and to the SSH tunnel only) | none |
+| Grok `Notification` `permission_prompt` (also "Plan approval requested"), `elicitation_dialog`, `idle_prompt` | `question`, with what is asked from the `PreToolUse` before it (`idle_prompt` once, for a turn whose end no hook told, and to the SSH tunnel only) | none |
+| Grok `SessionStart` | `state` `idle` with the model the session starts on (SSH tunnel only) | none |
 | Grok `SessionEnd`, `SubagentStart`, `SubagentStop` | `state` (SSH tunnel only) | none |
 | Grok `Stop` (`end_turn`) / `StopFailure` | `done` (none with `backgroundTasks` or `sessionCrons`, same rules as Claude) / `error` or `auth` | none |
 | Grok `StopCancelled` (instead of `Stop` when a turn ends without completing: Ctrl+C, a rejected permission) | `state` `idle` (`turn.end: interrupt`), as Claude Code's Esc | none |
@@ -583,10 +586,11 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   diagnosis and records; nothing is switched on or off by a version.
 - **Which model** (`mdl`, `eff`, SSH tunnel only, and the session record): the model and effort the
   session uses as far as the hook knows them, so the app can show them before the agent's own record
-  names one: Claude Code's `SessionStart` and `PostModelSwitch` input (the effort from
-  `CLAUDE_CODE_EFFORT_LEVEL` or the settings), Codex's input (the effort from the rollout or
-  `config.toml`), otherwise the end of the agent's own record (Copilot CLI, Grok Build, Antigravity
-  CLI). OpenCode's plugin sends none: the app asks its service.
+  names one: Claude Code's `SessionStart` and `PostModelSwitch` input (the effort an `/effort` set
+  for the session, else from `CLAUDE_CODE_EFFORT_LEVEL` or the settings; the session after a `/clear`
+  has the model of the one before), Codex's input (the effort from the rollout or `config.toml`),
+  Grok Build's `summary.json`, Antigravity CLI's input (`modelName`), otherwise the end of the
+  agent's own record (Copilot CLI). OpenCode's plugin sends none: the app asks its service.
 - **Which terminal tab** (`tab`, SSH tunnel only, from 0.8.0): the app gives every shell it opens
   a marker in the environment (`LC_SIMPLETERM_TAB`), and the hook says what it can tell from it:
   `{"st":"a","tm":"st1-…"}` (the marker of the tab the agent runs in), `{"st":"b"}` (no marker, no

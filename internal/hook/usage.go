@@ -207,11 +207,11 @@ func (h *Hook) usageCompute() (u *usageLine, cost string) {
 // usageReport reports context, limits and cost when they changed: an OSC 9 for the terminal
 // (Claude Code in SimpleTerm, UsageSeq; context and windows only) and a usage event for the
 // tunnels. The relay gets none: every push is an alert. At a turn's end it may also ask the
-// agent (usageAsk).
-func (h *Hook) usageReport() {
+// agent (usageAsk). It tells whether an event goes to a tunnel.
+func (h *Hook) usageReport() bool {
 	h.UsageSeq = ""
 	if !h.usageOn() {
-		return
+		return false
 	}
 	u, cost := h.usageCompute()
 	osc, js := "", ""
@@ -220,11 +220,11 @@ func (h *Hook) usageReport() {
 	}
 	h.usageAsk()
 	if js+cost == "" {
-		return
+		return false
 	}
 	f, key := h.run(h.Sid+".usage"), osc+js+cost
 	if sys.Line(f, 1) == key {
-		return
+		return false
 	}
 	// Recorded as sent only once SimpleTerm has it: on Claude Code's terminal, or when a
 	// tunnel took the event. Otherwise it goes again next time, though unchanged, in case the
@@ -236,6 +236,7 @@ func (h *Hook) usageReport() {
 		}
 	}
 	h.usageSend(js, cost, f, key)
+	return h.hasTunnel()
 }
 
 func usageRid() string {
@@ -245,7 +246,8 @@ func usageRid() string {
 	return wire.RandHex(8)
 }
 
-// usageSend queues the usage event for the tunnels, with the common fields.
+// usageSend queues the usage event for the tunnels, with the common fields; with no report it
+// tells their model alone (mdl, eff).
 func (h *Hook) usageSend(v1, v2, file, text string) {
 	if !h.hasTunnel() {
 		return

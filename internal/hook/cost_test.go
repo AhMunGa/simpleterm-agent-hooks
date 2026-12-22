@@ -281,8 +281,9 @@ func TestDeliverHold(t *testing.T) {
 	}
 }
 
-// An idle_prompt is a question to the tunnels alone, whatever its text: no relay push. Claude Code
-// and Grok Build alike.
+// An idle_prompt reminds, once and to the tunnels alone, of a turn that began and whose end no hook
+// told. Without such a turn it says nothing: Claude Code sends one 60 s after a /model or /effort of
+// a session that has had no prompt at all [measured 2.1.354]. Claude Code and Grok Build alike.
 func TestIdlePrompt(t *testing.T) {
 	for _, agent := range []string{"claude", "grok"} {
 		t.Run(agent, func(t *testing.T) {
@@ -291,20 +292,40 @@ func TestIdlePrompt(t *testing.T) {
 			h := costRun(t)
 			h.Agent = agent
 			costLink(t, h, idR, "http://127.0.0.1:1", false, false)
-			h.Event, h.NType, h.Last = "Notification", "idle_prompt", "Should I use A or B?"
-			if agent == "claude" {
-				h.claude()
-			} else {
-				h.grok()
-			}
-			var sends []Job
-			for _, j := range h.jobs {
-				if j.Kind == "send" {
-					sends = append(sends, j)
+			idle := func(at string) (sends []Job) {
+				h.jobs = nil
+				h.Event, h.NType, h.Last, h.In.Key = "Notification", "idle_prompt", "Should I use A or B?", at
+				if agent == "claude" {
+					h.claude()
+				} else {
+					h.grok()
 				}
+				for _, j := range h.jobs {
+					if j.Kind == "send" {
+						sends = append(sends, j)
+					}
+				}
+				return sends
 			}
-			if len(sends) != 1 || sends[0].Ev.Ev != "question" || sends[0].Scope != "tunnel" || len(sends[0].Hold) > 0 {
-				t.Fatalf("jobs %+v", h.jobs)
+			if s := idle("no turn"); len(s) != 0 {
+				t.Fatalf("no turn ran: %+v", s)
+			}
+			h.PromptBy = "user"
+			h.turnMark()
+			if s := idle("open"); len(s) != 1 || s[0].Ev.Ev != "question" || s[0].Scope != "tunnel" || len(s[0].Hold) > 0 {
+				t.Fatalf("a turn without an end: %+v", s)
+			}
+			// A reminder for the tunnels only: no level looked at, nothing counted as kept back.
+			if sys.IsFile(filepath.Join(h.skipDir(), "log")) {
+				t.Fatal("a reminder counted as kept from the relays")
+			}
+			if s := idle("again"); len(s) != 0 {
+				t.Fatalf("reminded twice: %+v", s)
+			}
+			h.turnMark()
+			h.turnClose()
+			if s := idle("ended"); len(s) != 0 {
+				t.Fatalf("the turn's end was told: %+v", s)
 			}
 		})
 	}
@@ -566,7 +587,7 @@ func TestSubagentStop(t *testing.T) {
 	costLink(t, h, idR, "http://127.0.0.1:1", false, false)
 	h.Event, h.AgentID, h.Last = "Stop", "agent-1", "All tests pass."
 	h.claude()
-	if len(h.jobs) != 0 || sys.IsFile(h.run(h.Sid+".res")) || sys.IsFile(h.run(h.Sid+".done")) {
+	if len(h.jobs) != 0 || sys.IsFile(h.run(h.Sid+".res")) || sys.IsFile(h.run(h.Sid+".turn")) {
 		t.Errorf("jobs %+v", h.jobs)
 	}
 	h.AgentID = ""

@@ -72,7 +72,7 @@ func wanted(agent string) []string {
 	case "agy":
 		w := f("conversationId toolCall.name toolCall.args.CommandLine toolCall.args.questions.0.question toolCall.args.Path " +
 			"toolCall.args.ServerName toolCall.args.ToolName toolCall.args.ArtifactMetadata.RequestFeedback terminationReason error fullyIdle " +
-			"executionNum transcriptPath lastUserInput invocationNum initialNumSteps")
+			"executionNum transcriptPath lastUserInput invocationNum initialNumSteps modelName")
 		for k := range 8 {
 			w = append(w, "workspacePaths."+strconv.Itoa(k))
 		}
@@ -145,7 +145,7 @@ func (h *Hook) parse() {
 			first(&h.TPath, v)
 		case "context_tokens":
 			in.CtxTok = v
-		case "model":
+		case "model", "modelName":
 			first(&in.Model, v)
 		case "to_model":
 			// PostModelSwitch: the model the session runs after the switch.
@@ -341,7 +341,7 @@ func (h *Hook) subAgent() bool {
 			h.SubPar = h.RawSid
 			return h.liftTo(top)
 		}
-	case "grok:UserPromptSubmit", "grok:SessionEnd", "grok:Stop", "grok:StopFailure", "grok:StopCancelled":
+	case "grok:SessionStart", "grok:UserPromptSubmit", "grok:SessionEnd", "grok:Stop", "grok:StopFailure", "grok:StopCancelled":
 		// The sub-agent's own (subagentType, no subagentId).
 		return h.AgentID != "" || h.SubType == ""
 	case "copilot:subagentStart":

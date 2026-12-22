@@ -102,7 +102,7 @@ func (h *Hook) noteTool() {
 
 func (h *Hook) noteTurn() {
 	_ = sys.Write(h.run(h.Sid+".res"), itoa(time.Now().Unix())+" turn -\n")
-	for _, e := range [...]string{".goal", ".done", ".bg"} {
+	for _, e := range [...]string{".goal", ".bg"} {
 		_ = os.Remove(h.run(h.Sid + e))
 	}
 	if sys.IsFile(h.run(h.Sid + ".bgclr")) {
@@ -613,8 +613,6 @@ func (h *Hook) stopDone(what string) {
 		h.doneLater()
 	}
 	h.turnEnded()
-	// Claude Code's idle_prompt, 60 s later, repeats it.
-	_ = sys.Write(h.run(h.Sid+".done"), "")
 	h.usageReport()
 	h.printState(st, "")
 	h.turnCleanup()
