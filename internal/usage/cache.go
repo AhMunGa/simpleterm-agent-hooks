@@ -143,7 +143,7 @@ func (c Cache) change(a Account, fn func(*Entry)) (Entry, error) {
 		return e, nil
 	}
 	// Not flushed to the disk (Put): a cache, and the others wait meanwhile.
-	return e, sys.Put(f, now+"\n")
+	return e, sys.Write(f, now+"\n")
 }
 
 func (e *Entry) windows() (out []Window) {

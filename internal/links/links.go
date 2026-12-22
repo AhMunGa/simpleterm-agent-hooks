@@ -60,7 +60,7 @@ func Sent(runDir, id string, code string) {
 	if code != "200" {
 		_, _, ok = last(runDir, id)
 	}
-	_ = sys.Put(f, strconv.FormatInt(now, 10)+" "+code+" "+strconv.FormatInt(ok, 10)+"\n")
+	_ = sys.Write(f, strconv.FormatInt(now, 10)+" "+code+" "+strconv.FormatInt(ok, 10)+"\n")
 }
 
 func last(runDir, id string) (at int64, code string, taken int64) {
@@ -124,7 +124,7 @@ func List(dir, runDir string) []string {
 	now := time.Now()
 	for _, f := range all {
 		l, _ := Load(f, runDir)
-		st, err := os.Stat(f)
+		st, err := sys.Stat(f)
 		if l == nil || err != nil {
 			continue
 		}

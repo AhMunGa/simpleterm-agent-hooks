@@ -35,7 +35,7 @@ type SaveOpts struct {
 // the write lands there, beside it. Anything else that is not a plain file of this user's is
 // refused: a folder, a device, a link to nothing, another user's file.
 func Target(path string, follow bool) (string, os.FileInfo, error) {
-	st, err := os.Lstat(path)
+	st, err := Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return path, nil, nil
 	}
@@ -53,7 +53,7 @@ func Target(path string, follow bool) (string, os.FileInfo, error) {
 		if err != nil {
 			return "", nil, err
 		}
-		if st, err = os.Lstat(t); err != nil {
+		if st, err = Lstat(t); err != nil {
 			return "", nil, err
 		}
 		path = t

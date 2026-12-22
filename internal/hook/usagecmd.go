@@ -94,7 +94,7 @@ func (h *Hook) openSessions(agent string) []usage.Session {
 			}
 			r := rec{agent: n, file: filepath.Join(dir, b)}
 			for _, x := range [...]string{".json", ".beat"} {
-				if st, err := os.Stat(r.file + x); err == nil && st.ModTime().After(r.at) {
+				if st, err := sys.Stat(r.file + x); err == nil && st.ModTime().After(r.at) {
 					r.at = st.ModTime()
 				}
 			}
@@ -268,7 +268,7 @@ func UsageVendor(agent string, asJSON bool) int {
 		why, t.Retry = "recent", next-h.Now
 	default:
 		t.Asked = true
-		_ = sys.Put(gate, itoa(h.Now+300)+" "+w[1]+"\n")
+		_ = sys.Write(gate, itoa(h.Now+300)+" "+w[1]+"\n")
 		ans := usage.AskVendor(a, w[1])
 		why, t.Retry = ans.Fail, ans.Retry
 		// Nothing was sent without a login.
@@ -277,7 +277,7 @@ func UsageVendor(agent string, asJSON bool) int {
 		if ans.Login != "" {
 			refused = ans.Login
 		}
-		_ = sys.Put(gate, itoa(h.Now+max(300, ans.Retry))+" "+refused+"\n")
+		_ = sys.Write(gate, itoa(h.Now+max(300, ans.Retry))+" "+refused+"\n")
 		res := why
 		first(&res, "ok")
 		h.log("usage-vendor", agent, res)

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -20,6 +21,27 @@ const (
 	stillActive         = 259
 	infoCommandLine     = 60
 )
+
+// replacing tells whether the file that is to take path's place is beside it (replaceBytes): made in
+// the last seconds, or its writer ended and left it.
+func replacing(path string) bool {
+	p, err := syscall.UTF16PtrFromString(filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".tmp*"))
+	if err != nil {
+		return false
+	}
+	var d syscall.Win32finddata
+	h, err := syscall.FindFirstFile(p, &d)
+	if err != nil {
+		return false
+	}
+	defer syscall.FindClose(h)
+	for ; err == nil; err = syscall.FindNextFile(h, &d) {
+		if age := time.Since(time.Unix(0, d.LastWriteTime.Nanoseconds())); age < 5*time.Second && age > -5*time.Second {
+			return true
+		}
+	}
+	return false
+}
 
 // Hidden keeps a console window from opening.
 func Hidden(c *exec.Cmd) {

@@ -359,7 +359,7 @@ func (h *Hook) alertPass(f string, move, clean, refresh, write bool) bool {
 	}
 	// Written only when it is a plain file within the limit
 	// (if/session-alerts-hook#writing).
-	if st, err := os.Lstat(f); err != nil || !st.Mode().IsRegular() || size > alertsMax {
+	if st, err := sys.Lstat(f); err != nil || !st.Mode().IsRegular() || size > alertsMax {
 		move, clean, refresh = false, false, false
 	}
 	in := alertIn{text: text, cut: size > alertsMax && !strings.HasSuffix(text, "\n"), agent: h.App, sid: h.Al.Sid,
@@ -633,13 +633,13 @@ func (h *Hook) cooled(e *Event) (undo func()) {
 		return func() {}
 	}
 	f := h.coolFile(e.Ev)
-	old, err := os.ReadFile(f)
+	old, err := sys.Read(f)
 	_ = sys.Replace(f, itoa(h.Now)+"\n", 0o600)
 	return func() {
 		if err != nil {
 			_ = os.Remove(f)
 		} else {
-			_ = sys.Replace(f, string(old), 0o600)
+			_ = sys.Replace(f, old, 0o600)
 		}
 	}
 }
@@ -655,8 +655,8 @@ func (h *Hook) skipped(ev, level string) {
 	}
 	// A line is 30 bytes at least: no need to read a small log.
 	if sys.Size(lg) > 5000*30 {
-		if b, err := os.ReadFile(lg); err == nil {
-			if t, cut := lastLines(string(b), 5000); cut {
+		if s, err := sys.Read(lg); err == nil {
+			if t, cut := lastLines(s, 5000); cut {
 				_ = sys.Replace(lg, t, 0o600)
 			}
 		}
