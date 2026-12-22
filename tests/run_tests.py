@@ -1380,8 +1380,9 @@ def background_work(s, tctl):
     s.ctl("/_ctl/reset", {})
     tctl("/_ctl/reset", {})
     s.run("claude", ev("Notification", notification_type="idle_prompt", message="Claude is waiting for your input"), st)
-    s.check("background work: a failed turn ends the pause (the idle question goes, to the tunnel)",
-            wait_for(lambda: ingests(s, "question", tctl), 20) and not ingests(s, "question"), str(ingests(s))[:200])
+    s.settle("the idle_prompt hook")
+    s.check("background work: a failed turn told its error: idle_prompt adds no question",
+            not ingests(s, "question", tctl) and not ingests(s, "question"), str(ingests(s, None, tctl))[:200])
 
 
 def t_background_work_kinds(s):
@@ -3815,7 +3816,7 @@ AGY_HOOKS = ROOT / "plugins" / "antigravity" / "hooks.json"
 
 def grok_input(event, **kw):
     snake = {"Notification": "notification", "Stop": "stop", "StopFailure": "stop_failure", "StopCancelled": "stop_cancelled",
-             "UserPromptSubmit": "user_prompt_submit"}[event]
+             "UserPromptSubmit": "user_prompt_submit", "SessionStart": "session_start"}[event]
     j = {"hookEventName": snake, "sessionId": "gk-1", "cwd": "/w/grokproj", "workspaceRoot": "/w/grokproj",
          "timestamp": kw.pop("timestamp", "2026-10-29T10:00:00.000Z"), "hook_event_name": event, "session_id": "gk-1"}
     j.update(kw)
@@ -7539,6 +7540,11 @@ def t_v2_state_turns(s):
                                        cc_stop(sid, "scheduled", last="Still deploying.", crons=cron), cc_start(sid)]),
             ("scheduled, the last", lambda sid: [cc_start(sid, prompt="check the deploy", source="schedule_wakeup"),
                                                  cc_stop(sid, "done", last="Deployed."), cc_start(sid)]),
+            # A session that starts rests; a compaction starts none.
+            ("a start, a compaction", lambda sid: [
+                cc(sid, "SessionStart", "idle", source="startup", model="claude-opus-5-5"), cc_start(sid),
+                cc(sid, "SessionStart", None, source="compact", model="claude-opus-5-5"), cc_stop(sid, "done"),
+                cc(sid, "SessionStart", "idle", source="resume", model="claude-opus-5-5")]),
             # A subagent's start and stop go each time and leave the comparison alone.
             ("done with a subagent around it", lambda sid: [
                 cc_start(sid), cc(sid, "SubagentStart", "sub_start", agent_id="ag1", agent_type="explore"), cc_stop(sid, "done"),
@@ -7550,6 +7556,7 @@ def t_v2_state_turns(s):
                                                               transcript_path=str(rollout)), sid)),
         ]
         grok = [
+            ("a start", lambda sid: [gk(sid, 1, "SessionStart", "idle", source="new"), gk(sid, 1, "UserPromptSubmit", "running", prompt="go")]),
             ("done", lambda sid: [gk(sid, 1, "UserPromptSubmit", "running", prompt="go"), gk_stop(sid, 1, "done"),
                                   gk(sid, 2, "UserPromptSubmit", "running", prompt="go")]),
             ("done asking", lambda sid: [gk(sid, 1, "UserPromptSubmit", "running", prompt="go"), gk_stop(sid, 1, "done", last=ask),
@@ -7651,6 +7658,17 @@ def t_v2_state_turns(s):
         got = evs(sid)
         s.check("state turns: Esc then a prompt within one second -> the running replaces the waiting idle, a second later",
                 got == ["running", "running"] and el > 0.3, "%s %.2fs" % (got, el))
+        # The model before the first prompt (if/hook-events-identification#model): with the start's state, then with a
+        # usage event of its own at a /model, which has no context to report yet.
+        sid = "stt-model"
+        env = {"CLAUDE_CONFIG_DIR": str(s.tmp / "nocfg"), "CLAUDE_CODE_EFFORT_LEVEL": "high"}
+        s.run("claude", cc_event(sid, "SessionStart", source="startup", model="claude-opus-5-5"), env)
+        s.run("claude", cc_event(sid, "PostModelSwitch", from_model="claude-opus-5-5", to_model="claude-sonnet-5-5", context_tokens=0), env)
+        s.settle("the start's and the switch's sends")
+        got = sorted((r["body"]["ev"], p.get("st"), p.get("mdl"), p.get("eff"), "ctx" in p) for r in tctl("/_ctl/records")["records"]
+                     for p in [r.get("plain_json") or {}] if r["path"] == "/v1/ingest" and p.get("sid") == sid)
+        s.check("state turns: a start tells idle and its model, a /model the new one, before any prompt",
+                got == [("state", "idle", "claude-opus-5-5", "high", False), ("usage", None, "claude-sonnet-5-5", "high", False)], str(got))
     finally:
         tun.terminate()
         tun.wait(5)
@@ -11058,7 +11076,7 @@ def t_alerts_relay(s):
 
 def t_relay_cost(s):
     """The relay's cost defenses. An idle_prompt (Claude Code, Grok Build) is a question to the SSH tunnels only, never a
-    relay push. A session's done that asks nothing reaches the relay links once within relay_cooldown seconds (45 by
+    relay push, and only for a turn whose end no hook told: none in a session that had no prompt yet. A session's done that asks nothing reaches the relay links once within relay_cooldown seconds (45 by
     default) of the last done that went there, its error once within 45 s of the last error; the tunnel gets every one,
     and a done that asks or the end of a turn a person started is never held. A relay link with tunnel_routing=1 gets
     fast when no tunnel link is there to ask. A relay's 503 service_disabled is not tried again, and that link gets
@@ -11078,17 +11096,29 @@ def t_relay_cost(s):
         return len([r for r in recs if r["link"] == link])
 
     try:
-        # idle_prompt, the session at all: a question to the tunnel, nothing to the relay.
+        # idle_prompt, the session at all: a question to the tunnel, nothing to the relay. First without a turn: Claude
+        # Code sends one 60 s after a /model or /effort too (measured 2.1.354).
         s.setup([tl, (LINK_A, {})])
         tunnel_cfg()
         al_all(s, ("claude-code", "rc-idle"), ("grok-build", "gk-1"))
-        s.run("claude", cc_event("rc-idle", "Notification", notification_type="idle_prompt", message="Claude is waiting for your input"))
+        cidle = cc_event("rc-idle", "Notification", notification_type="idle_prompt", message="Claude is waiting for your input")
+        idle, ienv = grok_input("Notification", notificationType="idle_prompt", message="Waiting for input", timestamp="2026-10-29T10:21:00.000Z")
+        s.run("claude", cc_event("rc-idle", "SessionStart", source="startup", model="claude-opus-5-5"))
+        s.run("claude", cidle)
+        s.run("claude", idle, dict(ienv, GROK_HOOK_EVENT="notification"))
+        s.settle("the idle_prompts of sessions without a turn")
+        s.check("relay cost: an idle_prompt with no turn before it -> nothing anywhere",
+                not ingests(s, "question", tctl) and not ingests(s), str((ingests(s, "question", tctl), ingests(s)))[:300])
+        s.run("claude", cc_event("rc-idle", "UserPromptSubmit", prompt="go"))
+        s.run("claude", cidle)
         got = wait_for(lambda: ingests(s, "question", tctl), 15)
         s.settle("Claude Code's idle_prompt")
         s.check("relay cost: Claude Code's idle_prompt -> a question to the tunnel, nothing to the relay (the session at all)",
                 len(got) == 1 and not ingests(s), str((len(got), ingests(s)))[:300])
         tunnel_cfg()
-        idle, ienv = grok_input("Notification", notificationType="idle_prompt", message="Waiting for input", timestamp="2026-10-29T10:21:00.000Z")
+        up, uenv = grok_input("UserPromptSubmit", promptId="p1", prompt="go", timestamp="2026-10-29T10:21:30.000Z")
+        s.run("claude", up, dict(uenv, GROK_HOOK_EVENT="user_prompt_submit"))
+        idle, ienv = grok_input("Notification", notificationType="idle_prompt", message="Waiting for input", timestamp="2026-10-29T10:22:30.000Z")
         s.run("claude", idle, dict(ienv, GROK_HOOK_EVENT="notification"))
         got = wait_for(lambda: ingests(s, "question", tctl), 15)
         s.settle("Grok Build's idle_prompt")

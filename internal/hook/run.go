@@ -319,12 +319,39 @@ func (h *Hook) ask(kind string, extra ...wire.Param) {
 
 func (h *Hook) alert(ev string) { h.send(ev, h.Rid, "all", "", "") }
 
-// idleAlert is an idle_prompt that reminds of a turn which told no done: an interrupt, a
-// failure (its error was told), a turn whose Stop never came. A turn that ended asking the user
-// something told its done with turn.asks (or paused on bg_question), which the idle_prompt never
-// repeats. So it is a reminder that needs no answer: a question to the tunnels only, never a relay
-// push (needs-reply would let a question through, and the relay merges none).
-func (h *Hook) idleAlert() { h.send("question", h.Rid, "tunnel", "", "") }
+// turnOpen tells whether the session has a turn that began and whose end no hook told: Esc while
+// the model writes runs none, and a hook can be killed.
+func (h *Hook) turnOpen() bool { return sys.Line(h.run(h.Sid+".turn"), 4) == "open" }
+
+// idleAlert is an idle_prompt that reminds of the turn which told no end (turnOpen), once: it
+// closes that turn. Every other end was told as it came: a done (with turn.asks when it asks the
+// user something), a pause, an error, an interrupt. A session where only the agent's own commands
+// ran has no turn to remind of: Claude Code sends idle_prompt 60 s after a /model or /effort too
+// [measured 2.1.354]. It needs no answer: a question to the tunnels only, never a relay push
+// (needs-reply would let a question through, and the relay merges none).
+func (h *Hook) idleAlert() {
+	h.MsgF = h.Last
+	h.prep(nil)
+	h.send("question", h.Rid, "tunnel", "", "")
+	h.turnClose()
+}
+
+// sessBegins: a session started or was resumed and rests: its state, with the model it starts on,
+// before any prompt, so the app knows the session (and the one after a /clear) from then on. A
+// compaction starts none, and one can run inside a turn.
+func (h *Hook) sessBegins() {
+	h.sessStart()
+	if h.Src == "compact" {
+		return
+	}
+	if f := h.sessFile(); f != "" && !sys.IsFile(f+".json") {
+		h.sessTurn("idle", "")
+	}
+	// Whatever state its last run ended on.
+	h.StForce = true
+	h.sendState("idle", nil)
+	h.StForce = false
+}
 
 // failed: the turn ended on an error (ev error or auth).
 func (h *Hook) failed(ev, end, msg string) {
@@ -530,6 +557,7 @@ func (h *Hook) sessionEnd() {
 		_ = os.Remove(h.run(h.Sid + ".aw"))
 	}
 	h.bgHandOut()
+	h.modelHandOut()
 	// The record first: Codex gives this hook 3 seconds at most.
 	h.sessEnd()
 	if h.Agent == "codex" {
@@ -572,14 +600,9 @@ func (h *Hook) claude() {
 		// permission_prompt is ignored: PermissionRequest already reported that wait.
 		switch h.NType {
 		case "idle_prompt":
-			// Claude Code sends it 60 s after a turn while only background shells run, and
-			// after a done that was told: it stays the safety net for a turn without one.
-			if h.paused() || sys.IsFile(h.run(h.Sid+".done")) {
-				return
+			if h.turnOpen() {
+				h.idleAlert()
 			}
-			h.MsgF = h.Last
-			h.prep(nil)
-			h.idleAlert()
 		case "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input":
 			// agent_needs_input: another session of the user's needs input, not this one.
 			other := h.NType == "agent_needs_input"
@@ -611,17 +634,19 @@ func (h *Hook) claude() {
 		}
 		h.printRunning()
 	case "SessionStart", "PostCompact", "PostModelSwitch":
-		h.usageReport()
+		told := h.usageReport()
 		h.printUsage()
-		if h.Event == "SessionStart" {
+		switch h.Event {
+		case "SessionStart":
 			h.bgHandIn()
 			h.ensureCLI()
-			h.sessStart()
-			if f := h.sessFile(); f != "" && !sys.IsFile(f+".json") {
-				h.sessTurn("idle", "")
+			h.sessBegins()
+			h.sessModel()
+		case "PostModelSwitch":
+			// The new model is told with the context, or alone.
+			if !told {
+				h.usageSend("", "", "", "")
 			}
-		}
-		if h.Event != "PostCompact" {
 			h.sessModel()
 		}
 	case "Stop":
@@ -871,6 +896,8 @@ func (h *Hook) agyStop() {
 func (h *Hook) grok() {
 	in := &h.In
 	switch h.Event {
+	case "SessionStart":
+		h.sessBegins()
 	case "UserPromptSubmit":
 		h.newTurn(h.Prompt)
 	case "PreToolUse":
@@ -897,7 +924,7 @@ func (h *Hook) grok() {
 		case "elicitation_dialog":
 			call = "ask_user_question"
 		case "idle_prompt":
-			if h.paused() || sys.IsFile(h.run(h.Sid+".done")) {
+			if !h.turnOpen() {
 				return
 			}
 		default:
@@ -906,12 +933,11 @@ func (h *Hook) grok() {
 		if !h.once(wire.Key(strings.Join([]string{h.Event, h.Sid, h.NType, in.Key, h.Last}, "|"))) {
 			return
 		}
-		h.MsgF = h.Last
 		if nt == "idle_prompt" {
-			h.prep(nil)
 			h.idleAlert()
 			return
 		}
+		h.MsgF = h.Last
 		h.addFacts(h.keptFacts("grokpre", 10*time.Minute))
 		h.ask("grok_notif", wire.Param{K: "ntype", V: nt})
 		// The plan's review and the question end with their tool's call; a permission prompt

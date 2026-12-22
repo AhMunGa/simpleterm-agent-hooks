@@ -403,11 +403,7 @@ func (r *Report) Merge(o Report) {
 // GrokCost is the cost object of a Grok session's usage.json, "" without one. costUsdTicks
 // are 10^-10 USD each; what is below a micro-dollar is dropped.
 func GrokCost(home, sid string) string {
-	fs, _ := filepath.Glob(filepath.Join(globQuote(home), "sessions", "*", sid, "usage.json"))
-	if len(fs) == 0 {
-		return ""
-	}
-	s, _ := sys.Head(fs[len(fs)-1], 262144)
+	s := grokFile(home, sid, "usage.json")
 	g := jsonx.GetMap(s, "session.costUsdTicks", "session.inputTokens", "session.outputTokens")
 	var kv []string
 	if t := g["session.costUsdTicks"]; jsonx.IsDigits(t) {
@@ -431,6 +427,24 @@ func GrokCost(home, sid string) string {
 		return ""
 	}
 	return ",\"cost\":{" + strings.Join(kv, ",") + ",\"scope\":\"session\"}"
+}
+
+// GrokModel is the model and the effort a Grok session runs on now, from its summary.json, JSON-escaped
+// as read: Grok writes both there as the session starts and at every /model and /effort
+// [measured 1.0.104]. The effort is "" for a model without one.
+func GrokModel(home, sid string) (model, effort string) {
+	g := jsonx.GetMap(grokFile(home, sid, "summary.json"), "current_model_id", "reasoning_effort")
+	return g["current_model_id"], g["reasoning_effort"]
+}
+
+// grokFile is the start of file name in a Grok session's folder, "" without one.
+func grokFile(home, sid, name string) string {
+	fs, _ := filepath.Glob(filepath.Join(globQuote(home), "sessions", "*", sid, name))
+	if len(fs) == 0 {
+		return ""
+	}
+	s, _ := sys.Head(fs[len(fs)-1], 262144)
+	return s
 }
 
 func globQuote(p string) string {
