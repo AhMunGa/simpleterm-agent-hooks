@@ -114,5 +114,13 @@ func ownFile(st os.FileInfo) bool {
 	return ok && int(s.Uid) == os.Getuid()
 }
 
+// NoSpace tells whether err says that the disk, or the user's share of it, is full.
+func NoSpace(err error) bool {
+	return errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT)
+}
+
+// ReadOnly tells whether err says that the file system takes no writes.
+func ReadOnly(err error) bool { return errors.Is(err, syscall.EROFS) }
+
 // Umask keeps every new file the user's only.
 func Umask() { syscall.Umask(0o077) }

@@ -703,19 +703,19 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   for an agent the app has enabled) sends only waits (permission, question, plan, sign-in) and a
   `done` whose last message asks you something; **none** sends nothing to the relay. SSH tunnels and
   terminal signals always get everything, and `resolved` always reaches the relay links that got the
-  request. A session without a line of its own that applies (no file, no line of its agent such as
-  an app that has not written it yet, or no line of the session) is at the file's **default line**:
-  `default<TAB><level>` (0.19.0), the device's default level for new sessions, which the app
-  writes with [`alerts set`](#admin-commands) `{"default":...}`. Without that line it is at **needs
-  reply**; `state` carries the level that applies. A session's own line always wins over the
-  default, and a script's alerts (`simpleterm notify`, `simpleterm ask`) belong to no session: they
-  always go. The
+  request. The level you give a session is for every device. A session without a level of its own
+  (no file, no line of its agent such as an app that has not written it yet, or no line of the
+  session) is, for each relay link, at the level its device says in its own link file:
+  `alerts=all`, `alerts=needs-reply` or `alerts=none` (0.19.0), the device's default level, which the app
+  writes with [`link set`](#admin-commands). So a phone at none keeps no approval from a tablet. A
+  link file without it is at **needs reply**. A script's alerts (`simpleterm notify`,
+  `simpleterm ask`) belong to no session: they always go. The
   hook keeps a session's line with the session across `/clear`, a resume and a move between a tab
   and tmux or herdr, and only rewrites a file that is there (`v=1`, at most 65536 bytes, never
-  through a symbolic link). What a level kept back is counted per session in
+  through a symbolic link). What the levels kept from every relay link is counted per session in
   `~/.simpleterm/relay-skip/<agent>/<session>` (done, error, info; 7 days) and logged in
   `~/.simpleterm/relay-skip/log` (event, agent and level only, the last 5000 lines). Every `state`,
-  `sub_start` and `sub_stop` carries `alerts` (the level that applies) and, with a session id,
+  `sub_start` and `sub_stop` carries `alerts` (the session's own level, `default` without one) and, with a session id,
   `alerts_skipped` (those counts), after `st`.
 - **Relay cooldown**: a session's `done` that asks you nothing reaches the relay links once within
   `relay_cooldown` seconds (45; see [Configuration](#configuration)) of its last `done` that went to
@@ -873,14 +873,14 @@ $ simpleterm-hook version --json
 
 | Command | Standard input | Answer (besides `v`, `ok`) |
 |---|---|---|
-| `state` | none | `version`, `caps`, `os`; `binary`: the version `~/.simpleterm/bin/simpleterm-hook` runs (`""`: none); `dir`, `private`: `~/.simpleterm` is there, the user's alone; `source`, `agents`: as `scan --json`; `conf`, `alerts`, `reinstall`: a file each (below); `reinstallAgents`: the agents `reinstall` names, in the order of `scan` (`[]`: none, also for a file of a later format or over 4096 bytes); `values`: each key of `agent-hook.conf` that has a line, the value as read (`""`: an empty value; a byte that is not UTF-8 comes as U+FFFD, `conf` has the bytes); `settings`: `agent-hook.conf` as the hooks take it; `alertsDefault`: the level of `session-alerts`' default line, `null` without one (a session without a line is then at `needs-reply`); `links`: `[{"id","state":"ok\|revoked\|invalid","why","kind":"relay\|tunnel","tunnelRouting","relay","symlink","private"}]` |
+| `state` | none | `version`, `caps`, `os`; `binary`: the version `~/.simpleterm/bin/simpleterm-hook` runs (`""`: none); `dir`, `private`: `~/.simpleterm` is there, the user's alone; `source`, `agents`: as `scan --json`; `conf`, `alerts`, `reinstall`: a file each (below); `reinstallAgents`: the agents `reinstall` names, in the order of `scan` (`[]`: none, also for a file of a later format or over 4096 bytes); `values`: each key of `agent-hook.conf` that has a line, the value as read (`""`: an empty value; a byte that is not UTF-8 comes as U+FFFD, `conf` has the bytes); `settings`: `agent-hook.conf` as the hooks take it; `links`: `[{"id","state":"ok\|revoked\|invalid","why","kind":"relay\|tunnel","tunnelRouting","alerts","relay","symlink","private"}]` (`alerts`: its device's level, absent without the line) |
 | `setup` | none | `created`: `{"dir","alerts"}`. Makes `~/.simpleterm` (700, an existing one too) and `session-alerts` (`v=1` alone) when there is none |
 | `link put` | `{"linkId":"<32 hex>","conf":"<the file's text>"}` | `linkId`. Writes `links/<linkId>.conf` (600; `links` 700, made with `~/.simpleterm` when needed) and reads it back. The text must be a link file the hooks read, for that `linkId`: LF line ends and a final one, UTF-8, at most 4096 bytes and 512 per line |
-| `link set` | `{"linkId","tunnelRouting":true\|false}` | `linkId`, `changed`. The only line the app changes after writing a link: `tunnel_routing=1` goes wherever it was and, for `true`, comes last. The file is 600 |
+| `link set` | `{"linkId","alerts":"<level>","tunnelRouting":true\|false}`, `alerts` or `tunnelRouting` or both | `linkId`, `changed`. The two lines the app changes after writing a link: its device's level for the sessions that have none of their own (`all`, `needs-reply`, `none`), and whether the device takes the tunnel's route. Each goes wherever it was and comes last, `alerts=<level>` before `tunnel_routing=1` (none for `false`); one not named stays. The file is 600 |
 | `link rm` | `{"linkId"}` or `{"linkIds":[...]}` (64 at most) | `removed`, `absent`: ids. Every id is checked before one file goes |
 | `conf set` | `{"set":{"<key>":"<value>",...}}`: a value as the app writes it, `null` or `""` for the default | `changed`, `file`, `values`, `settings`. Changes keys of `agent-hook.conf` (below) |
 | `reinstall set` | `{"add":["<agent>",...],"remove":["<agent>",...]}`, either or both, never one agent in both: `claude-code`, `codex`, `antigravity`, `grok-build`, `opencode` or `copilot-cli` | `changed`, `agents` (as `reinstallAgents`), `file`. Edits `reinstall` (below) |
-| `alerts set` | `{"agents":["<agent>",...],"set":{"agent","sid","marker","level","at"},"default":"<level>"\|null}`, any of them (32 agents at most) | `changed`, `file`, `default` (as `alertsDefault`). The app's write of `session-alerts` (SimpleTerm `if/session-alerts-file#writing-app`): the agent lines that are missing, the level of one session with its pane's and sid's other lines removed (`at` defaults to now), and the device's default level (below) |
+| `alerts set` | `{"agents":["<agent>",...],"set":{"agent","sid","marker","level","at"}}`, one of them or both (32 agents at most) | `changed`, `file`. The app's write of `session-alerts` (SimpleTerm `if/session-alerts-file#writing-app`): the agent lines that are missing, and the level of one session with its pane's and sid's other lines removed (`at` defaults to now) |
 
 A file in an answer is `{"exists","symlink","error","size","mode","data","cut"}`: its bytes in base64 (at most the
 file's limit; `cut`: it is longer), so a comment in another code page (CP949, say) and Windows line ends come back as
@@ -905,14 +905,6 @@ removing would move another key's line into or out of those bytes; never for `au
 CRLF, comments in another code page, keys it does not know, a missing final line end. A change that would
 move another key's line, or a reset of `done_delay` (no default to write) that would, is refused (`window`), and so is a file over 65536 bytes, before or after (`too-large`); a change of nothing
 writes nothing (`changed`: `false`).
-
-**`alerts set` `default`.** A level (`all`, `needs-reply` or `none`) is written as the one line
-`default<TAB><level>` right after the header, every other line of that kind (`default<TAB>...`) going;
-`null` removes them all (`needs-reply` then applies), and without the key the line stays as it is.
-The same default as the line there writes nothing. A hook reads the last such line that is
-`default<TAB>all`, `default<TAB>needs-reply` or `default<TAB>none` exactly, and no cap of the file
-takes it. It is the level of every session that has no line of its own that applies, also of an
-agent that has no agent line yet ([What it sends](#what-it-sends), alert levels per session).
 
 **`reinstall set`.** `~/.simpleterm/reinstall` names the agents whose plugin a run of the app removed and did not
 install again (SimpleTerm `if/link-files#reinstall-mark`); the hooks never open it. The program edits it as the app
@@ -940,10 +932,10 @@ set: the new file takes the access list of its folder, the user's profile, as ev
 `invalid-key`, `invalid-value` and `window` (`conf set`; `key` names the key),
 `invalid-linkId` (not 32 lowercase hex characters: never a path), `invalid-conf` (`why`: `too-large`,
 `encoding`, `final-lf`, `line`, `version`, `fields`, `relay`, `link`), `invalid-agent` (`reinstall set`: `agent`
-names it), `invalid-sid`, `invalid-marker`, `invalid-level`, `invalid-default` (`alerts set`: not `all`, `needs-reply`, `none` or `null`), `later-format` (`session-alerts` or `reinstall` of a
+names it), `invalid-sid`, `invalid-marker`, `invalid-level` (`alerts set`, `link set`), `later-format` (`session-alerts` or `reinstall` of a
 later `v=`), `not-set-up`, `no-home`, `absent`, `not-a-link`, `symlink`, `dangling`, `not-a-file`, `not-own`, `busy` (the lock was held for
-2 s), `verify-failed` (the file did not read back as written) and `io` (`detail`: `permission`, `not-found`,
-`exists` or `failed`). `path` names a file under `~`.
+2 s), `verify-failed` (the file did not read back as written) and `io` (`detail`: `permission`, `no-space`
+(the disk or your quota is full), `read-only`, `not-found`, `exists` or `failed`). `path` names a file under `~`.
 
 ## OpenCode control (`ctl`)
 
@@ -1464,7 +1456,7 @@ program a stand-in agent with those arguments that runs the next command line as
 suite is not the stand-ins' parent);
 `SIMPLETERM_HOOK_TEST_RECONNECT` is the seconds a request waits for the app's next connection (20), `_SETTLE` those
 Copilot CLI's hook waits for its turn's lines (1). Without `SIMPLETERM_HOOK_TEST=1` too, `SIMPLETERM_HOOK_TEST_RELAY_LEVEL`
-is the relay level where no level of the app's applies (`needs-reply`; the suite runs at `all`) and
+is the level of a relay link whose file says none (`needs-reply`; the suite runs at `all`) and
 `SIMPLETERM_HOOK_TEST_POLL_WAIT` one long poll's seconds, 1 to 25 (25; the suite polls 2 s at a time).
 
 `tests/fixtures/v2/cases.json` holds hook inputs per agent and version, `expected.json` the plaintext every link

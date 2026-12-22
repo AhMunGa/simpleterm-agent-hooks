@@ -108,6 +108,10 @@ func ioWhy(err error) string {
 	switch {
 	case errors.Is(err, fs.ErrPermission):
 		return "permission"
+	case sys.NoSpace(err):
+		return "no-space"
+	case sys.ReadOnly(err):
+		return "read-only"
 	case errors.Is(err, fs.ErrNotExist):
 		return "not-found"
 	case errors.Is(err, fs.ErrExist):
@@ -239,6 +243,7 @@ type LinkState struct {
 	Why           string `json:"why,omitempty"`  // invalid: version, fields, relay, too-large, symlink-target, unreadable
 	Kind          string `json:"kind,omitempty"` // relay or tunnel
 	TunnelRouting bool   `json:"tunnelRouting,omitempty"`
+	Alerts        string `json:"alerts,omitempty"` // the level of its device's alerts line; none: needs-reply
 	Relay         string `json:"relay,omitempty"`
 	Symlink       bool   `json:"symlink,omitempty"`
 	Private       bool   `json:"private"` // the user's alone (mode 600 on Unix)
@@ -262,7 +267,6 @@ type State struct {
 	Values          map[string]string `json:"values"`   // agent-hook.conf's keys that have a line, the value as read
 	Settings        map[string]any    `json:"settings"` // agent-hook.conf as the hooks take it
 	Alerts          File              `json:"alerts"`
-	AlertsDefault   *string           `json:"alertsDefault"` // the level of session-alerts' default line, null: none (needs-reply)
 	Links           []LinkState       `json:"links"`
 }
 
@@ -285,9 +289,7 @@ func HostState() State {
 	var conf []byte
 	out.Conf, conf = readFile(filepath.Join(d, "agent-hook.conf"), maxConf)
 	out.Values = hook.ConfValues(string(conf))
-	var alerts []byte
-	out.Alerts, alerts = readFile(filepath.Join(d, "session-alerts"), maxConf)
-	out.AlertsDefault = alertsDefault(out.Alerts, alerts)
+	out.Alerts, _ = readFile(filepath.Join(d, "session-alerts"), maxConf)
 	out.Links = linkStates(filepath.Join(d, "links"), filepath.Join(d, "run"))
 	return out
 }
@@ -332,7 +334,7 @@ func linkStates(dir, runDir string) []LinkState {
 			out = append(out, s)
 			continue
 		}
-		s.State, s.Kind, s.TunnelRouting, s.Relay = "ok", "relay", l.TunnelRouting, l.URL
+		s.State, s.Kind, s.TunnelRouting, s.Alerts, s.Relay = "ok", "relay", l.TunnelRouting, l.Alerts, l.URL
 		if l.Tunnel {
 			s.Kind = "tunnel"
 		}
@@ -469,14 +471,15 @@ func LinkPut(in io.Reader) Reply {
 	return done(map[string]any{"linkId": id})
 }
 
-// LinkSet changes the tunnel_routing line of a link file that is there, the only line the app
-// changes after writing one: {"linkId", "tunnelRouting": true or false}. The line is dropped
-// wherever it is and, for true, added last (tunnel_routing=1). The file is mode 600, as every
-// link file: it holds the link's keys. It must be the link file of linkId (v=1, link=<linkId>),
-// at most 4096 bytes.
+// LinkSet changes the lines of a link file that is there which the app changes after writing one:
+// {"linkId", "alerts": level, "tunnelRouting": true or false}, one of the two or both; the other
+// stays as it is. Both lines are dropped wherever they are and added last, alerts=<level> before
+// tunnel_routing=1 (none for false). The file is mode 600, as every link file: it holds the
+// link's keys. It must be a link file the hook reads, of linkId, at most 4096 bytes.
 func LinkSet(in io.Reader) Reply {
 	var req struct {
 		LinkID        *string `json:"linkId"`
+		Alerts        *string `json:"alerts"`
 		TunnelRouting *bool   `json:"tunnelRouting"`
 	}
 	if r, ok := request(in, &req); !ok {
@@ -485,8 +488,10 @@ func LinkSet(in io.Reader) Reply {
 	switch {
 	case req.LinkID == nil || !wire.IsHex(*req.LinkID, 32):
 		return refuse("invalid-linkId")
-	case req.TunnelRouting == nil:
-		return refuse("bad-request", "field", "tunnelRouting")
+	case req.Alerts == nil && req.TunnelRouting == nil:
+		return refuse("bad-request", "field", "alerts")
+	case req.Alerts != nil && !links.IsLevel(*req.Alerts):
+		return refuse("invalid-level")
 	}
 	id := *req.LinkID
 	d, r, ok := setUp()
@@ -512,25 +517,26 @@ func LinkSet(in io.Reader) Reply {
 	if len(b) > maxLink {
 		return refuse("too-large", "path", tilde(p))
 	}
-	lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
-	key := func(l string) string { k, _, _ := strings.Cut(strings.TrimSuffix(l, "\r"), "="); return k }
-	var keep []string
-	isV, isLink := false, false
-	for _, l := range lines {
-		switch k := key(l); {
-		case k == "tunnel_routing":
-			continue
-		case strings.TrimSuffix(l, "\r") == "v=1":
-			isV = true
-		case strings.TrimSuffix(l, "\r") == "link="+id:
-			isLink = true
-		}
-		keep = append(keep, l)
-	}
-	if !isV || !isLink {
+	l, _ := links.Parse(p, string(b))
+	if l == nil || l.ID != id {
 		return refuse("not-a-link", "linkId", id)
 	}
-	if *req.TunnelRouting {
+	if req.Alerts != nil {
+		l.Alerts = *req.Alerts
+	}
+	if req.TunnelRouting != nil {
+		l.TunnelRouting = *req.TunnelRouting
+	}
+	var keep []string
+	for _, line := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
+		if k, _, _ := strings.Cut(line, "="); k != "alerts" && k != "tunnel_routing" {
+			keep = append(keep, line)
+		}
+	}
+	if l.Alerts != "" {
+		keep = append(keep, "alerts="+l.Alerts)
+	}
+	if l.TunnelRouting {
 		keep = append(keep, "tunnel_routing=1")
 	}
 	text := strings.Join(keep, "\n") + "\n"
@@ -860,26 +866,11 @@ func ReinstallSet(in io.Reader) Reply {
 
 // --- session-alerts ---------------------------------------------------------------------------
 
-// alertsDefault is the level of the default line of session-alerts f, b as readFile read it: nil
-// without one, or for a file that cannot be read.
-func alertsDefault(f File, b []byte) *string {
-	if f.Error != "" {
-		return nil
-	}
-	if d := hook.AlertsDefault(string(b), f.Cut && !bytes.HasSuffix(b, []byte("\n"))); d != "" {
-		return &d
-	}
-	return nil
-}
-
 // AlertsSet makes the app's write of session-alerts (if/session-alerts-file#writing-app):
-// {"agents": [...], "set": {"agent", "sid", "marker", "level", "at"}, "default": level or null},
-// at least one of them. It edits the file as it is under the lock the hooks' rewrites take too, so
-// neither loses the other's change; at is the line's time (default: now). "default" sets the
-// device's default level, the level of every session without a line of its own (all, needs-reply,
-// none), and null removes it (needs-reply); without the key the default line stays as it is. A
-// symbolic link is followed and stays; the file is mode 600 (as the hooks write it), a new one has
-// the header first.
+// {"agents": [...], "set": {"agent", "sid", "marker", "level", "at"}}, at least one of them. It
+// edits the file as it is under the lock the hooks' rewrites take too, so neither loses the
+// other's change; at is the line's time (default: now). A symbolic link is followed and stays; the
+// file is mode 600 (as the hooks write it), a new one has the header first.
 func AlertsSet(in io.Reader) Reply {
 	var req struct {
 		Agents []string `json:"agents"`
@@ -890,24 +881,11 @@ func AlertsSet(in io.Reader) Reply {
 			Level  string `json:"level"`
 			At     *int64 `json:"at"`
 		} `json:"set"`
-		// Absent: nil; null: the bytes null.
-		Default json.RawMessage `json:"default"`
 	}
 	if r, ok := request(in, &req); !ok {
 		return r
 	}
 	e := hook.AlertEdit{Agents: req.Agents}
-	if len(req.Default) > 0 {
-		var d *string
-		if json.Unmarshal(req.Default, &d) != nil || (d != nil && *d == "") {
-			return refuse(hook.ErrAlertsDefault.Error())
-		}
-		v := ""
-		if d != nil {
-			v = *d
-		}
-		e.Default = &v
-	}
 	if s := req.Set; s != nil {
 		at := time.Now().Unix()
 		if s.At != nil {
@@ -918,7 +896,7 @@ func AlertsSet(in io.Reader) Reply {
 		}
 		e.Set = &hook.AlertSet{Agent: s.Agent, Sid: s.Sid, Marker: s.Marker, Level: s.Level, At: at}
 	}
-	if len(e.Agents) == 0 && e.Set == nil && e.Default == nil {
+	if len(e.Agents) == 0 && e.Set == nil {
 		return refuse("bad-request", "field", "set")
 	}
 	if err := e.Check(); err != nil {
@@ -964,5 +942,5 @@ func AlertsSet(in io.Reader) Reply {
 	if changed && string(b) != text {
 		return refuse("verify-failed", "path", tilde(p))
 	}
-	return done(map[string]any{"changed": changed, "file": f, "default": alertsDefault(f, b)})
+	return done(map[string]any{"changed": changed, "file": f})
 }

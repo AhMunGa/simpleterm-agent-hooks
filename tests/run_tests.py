@@ -653,6 +653,8 @@ class Suite:
             ]
             if opts.get("kind"):
                 lines.append("kind=" + opts["kind"])
+            if opts.get("alerts"):
+                lines.append("alerts=" + opts["alerts"])
             if opts.get("tunnel_routing"):
                 lines.append("tunnel_routing=" + str(opts["tunnel_routing"]))
             text = "\n".join(lines + [""])
@@ -700,8 +702,8 @@ class Suite:
             # The tab identity (SimpleTerm if/hook-tab-identity) reads no other process and no tmux
             # server here: on the machine running the suite they are the user's. t_v2_tab hands it stand-ins.
             "SIMPLETERM_HOOK_TEST_IDBIN": "none",
-            # Where no session-alerts line applies a relay link is at needs-reply (if/session-alerts-file#default),
-            # which keeps a done or an error from it. The suite runs at all, so that a case's relay sees every
+            # Where no session-alerts line applies a relay link whose file says no level is at needs-reply
+            # (if/session-alerts-file#default), which keeps a done or an error from it. The suite runs at all, so that a case's relay sees every
             # event; a case of the levels themselves passes SIMPLETERM_HOOK_TEST_RELAY_LEVEL="" (NEEDS_REPLY).
             "SIMPLETERM_HOOK_TEST_RELAY_LEVEL": "all",
             # One long poll is 25 s (poll_wait is no key since 0.19.0); the mock relays answer a poll the hook gave up only
@@ -10792,8 +10794,8 @@ def t_alerts_relay(s):
     run = lambda agent, inp, env=None, **kw: s.run(agent, inp, dict(NEEDS_REPLY, **(env or {})), **kw)
     start = lambda agent, inp, env=None: s.start(agent, inp, dict(NEEDS_REPLY, **(env or {})))
 
-    def setup(tunnel=True, relay=True, decide=None, conf=None):
-        links = ([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url})] if tunnel else []) + ([(LINK_A, {})] if relay else [])
+    def setup(tunnel=True, relay=True, decide=None, conf=None, more=(), a=None):
+        links = ([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url})] if tunnel else []) + ([(LINK_A, a or {})] if relay else []) + list(more)
         # No usage ask at a Stop or StopFailure with the tunnel live: an earlier case may leave a stand-in agent
         # in the suite's bin, which the ask would run and wait on.
         s.setup(links, conf=dict({"claude_wait": 6, "usage_ask": "off"}, **(conf or {})))
@@ -10884,9 +10886,9 @@ def t_alerts_relay(s):
         s.settle("error")
         s.check("alerts: an error kept back counts as error", counts("sa1") == "3 1 1\n" and "error" not in relay("sa1"),
                 str((counts("sa1"), relay("sa1"))))
-        # S4: a file not in use, or without the hook's own agent line: the levels do not apply. A relay link is then at
-        # needs-reply, the app's own default: the done is kept from it, counted and logged. The state carries needs-reply
-        # with the counts. (The spec's row S4 still says all: SimpleTerm changes it.)
+        # S4: a file not in use, or without the hook's own agent line: the session has no level of its own. A relay link
+        # whose file says no level is then at needs-reply: the done is kept from it, counted and logged. The state says
+        # default, with the counts.
         for name, text in (("not in use", "v=2\n" + AL_AGENTS + "claude-code\tsa1\t-\tnone\t100\n"),
                            ("no own agent line", "v=1\nagent\tcodex\tv=1\nclaude-code\tsa1\t-\tnone\t100\n")):
             setup()
@@ -10901,10 +10903,10 @@ def t_alerts_relay(s):
             sts = [p for e, p in tunnel("sa1") if e == "state"]
             ok = ("done" not in relay("sa1") and log_lines() == ["relay-skip 200 claude-code done needs-reply"]
                   and counts("sa1") == "4 1 1\n" and bool(sts) and sts[-1].get("alerts_skipped") == {"done": 4, "error": 1, "info": 1})
-            s.check("alerts S4 (%s): the done kept from the relay link, counted and logged; state alerts needs-reply" % name,
-                    ok and sts[-1].get("alerts") == "needs-reply", str((relay("sa1"), log_lines(), counts("sa1"), sts[-1:] if sts else None)))
-        # W13: the hook of an agent without its agent line: the levels do not apply, so the relay link is at needs-reply
-        # (the done is kept from it) and the state carries needs-reply. (The spec's row still says all.)
+            s.check("alerts S4 (%s): the done kept from the relay link, counted and logged; state alerts default" % name,
+                    ok and sts[-1].get("alerts") == "default", str((relay("sa1"), log_lines(), counts("sa1"), sts[-1:] if sts else None)))
+        # W13: the hook of an agent without its agent line: no level of its own, so the relay link is at needs-reply (the
+        # done is kept from it) and the state says default.
         hook_rows = dict(al_rows(secs["hook"], "W"))
         w13 = hook_rows["W13"]
         setup()
@@ -10917,33 +10919,37 @@ def t_alerts_relay(s):
         wait_for(lambda: any(e == "state" for e, _ in tunnel("c1")), 15)
         s.settle("W13")
         sts = [p.get("alerts") for e, p in tunnel("c1") if e == "state"]
-        s.check("alerts W13: the hook of an agent without its agent line keeps a done from the relay link; state needs-reply",
-                "done" not in [e for e, _ in evs(s.records(), "c1")] and sts[-1:] == ["needs-reply"], str((evs(s.records(), "c1"), sts)))
-        # The default line (default<TAB><level>, the app's alerts set {"default"}): the device's default level, for a session
-        # without a line of its own whether or not its agent has an agent line; the session's own line wins over it, and a
-        # permission at none waits on the tunnel alone.
-        for name, text, to_relay, lvl in (
-                ("default all, no agent line", "v=1\ndefault\tall\n", True, "all"),
-                ("default none, the agent line, no session line", "v=1\ndefault\tnone\n" + AL_AGENTS, False, "none"),
-                ("default none, the session's line all", "v=1\ndefault\tnone\n" + AL_AGENTS + "claude-code\tsd1\t-\tall\t100\n", True, "all"),
-                ("default all, the session's line none", "v=1\ndefault\tall\n" + AL_AGENTS + "claude-code\tsd1\t-\tnone\t100\n", False, "none")):
-            setup()
+        s.check("alerts W13: the hook of an agent without its agent line keeps a done from the relay link; state default",
+                "done" not in [e for e, _ in evs(s.records(), "c1")] and sts[-1:] == ["default"], str((evs(s.records(), "c1"), sts)))
+        # Two devices, each at its own level (alerts= of its link file, if/link-files#alerts), for a session without a level
+        # of its own: a phone at none keeps nothing from a tablet. A level the user gave the session is for both.
+        def relay_of(link, sid):
+            return [r["body"]["ev"] for r in s.records() if r["path"] == "/v1/ingest" and r["link"] == link["id"]
+                    and (r.get("plain_json") or {}).get("sid") == sid]
+        for name, text, a_done, b_done, lvl in (
+                ("no session line", "v=1\n" + AL_AGENTS, False, True, "default"),
+                ("no file line at all", "v=1\n", False, True, "default"),
+                ("the session's line all", "v=1\n" + AL_AGENTS + "claude-code\tsd1\t-\tall\t100\n", True, True, "all"),
+                ("the session's line none", "v=1\n" + AL_AGENTS + "claude-code\tsd1\t-\tnone\t100\n", False, False, "none")):
+            setup(more=[(LINK_B, {"alerts": "all"})], a={"alerts": "none"})
             level(text)
             stop("sd1")
             wait_for(lambda: any(e == "done" for e, _ in tunnel("sd1")), 15)
             run("claude", cc_event("sd1", "UserPromptSubmit", prompt="go on"), {"SIMPLETERM_HOOK_TEST": "1"})
             wait_for(lambda: any(e == "state" for e, _ in tunnel("sd1")), 15)
-            s.settle("default: " + name)
+            s.settle("two devices: " + name)
             sts = [p.get("alerts") for e, p in tunnel("sd1") if e == "state"]
-            s.check("alerts default (%s): a done %s the relay link; state alerts %s" % (name, "to" if to_relay else "kept from", lvl),
-                    ("done" in relay("sd1")) == to_relay and sts[-1:] == [lvl] and any(e == "done" for e, _ in tunnel("sd1")),
-                    str((relay("sd1"), sts, al_path(s).read_text())))
-        setup(decide="allow")
-        level("v=1\ndefault\tnone\n")
+            got = "done" in relay_of(LINK_A, "sd1"), "done" in relay_of(LINK_B, "sd1")
+            s.check("alerts two devices (%s): a done to the one at none %s, to the one at all %s; state alerts %s" % (name, a_done, b_done, lvl),
+                    got == (a_done, b_done) and sts[-1:] == [lvl] and any(e == "done" for e, _ in tunnel("sd1")), str((got, sts)))
+        # A permission with no app connected: only the device whose level lets it through gets it, decides it and hears its end.
+        setup(tunnel=False, more=[(LINK_B, {"decision": "allow", "after": 1})], a={"alerts": "none"})
+        level("v=1\n")
         rc, out, err, el = run("claude", v2_perm(session="sd2"), {"SIMPLETERM_HOOK_TEST": "1"})
-        s.settle("default none: a permission")
-        s.check("alerts default none: a permission goes to the tunnel alone and is decided there", relay("sd2") == []
-                and behavior(out).get("behavior") == "allow" and any(e == "permission" for e, _ in tunnel("sd2")), str((relay("sd2"), out[-200:])))
+        s.settle("two devices: a permission")
+        s.check("alerts two devices: a permission goes to the device not at none alone, and is decided there", relay_of(LINK_A, "sd2") == []
+                and "permission" in relay_of(LINK_B, "sd2") and behavior(out).get("behavior") == "allow",
+                str((relay_of(LINK_A, "sd2"), relay_of(LINK_B, "sd2"), out[-200:])))
         # S5: no relay link: nothing kept back.
         setup(relay=False)
         level(line("sa5", "none"))
@@ -11006,17 +11012,17 @@ def t_alerts_relay(s):
         run_dir = st / "run"
         cl_elicit = lambda sid: cc_event(sid, "Notification", message="Claude Code needs your input", notification_type="elicitation_dialog")
         aw_recs = lambda rid: [p for p in run_dir.glob("aw.*") if p.name.endswith("." + rid)]
-        for sid, lvl, ans, rid in (("sr1", "all", "1", "d1d1d1d1d1d1d1d1"), ("sr2", "none", "0", "d1d1d1d1d1d1d1d2")):
+        for sid, lvl, ans, rid in (("sr1", "all", " " + LINK_A["id"], "d1d1d1d1d1d1d1d1"), ("sr2", "none", "", "d1d1d1d1d1d1d1d2")):
             setup(tunnel=False)
             level(line(sid, lvl))
             run_dir.mkdir(parents=True, exist_ok=True)
-            (run_dir / ("alh." + rid)).write_text("question %s\n" % ans)
+            (run_dir / ("alh." + rid)).write_text("question%s\n" % ans)
             run("claude", cl_elicit(sid), {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_RID": rid})
-            if ans == "0":
+            if not ans:
                 wait_for(lambda: "question" in relay(sid), 10)
             s.settle("alert-only wait (%s)" % lvl)
             kept = aw_recs(rid)
-            if ans == "1":
+            if ans:
                 s.check("alerts: an alert-only wait kept from the relay by its rid's answer keeps no wait (file says all)",
                         "question" not in relay(sid) and kept == [], str((relay(sid), [p.name for p in kept])))
             else:
@@ -11459,6 +11465,11 @@ def t_admin(s):
     s.check("admin: link put of no JSON", rc == 1 and a["error"] == "bad-json", out[:200])
     rc, a, out = admin("link", "set", body={"linkId": LINK_A["id"], "tunnelRouting": True})
     s.check("admin: link set adds tunnel_routing=1", rc == 0 and a["changed"] is True and p.read_text() == conf + "tunnel_routing=1\n", out[:300])
+    rc, a, out = admin("link", "set", body={"linkId": LINK_A["id"], "alerts": "none"})
+    s.check("admin: link set gives the device's level a line of its own and keeps the rest", rc == 0 and a["changed"] is True
+            and p.read_text() == conf + "alerts=none\ntunnel_routing=1\n", out[:300])
+    rc, a, out = admin("link", "set", body={"linkId": LINK_A["id"], "alerts": "loud"})
+    s.check("admin: link set alerts of another name: refused", rc == 1 and a["error"] == "invalid-level", out[:300])
     (st / "agent-hook.conf").write_bytes(b"claude_wait = 30 # half\r\n# \xc7\xd1\xb1\xdb \xbc\xb3\xc1\xa4\r\nfoo=bar\r\nusage=0\r\n")
     rc, a, out = admin("conf", "set", body={"v": 1, "set": {"claude_wait": "60", "usage": None, "usage_ask": "off"}})
     raw = b"# half\r\nclaude_wait=60\n# \xc7\xd1\xb1\xdb \xbc\xb3\xc1\xa4\r\nfoo=bar\r\nusage_ask=off\n"
@@ -11473,14 +11484,9 @@ def t_admin(s):
         s.check("admin: conf set: %s: refused, nothing written" % name,
                 rc == 1 and a["error"] == code and (st / "agent-hook.conf").read_bytes() == raw, out[:300])
     rc, a, out = admin("alerts", "set", body={"agents": ["codex"], "set": {"agent": "codex", "sid": "s1", "marker": "tab 3", "level": "none", "at": 1793232000}})
-    s.check("admin: alerts set", rc == 0 and (st / "session-alerts").read_text() == "v=1\nagent\tcodex\tv=1\ncodex\ts1\ttab 3\tnone\t1793232000\n"
-            and a["default"] is None, out[:300])
-    rc, a, out = admin("alerts", "set", body={"v": 1, "default": "none"})
-    s.check("admin: alerts set default: one line right after the header, the rest kept",
-            rc == 0 and a["changed"] is True and a["default"] == "none"
-            and (st / "session-alerts").read_text() == "v=1\ndefault\tnone\nagent\tcodex\tv=1\ncodex\ts1\ttab 3\tnone\t1793232000\n", out[:300])
-    rc, a, out = admin("alerts", "set", body={"default": "loud"})
-    s.check("admin: alerts set default of another name: refused", rc == 1 and a["error"] == "invalid-default", out[:300])
+    s.check("admin: alerts set", rc == 0 and (st / "session-alerts").read_text() == "v=1\nagent\tcodex\tv=1\ncodex\ts1\ttab 3\tnone\t1793232000\n", out[:300])
+    rc, a, out = admin("alerts", "set", body={"default": "none"})
+    s.check("admin: alerts set takes no default: a device's level is in its link file", rc == 1 and a["error"] == "bad-request", out[:300])
     (st / "reinstall").write_text("v=1\nagent=opencode\nnote=x\n")
     rc, a, out = admin("reinstall", "set", body={"v": 1, "add": ["claude-code"], "remove": ["codex"]})
     s.check("admin: reinstall set adds an agent in the scan's order and keeps a line it does not know",
@@ -11495,15 +11501,10 @@ def t_admin(s):
     ls = {x["id"]: x for x in (a or {}).get("links", [])}
     s.check("admin: state reads it all back, no secret, no label",
             rc == 0 and secretless(out) and ls.get(LINK_A["id"], {}).get("state") == "ok" and "fmt" not in ls[LINK_A["id"]]
-            and ls[LINK_A["id"]].get("tunnelRouting") is True and base64.b64decode(a["conf"]["data"]) == raw
+            and ls[LINK_A["id"]].get("tunnelRouting") is True and ls[LINK_A["id"]].get("alerts") == "none" and base64.b64decode(a["conf"]["data"]) == raw
             and a["values"] == {"claude_wait": "60", "usage_ask": "off"}
-            and "sha256" not in a["conf"] and a["alerts"]["exists"] is True and a["alertsDefault"] == "none"
+            and "sha256" not in a["conf"] and a["alerts"]["exists"] is True and "alertsDefault" not in a
             and a["reinstallAgents"] == ["claude-code", "opencode"] and "poll_wait" not in a["settings"], out[:600])
-    rc, a, out = admin("alerts", "set", body={"default": None})
-    rc2, a2, out2 = admin("state")
-    s.check("admin: alerts set default null removes the line; state then says null",
-            rc == 0 and a["changed"] is True and a["default"] is None and "default" not in (st / "session-alerts").read_text()
-            and rc2 == 0 and "alertsDefault" in a2 and a2["alertsDefault"] is None, out[:300] + out2[:200])
     rc, a, out = admin("reinstall", "set", body={"remove": ["claude-code", "opencode"]})
     s.check("admin: reinstall set with no agent left deletes the file",
             rc == 0 and a["changed"] is True and a["agents"] == [] and a["file"]["exists"] is False and not (st / "reinstall").exists(), out[:300])

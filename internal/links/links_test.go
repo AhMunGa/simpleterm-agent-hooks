@@ -210,6 +210,17 @@ func TestListRevokedTakeNoPlace(t *testing.T) {
 	}
 }
 
+// alerts is the level of the link's device; a word that is no level is none said.
+func TestLoadAlerts(t *testing.T) {
+	f := fixture{t, t.TempDir(), t.TempDir()}
+	for line, want := range map[string]string{"alerts=all": "all", "alerts=needs-reply": "needs-reply", "alerts=none": "none",
+		"alerts=loud": "", "alerts=": "", "": ""} {
+		if l, why := Load(f.put(id(8), line, 0), f.run); l == nil || l.Alerts != want {
+			t.Errorf("%q: %+v %s", line, l, why)
+		}
+	}
+}
+
 // tunnel_routing=1 marks a relay link whose device would have a tunnel here while its app is
 // connected; any other value, or none, does not. Older plugins skip the key.
 func TestLoadTunnelRouting(t *testing.T) {

@@ -23,7 +23,7 @@ type Job struct {
 	H          *Hook
 	Ev         *Event
 	Scope      string   // send: all, tunnel or relay
-	Hold       bool     // send: the session's level keeps it from the relay links
+	Hold       holds    // send: the relay links the levels keep it from (holdRelays)
 	Skip       []string // send to the relays (a request's alert): the link ids its tunnels left out
 	File, Text string   // send: written once a link took the event
 	To         []Addressed

@@ -1,7 +1,6 @@
 package hook
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -91,7 +90,7 @@ func TestScriptNoLevel(t *testing.T) {
 		}
 		// (No script sends a done: the level would hold it from a relay, with no file line.)
 		for _, ev := range []string{"permission", "question", "done"} {
-			if s.holdRelays(ev, "0123456789abcdef") {
+			if len(s.holdRelays(ev, "0123456789abcdef")) > 0 {
 				t.Errorf("%s %s: held", agent, ev)
 			}
 		}
@@ -109,33 +108,29 @@ func TestScriptNoLevel(t *testing.T) {
 	}
 }
 
-// doctor's alerts: the file's state, its lines and the level of its default line, null without one.
+// doctor's alerts: the file's state and its lines.
 func TestAlertsDoctor(t *testing.T) {
 	askHome(t)
 	h := New("notify", "")
-	if a := Alerts(); a.File != "none" || a.Default != nil {
+	if a := Alerts(); a.File != "none" {
 		t.Errorf("no file: %+v", a)
 	}
 	if err := sys.MkPrivate(h.StDir); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []struct{ text, want string }{
-		{"v=1\ndefault\tnone\nagent\tcodex\tv=1\n", "none"},
-		{"v=1\nagent\tcodex\tv=1\ndefault\tall\n", "all"},
-		{"v=1\nagent\tcodex\tv=1\nagent\tclaude-code\tv=1\n", ""},
-		{"v=1\ndefault\tloud\nagent\tcodex\tv=1\n", ""},
+	for _, c := range []struct {
+		text, file string
+		lines      int
+	}{
+		{"v=1\nagent\tcodex\tv=1\nagent\tclaude-code\tv=1\n", "ok", 2},
+		{"v=2\nx\n", "newer", 0},
+		{"garbage\n", "unreadable", 0},
 	} {
 		if err := os.WriteFile(h.alertFile(), []byte(c.text), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		a := Alerts()
-		b, _ := json.Marshal(a)
-		got := ""
-		if a.Default != nil {
-			got = *a.Default
-		}
-		if a.File != "ok" || a.Lines != 2 || got != c.want || (c.want == "" && !strings.Contains(string(b), "\"default\":null")) {
-			t.Errorf("%q: %s", c.text, b)
+		if a := Alerts(); a.File != c.file || a.Lines != c.lines {
+			t.Errorf("%q: %+v", c.text, a)
 		}
 	}
 }

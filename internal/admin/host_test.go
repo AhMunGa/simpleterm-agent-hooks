@@ -213,8 +213,8 @@ func TestLinkSetRm(t *testing.T) {
 	ld := filepath.Join(d, "links")
 	_ = os.MkdirAll(ld, 0o700)
 	p := filepath.Join(ld, idA+".conf")
-	// A fmt line of an earlier app is no line link set changes.
-	_ = os.WriteFile(p, []byte(linkConf(idA, "tunnel_routing=1\nfmt=2\n")), 0o644)
+	// A key it does not know is no line link set changes.
+	_ = os.WriteFile(p, []byte(linkConf(idA, "tunnel_routing=1\nx=2\n")), 0o644)
 	_ = os.Chmod(p, 0o644)
 	check := func(req map[string]any, code string, changed any, file string) {
 		t.Helper()
@@ -226,20 +226,37 @@ func TestLinkSetRm(t *testing.T) {
 			t.Errorf("%v: %q", req, b)
 		}
 	}
-	check(map[string]any{"linkId": idA, "tunnelRouting": true}, "", true, linkConf(idA, "fmt=2\ntunnel_routing=1\n"))
-	check(map[string]any{"linkId": idA, "tunnelRouting": true}, "", false, linkConf(idA, "fmt=2\ntunnel_routing=1\n"))
-	check(map[string]any{"linkId": idA, "tunnelRouting": false}, "", true, linkConf(idA, "fmt=2\n"))
-	check(map[string]any{"linkId": idA, "tunnelRouting": false}, "", false, linkConf(idA, "fmt=2\n"))
+	check(map[string]any{"linkId": idA, "tunnelRouting": true}, "", true, linkConf(idA, "x=2\ntunnel_routing=1\n"))
+	check(map[string]any{"linkId": idA, "tunnelRouting": true}, "", false, linkConf(idA, "x=2\ntunnel_routing=1\n"))
+	check(map[string]any{"linkId": idA, "tunnelRouting": false}, "", true, linkConf(idA, "x=2\n"))
+	check(map[string]any{"linkId": idA, "tunnelRouting": false}, "", false, linkConf(idA, "x=2\n"))
+	// The device's level: before tunnel_routing=1, each line kept while the other changes.
+	check(map[string]any{"linkId": idA, "alerts": "none"}, "", true, linkConf(idA, "x=2\nalerts=none\n"))
+	check(map[string]any{"linkId": idA, "tunnelRouting": true}, "", true, linkConf(idA, "x=2\nalerts=none\ntunnel_routing=1\n"))
+	check(map[string]any{"linkId": idA, "alerts": "all"}, "", true, linkConf(idA, "x=2\nalerts=all\ntunnel_routing=1\n"))
+	check(map[string]any{"linkId": idA, "alerts": "all", "tunnelRouting": true}, "", false, linkConf(idA, "x=2\nalerts=all\ntunnel_routing=1\n"))
+	if ls := HostState().Links; len(ls) != 1 || ls[0].Alerts != "all" || !ls[0].TunnelRouting {
+		t.Errorf("state: %+v", ls)
+	}
+	check(map[string]any{"linkId": idA, "alerts": "loud"}, "invalid-level", nil, linkConf(idA, "x=2\nalerts=all\ntunnel_routing=1\n"))
+	check(map[string]any{"linkId": idA, "alerts": ""}, "invalid-level", nil, "")
+	check(map[string]any{"linkId": idA, "alerts": "needs-reply", "tunnelRouting": false}, "", true, linkConf(idA, "x=2\nalerts=needs-reply\n"))
 	if !sys.Windows && perm(t, p) != 0o600 {
 		t.Errorf("a link file open to others stays so: %o", perm(t, p))
 	}
 	check(map[string]any{"linkId": idT, "tunnelRouting": true}, "absent", nil, "")
 	check(map[string]any{"linkId": idA}, "bad-request", nil, "")
-	// Every link is of one format: fmt is no field of link set.
-	check(map[string]any{"linkId": idA, "fmt": 2}, "bad-request", nil, linkConf(idA, "fmt=2\n"))
+	check(map[string]any{"linkId": idA, "x": 2}, "bad-request", nil, linkConf(idA, "x=2\nalerts=needs-reply\n"))
 	check(map[string]any{"linkId": "../" + idA[3:], "tunnelRouting": true}, "invalid-linkId", nil, "")
 	_ = os.WriteFile(filepath.Join(ld, idT+".conf"), []byte(linkConf(idA, "")), 0o600)
 	check(map[string]any{"linkId": idT, "tunnelRouting": true}, "not-a-link", nil, "")
+	// One the hook does not read is left as it is.
+	bad := strings.Replace(linkConf(idT, "alerts=none\n"), "relay=http", "relay=ftp", 1)
+	_ = os.WriteFile(filepath.Join(ld, idT+".conf"), []byte(bad), 0o600)
+	check(map[string]any{"linkId": idT, "tunnelRouting": true}, "not-a-link", nil, "")
+	if b, _ := os.ReadFile(filepath.Join(ld, idT+".conf")); string(b) != bad {
+		t.Errorf("an unread link file: %q", b)
+	}
 
 	// rm: every id is checked first; a symbolic link goes, not what it names.
 	other := filepath.Join(t.TempDir(), "kept")
@@ -750,43 +767,12 @@ func TestAlertsSet(t *testing.T) {
 		{"no sid, no marker", map[string]any{"set": map[string]any{"agent": "codex", "sid": "-", "marker": "-", "level": "all"}}, "invalid-sid"},
 		{"a level of another name", map[string]any{"set": map[string]any{"agent": "codex", "sid": "s", "marker": "-", "level": "loud"}}, "invalid-level"},
 		{"a time of another form", map[string]any{"set": map[string]any{"agent": "codex", "sid": "s", "marker": "-", "level": "all", "at": -1}}, "bad-request"},
-		{"a default of another name", map[string]any{"default": "loud"}, "invalid-default"},
-		{"a default that is empty", map[string]any{"default": ""}, "invalid-default"},
-		{"a default of another form", map[string]any{"default": 1}, "invalid-default"},
-		{"the word default as an agent", map[string]any{"agents": []string{"default"}}, "invalid-agent"},
+		{"a default, no field of it", map[string]any{"default": "none"}, "bad-request"},
 	} {
 		if m := answer(t, AlertsSet(in(c.req))); m["error"] != c.code {
 			t.Errorf("%s: %v", c.name, m)
 		}
 	}
-	t.Run("default", func(t *testing.T) {
-		_ = os.WriteFile(p, []byte("v=1\nagent\tcodex\tv=1\n"), 0o600)
-		if s := HostState(); s.AlertsDefault != nil || !strings.Contains(usageJSON(s), "\"alertsDefault\":null") {
-			t.Errorf("no default line: %v", s.AlertsDefault)
-		}
-		m := answer(t, AlertsSet(strings.NewReader("{\"v\":1,\"default\":\"none\"}")))
-		if b, _ := os.ReadFile(p); m["changed"] != true || m["default"] != "none" || string(b) != "v=1\ndefault\tnone\nagent\tcodex\tv=1\n" {
-			t.Errorf("set: %v %q", m, b)
-		}
-		if s := HostState(); s.AlertsDefault == nil || *s.AlertsDefault != "none" {
-			t.Errorf("state: %v", s.AlertsDefault)
-		}
-		// Without the key the default stays; with it, the same value writes nothing.
-		m = answer(t, AlertsSet(in(map[string]any{"agents": []string{"opencode"}})))
-		if b, _ := os.ReadFile(p); m["changed"] != true || m["default"] != "none" || !strings.HasPrefix(string(b), "v=1\ndefault\tnone\n") {
-			t.Errorf("an agent beside it: %v %q", m, b)
-		}
-		if m = answer(t, AlertsSet(strings.NewReader("{\"default\":\"none\"}"))); m["changed"] != false {
-			t.Errorf("the same default: %v", m)
-		}
-		m = answer(t, AlertsSet(strings.NewReader("{\"default\":null}")))
-		if b, _ := os.ReadFile(p); m["changed"] != true || m["default"] != nil || strings.Contains(string(b), "default") {
-			t.Errorf("null: %v %q", m, b)
-		}
-		if _, ok := m["default"]; !ok {
-			t.Errorf("no default in the answer: %v", m)
-		}
-	})
 	_ = os.WriteFile(p, []byte("v=2\nfuture\n"), 0o600)
 	if m := answer(t, AlertsSet(in(map[string]any{"agents": []string{"codex"}}))); m["error"] != "later-format" {
 		t.Errorf("%v", m)

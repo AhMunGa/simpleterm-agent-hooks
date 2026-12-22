@@ -38,13 +38,13 @@ func (h *Hook) keepAlert(rid, match string) {
 	if h.AwSid == "" || len(h.Links) == 0 || h.Spec == nil {
 		return
 	}
-	// An alert the level keeps from every relay still goes to the tunnels: only they are
-	// kept. The send's own answer for this rid, never a second read of the file. Every alert
-	// kept here is a question.
+	// Only the links the alert goes to are kept: the tunnels, and the relay links whose level
+	// lets it through. The send's own answer for this rid, never a second read of the file.
+	// Every alert kept here is a question.
 	hold := h.holdRelays("question", rid)
 	var to []waitLink
 	for _, f := range h.Links {
-		if l, _ := links.Load(f, h.runDir()); l == nil || l.Tunnel || !hold {
+		if l, _ := links.Load(f, h.runDir()); l == nil || !hold[l.ID] {
 			to = append(to, waitLink{rid, f})
 		}
 	}

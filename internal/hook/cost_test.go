@@ -77,71 +77,77 @@ func asEvent(h *Hook, ev string, asks bool) {
 	h.prep(nil)
 }
 
-// Where the levels do not apply (no file, a later format, no line of the agent's own), the relay
-// links are at the file's default line, else needs-reply; where they apply, at the session's
-// level, else the default line's, else needs-reply. Explicit all and none lines are as before, and
-// a session's line always wins over the default.
-func TestLevelWithoutFile(t *testing.T) {
+// costLevel gives a relay link's device a level (alerts of its link file).
+func costLevel(t *testing.T, l *links.Link, level string) {
+	t.Helper()
+	b, _ := os.ReadFile(l.File)
+	if err := os.WriteFile(l.File, append(b, []byte("alerts="+level+"\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// What a relay link gets: the session's own level where the levels apply to its agent, for every
+// link; else the level of the link's device, needs-reply for one that says none (or no level).
+func TestLinkLevels(t *testing.T) {
+	const agent = "v=1\nagent\tclaude-code\tv=1\n"
 	type c struct {
 		ev   string
 		asks bool
-		want bool
+		held string // of a (idR) and b (idR2), the links the event is kept from
 	}
-	const held, none = true, false
 	for _, f := range []struct {
-		name, text, alerts string
-		cases              []c
+		name, text, a, b, alerts string
+		cases                    []c
 	}{
-		{"no file", "", "needs-reply", []c{{"done", false, held}, {"error", false, held}, {"done", true, none},
-			{"question", false, none}, {"permission", false, none}, {"auth", false, none}, {"notify", false, none}, {"resolved", false, none}}},
-		{"a later format", "v=2\nagent\tclaude-code\tv=1\nclaude-code\ts1\t-\tall\t100\n", "needs-reply",
-			[]c{{"done", false, held}, {"question", false, none}}},
-		{"another agent's line only", "v=1\nagent\tcodex\tv=1\nclaude-code\ts1\t-\tall\t100\n", "needs-reply",
-			[]c{{"done", false, held}}},
-		{"the agent's line, no session line", "v=1\nagent\tclaude-code\tv=1\n", "needs-reply",
-			[]c{{"done", false, held}, {"error", false, held}, {"done", true, none}, {"question", false, none}}},
-		{"all", "v=1\nagent\tclaude-code\tv=1\nclaude-code\ts1\t-\tall\t100\n", "all",
-			[]c{{"done", false, none}, {"error", false, none}, {"question", false, none}}},
-		{"none", "v=1\nagent\tclaude-code\tv=1\nclaude-code\ts1\t-\tnone\t100\n", "none",
-			[]c{{"done", true, held}, {"question", false, held}, {"permission", false, held}, {"resolved", false, none}}},
-		// The default line: the device's default level, for a session without a line of its own.
-		{"default all, no agent line", "v=1\ndefault\tall\n", "all",
-			[]c{{"done", false, none}, {"error", false, none}, {"question", false, none}}},
-		{"default none, no agent line", "v=1\ndefault\tnone\n", "none",
-			[]c{{"done", true, held}, {"question", false, held}, {"permission", false, held}, {"auth", false, held},
-				{"notify", false, none}, {"resolved", false, none}, {"test", false, none}, {"usage", false, none}}},
-		{"default none, another agent's line only", "v=1\ndefault\tnone\nagent\tcodex\tv=1\nclaude-code\ts1\t-\tall\t100\n", "none",
-			[]c{{"question", false, held}}},
-		{"default all, the agent's line, no session line", "v=1\nagent\tclaude-code\tv=1\ndefault\tall\n", "all",
-			[]c{{"done", false, none}, {"error", false, none}}},
-		{"default none, the session's line all wins", "v=1\ndefault\tnone\nagent\tclaude-code\tv=1\nclaude-code\ts1\t-\tall\t100\n", "all",
-			[]c{{"done", false, none}, {"question", false, none}}},
-		{"default all, the session's line none wins", "v=1\ndefault\tall\nagent\tclaude-code\tv=1\nclaude-code\ts1\t-\tnone\t100\n", "none",
-			[]c{{"done", true, held}, {"question", false, held}}},
-		{"default needs-reply", "v=1\ndefault\tneeds-reply\n", "needs-reply",
-			[]c{{"done", false, held}, {"done", true, none}, {"question", false, none}}},
-		{"the last default line that is read counts", "v=1\ndefault\tnone\ndefault\tall\ndefault\tloud\n", "all",
-			[]c{{"done", false, none}}},
-		{"a default line of another form is not read", "v=1\ndefault\tloud\ndefault\tall\tx\ndefault\t\nDEFAULT\tall\n", "needs-reply",
-			[]c{{"done", false, held}, {"question", false, none}}},
-		{"a default line in a later format is not read", "v=2\ndefault\tall\n", "needs-reply",
-			[]c{{"done", false, held}}},
+		{"no file, no level", "", "", "", "default", []c{{"done", false, "ab"}, {"error", false, "ab"}, {"done", true, ""},
+			{"question", false, ""}, {"permission", false, ""}, {"auth", false, ""}, {"notify", false, ""}, {"resolved", false, ""}}},
+		{"a later format", "v=2\nagent\tclaude-code\tv=1\nclaude-code\ts1\t-\tall\t100\n", "", "", "default",
+			[]c{{"done", false, "ab"}, {"question", false, ""}}},
+		{"another agent's line only", "v=1\nagent\tcodex\tv=1\nclaude-code\ts1\t-\tall\t100\n", "", "", "default",
+			[]c{{"done", false, "ab"}}},
+		{"the agent's line, no session line", agent, "", "", "default",
+			[]c{{"done", false, "ab"}, {"error", false, "ab"}, {"done", true, ""}, {"question", false, ""}}},
+		// Two devices: a phone at none keeps nothing from a tablet.
+		{"none and all", agent, "none", "all", "default", []c{{"done", false, "a"}, {"error", false, "a"}, {"done", true, "a"},
+			{"question", false, "a"}, {"permission", false, "a"}, {"auth", false, "a"}, {"notify", false, ""}, {"resolved", false, ""}, {"test", false, ""}, {"usage", false, ""}}},
+		{"none and one that says nothing, no file", "", "none", "", "default", []c{{"done", false, "ab"}, {"question", false, "a"}}},
+		{"needs-reply and all", agent, "needs-reply", "all", "default", []c{{"done", false, "a"}, {"done", true, ""}, {"question", false, ""}}},
+		{"a word that is no level is needs-reply", "", "loud", "All", "default", []c{{"done", false, "ab"}, {"question", false, ""}}},
+		// The session's own level is for every device.
+		{"the session's all, over none", agent + "claude-code\ts1\t-\tall\t100\n", "none", "", "all",
+			[]c{{"done", false, ""}, {"error", false, ""}, {"question", false, ""}}},
+		{"the session's needs-reply, over all and none", agent + "claude-code\ts1\t-\tneeds-reply\t100\n", "none", "all", "needs-reply",
+			[]c{{"done", false, "ab"}, {"done", true, ""}, {"question", false, ""}}},
+		{"the session's none, over all", agent + "claude-code\ts1\t-\tnone\t100\n", "all", "", "none",
+			[]c{{"done", true, "ab"}, {"question", false, "ab"}, {"permission", false, "ab"}, {"resolved", false, ""}}},
+		{"a session line without its agent's line is no level", "v=1\nagent\tcodex\tv=1\nclaude-code\ts1\t-\tnone\t100\n", "all", "", "default",
+			[]c{{"done", false, "b"}, {"question", false, ""}}},
 	} {
 		t.Run(f.name, func(t *testing.T) {
 			h := costRun(t)
-			costLink(t, h, idR, "http://127.0.0.1:1", false, false)
-			costLink(t, h, idR2, "http://127.0.0.1:1", false, false)
+			for id, level := range map[string]string{idR: f.a, idR2: f.b} {
+				if l := costLink(t, h, id, "http://127.0.0.1:1", false, false); level != "" {
+					costLevel(t, l, level)
+				}
+			}
 			if f.text != "" {
 				costAlerts(t, h, f.text)
 			}
+			held := func(ev string) string {
+				got := ""
+				for _, id := range h.holdRelays(ev, h.Rid).ids() {
+					got += map[string]string{idR: "a", idR2: "b"}[id]
+				}
+				return got
+			}
 			for _, x := range f.cases {
 				asEvent(h, x.ev, x.asks)
-				if got := h.holdRelays(x.ev, h.Rid); got != x.want {
-					t.Errorf("%s (asks %v): held %v, want %v", x.ev, x.asks, got, x.want)
+				if got := held(x.ev); got != x.held {
+					t.Errorf("%s (asks %v): kept from %q, want %q", x.ev, x.asks, got, x.held)
 				}
 				// One answer per event: asked again, the same.
-				if got := h.holdRelays(x.ev, h.Rid); got != x.want {
-					t.Errorf("%s asked again: held %v, want %v", x.ev, got, x.want)
+				if got := held(x.ev); got != x.held {
+					t.Errorf("%s asked again: kept from %q, want %q", x.ev, got, x.held)
 				}
 			}
 			ps := h.alertParams()
@@ -152,36 +158,73 @@ func TestLevelWithoutFile(t *testing.T) {
 	}
 }
 
-// The default line decides before the route: at none a done goes to no relay link, also one with
+// The levels decide before the route: at none a done goes to no relay link, also one with
 // tunnel_routing=1 and no tunnel here (its app is away); at all it goes there, with fast.
-func TestDefaultLevelRouting(t *testing.T) {
-	for _, c := range []struct {
-		text     string
-		n        int
-		withFast bool
-	}{{"v=1\ndefault\tnone\n", 0, false}, {"v=1\ndefault\tall\n", 1, true}} {
-		ra := newFake(t)
-		h := costRun(t)
-		costLink(t, h, idR, ra.URL, true, false)
-		costAlerts(t, h, c.text)
-		asEvent(h, "done", false)
-		h.deliver(&Job{Kind: "send", Ev: h.newEvent("done", h.Rid), Scope: "all", Hold: h.holdRelays("done", h.Rid)})
-		if g := ra.got("/v1/ingest"); len(g) != c.n || (c.n > 0 && fast(g[0].body) != c.withFast) {
-			t.Errorf("%q: relay %+v", c.text, g)
-		}
+func TestLinkLevelRouting(t *testing.T) {
+	ra, rb := newFake(t), newFake(t)
+	h := costRun(t)
+	costLevel(t, costLink(t, h, idR, ra.URL, true, false), "none")
+	costLevel(t, costLink(t, h, idR2, rb.URL, true, false), "all")
+	asEvent(h, "done", false)
+	h.deliver(&Job{Kind: "send", Ev: h.newEvent("done", h.Rid), Scope: "all", Hold: h.holdRelays("done", h.Rid)})
+	if g := ra.got("/v1/ingest"); len(g) != 0 {
+		t.Errorf("none: relay %+v", g)
+	}
+	if g := rb.got("/v1/ingest"); len(g) != 1 || !fast(g[0].body) {
+		t.Errorf("all: relay %+v", g)
 	}
 }
 
-// A script's alerts (simpleterm notify, simpleterm ask) are of no agent session: a default line
-// keeps none of them from the relay links.
-func TestDefaultLevelScript(t *testing.T) {
+// A request goes to, and waits on, the relay links whose level lets it through, and only they
+// hear its end.
+func TestLinkLevelRequest(t *testing.T) {
+	ra, rb := newFake(t), newFake(t)
+	r, k, cancel := routeRequest(t, "shared", map[string]*fakeLink{"ra": ra, "rb": rb})
+	defer cancel()
+	// An agent's: a script's request has no level.
+	r.h.App = "claude-code"
+	costLevel(t, k["ra"].l, "none")
+	if left := r.relays(route{}, r.holds()); len(left) != 1 || left[0] != k["rb"] {
+		t.Errorf("left %v", left)
+	}
+	r.pass("relay", true, "", 5*time.Second, false)
+	if a, b := len(ra.got("/v1/ingest")), len(rb.got("/v1/ingest")); a != 0 || b != 1 || k["ra"].marked || k["ra"].told() || !k["rb"].marked {
+		t.Errorf("sent to none %d, to the other %d; marked %v, told %v", a, b, k["ra"].marked, k["ra"].told())
+	}
+}
+
+// The end of a plan question goes to the relay links that got the question, and to no device whose
+// level kept it (the record's line 6).
+func TestLinkLevelPlanEnd(t *testing.T) {
+	ra, rb := newFake(t), newFake(t)
 	h := costRun(t)
-	costLink(t, h, idR, "http://127.0.0.1:1", false, false)
-	costAlerts(t, h, "v=1\ndefault\tnone\n")
+	costLevel(t, costLink(t, h, idR, ra.URL, false, false), "none")
+	costLevel(t, costLink(t, h, idR2, rb.URL, false, false), "all")
+	asEvent(h, "question", false)
+	rid := h.Rid
+	h.planOpen("the plan")
+	if b, _ := os.ReadFile(h.run("pq." + h.Sid + "." + rid)); sys.LineOf(string(b), 6) != "relay "+idR {
+		t.Errorf("record %q", b)
+	}
+	h.jobs = nil
+	if !h.planEnd(h.Sid, rid, "terminal") || len(h.jobs) != 1 {
+		t.Fatalf("jobs %+v", h.jobs)
+	}
+	h.jobs[0].H.deliver(&h.jobs[0])
+	if a, b := len(ra.got("/v1/ingest")), len(rb.got("/v1/ingest")); a != 0 || b != 1 {
+		t.Errorf("the end: %d to the link at none, %d to the other", a, b)
+	}
+}
+
+// A script's alerts (simpleterm notify, simpleterm ask) are of no agent session: a device's level
+// keeps none of them from its relay link.
+func TestLinkLevelScript(t *testing.T) {
+	h := costRun(t)
+	costLevel(t, costLink(t, h, idR, "http://127.0.0.1:1", false, false), "none")
 	h.App = "script"
 	for _, ev := range []string{"notify", "permission", "question"} {
 		asEvent(h, ev, false)
-		if h.holdRelays(ev, h.Rid) {
+		if len(h.holdRelays(ev, h.Rid)) > 0 {
 			t.Errorf("a script's %s kept back", ev)
 		}
 	}
@@ -193,7 +236,7 @@ func TestLevelWithoutFileCounts(t *testing.T) {
 	h := costRun(t)
 	costLink(t, h, idT, "http://127.0.0.1:1", false, true)
 	asEvent(h, "done", false)
-	if h.holdRelays("done", h.Rid) {
+	if len(h.holdRelays("done", h.Rid)) > 0 {
 		t.Error("held with no relay link there")
 	}
 	if sys.IsFile(filepath.Join(h.skipDir(), "log")) {
@@ -201,7 +244,7 @@ func TestLevelWithoutFileCounts(t *testing.T) {
 	}
 	costLink(t, h, idR, "http://127.0.0.1:1", false, false)
 	asEvent(h, "done", false)
-	if !h.holdRelays("done", h.Rid) {
+	if len(h.holdRelays("done", h.Rid)) != 1 {
 		t.Error("a done that asks nothing went to a relay at needs-reply")
 	}
 	b, _ := os.ReadFile(filepath.Join(h.skipDir(), "log"))
@@ -209,16 +252,25 @@ func TestLevelWithoutFileCounts(t *testing.T) {
 	if !strings.HasSuffix(string(b), " claude-code done needs-reply\n") || string(c) != "1 0 0\n" {
 		t.Errorf("log %q, counts %q", b, c)
 	}
+	// Kept from one device and sent to another: not counted.
+	costLevel(t, costLink(t, h, idR2, "http://127.0.0.1:1", false, false), "all")
+	asEvent(h, "done", false)
+	if got := h.holdRelays("done", h.Rid); len(got) != 1 || !got[idR] {
+		t.Errorf("held %v", got)
+	}
+	if c, _ = os.ReadFile(filepath.Join(h.skipDir(), "claude-code", "s1")); string(c) != "1 0 0\n" {
+		t.Errorf("counts %q", c)
+	}
 }
 
-// deliver leaves out the relay links the level keeps the event from; the tunnels get it.
+// deliver leaves out the relay links the levels keep the event from; the tunnels get it.
 func TestDeliverHold(t *testing.T) {
 	r, tu := newFake(t), newFake(t)
 	h := costRun(t)
 	costLink(t, h, idR, r.URL, false, false)
 	costLink(t, h, idT, tu.URL, false, true)
 	asEvent(h, "done", false)
-	h.deliver(&Job{Kind: "send", Ev: h.newEvent("done", h.Rid), Scope: "all", Hold: true})
+	h.deliver(&Job{Kind: "send", Ev: h.newEvent("done", h.Rid), Scope: "all", Hold: holds{idR: true}})
 	if a, b := len(r.got("/v1/ingest")), len(tu.got("/v1/ingest")); a != 0 || b != 1 {
 		t.Errorf("held: relay %d, tunnel %d; want 0 and 1", a, b)
 	}
@@ -251,7 +303,7 @@ func TestIdlePrompt(t *testing.T) {
 					sends = append(sends, j)
 				}
 			}
-			if len(sends) != 1 || sends[0].Ev.Ev != "question" || sends[0].Scope != "tunnel" || sends[0].Hold {
+			if len(sends) != 1 || sends[0].Ev.Ev != "question" || sends[0].Scope != "tunnel" || len(sends[0].Hold) > 0 {
 				t.Fatalf("jobs %+v", h.jobs)
 			}
 		})
