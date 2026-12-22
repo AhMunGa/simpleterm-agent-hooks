@@ -62,13 +62,13 @@ after asking; it does not edit your agents' settings files.
 macOS, Linux and the BSDs:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/AhMunGa/simpleterm-agent-hooks/release/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/AhMunGa/simpleterm-agent-hooks/v0.17.0/scripts/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/AhMunGa/simpleterm-agent-hooks/release/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/AhMunGa/simpleterm-agent-hooks/v0.17.0/scripts/install.ps1 | iex
 ```
 
 The script takes the file for your system from the newest [release](https://github.com/AhMunGa/simpleterm-agent-hooks/releases),
@@ -83,21 +83,15 @@ program is missing, fails or crashes, and Antigravity's `PreToolUse` then answer
 
 ### The plugins
 
-Running an install command again changes nothing: Grok Build then reports that the plugin is already
-installed (exit 1), and where a
-block clones `~/.simpleterm/src` and you already have it, run
-`git -C ~/.simpleterm/src fetch --depth 1 origin release` and
-`git -C ~/.simpleterm/src checkout -B release FETCH_HEAD` instead of the clone.
-
-Every command takes the branch `release`, not `main`. `release` moves only to a commit that raises
-the plugin version, so an install follows released versions and not whatever is on `main` (Claude
-Code does not receive a new commit that keeps the version).
+Every command names a release by its tag, the newest one that changed the plugins. A release's tag never
+moves, so an agent keeps the plugin you installed, whatever is on `main`, until you install another
+release ([Update](#update)). The SimpleTerm app installs the release it was built with, by its commit.
 
 #### Claude Code
 
 ```sh
 claude plugin marketplace remove simpleterm-agent-hooks
-claude plugin marketplace add "https://github.com/AhMunGa/simpleterm-agent-hooks.git#release"
+claude plugin marketplace add "https://github.com/AhMunGa/simpleterm-agent-hooks.git#v0.17.0"
 claude plugin install simpleterm@simpleterm-agent-hooks
 ```
 
@@ -109,7 +103,7 @@ In a running session, run `/reload-plugins`.
 
 ```sh
 codex plugin marketplace remove simpleterm-agent-hooks
-codex plugin marketplace add https://github.com/AhMunGa/simpleterm-agent-hooks --ref release
+codex plugin marketplace add https://github.com/AhMunGa/simpleterm-agent-hooks --ref v0.17.0
 codex plugin add simpleterm@simpleterm-agent-hooks
 ```
 
@@ -124,8 +118,8 @@ that changes only the program asks nothing.
 #### GitHub Copilot CLI
 
 ```sh
-copilot plugin marketplace remove simpleterm-agent-hooks
-copilot plugin marketplace add "https://github.com/AhMunGa/simpleterm-agent-hooks.git#release"
+copilot plugin marketplace remove simpleterm-agent-hooks --force
+copilot plugin marketplace add "https://github.com/AhMunGa/simpleterm-agent-hooks.git#v0.17.0"
 copilot plugin install simpleterm-copilot@simpleterm-agent-hooks
 ```
 
@@ -147,14 +141,14 @@ terminal. Errors that Copilot retries are no alerts; the turn that ends on one i
 #### Antigravity CLI (`agy`)
 
 ```sh
-agy plugin install https://github.com/AhMunGa/simpleterm-agent-hooks/tree/release/plugins/antigravity
+agy plugin install https://github.com/AhMunGa/simpleterm-agent-hooks/tree/v0.17.0/plugins/antigravity
 ```
 
 If your `agy` does not take a GitHub folder, install from a copy:
 
 ```sh
 mkdir -p -m 700 ~/.simpleterm
-git clone --depth 1 --branch release https://github.com/AhMunGa/simpleterm-agent-hooks ~/.simpleterm/src
+git clone --depth 1 --branch v0.17.0 https://github.com/AhMunGa/simpleterm-agent-hooks ~/.simpleterm/src
 agy plugin install ~/.simpleterm/src/plugins/antigravity
 ```
 
@@ -206,7 +200,7 @@ If the Claude Code plugin above is installed, **Grok already uses it**: install 
 hook sees Grok's `GROK_HOOK_EVENT` and reports `grok-build` events. Otherwise:
 
 ```sh
-grok plugin install "AhMunGa/simpleterm-agent-hooks@release#plugins/simpleterm" --trust
+grok plugin install "AhMunGa/simpleterm-agent-hooks@v0.17.0#plugins/simpleterm" --trust
 ```
 
 Keep the quotes: zsh with `extendedglob` and csh read a bare `#`. Grok loads a plugin name once,
@@ -216,7 +210,7 @@ anyway). Grok has no hook that can approve a permission, so its permission waits
 #### OpenCode 2.x
 
 ```sh
-opencode plugin add "github:AhMunGa/simpleterm-agent-hooks#release::path:plugins/opencode"
+opencode plugin add "github:AhMunGa/simpleterm-agent-hooks#v0.17.0::path:plugins/opencode"
 ```
 
 `opencode plugin add` records the plugin in `~/.config/opencode/opencode.json`. To leave that
@@ -888,7 +882,7 @@ $ simpleterm-hook version --json
 
 | Command | Standard input | Answer (besides `v`, `ok`) |
 |---|---|---|
-| `state` | none | `version`, `caps`, `os`; `binary`: the version `~/.simpleterm/bin/simpleterm-hook` runs (`""`: none); `dir`, `private`: `~/.simpleterm` is there, the user's alone; `source`, `agents`: as `scan --json`; `conf`, `alerts`, `reinstall`: a file each (below); `reinstallAgents`: the agents `reinstall` names, in the order of `scan` (`[]`: none, also for a file of a later format or over 4096 bytes); `values`: each key of `agent-hook.conf` that has a line, the value as read (`""`: an empty value; a byte that is not UTF-8 comes as U+FFFD, `conf` has the bytes); `settings`: `agent-hook.conf` as the hooks take it; `links`: `[{"id","state":"ok\|revoked\|invalid","why","kind":"relay\|tunnel","tunnelRouting","alerts","relay","symlink","private"}]` (`alerts`: its device's level, absent without the line) |
+| `state` | none | `version`, `caps`, `os`; `binary`: the version `~/.simpleterm/bin/simpleterm-hook` runs (`""`: none); `dir`, `private`: `~/.simpleterm` is there, the user's alone; `source`, `agents`: as `scan --json`, an agent's `ref` being the commit, tag or branch its plugin follows by the agent's own record (`HEAD`: the default branch; absent: none, as for Antigravity's copy), and `not_ours` `true` when that record names another address than this repository's (a fork, a folder); `conf`, `alerts`, `reinstall`: a file each (below); `reinstallAgents`: the agents `reinstall` names, in the order of `scan` (`[]`: none, also for a file of a later format or over 4096 bytes); `values`: each key of `agent-hook.conf` that has a line, the value as read (`""`: an empty value; a byte that is not UTF-8 comes as U+FFFD, `conf` has the bytes); `settings`: `agent-hook.conf` as the hooks take it; `links`: `[{"id","state":"ok\|revoked\|invalid","why","kind":"relay\|tunnel","tunnelRouting","alerts","relay","symlink","private"}]` (`alerts`: its device's level, absent without the line) |
 | `setup` | none | `created`: `{"dir","alerts"}`. Makes `~/.simpleterm` (700, an existing one too) and `session-alerts` (`v=1` alone) when there is none |
 | `link put` | `{"linkId":"<32 hex>","conf":"<the file's text>"}` | `linkId`. Writes `links/<linkId>.conf` (600; `links` 700, made with `~/.simpleterm` when needed) and reads it back. The text must be a link file the hooks read, for that `linkId`: LF line ends and a final one, UTF-8, at most 4096 bytes and 512 per line |
 | `link set` | `{"linkId","alerts":"<level>","tunnelRouting":true\|false}`, `alerts` or `tunnelRouting` or both | `linkId`, `changed`. The two lines the app changes after writing a link: its device's level for the sessions that have none of their own (`all`, `needs-reply`, `none`), and whether the device takes the tunnel's route. Each goes wherever it was and comes last, `alerts=<level>` before `tunnel_routing=1` (none for `false`); one not named stays. The file is 600 |
@@ -1238,16 +1232,21 @@ back to the default) and leaves the rest of the file as it is ([`conf set`](#adm
 
 The program: `~/.simpleterm/bin/simpleterm-hook self-update` (or the install command again). Hooks that
 are waiting keep running the version they started with. The version before stays for
-`self-update --rollback`. The plugins only change when a release changes the hooks they register:
+`self-update --rollback`.
 
-| Agent | Command |
+The plugins only change when a release changes the hooks they register. An agent's own update command
+stays on the release you installed, so take the install commands of the new release's README:
+
+| Agent | From one release to another |
 |---|---|
-| Claude Code | `claude plugin marketplace update simpleterm-agent-hooks`, then `claude plugin update simpleterm@simpleterm-agent-hooks` (`plugin update` alone says "already at the latest version" while `release` has moved) |
-| Codex | `codex plugin marketplace upgrade simpleterm-agent-hooks`, then trust the changed hooks again in `codex` |
-| GitHub Copilot CLI | `copilot plugin update simpleterm-copilot@simpleterm-agent-hooks` |
-| Antigravity | `git -C ~/.simpleterm/src fetch --depth 1 origin release`, then `git -C ~/.simpleterm/src checkout -B release FETCH_HEAD`, then `agy plugin install ~/.simpleterm/src/plugins/antigravity` (with no copy, the install commands again) |
-| Grok Build | `grok plugin update simpleterm` (nothing to do when it uses the Claude Code plugin) |
-| OpenCode 2.x | `opencode plugin update "github:AhMunGa/simpleterm-agent-hooks#release::path:plugins/opencode"` (right after OpenCode started, `opencode plugin list` may not show the plugin yet: run it until it does) |
+| Claude Code | the three install lines: the first also uninstalls the old plugin |
+| Codex | the three install lines, then trust the changed hooks again in `codex` |
+| GitHub Copilot CLI | the three install lines: the first, with `--force`, also uninstalls the old plugin |
+| Antigravity | the install line: agy replaces its copy. From a copy of your own: `rm -rf ~/.simpleterm/src` first |
+| Grok Build | `grok plugin uninstall simpleterm --confirm`, then the install line (nothing to do when it uses the Claude Code plugin) |
+| OpenCode 2.x | `opencode plugin remove` with the package as you added it, its old tag included, then the install line |
+
+A plugin you turned off in Codex or Copilot CLI is on again after that.
 
 A plugin whose hooks need a newer program names that version in its hook commands
 (`simpleterm-hook hook <agent>@<version>`). A program below it reads each event and does nothing (no
@@ -1264,7 +1263,7 @@ agy plugin uninstall simpleterm-antigravity
 copilot plugin uninstall simpleterm-copilot@simpleterm-agent-hooks
 copilot plugin marketplace remove simpleterm-agent-hooks
 grok plugin uninstall simpleterm --confirm
-opencode plugin remove "github:AhMunGa/simpleterm-agent-hooks#release::path:plugins/opencode"
+opencode plugin remove "github:AhMunGa/simpleterm-agent-hooks#v0.17.0::path:plugins/opencode"
 ```
 
 Run the lines for the agents you installed. To remove the program, the link files and the state too: `rm -rf ~/.simpleterm`, and revoke the link in the app.
@@ -1480,20 +1479,20 @@ gets, byte for byte. After a deliberate change, `python3 -I tests/run_tests.py -
 `internal/version/version.go` and a section for it in `CHANGELOG.md`: `release-binaries.yml` tests, builds and
 publishes the program for every system with `SHA256SUMS`, and the section becomes the release's notes
 (`scripts/release-notes.py`: links to README.md point at the tag, "Full history" at `CHANGELOG.md` on `main`).
-Its first step is `scripts/release-check.py` on the tag: a tag that does not name the version of `version.go`, a
-manifest ahead of it, or no notes for it in `CHANGELOG.md` fail there, before anything is built, and no release goes
-out. Run `python3 -I scripts/release-check.py v<version>` before pushing the tag; after a failed one, fix `main` and
-move the tag to the fixed commit (`git tag -f v<version>`, `git push -f origin v<version>`). A release is one of two kinds:
+It first runs `scripts/release-check.py` on the tag: a tag that does not name the version of `version.go`, a
+manifest ahead of it, plugins that changed under their old version, or no notes for it in `CHANGELOG.md` fail there,
+before anything is built, and no release goes out. Run `python3 -I scripts/release-check.py v<version>` before pushing the tag: a pushed tag stays, as the repository's
+rules let no `v*` tag move or go. After a failed one, fix `main`, raise the version to the next patch number everywhere
+the failed one stands (`version.go`, the `CHANGELOG.md` heading and, in a release of the plugins, the manifests and the
+commands of this README) and tag that; the number without a release is skipped. The tag has to be on `main`. A release
+is one of two kinds:
 
 - **The program alone**, when only the program changed and the hooks the plugins register stay as they are: raise
-  `version.go`, write the `CHANGELOG.md` section, push the tag. The manifests keep their version and the branch
-  `release` does not move, so no agent's plugin is updated for it and Codex asks for no new trust; `self-update`,
-  the install command and the SimpleTerm app (once it pins the release) bring the new program.
-- **The plugins**, when what they register or ship changed: raise `version.go` and `version` in every manifest to
-  the same version, write the `CHANGELOG.md` section, push the tag, then move the branch `release` forward to that
-  commit (never a forced move, never a commit that keeps the plugin version: Claude Code does not receive it); the
-  install and update commands above name it. A plugin on `release` without its program would do nothing, so the
-  tag comes first.
+  `version.go`, write the `CHANGELOG.md` section, push the tag. The manifests keep their version and this README its
+  tag, so no agent's plugin is updated for it and Codex asks for no new trust; `self-update`, the install command and
+  the SimpleTerm app (once it pins the release) bring the new program.
+- **The plugins**, when what they register or ship changed: raise `version.go`, `version` in every manifest and the
+  tag in the commands of this README to the same version, write the `CHANGELOG.md` section, push the tag.
 
 **The `CHANGELOG.md` section** is the release's notes, so it is written for the people who use the hooks: one bullet
 per feature or fix, on one line, that alone tells what was added or fixed. Lead with the change in bold and say
@@ -1506,9 +1505,10 @@ request, `CHANGELOG.md`-only ones too; a correction goes under `## Unreleased`. 
 `python3 -I scripts/release-check.py --pin <version>` prints the line that pins it (`tests/run_tests.py` fails while a
 release before the version of `version.go` has none). Changes not released yet go under `## Unreleased`, at the top.
 
-The manifests always name one version, never above `version.go` (`tests/run_tests.py` fails otherwise, in SemVer
-order). The SimpleTerm app pins a release of the program and recommends a plugin version apart from it; the pin is
-never below the program the recommended plugin's hooks need (SimpleTerm `if/hook-binary#deploy`).
+The manifests always name one version, never above `version.go` in SemVer order and one that has a section in
+`CHANGELOG.md`, and the commands of this README name its tag (`scripts/release-check.py` fails otherwise). The
+SimpleTerm app pins one release: the program by the SHA-256 of its files, the plugins by the last commit that changed
+them (SimpleTerm `if/hook-binary#deploy`).
 
 ## License
 

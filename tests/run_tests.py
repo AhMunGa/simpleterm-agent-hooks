@@ -10220,9 +10220,11 @@ def t_release_check(s):
     rc, out = run()
     s.check("release check: this checkout passes", rc == 0 and out.splitlines() == ["release check: ok (%s)" % v], "%s %r" % (rc, out[-1500:]))
     rc, out = run("v" + v)
-    s.check("release check: the tag of its version passes", rc == 0, "%s %r" % (rc, out[-1500:]))
+    # Between releases the plugins may be ahead of their version, which only the tag has to settle.
+    waits = [l for l in out.splitlines() if l.startswith("  ") and "the plugins changed since" not in l]
+    s.check("release check: the tag of its version passes", waits == [], "%s %r" % (rc, out[-1500:]))
 
-    def tree(name, version, plugins, changelog):
+    def tree(name, version, plugins, changelog, readme=None):
         root = s.tmp / ("release-check-" + name)
         (root / "internal" / "version").mkdir(parents=True, exist_ok=True)
         (root / "internal" / "version" / "version.go").write_text('package version\n\nconst Version = "%s"\n' % version)
@@ -10231,7 +10233,15 @@ def t_release_check(s):
             (root / m).write_text(json.dumps({"name": "simpleterm", "version": plugins}))
         if changelog is not None:
             (root / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
+        (root / "README.md").write_text((readme or commands).replace("$TAG", "v" + plugins), encoding="utf-8")
         return str(root)
+
+    # Every form a command of README.md names this repository's release in.
+    repo = "AhMunGa/simpleterm-agent-hooks"
+    commands = "\n".join(["curl https://raw.githubusercontent.com/%s/$TAG/scripts/install.sh", 'add "https://github.com/%s.git#$TAG"',
+                          "add https://github.com/%s --ref $TAG", "agy https://github.com/%s/tree/$TAG/plugins/antigravity",
+                          "git clone --depth 1 --branch $TAG https://github.com/%s ~/x", 'grok "%s@$TAG#plugins/simpleterm"',
+                          'opencode "github:%s#$TAG::path:plugins/opencode"', "https://github.com/%s/releases"]) % ((repo,) * 8)
 
     real = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
 
@@ -10270,6 +10280,46 @@ def t_release_check(s):
         s.check("release check: %s" % name, (rc == 1 and out.startswith("release check: %d fault" % len(want)) and len(lines) == len(want)
                                              and all(w in l for w, l in zip(want, lines))) if want else
                 (rc == 0 and out.startswith("release check: ok (%s" % version)), "%s %r" % (rc, out[-1500:]))
+
+    # A tag whose check failed stays without a release: its number is skipped, by the manifests too.
+    skipped = good.replace("## 9.17.0 - 2099-01-02", "## 9.17.1 - 2099-01-02", 1)
+    refs = [c for c in commands.split("\n") if "$TAG" in c]
+    for name, version, plugins, changelog, readme, want in [
+        ("a skipped number", "9.17.1", "9.17.1", skipped, None, []),
+        ("a skipped number the manifests still name", "9.17.1", "9.17.0", skipped, None, ["no such release went out"]),
+        ("README.md names a branch", "9.17.0", "9.17.0", good, commands.replace("$TAG", "release"), ["names release of"] * len(refs)),
+        ("README.md names another release", "9.17.0", "0.12.0", good, commands.replace("$TAG", "v9.17.0"), ["name v0.12.0"] * len(refs)),
+    ]:
+        rc, out = run("--root", tree(re.sub(r"\W+", "-", name), version, plugins, changelog, readme), "v" + version)
+        lines = [l for l in out.splitlines() if l.startswith("  ")]
+        s.check("release check: %s" % name, rc == (1 if want else 0) and len(lines) == len(want) and all(w in l for w, l in zip(want, lines)),
+                "%s %r" % (rc, out[-1500:]))
+
+    # The plugins as their own release shipped them, or a version of their own.
+    root = Path(tree("plugins-changed", "9.17.0", "0.12.0", good))
+
+    def git(*args):
+        p = s.proc_run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+                       + list(args), timeout=60, stdin=subprocess.DEVNULL)
+        if p.returncode:
+            raise RuntimeError("git %s: %r" % (args[0], p.stderr[-300:]))
+
+    def commit(path, text):
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text)
+        git("add", "-A")
+        git("commit", "-q", "-m", path)
+
+    git("init", "-q")
+    commit("plugins/opencode/index.js", "one")
+    git("tag", "v0.12.0")
+    for path, tag, want in [("internal/hook.go", "v9.17.0", 0), ("plugins/opencode/index.js", None, 0),
+                            ("plugins/opencode/index.js", "v9.17.0", 1), (".github/plugin/marketplace.json", "v9.17.0", 1)]:
+        git("reset", "-q", "--hard", "v0.12.0")
+        commit(path, "two")
+        rc, out = run(*(["--root", str(root)] + ([tag] if tag else [])))
+        s.check("release check: %s changed under the plugins' old version, %s" % (path, tag or "no tag"),
+                rc == want and ("the plugins changed since v0.12.0 (%s)" % path in out) == bool(want), "%s %r" % (rc, out[-600:]))
 
     # The released sections: their release pages show them, so an edit to one fails the check, which every pull request
     # runs; one that changes CHANGELOG.md alone runs no other (scripts/ci.py), so the pins are here and not in a case.
@@ -12057,13 +12107,15 @@ def t_scan_doctor(s):
     s.check("scan: an empty host", r["v"] == 1 and r["version"] == engine_version() and r["source"] is False and r["agents"] == [] and r["conf"]["usage"] is True, str(r)[:300])
     write(s.home / ".claude" / "plugins" / "installed_plugins.json", json.dumps({"version": 2, "plugins": {"simpleterm@simpleterm-agent-hooks": [{"version": "0.12.0"}]}}))
     write(s.home / ".claude" / "settings.json", json.dumps({"enabledPlugins": {"simpleterm@simpleterm-agent-hooks": True},
-          "extraKnownMarketplaces": {"simpleterm-agent-hooks": {"source": {"source": "github", "ref": "release"}}}, "env": {"KEY": CLI_SECRET}}))
+          "env": {"KEY": CLI_SECRET}}))
+    write(s.home / ".claude" / "plugins" / "known_marketplaces.json", json.dumps({"simpleterm-agent-hooks": {"source": {"source": "git",
+          "url": "https://user:%s@github.com/AhMunGa/simpleterm-agent-hooks.git" % CLI_SECRET, "ref": "0" * 40}}}))
     (s.home / ".codex" / "plugins" / "cache" / "simpleterm-agent-hooks" / "simpleterm" / "0.12.0").mkdir(parents=True)
-    write(s.home / ".codex" / "config.toml", '[features]\ndaemon_auto_start = false\n\n[marketplaces.simpleterm-agent-hooks]\nref = "release"\n')
+    write(s.home / ".codex" / "config.toml", '[features]\ndaemon_auto_start = false\n\n[marketplaces.simpleterm-agent-hooks]\nsource_type = "git"\nref = "v0.12.0"\n')
     (s.home / ".copilot").mkdir()
     a = {x["agent"]: x for x in scan()["agents"]}
-    s.check("scan: Claude Code", a.get("claude-code") == {"agent": "claude-code", "state": "installed", "version": "0.12.0"}, str(a.get("claude-code")))
-    s.check("scan: Codex, hooks not trusted yet, no daemon", a.get("codex") == {"agent": "codex", "state": "installed", "version": "0.12.0", "daemon_off": True,
+    s.check("scan: Claude Code", a.get("claude-code") == {"agent": "claude-code", "state": "installed", "version": "0.12.0", "ref": "0" * 40}, str(a.get("claude-code")))
+    s.check("scan: Codex, hooks not trusted yet, no daemon", a.get("codex") == {"agent": "codex", "state": "installed", "version": "0.12.0", "ref": "v0.12.0", "daemon_off": True,
             "untrusted": True}, str(a.get("codex")))
     s.check("scan: Copilot without the plugin", a.get("copilot-cli") == {"agent": "copilot-cli", "state": "missing"} and len(a) == 3, str(a)[:400])
     s.check("scan: nothing else of the settings", CLI_SECRET not in json.dumps(scan()))
