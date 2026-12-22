@@ -906,6 +906,8 @@ func TestMuxInherited(t *testing.T) {
 	}{
 		{p(41, 1, "tmux: server", "tmux"), mux("tmux", "%3", "", "/tmp/tmux-501/default")},
 		{p(41, 1, "zellij", "zellij --server /tmp/z/w"), mux("zellij", "terminal_3", "bbfe833db359", "")},
+		{p(41, 1, "dtach", "dtach -c /tmp/d opencode"), mux("", "", "", "")},
+		{p(41, 1, "-zsh", "-zsh"), inherited},
 	} {
 		procs := append(under(p(70, 1, "zellij", "zellij --server /tmp/z/x")), p(40, 41, "opencode", "opencode"), c.server)
 		d := &detector{in: Input{Agent: "opencode", OC2: true, Claims: "one", Pid: 40}, off: true, p: newMemo(procs), start: 100, env: func(k string) string { return both[k] }}
@@ -925,6 +927,8 @@ func TestZellijClient(t *testing.T) {
 		"zellij attach work": {true, false, "work"}, "zellij a -c work": {true, false, "work"}, "zellij attach": {true, false, ""},
 		"zellij --config-dir /c attach work": {true, false, "work"}, "/opt/homebrew/bin/zellij -l action": {true, false, ""},
 		"zellij --server /tmp/z/w": {}, "zellij -s work action list-panes": {}, "zellij events": {}, "zellij ls": {}, "zellij run -- top": {},
+		// A value with a blank comes split.
+		"zellij -s my work": {false, true, ""}, "zellij --config-dir /Users/u/Library/Application Support/z attach work": {false, true, ""},
 		"zellij terminal work": {false, true, ""}, "zellij web --start": {false, true, ""}, "zellij watch work": {false, true, ""},
 	} {
 		if shows, other, sess := zellijClient(args); (got{shows, other, sess}) != want {

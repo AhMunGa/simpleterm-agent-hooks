@@ -408,7 +408,7 @@ func (d *detector) run() {
 	} else if d.in.Pid > 0 {
 		// An OpenCode 2.x hook has the variables of the TUI it is bound to, not of its service:
 		// that TUI's ancestors say which of them count.
-		near, _ = d.up(d.in.Pid)
+		near, read = d.up(d.in.Pid)
 	}
 	d.mux(near)
 	// Rule 1: a host shared by several tabs.
@@ -614,6 +614,10 @@ func (d *detector) herdrClients(sess string) {
 var zellijTakes = set("--max-panes --data-dir -s --session -l --layout --layout-string -n --new-session-with-layout " +
 	"-c --config --config-dir")
 
+// zellijOnce are the commands of zellij (and their short names) that show no session.
+var zellijOnce = set("action ac list-sessions ls list-aliases la kill-session k delete-session d kill-all-sessions ka " +
+	"delete-all-sessions da run r plugin p edit e pipe subscribe events prompt setup help")
+
 // zellijClient reads a zellij process's arguments. shows: it shows a session to someone (no
 // command, or attach), named sess ("" when they do not say). other: it may show one that its
 // arguments do not tell apart from others (a window of its own, a browser's server, a watcher).
@@ -644,7 +648,8 @@ func zellijClient(args string) (shows, other bool, sess string) {
 		case a == "options":
 			return true, false, sess
 		default:
-			return false, a == "terminal" || a == "web" || a == "watch" || a == "w", ""
+			// A value with a blank comes split, and its next word stands here.
+			return false, !zellijOnce[a], ""
 		}
 	}
 	return true, false, sess
