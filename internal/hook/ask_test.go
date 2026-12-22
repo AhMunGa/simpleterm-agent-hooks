@@ -268,8 +268,7 @@ func TestAskRequest(t *testing.T) {
 		}
 	}
 	// The longest request fits a relay's budget with every choice left, with the longest place a
-	// relay carries too (a herdr pane and session of 64 characters each): the session goes first
-	// (if/event-v2-limits#shrinking step 1).
+	// relay carries too (a herdr pane and session of 64 characters each).
 	placeEnv(t, "HERDR_ENV", "1", "HERDR_PANE_ID", strings.Repeat("w3:p152-", 8), "HERDR_SESSION", strings.Repeat("main_", 12)+"work")
 	long := AskOpts{Question: strings.Repeat("긴 질문 ", 62), Title: strings.Repeat("제", 64), Timeout: 120,
 		Choices: []string{strings.Repeat("가", 64), strings.Repeat("나", 64), strings.Repeat("다", 64)}}
@@ -283,7 +282,7 @@ func TestAskRequest(t *testing.T) {
 	if len(p) > wire.RelayMax || len(opts) != 3 || strings.Join(m.Can, ",") != "answer,deny" {
 		t.Errorf("long on a relay: %d bytes, %d options, can %v: %s", len(p), len(opts), m.Can, p)
 	}
-	if cut, _ := j["cut"].(map[string]any); j["mux"] != "herdr" || j["pane"] != strings.Repeat("w3:p152-", 8) || j["msess"] != nil || cut["msess"] != float64(64) {
+	if cut, _ := j["cut"].(map[string]any); j["mux"] != "herdr" || j["pane"] != strings.Repeat("w3:p152-", 8) || j["msess"] != strings.Repeat("main_", 12)+"work" || cut["msess"] != nil {
 		t.Errorf("long on a relay: place %v %v %v, cut %v", j["mux"], j["pane"], j["msess"], j["cut"])
 	}
 	// A question a relay shows whole (120 syllables, if/relay-push-buttons#choices) keeps every

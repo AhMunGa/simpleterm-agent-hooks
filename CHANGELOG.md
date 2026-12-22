@@ -18,6 +18,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 - **An agent started with `sudo` in tmux, screen or herdr is no longer taken for the tab's own:** `sudo` hides the pane, so the app answers it in the terminal only.
 - **A herdr pane names the tabs the app opened on it too:** chat, approvals and alerts find their tab, not only one where you typed `herdr`.
 - **Two hooks at once no longer lose a report:** one that read a state file while the other rewrote it could find it empty or, on Windows, gone.
+- **A long command shows its beginning and its end:** an approval says how much is left out between them, and a push holds about 1,200 bytes of it.
 
 ## 0.19.0 - 2026-12-22
 

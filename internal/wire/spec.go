@@ -570,7 +570,8 @@ func (x *specer) ask(rk, win, tool string) {
 			x.sk("req.ask.text", x.fs("tool_input.plan"))
 			x.sk("req.ask.file", x.fs("tool_input.planFilePath"))
 		default:
-			x.askText(x.first("tool_input.description", "tool_input.command", "tool_input.file_path", "tool_input.url", "tool_input.prompt"))
+			// What it is to do before what its model says of it.
+			x.askText(x.first("tool_input.command", "tool_input.file_path", "tool_input.url", "tool_input.prompt", "tool_input.description"))
 		}
 	case "claude_notif":
 		if t := x.fs("message"); win == "other" {
@@ -588,7 +589,7 @@ func (x *specer) ask(rk, win, tool string) {
 		case "mcp":
 			x.askMcp(x.ms, x.mt, x.fs("tool_input"))
 		default:
-			x.askText(x.first("tool_input.description", "tool_input.command"))
+			x.askText(x.first("tool_input.command", "tool_input.description"))
 		}
 	case "codex_plan":
 		x.askText(x.p["plan"])

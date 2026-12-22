@@ -2,6 +2,7 @@ package wire
 
 import (
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,9 +17,7 @@ func TestCJKFieldLimits(t *testing.T) {
 	for p, w := range map[string]lim{
 		"req.ask.qs.#.q": {600, 360}, "req.ask.qs.#.h": {96, 64}, "req.ask.qs.#.opts.#.l": {300, 128},
 		"req.scopes.#.label": {300, 128},
-		// Kept: at 300 bytes the longest Korean request of tests/fixtures/v2 (budget_stage2)
-		// loses its whole req.ask on a relay.
-		"req.ask.desc": {1024, 200}, "req.ask.msg": {1024, 200}, "req.ask.text": {1024, 200},
+		"req.ask.desc":       {1024, 200}, "req.ask.msg": {1024, 200},
 	} {
 		if strLim[p] != w {
 			t.Errorf("%s: %v, want %v", p, strLim[p], w)
@@ -128,6 +127,124 @@ func TestCJKCuts(t *testing.T) {
 	s := j["req"].(map[string]any)["scopes"].([]any)[0].(map[string]any)
 	if want := "Bash(" + strings.Repeat("규", 40) + ")"; s["label"] != want || j["cut"] != nil {
 		t.Errorf("scope %v, cut %v", s, j["cut"])
+	}
+}
+
+// What a tool approval approves is cut in its middle, never at its end, and says how much is left
+// out; a relay carries at least 1200 bytes of it beside all else a session sends.
+func TestApprovedText(t *testing.T) {
+	start, end := "cd app && npm ci && ", " && git push origin main --force-with-lease"
+	command := func(n int) string { return start + strings.Repeat("x", n-len(start)-len(end)) + end }
+	spec := func(tool, input string) Spec {
+		return MakeSpec(jsonx.Facts(`{"tool_name":"`+tool+`","tool_input":`+input+`,"permission_suggestions":[{"type":"addRules",`+
+			`"rules":[{"toolName":"Bash","ruleContent":"npm ci *"}],"behavior":"allow","destination":"localSettings"}]}`),
+			[]Param{{K: "rkind", V: "claude_perm"}, {K: "rid", V: "0123456789abcdef"}, {K: "pv", V: "0.20.0"}, {K: "av", V: "2.1.353"},
+				{K: "sid", V: "872e63d5-f55f-46fa-93db-a0062d1259fb"}, {K: "mux", V: "herdr"}, {K: "pane", V: "w1:p3"}, {K: "msess", V: "work"}})
+	}
+	for _, n := range []int{100, 1200, 1300, 2000, 9000, 60000} {
+		cmd := command(n)
+		in := `{"command":"` + cmd + `","description":"` + strings.Repeat("설명", 60) + `"}`
+		for _, tunnel := range []bool{false, true} {
+			p, j := build(t, spec("Bash", in), "permission", "approve Bash: "+cmd, tunnel)
+			got := j["req"].(map[string]any)["ask"].(map[string]any)["cmd"].(string)
+			whole := 1200
+			if tunnel {
+				whole = 8192
+			}
+			if env := (len(p)/16+1)*16*4/3 + 4 + 128; !tunnel && env > 3072 {
+				t.Errorf("%d bytes: an envelope of %d", n, env)
+			}
+			if n <= whole {
+				if got != cmd {
+					t.Errorf("%d bytes, tunnel %v: cut to %d", n, tunnel, len(got))
+				}
+				continue
+			}
+			cut, _ := j["cut"].(map[string]any)
+			if got == cmd {
+				if cut["req.ask.cmd"] != nil {
+					t.Errorf("%d bytes, tunnel %v: whole, and recorded as cut", n, tunnel)
+				}
+				continue
+			}
+			at := strings.Index(got, " … ")
+			var left int
+			if _, err := fmt.Sscanf(got[max(at, 0):], " … %d characters … ", &left); err != nil || !strings.HasPrefix(got, start) ||
+				!strings.HasSuffix(got, end) || len(got)-len(jsonx.Gap(left))+left != n || len(got) < whole-60 || cut["req.ask.cmd"] != float64(n) {
+				t.Errorf("%d bytes, tunnel %v: %q … %q, %d left out, cut %v (%v)", n, tunnel, got[:30], got[len(got)-50:], left, cut, err)
+			}
+		}
+	}
+	// A long command costs nothing else its place on a relay: with 401 bytes and with 60000 the
+	// same scopes, other requests, buttons and description are there, up to the largest of each.
+	seat := []Param{{K: "rid", V: "0123456789abcdef"}, {K: "pv", V: "0.20.0"}, {K: "av", V: "2.1.353"},
+		{K: "sid", V: "872e63d5-f55f-46fa-93db-a0062d1259fb"}, {K: "mux", V: "herdr"}, {K: "pane", V: "w1:p3"}, {K: "msess", V: "work"}}
+	list := func(n int, item string) string {
+		var l []string
+		for i := range n {
+			l = append(l, strings.ReplaceAll(item, "#", strconv.Itoa(i)))
+		}
+		return "[" + strings.Join(l, ",") + "]"
+	}
+	rule := `{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"# ` + strings.Repeat("설", 90) + ` *"}],"behavior":"allow","destination":"localSettings"}`
+	claude := func(n, scopes int) string {
+		return `{"tool_name":"Bash","tool_input":{"command":"` + command(n) + `","description":"` + strings.Repeat("설명", 60) + `"},"permission_suggestions":` + list(scopes, rule) + `}`
+	}
+	openCode := func(id string) func(n, others int) string {
+		return func(n, others int) string {
+			return `{"tool_name":"bash","tool_input":{"command":"` + command(n) + `"},"request_id":"per_9","save":["npm *"],"others":` + list(others, id) + `}`
+		}
+	}
+	for _, c := range []struct {
+		name, kind string
+		most       int
+		in         func(n, items int) string
+	}{
+		{"claude scopes", "claude_perm", 4, claude},
+		{"opencode others", "oc_perm", 8, openCode(`"per_01JDX2ABCDEFGHJKMNPQRSTVW#"`)},
+		{"opencode long others", "oc_perm", 8, openCode(`"per_#_` + strings.Repeat("B", 120) + `"`)},
+	} {
+		for items := 0; items <= c.most; items++ {
+			of := func(n int) (map[string]any, map[string]any) {
+				sp := MakeSpec(jsonx.Facts(c.in(n, items)), append([]Param{{K: "rkind", V: c.kind}}, seat...))
+				p, j := build(t, sp, "permission", "approve Bash: "+command(n), false)
+				if len(p) > RelayMax {
+					t.Errorf("%s %d, %d bytes: an event of %d", c.name, items, n, len(p))
+				}
+				return j, j["req"].(map[string]any)
+			}
+			sj, sr := of(401)
+			lj, lr := of(60000)
+			for _, k := range []string{"can", "scopes", "affects", "others"} {
+				if fmt.Sprint(sr[k]) != fmt.Sprint(lr[k]) {
+					t.Errorf("%s %d: %s %v, with a short command %v", c.name, items, k, lr[k], sr[k])
+				}
+			}
+			la, sa := lr["ask"].(map[string]any), sr["ask"].(map[string]any)
+			if la["desc"] != sa["desc"] || lj["msess"] != sj["msess"] {
+				t.Errorf("%s %d: the description or the session is gone", c.name, items)
+			}
+			if cmd := la["cmd"].(string); len(cmd) < 380 || !strings.HasSuffix(cmd, end) {
+				t.Errorf("%s %d: %d bytes of the command", c.name, items, len(cmd))
+			}
+		}
+	}
+	// What "always" would allow says where it was cut, too.
+	sp := MakeSpec(jsonx.Facts(claude(100, 1)), append([]Param{{K: "rkind", V: "claude_perm"}}, seat...))
+	_, j := build(t, sp, "permission", "approve Bash: x", false)
+	if l := j["req"].(map[string]any)["scopes"].([]any)[0].(map[string]any)["label"].(string); !strings.Contains(l, " characters … ") || !strings.HasSuffix(l, " *)") {
+		t.Errorf("scope %q", l)
+	}
+	// The message by the same rule, within its own limit.
+	_, j = build(t, spec("Bash", `{"command":"make"}`), "permission", "approve Bash: "+command(400), true)
+	if msg := j["msg"].(string); !strings.HasPrefix(msg, "approve Bash: cd app") || !strings.HasSuffix(msg, "--force-with-lease") ||
+		!strings.Contains(msg, " characters … ") || utf8.RuneCountInString(msg) > 200 {
+		t.Errorf("msg %q", msg)
+	}
+	// What a tool is to do goes before what its model says of it.
+	_, j = build(t, spec("PowerShell", `{"description":"Lists files","command":"dir"}`), "permission", "approve PowerShell: dir", true)
+	if ask := j["req"].(map[string]any)["ask"].(map[string]any); ask["text"] != "dir" {
+		t.Errorf("ask %v", ask)
 	}
 }
 
