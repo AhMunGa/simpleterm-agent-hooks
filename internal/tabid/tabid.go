@@ -355,7 +355,7 @@ func (d *detector) addMark(m string) {
 	d.t.Cl = append(d.t.Cl, m)
 }
 
-// herdrArgs is a herdr process's subcommand ("": a client) and --session.
+// herdrArgs is a herdr process's subcommand ("" or "client": a client) and --session.
 func (d *detector) herdrArgs(pid int) (sub, sess string) {
 	f := strings.Fields(d.p.Args(pid))
 	for i := 1; i < len(f); i++ {
@@ -455,7 +455,8 @@ func (d *detector) tmuxClients(sock, pane string) {
 }
 
 // herdrClients: herdr has no method that lists its clients. They are the user's
-// herdr processes without a subcommand and with the pane's --session.
+// herdr processes without a subcommand, or with `client` (the app attaches a tab so), and
+// with the pane's --session.
 func (d *detector) herdrClients(sess string) {
 	if !d.usualHerdr(sess) {
 		return
@@ -466,7 +467,7 @@ func (d *detector) herdrClients(sess string) {
 	}
 	d.t.N = 0
 	for _, pid := range pids {
-		if sub, s := d.herdrArgs(pid); sub == "" && s == sess {
+		if sub, s := d.herdrArgs(pid); (sub == "" || sub == "client") && s == sess {
 			d.cand(pid)
 		}
 	}
