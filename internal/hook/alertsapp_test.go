@@ -15,9 +15,11 @@ func TestEditAlerts(t *testing.T) {
 		}
 		return strings.ReplaceAll(strings.Join(ls, "\n")+"\n", " | ", "\t")
 	}
-	set := func(agent, sid, mk, level string) *AlertSet {
-		return &AlertSet{Agent: agent, Sid: sid, Marker: mk, Level: level, At: 1793232000}
+	set := func(agent, sid, mk, level string) []AlertSet {
+		return []AlertSet{{Agent: agent, Sid: sid, Marker: mk, Level: level, At: 1793232000}}
 	}
+	by := func(s []AlertSet, why string, at int64) []AlertSet { s[0].By, s[0].ByAt = why, at; return s }
+	places := func(n int) *int { return &n }
 	agent := "agent | claude-code | v=1"
 	for _, c := range []struct {
 		name    string
@@ -51,6 +53,21 @@ func TestEditAlerts(t *testing.T) {
 			file("v=1", agent, "claude-code | s0 | tab 3 | none | 1", "claude-code | s1 | tmux %1 | all | 2", "claude-code | s9 | tab 4 | none | 5"),
 			AlertEdit{Set: set("claude-code", "s1", "tab 3", "default")}, file("v=1", agent, "claude-code | s9 | tab 4 | none | 5"), true, nil},
 		{"default without a line: nothing", file("v=1"), AlertEdit{Set: set("claude-code", "s1", "tab 3", "default")}, file("v=1"), false, nil},
+		{"several at once, with why, and the places",
+			file("v=1", agent, "places | 3 | v=1", "claude-code | s1 | tab 3 | needs-reply | 7 | written | 5", "claude-code | s2 | tab 4 | needs-reply | 8 | hand | 6"),
+			AlertEdit{Set: append(set("claude-code", "s1", "tab 3", "default"), append(by(set("codex", "c1", "tab 5", "needs-reply"), "written", 9),
+				by(set("claude-code", "s2", "tab 4", "all"), "hand", 6)...)...), Places: places(2)},
+			file("v=1", agent, "agent | codex | v=1", "places | 2 | v=1", "codex | c1 | tab 5 | needs-reply | 1793232000 | written | 9",
+				"claude-code | s2 | tab 4 | all | 1793232000 | hand | 6"), true, nil},
+		{"the same again: nothing", file("v=1", agent, "places | 2 | v=1", "claude-code | s2 | tab 4 | all | 7 | hand | 6"),
+			AlertEdit{Set: by(set("claude-code", "s2", "tab 4", "all"), "hand", 6), Places: places(2)},
+			file("v=1", agent, "places | 2 | v=1", "claude-code | s2 | tab 4 | all | 7 | hand | 6"), false, nil},
+		{"written to again: a new time", file("v=1", agent, "claude-code | s2 | tab 4 | needs-reply | 7 | written | 6"),
+			AlertEdit{Set: by(set("claude-code", "s2", "tab 4", "needs-reply"), "written", 9)},
+			file("v=1", agent, "claude-code | s2 | tab 4 | needs-reply | 1793232000 | written | 9"), true, nil},
+		{"more places than there are", "", AlertEdit{Places: places(4)}, "", false, ErrAlertsPlaces},
+		{"a reason of another name", "", AlertEdit{Set: by(set("codex", "s", "tab 1", "all"), "luck", 1)}, "", false, ErrAlertsBy},
+		{"the word that starts a places line", "", AlertEdit{Set: set("places", "s", "tab 1", "all")}, "", false, ErrAlertsAgent},
 		{"lines that are not read stay", file("v=1", "a later line | x", agent, "claude-code | s1 | tab 3 | some-level | 1"),
 			AlertEdit{Set: set("claude-code", "s1", "tab 3", "all")},
 			file("v=1", "a later line | x", agent, "claude-code | s1 | tab 3 | some-level | 1", "claude-code | s1 | tab 3 | all | 1793232000"), true, nil},
@@ -81,7 +98,7 @@ func TestEditAlertsCaps(t *testing.T) {
 	for i := range 200 {
 		ls = append(ls, "codex\ts"+itoa(int64(i))+"\ttab "+itoa(int64(i))+"\tall\t"+itoa(int64(1000+i)))
 	}
-	got, changed, err := EditAlerts(strings.Join(ls, "\n")+"\n", AlertEdit{Set: &AlertSet{Agent: "codex", Sid: "new", Marker: "tab x", Level: "none", At: 5}})
+	got, changed, err := EditAlerts(strings.Join(ls, "\n")+"\n", AlertEdit{Set: []AlertSet{{Agent: "codex", Sid: "new", Marker: "tab x", Level: "none", At: 5}}})
 	if err != nil || !changed {
 		t.Fatal(err, changed)
 	}

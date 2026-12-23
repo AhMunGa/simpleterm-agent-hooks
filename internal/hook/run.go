@@ -162,7 +162,7 @@ func (h *Hook) belled() bool {
 	h.alertSession()
 	h.Al.Mk = h.alertMarker()
 	h.alertLevel(false, false, false)
-	return h.ownLevel() != "" && h.ownLevel() != "none"
+	return h.Al.Found != "-" && h.Al.Found != "none"
 }
 
 // asks tells whether the event asks the person at the agent's prompt (a permission, a question,
@@ -547,6 +547,7 @@ func (h *Hook) sessionEnd() {
 	h.modelHandOut()
 	// The record first: Codex gives this hook 3 seconds at most.
 	h.sessEnd()
+	h.placeLeft()
 	if h.Agent == "codex" {
 		h.planMoved("gone")
 	}
@@ -563,6 +564,9 @@ func (h *Hook) newTurn(prompt string) {
 	if h.Agent == "claude" {
 		h.usageReport()
 		h.printState("running", "")
+	}
+	if h.PromptBy == "user" {
+		h.spokenTo()
 	}
 	h.turnRuns()
 	h.sessTurn("running", prompt)
@@ -750,6 +754,7 @@ func (h *Hook) opencode() {
 		h.noteTurn()
 		h.PromptBy = "user"
 		h.turnMark()
+		h.spokenTo()
 		h.sendState("running", nil)
 		h.sessTurn("running", "")
 	case "View":
@@ -829,6 +834,7 @@ func (h *Hook) agy() {
 		// background task's report and a scheduled run alike.
 		h.noteTurn()
 		if in.Invocation == "0" { // the turn's first model call
+			h.spokenTo()
 			h.turnRuns()
 		} else {
 			h.sendState("running", nil)

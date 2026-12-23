@@ -162,6 +162,8 @@ func askHome(t *testing.T) string {
 	sys.Testing = true
 	t.Cleanup(func() { sys.Testing = old })
 	t.Setenv("SIMPLETERM_HOOK_TEST", "1")
+	// No session of a test was spoken to; the tests of the levels clear it.
+	t.Setenv("SIMPLETERM_HOOK_TEST_RELAY_LEVEL", "needs-reply")
 	t.Setenv("SIMPLETERM_HOOK_TEST_IDBIN", "none")
 	t.Setenv("SIMPLETERM_HOOK_TEST_RID", "0123456789abcdef")
 	t.Setenv("SIMPLETERM_HOOK_TEST_NONCE", "ffeeddccbbaa99887766554433221100")

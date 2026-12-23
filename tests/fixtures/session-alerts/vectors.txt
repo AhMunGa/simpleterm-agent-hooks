@@ -30,9 +30,9 @@ R3  F="v=1\nclaude-code\ts1\ttmux %3\tall\t100\n"
 R4  F="v=1\nclaude-code\ts1\ttmux %3\tnone\t100\nclaude-code\ts2\ttmux %3\tall\t100\n"
     claude-code | s1 | tmux %3  -> none          (step 1 before step 2)
 R5  F="v=2\nclaude-code\ts1\t-\tnone\t100\n"
-    claude-code | s1 | -        -> all           (not in use; never written)
+    claude-code | s1 | -        -> none found    (not in use; never written)
 R6  F="claude-code\ts1\t-\tnone\t100\n"
-    claude-code | s1 | -        -> all           (not in use)
+    claude-code | s1 | -        -> none found    (not in use)
 R7  F="v=1\ncodex\ts1\t-\tall\t100\ncodex\ts1\t-\tloud\t200\ncodex\ts1\t-\tnone\n"
     codex | s1 | -              -> all           (unknown level and four fields are not read)
 R8  F="v=1\ncodex\ts1\t-\tnone\t100\textra\n"
@@ -44,7 +44,7 @@ R10 F="v=1\ncodex\t-\t-\tall\t100\n"
 R11 F="v=1\nagent\tcodex\tv=1\n"
     codex | s1 | -              -> none found    (an agent line is no session)
 R12 F="v=1\ncodex\ts1\t-\tnone\t100\n"   (no agent lines)
-    codex | s1 | -              -> all           (the levels do not apply)
+    codex | s1 | -              -> none          (read all the same)
 R13 F="v=1\nopencode\tses_a\ttmux %3\tnone\t100\n"
     opencode | ses_a | tmux %3  -> none
     opencode | ses_b | tmux %3  -> none found    (no step 2)
@@ -94,9 +94,9 @@ W11 hook, running event of opencode ses_b with bg 1, marker tmux %3, now 200
 W12 hook, screen-change state of opencode ses_b without bg, marker tmux %3, now 200
    before "v=1\nopencode\tses_a\ttmux %3\tnone\t100\n"
    after  unchanged
-W13 hook of codex without its agent line, done of c1, marker -, now 200
+W13 hook of codex without its agent line, a state of c1, marker -, now 200
    before "v=1\nagent\tclaude-code\tv=1\ncodex\tc1\t-\tnone\t100\n"   (these agent lines only)
-   after  the done goes to a relay link by its device's level (none said: kept back); state carries "alerts":"default"
+   after  the line is read all the same: state carries "alerts":"none"
 W14 hook, running event of claude-code s1 resumed at marker tmux %2, now 200
    before "v=1\nclaude-code\ts1\ttmux %1\tall\t100\ncodex\tc1\t-\tnone\t150\n"
    after  "v=1\ncodex\tc1\t-\tnone\t150\nclaude-code\ts1\ttmux %2\tall\t100\n"
@@ -170,8 +170,8 @@ S2 permission kept back at none
    count file unchanged; one log line
 S3 done with turn.asks true at needs-reply
    sent to the relay links; no count, no log line
-S4 file not in use, or without the hook's own agent line; claude-code done, a relay link whose file says no level
-   kept back at needs-reply: counted and logged; state has "alerts":"default" and the counts
+S4 permission of a session without a line, "places" 1
+   sent while no other session was spoken to after it, kept back then, sent again once that one ended
 S5 no relay link, done at none
    nothing kept back: no count, no log line
 S6 permission sent at needs-reply, level changed to none, the request ends
