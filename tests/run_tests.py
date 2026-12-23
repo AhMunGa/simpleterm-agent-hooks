@@ -11763,7 +11763,7 @@ HOOK_APP = {"claude": "claude-code", "codex": "codex", "codex-notify": "codex", 
 def al_all(s, *sessions):
     """A session-alerts file in which each session (app, sid) is at all, with those agents' lines: for a case about a done
     or an error on a relay link, which a session without a line does not send
-    (if/session-alerts-file#default). Write it after s.setup, which removes ~/.simpleterm."""
+    (if/session-alerts-hook#places). Write it after s.setup, which removes ~/.simpleterm."""
     apps = []
     for a, _ in sessions:
         if a not in apps:
