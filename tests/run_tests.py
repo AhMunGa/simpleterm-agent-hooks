@@ -12155,17 +12155,16 @@ def t_setup(s):
     write(s.home / ".copilot/settings.json", mine[".copilot/settings.json"])
     s.check("doctor: an agent without ours fails, with what to do", c["agent.grok-build"]["state"] == "fail" and c["agent.grok-build"]["why"] == "missing"
             and c["agent.grok-build"]["fix"] == "simpleterm-hook setup" and c["agent.claude-code"]["state"] == "ok", str(c)[:600])
-    turn = lambda sid: s.run("claude", json.dumps({"session_id": sid, "hook_event_name": "UserPromptSubmit", "prompt": "x", "cwd": "/x"}))[1]
-    turn("open-1")
-    s.check("on: a hook tells the device", wait_for(s.records, 10))
+    turn = lambda sid: s.run("claude", json.dumps({"session_id": sid, "hook_event_name": "Stop", "cwd": "/x", "last_assistant_message": "ok"}), {"SIMPLETERM": "1"})[1]
+    out = turn("open-1")
+    s.check("on: a hook tells the terminal and the device", "simpleterm:state=done" in out and wait_for(lambda: ingests(s, "done"), 10), out)
     s.settle("setup")
     rc, out, err = s.cli("remove", "--json")
     s.check("remove: only ours goes", rc == 0 and json.loads(out)["on"] is False and set(states(out).values()) == {"missing"} and files() == set(mine)
             and all((s.home / p).read_text() == t for p, t in mine.items()), str(files() ^ set(mine)) + out)
-    n = len(s.records())
     out = turn("open-2")
     s.settle("setup, off")
-    s.check("remove: a hook that a session still has does nothing", len(s.records()) == n and "simpleterm" not in out and "terminalSequence" not in out, out)
+    s.check("remove: a hook that a session still has does nothing", out == "" and len(ingests(s, "done")) == 1, out + str(ingests(s, "done"))[:300])
     rc, out, err = s.cli("setup", "--if-on", "--json")
     s.check("setup --if-on: off here, so nothing comes back", rc == 0 and json.loads(out)["on"] is False and files() == set(mine), out)
 

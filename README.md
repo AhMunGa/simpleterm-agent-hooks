@@ -94,7 +94,7 @@ SimpleTerm's name, where the agent reads its user's hooks, and edits none of you
 takes them once you start it again (OpenCode, Antigravity and Grok Build at once). An agent you install later is
 connected by the next `setup`; the app and `self-update` run it.
 
-**What is yours stays.** `~/.simpleterm/setup.json` records each file that `setup` put somewhere, with its SHA-256.
+**What is yours stays.** `~/.simpleterm/setup.json` records each file that `setup` put somewhere, with its SHA-256 (folders below your home as `~/…`).
 Only such a file, unchanged since, or one that is to the byte what the program has built in is replaced or removed.
 Anything else with SimpleTerm's name (a hook or a skill of your own, a link, a marketplace) is left as it is, and `setup`
 says that it is in the way. What you turn off in an agent (its plugin, one hook, all hooks) stays off: `setup` and updates
@@ -1423,7 +1423,9 @@ number without a release is skipped. The tag has to be on `main`.
 
 **What the agents are given (`plugins/`)** is part of the program and names no version, so a release that does not
 change the hooks changes no file on any server. Codex's plugin keeps the version 1.0.0 for good: Codex asks for
-approval again when a byte of it changes. `scripts/release-check.py` fails on either.
+approval again when a byte of it changes. `scripts/release-check.py` fails on either. From the second public release
+whose hooks differ, the program also needs the SHA-256 of the files of the one before (`wasOurs` in `internal/setup`):
+a host that lost `~/.simpleterm/setup.json` has them, and without it they count as the user's.
 
 **The `CHANGELOG.md` section** is the release's notes, so it is written for the people who use the hooks: one bullet
 per feature or fix, on one line, that alone tells what was added or fixed. Lead with the change in bold and say
