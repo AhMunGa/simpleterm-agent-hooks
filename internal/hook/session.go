@@ -18,7 +18,8 @@ import (
 // as it connects.
 
 // sessFile is the session's record without its extension, "" when the session has none and gets none:
-// a run of one prompt (claude -p, codex exec) is no conversation, and a sub-agent's is its session's.
+// a run of one prompt (claude -p, codex exec) is no conversation, nor is one that a program holds, and a
+// sub-agent's is its session's.
 // (A worker's run ends before: ours.)
 func (h *Hook) sessFile() string {
 	switch h.Agent {
@@ -31,7 +32,7 @@ func (h *Hook) sessFile() string {
 	default:
 		return ""
 	}
-	if !wire.IsID(h.RawSid) || h.look().Origin().Headless {
+	if !wire.IsID(h.RawSid) || !talks(h) {
 		return ""
 	}
 	f := filepath.Join(h.StDir, "sessions", h.App, recName(h.RawSid))
@@ -41,6 +42,15 @@ func (h *Hook) sessFile() string {
 		return ""
 	}
 	return f
+}
+
+// talks tells whether the session is one that somebody talks in (a variable for the tests).
+var talks = func(h *Hook) bool { return h.look().Origin().Talks() }
+
+// recorded is the agent's own record of session id of app, as the session's record names it, "" for none.
+func (h *Hook) recorded(app, id string) string {
+	rec, _ := sys.Head(filepath.Join(h.StDir, "sessions", app, recName(id)+".json"), 4096)
+	return inputFile(jsonx.GetMap(rec, "tpath")["tpath"])
 }
 
 func hasRecord(f string) bool { return sys.IsFile(f+".json") || sys.IsFile(f+".beat") }

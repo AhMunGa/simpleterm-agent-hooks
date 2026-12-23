@@ -1,6 +1,11 @@
 package hook
 
-import "time"
+import (
+	"strings"
+	"time"
+
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+)
 
 // agent is all that one coding agent's file answers (agent_*.go). The engine asks, and knows no agent by
 // name: a new one is a file and a line in agents, and what it leaves out does not compile.
@@ -32,6 +37,19 @@ type states interface {
 	// seconds, 0: not told); "" where nothing tells. No agent runs a hook for every turn or window that Esc
 	// closed.
 	doing(h *Hook, id string, pid int) (st string, since int64)
+}
+
+// cutShort: "idle" where an agent's record says last that its turn was broken off (end), and nothing went on
+// since (goes); "" for any other.
+func cutShort(file, end string, goes ...string) string {
+	s, _, _ := sys.Tail(file, 256<<10)
+	at := strings.LastIndex(s, end)
+	for _, g := range goes {
+		if strings.LastIndex(s, g) >= at {
+			return ""
+		}
+	}
+	return "idle"
 }
 
 var agents = map[string]agent{

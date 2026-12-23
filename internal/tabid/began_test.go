@@ -40,6 +40,7 @@ func TestBegan(t *testing.T) {
 		{"a script's pty on Windows", table{p(90, 80, "claude", "claude", ""), p(80, 70, "cmd", "cmd.exe", ""), p(70, 1, "node", "node drive.js", "")}, Tab{St: "b"}, "", Nobody},
 		{"a program nobody knows", table{claude, zsh, p(70, 1, "flurb", "flurb", "")}, Tab{St: "b"}, "", Untold},
 		{"claude -p", table{p(90, 80, "claude", "claude -p x", own), zsh, p(70, 1, "sshd", "sshd: u@pts/3", "")}, Tab{St: "b"}, "", Nobody},
+		{"claude for an SDK", table{p(90, 80, "claude", "claude --output-format stream-json --input-format stream-json --verbose", own), zsh, p(70, 1, "login", "login", own)}, Tab{St: "b"}, "", Nobody},
 		{"another agent's", table{claude, p(80, 70, "zsh", "zsh -c claude", own), p(70, 1, "codex", "codex", own)}, Tab{St: "b"}, "", Nobody},
 		{"the app's tab", table{claude, zsh, p(70, 1, "sshd", "sshd: u@pts/3", "")}, Tab{St: "a", Tm: mkA}, "", Nobody},
 		{"a tab the app cannot tell", table{claude, zsh, p(70, 1, "sshd", "sshd: u@pts/3", "")}, Tab{St: "c", Why: "refused"}, "", Untold},
@@ -54,6 +55,28 @@ func TestBegan(t *testing.T) {
 		l := &Look{detector{p: envSpy{append(table{hook}, c.procs...), t}, start: 100, env: func(string) string { return "" }}}
 		if at, sign := l.Began(c.tab); at != c.at || sign != c.sign {
 			t.Errorf("%s: %q %d, want %q %d", c.name, at, sign, c.at, c.sign)
+		}
+	}
+}
+
+// In a run of one prompt nobody talks, nor where a program writes the prompts; an editor starts its agent as
+// a program does, and a person is at it [measured: Claude Code's VS Code extension].
+func TestTalks(t *testing.T) {
+	const program = "claude --output-format stream-json --verbose --input-format stream-json"
+	for _, c := range []struct {
+		args, entry string
+		want        bool
+	}{
+		{"claude", "cli", true}, {"claude -p x", "sdk-cli", false}, {"claude --print x", "", false}, {"claude -p x", "claude-vscode", false},
+		{program, "sdk-ts", false}, {program, "sdk-py", false}, {program, "", false}, {program, "claude-vscode", true},
+		{"claude --input-format=stream-json --output-format=stream-json", "sdk-ts", false}, {"claude --output-format stream-json", "cli", true},
+		{"codex", "", true}, {"codex exec x", "", false}, {"codex app-server", "", true}, {"opencode run x", "", false},
+	} {
+		comm, _, _ := strings.Cut(c.args, " ")
+		procs := table{{sys.Proc{Pid: 100, Ppid: 90, Comm: "sh"}, "sh -c hook", "", nil}, {sys.Proc{Pid: 90, Ppid: 1, Comm: comm}, c.args, "", nil}}
+		l := &Look{detector{p: envSpy{procs, t}, start: 100, env: func(k string) string { return map[string]string{"CLAUDE_CODE_ENTRYPOINT": c.entry}[k] }}}
+		if got := l.Origin().Talks(); got != c.want {
+			t.Errorf("%s, started as %q: %v", c.args, c.entry, got)
 		}
 	}
 }

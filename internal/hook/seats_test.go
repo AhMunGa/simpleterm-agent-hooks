@@ -128,6 +128,68 @@ func TestBells(t *testing.T) {
 	}
 }
 
+// One that its own line names, by its id, and another line by the pane it runs in now, has one place.
+func TestTwoLinesOnePlace(t *testing.T) {
+	h := seatRun(t)
+	seatProcs(t, func(int) string { return "codex" }, func() int { return 0 })
+	costAlerts(t, h, "v=1\nplaces\t2\tv=1\ncodex\ts2\ttmux %1 a\tneeds-reply\t5\twritten\t5\ncodex\t-\ttmux %2 a\tneeds-reply\t6\thand\t6\n")
+	putSeat(h, seat{agent: "codex", sid: "s2", pid: 7, marker: "tmux %2 a", seen: h.Now})
+	putSeat(h, seat{agent: "claude-code", sid: "s1", marker: "-", seen: h.Now, at: h.Now, sign: tabid.Person})
+	if got := seatLevel(h); got != "needs-reply" {
+		t.Errorf("s1 at %s: %q", got, bellTexts(h.bells()))
+	}
+}
+
+// Two conversations of one process write in turn: what the other told between does not take the place of
+// the one that asks; nor does its own end leave it one.
+func TestAsksBesideAnother(t *testing.T) {
+	h := seatRun(t)
+	h.Began, h.BeganSign = true, tabid.Person
+	seatProcs(t, func(int) string { return "claude-code" }, func() int { return 7 })
+	as := func(sid, event string) *Hook {
+		k := *h
+		k.RawSid, k.Sid, k.Al.Sid, k.Event, k.T0 = sid, sid, sid, event, time.Now().Add(time.Minute)
+		return &k
+	}
+	for _, sid := range []string{"s1", "s2"} {
+		k := as(sid, "UserPromptSubmit")
+		k.placeSeen(true)
+		k.spokenTo(tabid.Person)
+	}
+	for _, sid := range []string{"s1", "s2"} {
+		k, other := as(sid, "PermissionRequest"), as(map[string]string{"s1": "s2", "s2": "s1"}[sid], "PostToolUse")
+		k.placeSeen(false)
+		other.placeSeen(false)
+		if got := seatLevel(k); got != "needs-reply" {
+			t.Errorf("%s asks at %s", sid, got)
+		}
+	}
+	k := as("s1", "SessionEnd")
+	k.placeLeft()
+	if got := seatLevel(k); got != "none" {
+		t.Errorf("it ended, and has its place: %s", got)
+	}
+}
+
+// Where nobody talks there is no conversation: it is not among those that live, and has no record.
+func TestNobodyTalks(t *testing.T) {
+	was := talks
+	t.Cleanup(func() { talks = was })
+	for _, some := range []bool{true, false} {
+		h := seatRun(t)
+		talks = func(*Hook) bool { return some }
+		seatProcs(t, func(int) string { return "claude-code" }, func() int { return 7 })
+		h.Began, h.BeganAt, h.Event, h.Prompt = true, "terminal", "UserPromptSubmit", "go on"
+		h.placeSeen(true)
+		h.sessTurn("running", h.Prompt)
+		h.App, h.Al.Sid = "", ""
+		recs, _ := filepath.Glob(filepath.Join(h.StDir, "sessions", "*", "*"))
+		if got := len(h.live()) > 0; got != some || (len(recs) > 0) != some {
+			t.Errorf("somebody talks: %v; it lives: %v, records %q", some, got, recs)
+		}
+	}
+}
+
 // What state tells of the sessions that live: whose, where they began and where they run, and nothing
 // of one that is over.
 func TestLive(t *testing.T) {
@@ -179,7 +241,11 @@ func TestDoing(t *testing.T) {
 		{"codex works", "codex", line("task_started"), false, "-"},
 		{"codex rests after Esc in the window", "codex", line("task_started") + line("turn_aborted"), true, "idle"},
 		{"codex asks in the turn after it", "codex", line("turn_aborted") + line("task_started"), true, "waiting+60"},
+		{"antigravity rests after Esc in the window", "antigravity", `{"type":"USER_INPUT","status":"DONE"}` + "\n" + `{"type":"PLANNER_RESPONSE","status":"DONE"}` + "\n" + `{"type":"GENERIC","status":"CANCELED"}` + "\n", false, "idle"},
+		{"antigravity goes on after a step that was cancelled", "antigravity", `{"type":"GENERIC","status":"CANCELED"}` + "\n" + `{"type":"PLANNER_RESPONSE","status":"DONE"}` + "\n", false, "-"},
 		{"codex has no record", "codex", "", false, "-"},
+		{"copilot asks", "copilot-cli", line("user.message"), true, "waiting+60"},
+		{"copilot rests after Esc in the window", "copilot-cli", line("user.message") + line("abort") + line("permission.completed"), true, "idle"},
 		{"grok asks", "grok-build", "", true, "waiting+60"},
 		{"opencode tells nothing", "opencode", "", false, "-"},
 	} {
@@ -207,9 +273,12 @@ func TestDoing(t *testing.T) {
 			switch f := filepath.Join(t.TempDir(), "rollout.jsonl"); c.agent {
 			case "claude-code":
 				putFile(t, filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "sessions", "7.json"), c.record)
-			case "codex":
+			case "copilot-cli":
+				t.Setenv("COPILOT_HOME", filepath.Dir(f))
+				putFile(t, filepath.Join(filepath.Dir(f), "session-state", "s1", "events.jsonl"), c.record)
+			case "codex", "antigravity":
 				putFile(t, f, c.record)
-				putFile(t, filepath.Join(h.StDir, "sessions", "codex", "s1.json"), `{"v":1,"sid":"s1","tpath":"`+jsonx.Esc(f)+`"}`)
+				putFile(t, filepath.Join(h.StDir, "sessions", c.agent, "s1.json"), `{"v":1,"sid":"s1","tpath":"`+jsonx.Esc(f)+`"}`)
 			}
 			h.App, h.Al.Sid = "", ""
 			putSeat(h, seat{agent: c.agent, sid: "s1", pid: 7, seen: h.Now, began: "terminal", marker: "-"})
@@ -379,7 +448,12 @@ func TestPlaceSeen(t *testing.T) {
 	putSeat(h, seat{agent: "claude-code", sid: "s0", pid: 43, seen: h.Now, marker: "-"})
 	is("instead of the conversation before it", event("PostToolUse"), start+26, 43)
 	h.Now += 30
+	old := time.Now().Add(-20 * 24 * time.Hour)
+	_ = os.Chtimes(spoke, old, old)
 	is("a tool", event("PostToolUse"), start+56, 43)
+	if st, err := sys.Stat(spoke); err != nil || time.Since(st.ModTime()) > time.Hour {
+		t.Error("it goes on, and when it was spoken to is thrown away as of a session long gone")
+	}
 	h.Now -= 86400
 	is("the clock went back", event("PostToolUse"), h.Now, 43)
 
@@ -497,9 +571,12 @@ func (w *seatWorld) counts(s *seatOne) bool {
 	return s.lives || s.pid == 0 && max(w.h.Now-s.heard, s.heard-w.h.Now) < heardFor
 }
 
-// known tells whether the hook surely knows that it lives: by its process, or as it was heard within the
+// known tells whether the hook surely knows that it lives: by its process, heard with it last, or as it was heard within the
 // hour and the clock did not jump since.
 func (w *seatWorld) known(s *seatOne) bool {
+	if s.pid > 0 && slices.ContainsFunc(w.all, func(o *seatOne) bool { return o != s && o.pid == s.pid && o.seen >= s.seen }) {
+		return false // its process was heard with another last
+	}
 	return s.lives && (s.pid > 0 || w.time-s.seen < 3000 && !slices.ContainsFunc(w.jumps, func(j int64) bool { return j > s.seen }))
 }
 
@@ -524,7 +601,7 @@ func (w *seatWorld) check() {
 				if b {
 					maybe++
 				}
-				if a && w.known(o) {
+				if a && w.known(o) && (o.pid == 0 || o.pid != s.pid) {
 					sure++
 				}
 			}
@@ -534,6 +611,13 @@ func (w *seatWorld) check() {
 		was, _ := os.ReadFile(live)
 		seen, heard := s.seen, s.heard
 		h := w.event(s, false)
+		// Another conversation of its process has its say before the hook decides.
+		if k := slices.IndexFunc(w.all, func(o *seatOne) bool { return o != s && o.lives && o.pid > 0 && o.pid == s.pid }); k >= 0 {
+			o := w.all[k]
+			seen, heard := o.seen, o.heard
+			w.event(o, false)
+			o.seen, o.heard = seen, heard
+		}
 		if got := seatLevel(h); got == "none" && maybe < maxPlaces || got != "none" && sure >= maxPlaces {
 			w.t.Fatalf("%s %s at %s: %d may stand before it, %d do\n%s\nafter %s", s.agent, s.sid, got, maybe, sure, strings.Join(bellTexts(h.bells()), "\n"), strings.Join(w.did, ", "))
 		}
@@ -597,7 +681,7 @@ func TestPlacesAnyOrder(t *testing.T) {
 					}
 					w.did = append(w.did, what)
 				}
-				switch op := rnd.IntN(16); {
+				switch op := rnd.IntN(17); {
 				case s == nil || op < 2:
 					s = begin(nil)
 					name("begins")
@@ -675,7 +759,12 @@ func TestPlacesAnyOrder(t *testing.T) {
 					s = ls[rnd.IntN(len(ls))]
 					name("turned off")
 					write(s, "none")
-				case op < 15:
+				case op < 15 && s.lives && s.pid > 0:
+					name("a conversation beside it in the process of")
+					o := begin(s)
+					o.marker = "tmux %" + strconv.Itoa(2000+len(w.did))
+					w.event(o, true)
+				case op < 16:
 					by := []int64{600, 1800, 7200, 30 * 3600, 9 * 86400}[rnd.IntN(5)]
 					w.time, w.h.Now = w.time+by, w.h.Now+by
 					s = nil

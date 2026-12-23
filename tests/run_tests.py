@@ -9928,6 +9928,24 @@ def t_v2_tab(s):
         # Not at an event that is neither a prompt nor a session's start.
         r = rec_run("cx-rec-late", {}, daemon("cx-rec-late", {510: tui(marked)}), "PermissionRequest")
         s.check("tab cx-rec-late: no record is made at a permission request", r is None and not (sd / "cx-rec-late.beat").exists(), str(r)[:300])
+        # An editor's server runs many conversations: what is kept of one is not written over by the next.
+        kept = s.home / ".simpleterm" / "run"
+        s.check("tab cx-rec-appserver: each conversation of an editor's server is kept apart",
+                (kept / "live.codex.cx-rec-appserver").exists() and not (kept / "live.codex.+501").exists(),
+                str(sorted(f.name for f in kept.glob("live.codex.*")))[:300])
+        # Claude Code at a screen and for an editor, where a person talks; for an SDK and for one prompt, where nobody does.
+        program = "claude --output-format stream-json --verbose --input-format stream-json"
+        for sid, args, entry, want in (
+                ("cl-rec-screen", "claude", "cli", True), ("cl-rec-editor", program, "claude-vscode", True),
+                ("cl-rec-sdk", program, "sdk-ts", False), ("cl-rec-print", "claude -p go", "sdk-cli", False)):
+            root = tab_bin(base / sid, procs={80: {"ppid": 1, "comm": "-zsh"}, 500: {"ppid": 501, "comm": "sh"},
+                                              501: {"ppid": 80, "comm": "claude", "args": args}})
+            s.run("claude", json.dumps({"session_id": sid, "hook_event_name": "UserPromptSubmit", "cwd": "/w/repo", "prompt": "go"}),
+                  dict(CLAUDE_CODE_ENTRYPOINT=entry, SIMPLETERM_HOOK_TEST="1", SIMPLETERM_HOOK_TEST_IDBIN=str(root), SIMPLETERM_HOOK_TEST_IDPPID="500"))
+            rec = (s.home / ".simpleterm" / "sessions" / "claude-code" / (sid + ".json")).exists()
+            lives = any(sid in f.read_text() for f in kept.glob("live.claude-code.*"))
+            s.check("tab %s: %s" % (sid, "a conversation, which lives and has a record" if want else "no conversation: it has no record and takes no place"),
+                    rec == lives == want, "record %s, lives %s" % (rec, lives))
         # A record that is there is kept up whatever the processes are now, and keeps its multiplexer
         # when no TUI of the session can be looked at.
         two = daemon("cx-rec-sole-tmux", {510: tui({}), 511: tui({})})

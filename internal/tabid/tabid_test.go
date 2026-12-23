@@ -421,6 +421,7 @@ func TestCodexAppServer(t *testing.T) {
 		if c.withTUIs != nil && !sys.Windows {
 			want = *c.withTUIs
 		}
+		want.Many = true // each has one process for all of its sessions
 		if !reflect.DeepEqual(d.t, want) {
 			t.Errorf("%s: %+v, want %+v", c.name, d.t, want)
 		}

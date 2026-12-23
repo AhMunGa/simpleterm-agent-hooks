@@ -762,7 +762,8 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
     earlier.
   - **A place is taken only by a session known to live,** chosen in the app or not: its agent's process
     still runs that agent, and it is the session of that process heard last; or, where it has no
-    process of its own (Codex's shared server, OpenCode), it told something within the last hour. In
+    process of its own (Codex's servers, an editor's too, OpenCode), it told something within the last hour. The
+    session that asks lives. In
     doubt it holds none, and the session that asks alerts. So more than three may alert for a while:
     too many are better than an approval nobody hears of.
   - What is kept: `~/.simpleterm/run/live.<agent>.+<process>` (the session its agent's process was
@@ -1402,7 +1403,9 @@ Windows: which tab looks at a tmux, herdr or Zellij pane, and the watch on the C
   sent; an agent that a program which is no agent started (a script, `make`, CI) is reported as
   usual, and so is one whose starting agent is more than 8 steps above it or cannot be read. An
   OpenCode 2.x `opencode run` runs in the background service, so it is told only with
-  `--standalone`. An IDE or SDK session of an agent (no terminal) is not a run of one prompt.
+  `--standalone`. An IDE or SDK session of an agent (no terminal) is not a run of one prompt; one that
+  a program writes the prompts of (Claude Code with `--input-format stream-json`, but an editor's) has
+  no record and takes no place.
 - **The tab of an agent is not always known.** Inside screen, abduco and dtach the hook says only
   that it is inside a multiplexer; a tmux, herdr or Zellij client that runs inside another multiplexer is
   only counted; OpenCode 2.x is always `c` `daemon`; and after `su -`, `env -i` or in a shell the app's

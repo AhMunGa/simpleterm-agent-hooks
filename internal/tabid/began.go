@@ -25,7 +25,7 @@ const (
 // sign is what that says of a prompt that came just now; in a multiplexer, whether somebody has the
 // pane in front (Tab.FrontNow tells it where that takes a question of its own).
 func (l *Look) Began(t Tab) (at string, sign Sign) {
-	if o := l.d.origin(); o.Headless || o.Under != "" {
+	if o := l.d.origin(); !o.Talks() || o.Under != "" {
 		return "", Nobody
 	}
 	switch {

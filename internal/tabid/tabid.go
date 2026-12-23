@@ -49,9 +49,11 @@ type Tab struct {
 	// environment has a well-formed marker; the multiplexer it runs in; it is
 	// tied to the session by its arguments.
 	Daemon, Judged, Bound bool
-	BMux                  string
-	Tied                  bool
-	TUI                   int // that one's process, where it is in no multiplexer and no tab of the app
+	// Many: the agent's process runs several sessions (any app-server of Codex's, an editor's too).
+	Many bool
+	BMux string
+	Tied bool
+	TUI  int // that one's process, where it is in no multiplexer and no tab of the app
 }
 
 // Tool is a multiplexer's command: its name, in tests the stand-in.
@@ -121,7 +123,7 @@ func (l *Look) Origin() Origin { return l.d.origin() }
 
 // Agent is the process of the session's agent, known by its name: what stands between the hook and it
 // (a shell, a helper of the agent's) ends with the hook. 0 where none was found, and for a host that
-// serves several sessions (Codex's shared server: Tab.Daemon tells it).
+// serves several sessions (of Codex's servers Tab.Many tells it).
 func (l *Look) Agent() int {
 	if l.d.origin().Host {
 		return 0
@@ -904,10 +906,17 @@ type Origin struct {
 	// Headless: it runs one prompt and ends, with no prompt of its own (claude -p, codex exec,
 	// opencode run, ...): nobody answers a request there.
 	Headless bool
+	// Driven: another program writes its prompts, one after the other (Claude Code for an SDK), and nobody
+	// is at them. An editor's runs in the same way and says so: there a person is.
+	Driven bool
 	// Under is the agent whose session started it (a command that session ran, its MCP server),
 	// "" for none: its environment, pane and terminal are that session's.
 	Under string
 }
+
+// Talks tells whether somebody may talk in the session: it does not run one prompt, and no program writes
+// them.
+func (o Origin) Talks() bool { return !o.Headless && !o.Driven }
 
 // origin walks up from the hook once. The agent is the nearest one among 6 ancestors (an agent
 // runs its hooks through a shell or two). Its own processes are those of the same agent right
@@ -954,6 +963,8 @@ func (d *detector) origin() Origin {
 	}
 	d.self = self
 	o.Agent, o.Host, o.Headless = family(name), hostCmd(name, rest), headless(name, rest)
+	o.Driven = name == "claude" && strings.Contains(" "+strings.ReplaceAll(strings.Join(rest, " "), "=", " ")+" ", " --input-format stream-json ") &&
+		!strings.HasPrefix(d.env("CLAUDE_CODE_ENTRYPOINT"), "claude-")
 	for k := 0; ; k++ {
 		if k == 6 {
 			// (Longer than any launcher or host's chain: what is above is not known.)
@@ -1256,6 +1267,7 @@ func (d *detector) codex() bool {
 	args := " " + d.p.Args(host.Pid) + " "
 	if strings.Contains(args, " app-server ") {
 		d.noScope()
+		d.t.Many = true
 		switch {
 		case strings.Contains(args, " --managed-daemon "):
 			d.unclear("daemon")

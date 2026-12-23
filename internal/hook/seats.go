@@ -66,8 +66,10 @@ func (h *Hook) bells() (out []Chosen) {
 			return s.agent == l.Agent && (l.Sid == "-" && s.marker == l.Marker || recName(s.sid) == recName(l.Sid))
 		})
 		if k >= 0 {
-			lined[seatName(seats[k].agent, seats[k].sid)] = true
-			l.Holds, l.Marker = l.Level != "none", seats[k].marker
+			// (Two lines can name one: by its id, and by the pane it runs in now.)
+			name := seatName(seats[k].agent, seats[k].sid)
+			l.Holds, l.Marker = l.Level != "none" && !lined[name], seats[k].marker
+			lined[name] = true
 		} else if l.Sid != "-" {
 			l.Marker = "-" // its pane may be another's by now
 		}
@@ -230,6 +232,13 @@ func (h *Hook) living() (out []seat) {
 		s.at, s.sign = h.spoken(name)
 		all = append(all, s)
 	}
+	// Another conversation of its process may have written over what it told a moment ago.
+	if wire.IsID(h.Al.Sid) && h.Event != "SessionEnd" && h.Event != "sessionEnd" &&
+		!slices.ContainsFunc(all, func(s seat) bool { return seatName(s.agent, s.sid) == own }) {
+		s := seat{seen: h.Now, agent: h.App, sid: h.Al.Sid, began: "-", marker: cmp.Or(h.Al.Mk, "-")}
+		s.at, s.sign = h.spoken(own)
+		all = append(all, s)
+	}
 	slices.SortFunc(all, func(a, b seat) int { return cmp.Compare(b.seen, a.seen) })
 	had, pane := map[string]bool{}, map[string]bool{}
 	for _, s := range all {
@@ -267,7 +276,7 @@ var agentRuns = func(h *Hook, agent string, pid int) bool {
 }
 
 var agentProcess = func(h *Hook) int {
-	if h.Agent == "opencode" || h.tab().Daemon {
+	if h.Agent == "opencode" || h.tab().Many {
 		return 0
 	}
 	return h.look().Agent()
@@ -329,7 +338,7 @@ func (h *Hook) placeSeen(anew bool) {
 			return
 		}
 	}
-	if h.look().Origin().Headless {
+	if !talks(h) {
 		return
 	}
 	at, _ := h.began()

@@ -1,10 +1,8 @@
 package hook
 
 import (
-	"path/filepath"
 	"strings"
 
-	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 )
 
@@ -40,11 +38,5 @@ func (codex) handed(*Hook) string { return "t" }
 
 // doing: Esc ends a turn, and closes its window, with no hook; the session's rollout says so.
 func (codex) doing(h *Hook, id string, _ int) (string, int64) {
-	rec, _ := sys.Head(filepath.Join(h.StDir, "sessions", "codex", recName(id)+".json"), 4096)
-	s, _, _ := sys.Tail(inputFile(jsonx.GetMap(rec, "tpath")["tpath"]), 256<<10)
-	at := func(kind string) int { return strings.LastIndex(s, "\"type\":\""+kind+"\"") }
-	if at("turn_aborted") > max(at("task_started"), at("task_complete")) {
-		return "idle", 0
-	}
-	return "", 0
+	return cutShort(h.recorded("codex", id), `"type":"turn_aborted"`, `"type":"task_started"`), 0
 }
