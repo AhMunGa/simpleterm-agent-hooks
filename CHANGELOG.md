@@ -33,6 +33,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 - **An agent ends at once with your device asleep:** its last hook waited up to 6 seconds for the SSH connection's answer; now 2 at most.
 - **Two hooks at once no longer lose a report:** one that read a state file while the other rewrote it could find it empty or, on Windows, gone.
 - **A long command shows its beginning and its end:** an approval says how much is left out between them, and a push holds about 1,200 bytes of it.
+- **A push for an MCP tool says that it has arguments:** it named the tool alone, and now gives how many characters they are.
 
 ## 0.19.0 - 2026-12-22
 

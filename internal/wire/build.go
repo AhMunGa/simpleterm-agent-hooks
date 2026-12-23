@@ -480,7 +480,14 @@ func Build(e *Event) (string, Meta) {
 			continue
 		}
 		if c < 0 {
-			n.kill()
+			if !shown[n.gen] || !approves(win) || strings.Trim(n.v, "{ }") == "" {
+				n.kill()
+				continue
+			}
+			// The user approves it and this link does not carry it: how much there is stands for it.
+			b.rec(n.path, len(n.v))
+			gap, _ := jsonx.CutMiddle(n.v, 1<<30, 0)
+			n.v = strings.TrimSpace(gap)
 		} else if c > 0 && len(n.v) > c {
 			b.rec(n.path, len(n.v))
 			if shown[n.gen] && approves(win) {
