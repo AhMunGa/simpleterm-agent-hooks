@@ -11901,7 +11901,7 @@ def t_cli(s):
     s.check("cli version", s.cli("version")[:2] == (0, "simpleterm-hook %s\n" % v), str(s.cli("version")))
     s.check("cli version --json: the version and the caps of the admin commands",
             json.loads(s.cli("version", "--json")[1]) == {"v": 1, "version": v,
-                                                           "caps": ["admin-v1", "state", "link", "conf", "alerts", "reinstall", "setup"]})
+                                                           "caps": ["admin-v1", "state", "link", "conf", "alerts", "alerts-default", "alerts-once", "reinstall", "setup"]})
     s.check("cli help", s.cli("help")[0] == 0 and "usage vendor" in s.cli("help")[1])
     for a in ((), ("bogus",), ("usage",), ("usage", "ask"), ("usage", "ask", "--agent", "copilot"), ("usage", "read", "--agent", "x"),
               ("scan", "--x"), ("self-update", "--check", "--rollback"), ("image",), ("image", "bogus"), ("image", "preview", "--max", "x"),
