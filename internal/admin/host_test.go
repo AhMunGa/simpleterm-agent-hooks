@@ -89,7 +89,7 @@ func TestVersionCaps(t *testing.T) {
 	if err := json.Unmarshal([]byte(VersionJSON()), &v); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []string{"admin-v1", "state", "link", "conf", "alerts", "reinstall", "setup"} {
+	for _, c := range []string{"admin-v1", "state", "link", "conf", "alerts", "setup"} {
 		if !slices.Contains(v.Caps, c) {
 			t.Errorf("caps %v lack %s", v.Caps, c)
 		}
@@ -99,9 +99,9 @@ func TestVersionCaps(t *testing.T) {
 	}
 }
 
-func TestSetup(t *testing.T) {
+func TestPrepare(t *testing.T) {
 	d := adminHome(t)
-	r := Setup()
+	r := Prepare()
 	m := answer(t, r)
 	made, _ := m["created"].(map[string]any)
 	if !r.OK() || len(m) != 3 || len(made) != 2 || made["dir"] != true || made["alerts"] != true {
@@ -124,7 +124,7 @@ func TestSetup(t *testing.T) {
 	}
 	// Again: nothing new; a file the user changed stays.
 	_ = os.WriteFile(filepath.Join(d, "session-alerts"), []byte("v=1\nagent\tcodex\tv=1\n"), 0o600)
-	m2 := answer(t, Setup())
+	m2 := answer(t, Prepare())
 	if made, _ := m2["created"].(map[string]any); made["dir"] != false || made["alerts"] != false {
 		t.Errorf("again: %v", m2)
 	}
@@ -133,7 +133,7 @@ func TestSetup(t *testing.T) {
 	}
 	if !sys.Windows {
 		_ = os.Chmod(d, 0o755)
-		Setup()
+		Prepare()
 		if perm(t, d) != 0o700 {
 			t.Errorf("an open folder: %o", perm(t, d))
 		}
@@ -362,12 +362,12 @@ func TestConfSet(t *testing.T) {
 		{"leading zeros", "{\"set\":{\"claude_wait\":\"090\"}}", "invalid-value", "claude_wait"},
 		{"above the range", "{\"set\":{\"claude_wait\":\"541\"}}", "invalid-value", "claude_wait"},
 		{"a word of another case", "{\"set\":{\"usage_ask\":\"OFF\"}}", "invalid-value", "usage_ask"},
-		{"a line end in a value", "{\"set\":{\"auto_update\":\"on\\nusage=0\"}}", "invalid-value", "auto_update"},
+		{"a line end in a value", "{\"set\":{\"usage_ask\":\"on\\nusage=0\"}}", "invalid-value", "usage_ask"},
 		{"all or nothing", "{\"set\":{\"claude_wait\":\"1\",\"agy_wait\":\"111\"}}", "invalid-value", "agy_wait"},
 		{"poll_wait is no key since 0.19.0", "{\"set\":{\"poll_wait\":\"25\"}}", "invalid-key", "poll_wait"},
 		{"a number for a key the file does not have", "{\"set\":{\"nope\":5}}", "invalid-key", "nope"},
 		{"two values of another form: the first by name", "{\"set\":{\"usage_ask\":true,\"claude_wait\":1}}", "invalid-value", "claude_wait"},
-		{"auto_update back to not asked", "{\"set\":{\"auto_update\":null}}", "invalid-value", "auto_update"},
+		{"a key that went", "{\"set\":{\"auto_update\":\"on\"}}", "invalid-key", "auto_update"},
 	} {
 		m := answer(t, ConfSet(strings.NewReader(c.body)))
 		if m["error"] != c.code || (c.key != "" && m["key"] != c.key) {
@@ -445,7 +445,7 @@ func TestConfSet(t *testing.T) {
 	})
 }
 
-// conf set writes what the app wrote, byte for byte: the write vectors W1-W29 through the
+// conf set writes what the app wrote, byte for byte: the write vectors W1-W26 through the
 // command, on a file (SimpleTerm if/hook-conf-vectors#write-vectors).
 func TestConfSetVectors(t *testing.T) {
 	b, err := os.ReadFile("../../tests/fixtures/conf/write-vectors.json")
@@ -458,7 +458,7 @@ func TestConfSetVectors(t *testing.T) {
 			Value                           *string
 		}
 	}
-	if err := json.Unmarshal(b, &f); err != nil || len(f.Vectors) != 29 {
+	if err := json.Unmarshal(b, &f); err != nil || len(f.Vectors) != 26 {
 		t.Fatal(err, len(f.Vectors))
 	}
 	unq := func(s string) []byte {
@@ -523,200 +523,6 @@ func TestConfSetVectors(t *testing.T) {
 			}
 		}
 	}
-}
-
-// reinstall set edits the mark as the app did (SimpleTerm if/link-files#reinstall-mark): the spec's
-// read and write tables through the command, on a file, and state reads the same agents.
-func TestReinstallSet(t *testing.T) {
-	d := adminHome(t)
-	set := func(req map[string]any) map[string]any {
-		t.Helper()
-		return answer(t, ReinstallSet(in(req)))
-	}
-	if m := set(map[string]any{"add": []string{"claude-code"}}); m["error"] != "not-set-up" || sys.IsDir(d) {
-		t.Fatalf("%v", m)
-	}
-	_ = os.MkdirAll(d, 0o700)
-	p := filepath.Join(d, "reinstall")
-	const none = "<none>"
-	read := func() string {
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return none
-		}
-		return string(b)
-	}
-	names := func(v any) string {
-		var out []string
-		as, _ := v.([]any)
-		for _, a := range as {
-			out = append(out, a.(string))
-		}
-		return strings.Join(out, " ")
-	}
-	for _, c := range []struct {
-		name, before string
-		add, remove  []string
-		changed      bool
-		after, names string
-	}{
-		{"absent: Claude Code added", none, []string{"claude-code"}, nil, true, "v=1\nagent=claude-code\n", "claude-code"},
-		{"the scan's order, a line it does not know kept", "v=1\nagent=opencode\nagent=foo\nnote=x\n", []string{"claude-code"}, nil, true,
-			"v=1\nagent=claude-code\nagent=opencode\nagent=foo\nnote=x\n", "claude-code opencode"},
-		{"no agent left: the file goes", "v=1\nagent=claude-code\n", nil, []string{"claude-code"}, true, none, ""},
-		{"an agent it does not know stays", "v=1\nagent=claude-code\nagent=foo\n", nil, []string{"claude-code"}, true, "v=1\nagent=foo\n", ""},
-		{"the agents stay the same: nothing written", "v=1\nagent=opencode\nagent=claude-code\n", []string{"opencode"}, []string{"codex"}, false,
-			"v=1\nagent=opencode\nagent=claude-code\n", "claude-code opencode"},
-		{"absent, one removed: nothing written", none, nil, []string{"codex"}, false, none, ""},
-		{"no v line: no mark, replaced", "agent=claude-code\n", []string{"codex"}, nil, true, "v=1\nagent=codex\n", "codex"},
-		{"an empty line, a line twice, no final line end", "v=1\n\nnote=x\nnote=x\nagent=codex", []string{"copilot-cli", "copilot-cli"}, nil, true,
-			"v=1\nagent=codex\nagent=copilot-cli\nnote=x\n", "codex copilot-cli"},
-		{"every agent", none, []string{"copilot-cli", "opencode", "grok-build", "antigravity", "codex", "claude-code"}, nil, true,
-			"v=1\nagent=claude-code\nagent=codex\nagent=antigravity\nagent=grok-build\nagent=opencode\nagent=copilot-cli\n",
-			"claude-code codex antigravity grok-build opencode copilot-cli"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			_ = os.Remove(p)
-			if c.before != none {
-				_ = os.WriteFile(p, []byte(c.before), 0o600)
-			}
-			req := map[string]any{"v": 1}
-			if c.add != nil {
-				req["add"] = c.add
-			}
-			if c.remove != nil {
-				req["remove"] = c.remove
-			}
-			m := set(req)
-			if m["ok"] != true || m["changed"] != c.changed || read() != c.after || names(m["agents"]) != c.names {
-				t.Errorf("%v\n got %q\nwant %q", m, read(), c.after)
-			}
-			f, _ := m["file"].(map[string]any)
-			data, _ := base64.StdEncoding.DecodeString(f["data"].(string))
-			if f["exists"] != (c.after != none) || (c.after != none && string(data) != c.after) {
-				t.Errorf("the answer's file: %v", f)
-			}
-			if got := strings.Join(HostState().ReinstallAgents, " "); got != c.names {
-				t.Errorf("state: %q", got)
-			}
-		})
-	}
-	if !sys.Windows {
-		t.Run("a file keeps its mode, a new one is 600", func(t *testing.T) {
-			_ = os.Remove(p)
-			set(map[string]any{"add": []string{"codex"}})
-			if perm(t, p) != 0o600 {
-				t.Errorf("new: %o", perm(t, p))
-			}
-			_ = os.Chmod(p, 0o640)
-			set(map[string]any{"add": []string{"opencode"}})
-			if perm(t, p) != 0o640 {
-				t.Errorf("kept: %o", perm(t, p))
-			}
-		})
-	}
-
-	// Refused: the file as it was.
-	_ = os.WriteFile(p, []byte("v=1\nagent=codex\n"), 0o600)
-	for _, c := range []struct {
-		name, body, code, field string
-	}{
-		{"nothing asked", "{\"v\":1}", "bad-request", "add"},
-		{"empty lists", "{\"add\":[],\"remove\":[]}", "bad-request", "add"},
-		{"the bytes of the file", "{\"data\":\"\",\"expect\":\"\"}", "bad-request", "add"},
-		{"an agent as a string", "{\"add\":\"codex\"}", "bad-request", ""},
-		{"a later request", "{\"v\":2,\"add\":[\"codex\"]}", "bad-request", "v"},
-		{"one agent both ways", "{\"add\":[\"codex\"],\"remove\":[\"codex\"]}", "bad-request", "remove"},
-	} {
-		if m := answer(t, ReinstallSet(strings.NewReader(c.body))); m["error"] != c.code || (c.field != "" && m["field"] != c.field) {
-			t.Errorf("%s: %v", c.name, m)
-		}
-		if read() != "v=1\nagent=codex\n" {
-			t.Errorf("%s: written: %q", c.name, read())
-		}
-	}
-	for _, a := range []string{"", "foo", "Claude Code", "claude", "gemini-cli", "agent=codex"} {
-		if m := set(map[string]any{"add": []string{"opencode"}, "remove": []string{a}}); m["error"] != "invalid-agent" || m["agent"] != a {
-			t.Errorf("%q: %v", a, m)
-		}
-		if read() != "v=1\nagent=codex\n" {
-			t.Errorf("%q: written: %q", a, read())
-		}
-	}
-	// 4096 bytes are a mark; an edit that would make the file longer writes nothing.
-	edge := "v=1\nagent=codex\n" + strings.Repeat("#", maxMarks-len("v=1\nagent=codex\n")-1) + "\n"
-	_ = os.WriteFile(p, []byte(edge), 0o600)
-	if m := set(map[string]any{"remove": []string{"opencode"}}); m["ok"] != true || m["changed"] != false || names(m["agents"]) != "codex" {
-		t.Errorf("4096 bytes: %v", m)
-	}
-	// Without its final line end the same file, rewritten, would be 4097 bytes: no change, nothing refused.
-	noLF := strings.TrimSuffix(edge, "\n") + "#"
-	_ = os.WriteFile(p, []byte(noLF), 0o600)
-	if m := set(map[string]any{"add": []string{"codex"}}); m["ok"] != true || m["changed"] != false || read() != noLF {
-		t.Errorf("4096 bytes, no final line end: %v", m)
-	}
-	for _, c := range []struct{ name, file, code string }{
-		{"a later format", "v=2\nagent=claude-code\n", "later-format"},
-		{"a file over 4096 bytes", "v=1\nagent=codex\n" + strings.Repeat("#", maxMarks), "too-large"},
-		{"a file that the edit would make over 4096 bytes", edge, "too-large"},
-	} {
-		_ = os.WriteFile(p, []byte(c.file), 0o600)
-		if m := set(map[string]any{"add": []string{"opencode"}}); m["error"] != c.code || read() != c.file {
-			t.Errorf("%s: %v", c.name, m)
-		}
-		if s := HostState(); (len(s.ReinstallAgents) != 0) != (c.file == edge) || !s.Reinstall.Exists {
-			t.Errorf("%s: state %v", c.name, s.ReinstallAgents)
-		}
-	}
-
-	// The writers' lock: busy after lockWait.
-	_ = os.WriteFile(p, []byte("v=1\nagent=codex\n"), 0o600)
-	lk := filepath.Join(d, "run", "write.lock")
-	_ = os.MkdirAll(filepath.Dir(lk), 0o700)
-	_ = os.WriteFile(lk, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600)
-	if m := set(map[string]any{"add": []string{"opencode"}}); m["error"] != "busy" || read() != "v=1\nagent=codex\n" {
-		t.Errorf("a held lock: %v", m)
-	}
-	_ = os.Remove(lk)
-
-	t.Run("a symbolic link stays one; with no agent left it goes itself", func(t *testing.T) {
-		dot := filepath.Join(t.TempDir(), "dotfiles", "reinstall")
-		_ = os.MkdirAll(filepath.Dir(dot), 0o700)
-		_ = os.WriteFile(dot, []byte("v=1\nagent=codex\n"), 0o600)
-		_ = os.Remove(p)
-		symlinkOrSkip(t, dot, p)
-		m := set(map[string]any{"add": []string{"claude-code"}})
-		if m["changed"] != true || !m["file"].(map[string]any)["symlink"].(bool) {
-			t.Fatalf("%v", m)
-		}
-		if st, _ := os.Lstat(p); st.Mode()&os.ModeSymlink == 0 {
-			t.Error("the link became a file")
-		}
-		if b, _ := os.ReadFile(dot); string(b) != "v=1\nagent=claude-code\nagent=codex\n" {
-			t.Errorf("target %q", b)
-		}
-		if m := set(map[string]any{"remove": []string{"claude-code", "codex"}}); m["changed"] != true || m["file"].(map[string]any)["exists"] != false {
-			t.Errorf("%v", m)
-		}
-		if _, err := os.Lstat(p); err == nil {
-			t.Error("the link is left")
-		}
-		if b, _ := os.ReadFile(dot); string(b) != "v=1\nagent=claude-code\nagent=codex\n" {
-			t.Errorf("the target was touched: %q", b)
-		}
-		_ = os.Remove(dot)
-		symlinkOrSkip(t, dot, p)
-		if m := set(map[string]any{"add": []string{"codex"}}); m["error"] != "dangling" {
-			t.Errorf("dangling: %v", m)
-		}
-		_ = os.Remove(p)
-	})
-	t.Run("a folder", func(t *testing.T) {
-		_ = os.Mkdir(p, 0o700)
-		if m := set(map[string]any{"add": []string{"codex"}}); m["error"] != "not-a-file" {
-			t.Errorf("%v", m)
-		}
-	})
 }
 
 func TestAlertsSet(t *testing.T) {
@@ -800,7 +606,7 @@ func TestAlertsSet(t *testing.T) {
 // state: what the app reads at connect, never a secret, a label or a device name.
 func TestStateNoSecrets(t *testing.T) {
 	d := adminHome(t)
-	if r := Setup(); !r.OK() {
+	if r := Prepare(); !r.OK() {
 		t.Fatal(r.JSON())
 	}
 	for id, extra := range map[string]string{idA: "tunnel_routing=1\n", idT: "kind=tunnel\n"} {
@@ -818,12 +624,11 @@ func TestStateNoSecrets(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(d, "run", idR+".revoked"), nil, 0o600)
 	_ = os.WriteFile(filepath.Join(d, "links", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.conf"), []byte("v=1\nsecret="+secret+"\n"), 0o600)
 	_ = os.WriteFile(filepath.Join(d, "agent-hook.conf"), []byte("claude_wait=9\n"), 0o600)
-	_ = os.WriteFile(filepath.Join(d, "reinstall"), []byte("v=1\nagent=opencode\nagent=claude-code\nagent=foo\n"), 0o600)
 	s := HostState()
 	out := usageJSON(s)
 	noSecret(t, "state", out)
 	if !s.OK || !s.Dir || !s.Conf.Exists || s.Settings["claude_wait"] != int64(9) || len(s.Values) != 1 || s.Values["claude_wait"] != "9" ||
-		!s.Alerts.Exists || !s.Reinstall.Exists || strings.Join(s.ReinstallAgents, " ") != "claude-code opencode" || !slices.Contains(s.Caps, "state") ||
+		!s.Alerts.Exists || s.Setup.On != nil || len(s.Agents) != 0 || !slices.Contains(s.Caps, "state") ||
 		strings.Contains(out, `"group"`) || strings.Contains(out, "sha256") {
 		t.Errorf("%s", out)
 	}

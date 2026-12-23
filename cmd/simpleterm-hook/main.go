@@ -13,6 +13,7 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/ctl"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/hook"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/picture"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/setup"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/version"
@@ -33,7 +34,10 @@ const help = `usage: simpleterm-hook <command>
   ctl <command> --agent opencode --b64 <request>
                                              drive the agent's own control server for the app
                                              (simpleterm-hook ctl help)
-  scan [--json]                              agents and plugins on this host
+  setup [--json] [--if-on]                   connect every coding agent of this host with SimpleTerm
+                                             (again: mend it; --if-on: only where it is on)
+  status [--json]                            how each agent is connected
+  remove [--json]                            take SimpleTerm out of every agent again
   image preview [--max <px>] [<file>]        a smaller copy of an image file, for the app
                                              (no file: the requests on standard input)
   doctor [--json] [--send-test]              find out why no alert arrives
@@ -42,9 +46,8 @@ const help = `usage: simpleterm-hook <command>
 
   For the app, JSON on standard output (README.md, "Admin commands"):
   state [--json]                             what the app reads of this host
-  setup [--json]                             make ~/.simpleterm and its session-alerts
   link put|set|rm                            write, change or delete link files (JSON on standard input)
-  conf set | alerts set | reinstall set      change the app's files (JSON on standard input)
+  conf set | alerts set                      change the app's files (JSON on standard input)
   hook <agent>[@<version>] [event]           run by the agents (event JSON on standard input; a program
                                              below <version> reads it and does nothing)
 `
@@ -132,14 +135,46 @@ func adminCmd(a []string) int {
 			r = admin.ConfSet(os.Stdin)
 		case "alerts set":
 			r = admin.AlertsSet(os.Stdin)
-		case "reinstall set":
-			r = admin.ReinstallSet(os.Stdin)
 		default:
 			return misuse()
 		}
 	}
 	fmt.Println(r.JSON())
 	if !r.OK() {
+		return 1
+	}
+	return 0
+}
+
+// setupCmd is setup, status and remove: how the coding agents of this host are connected.
+func setupCmd(a []string) int {
+	flags := "json"
+	if a[0] == "setup" {
+		flags += " if-on"
+	}
+	f, ok := options(a[1:], flags, "")
+	if !ok {
+		return misuse()
+	}
+	var r setup.Report
+	switch a[0] {
+	case "status":
+		r = setup.Status()
+	case "remove":
+		r = setup.Remove()
+	default:
+		if p := admin.Prepare(); !p.OK() {
+			r = setup.Refused(p.Err)
+		} else {
+			r = setup.Run(f["if-on"] != "")
+		}
+	}
+	if f["json"] != "" {
+		fmt.Println(usage.JSON(r))
+	} else {
+		r.Print(os.Stdout, a[0])
+	}
+	if !r.Done(a[0]) {
 		return 1
 	}
 	return 0
@@ -218,34 +253,14 @@ func run(a []string) int {
 		return ctl.Run(a[1:], os.Stdin, os.Stdout, os.Stderr)
 	case "image":
 		return imageCmd(a[1:])
-	case "scan":
-		f, ok := options(a[1:], "json", "")
-		if !ok {
-			return misuse()
-		}
-		s := admin.ScanHost()
-		if f["json"] != "" {
-			fmt.Println(usage.JSON(s))
-			return 0
-		}
-		for _, g := range s.Agents {
-			fmt.Printf("%-12s %-10s %s\n", g.Agent, g.State, g.Version)
-		}
 	case "state":
 		if _, ok := options(a[1:], "json", ""); !ok {
 			return misuse()
 		}
 		fmt.Println(usage.JSON(admin.HostState()))
-	case "setup":
-		if _, ok := options(a[1:], "json", ""); !ok {
-			return misuse()
-		}
-		r := admin.Setup()
-		fmt.Println(r.JSON())
-		if !r.OK() {
-			return 1
-		}
-	case "link", "conf", "alerts", "reinstall":
+	case "setup", "status", "remove":
+		return setupCmd(a)
+	case "link", "conf", "alerts":
 		return adminCmd(a)
 	case "doctor":
 		f, ok := options(a[1:], "json send-test", "")

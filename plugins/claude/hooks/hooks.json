@@ -33,17 +33,6 @@
             "onFailure": "continue"
           }
         ]
-      },
-      {
-        "matcher": "run_terminal_command|run_terminal_cmd|write|search_replace|web_fetch|read_file|ask_user_question|exit_plan_mode",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "~/.simpleterm/bin/simpleterm-hook hook claude; exit 0",
-            "timeout": 10,
-            "onFailure": "continue"
-          }
-        ]
       }
     ],
     "PermissionRequest": [
@@ -88,7 +77,7 @@
     ],
     "Notification": [
       {
-        "matcher": "permission_prompt|idle_prompt|elicitation_dialog|elicitation_url_dialog|agent_needs_input",
+        "matcher": "idle_prompt|elicitation_dialog|elicitation_url_dialog|agent_needs_input",
         "hooks": [
           {
             "type": "command",
@@ -110,17 +99,6 @@
       }
     ],
     "StopFailure": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "~/.simpleterm/bin/simpleterm-hook hook claude; exit 0",
-            "timeout": 10
-          }
-        ]
-      }
-    ],
-    "StopCancelled": [
       {
         "hooks": [
           {

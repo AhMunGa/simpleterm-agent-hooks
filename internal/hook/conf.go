@@ -30,10 +30,9 @@ const bom = "\xef\xbb\xbf"
 
 // How a key's value is taken.
 const (
-	kSecs   = iota // seconds: an integer, [0-9]{1,12} read as decimal (0090 is 90), else the default
-	kFlag          // usage: such an integer, 0 is off; anything else is on
-	kWord          // usage_ask, usage_ask_codex: off, 0, no or false in any case is off, anything else on
-	kAnswer        // auto_update, the app's alone: on or off in any case; anything else is not asked yet
+	kSecs = iota // seconds: an integer, [0-9]{1,12} read as decimal (0090 is 90), else the default
+	kFlag        // usage: such an integer, 0 is off; anything else is on
+	kWord        // usage_ask, usage_ask_codex: off, 0, no or false in any case is off, anything else on
 )
 
 // confKey is a key of agent-hook.conf: how the hooks take its value and what conf set writes.
@@ -65,7 +64,6 @@ var confKeys = [...]confKey{
 	{name: "done_delay", hi: day}, // 3 on Claude Code and Grok Build, 0 on the others (doneDelay)
 	{name: "ask_delay", def: "2", hi: day},
 	{name: "relay_cooldown", def: "45", hi: day},
-	{name: "auto_update", kind: kAnswer},
 }
 
 func keyOf(name string) *confKey {
@@ -95,7 +93,7 @@ func (k *confKey) canonical(v string) bool {
 	switch k.kind {
 	case kFlag:
 		return v == "0" || v == "1"
-	case kWord, kAnswer:
+	case kWord:
 		return v == "on" || v == "off"
 	}
 	n, ok := sys.Uint(v)
@@ -264,15 +262,14 @@ type ConfError struct{ Code, Key string }
 func (e *ConfError) Error() string { return e.Code + ": " + e.Key }
 
 // CheckConf tells why set cannot be made: each key one of the file's, each value (nil: back to
-// the default) canonical, in the app's range. auto_update is never reset: "not asked" is no
-// answer the app gives, only a person removes the line (if/hook-conf-file#writing).
+// the default) canonical, in the app's range (if/hook-conf-file#writing).
 func CheckConf(set map[string]*string) *ConfError {
 	for _, name := range slices.Sorted(maps.Keys(set)) {
 		k, v := keyOf(name), set[name]
 		switch {
 		case k == nil:
 			return &ConfError{"invalid-key", name}
-		case v != nil && !k.canonical(*v), v == nil && k.kind == kAnswer:
+		case v != nil && !k.canonical(*v):
 			return &ConfError{"invalid-value", name}
 		}
 	}
