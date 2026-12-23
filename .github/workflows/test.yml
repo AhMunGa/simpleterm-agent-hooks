@@ -1,8 +1,10 @@
 name: test
 # Every pull request, every push to main, and by hand. A pull request that changes only docs (README.md, AGENTS.md,
 # CLAUDE.md, CHANGELOG.md, docs/) runs changes, release-check and ci-ok, in under a minute, and skips test and build
-# (about 10 minutes on 3 systems); any other change runs them all. ci-ok is the run's one verdict, the check to
-# require on main (scripts/ci.py; README.md, "Development"). No path filter here: it would leave ci-ok waiting.
+# (about 10 minutes on 2 systems); any other change runs them all. ci-ok is the run's one verdict, the check to
+# require on main (scripts/ci.py; README.md, "Development"). macOS is not waited for here: GitHub gave this account no
+# macOS machine for 56 of 115 jobs in three days (2026-12-21 to 23), each a stopped pull request or release. ci-ok asks
+# for a pass on a Mac instead, which scripts/mac-check.sh tells of the pull request's commit. No path filter here: it would leave ci-ok waiting.
 # A newer push to a pull request cancels the run it supersedes. Any other run has a group of its own (in a shared one a
 # run still waiting gives way to the next), so every commit on main is tested to the end and gets its own verdict.
 on:
@@ -41,16 +43,14 @@ jobs:
           persist-credentials: false
       - name: The release rules
         run: python3 -I scripts/release-check.py
-  # go vet, go test -race and the hook cases, one after the other, in one job per system: a run asks for one macOS
-  # runner at most. GitHub gives an account few at a time, and a second one asked for at once (a Go and a hooks job on
-  # macOS, side by side) was left waiting past its limit and failed main with nothing broken. t_ci_gate holds it to one.
+  # go vet, go test -race and the hook cases, one after the other, in one job per system.
   test:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     # go vet and go test -race take about 2 minutes; run_tests.py ends a run that hangs itself, after 30 minutes at
     # most, and says where it stands.
@@ -76,6 +76,25 @@ jobs:
         run: >-
           ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I -u tests/run_tests.py --jobs 4
           ${{ runner.os == 'Windows' && '--openssl "C:/Program Files/Git/usr/bin/openssl.exe"' || '' }}
+  # A clean Mac of GitHub's, where one is to be had: on main and by hand, never on a pull request, and nothing waits for
+  # it (ci-ok does not need it). It asks for one machine at most: GitHub gives an account few at a time (t_ci_gate).
+  test-macos:
+    needs: changes
+    if: github.event_name != 'pull_request' && needs.changes.outputs.code == 'true'
+    continue-on-error: true
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go vet ./...
+      - run: go test -race ./...
+      - run: python3 -I -u tests/run_tests.py --jobs 4
   build:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -98,6 +117,9 @@ jobs:
     needs: [changes, release-check, test, build]
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      statuses: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -106,3 +128,10 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 -I scripts/ci.py ok test build
+      - name: The commit passed on a Mac
+        if: always() && github.event_name == 'pull_request' && needs.changes.outputs.code == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/commits/$COMMIT/status" | python3 -I scripts/ci.py mac
