@@ -170,6 +170,13 @@ func TestModelInfo(t *testing.T) {
 		`{"info":{"id":"33333333","cwd":"/w"},"num_messages":0,"current_model_id":"grok-4.6","reasoning_effort":"high"}`)
 	m, e = run("grok", "", `{"hook_event_name":"SessionStart","sessionId":"33333333","cwd":"/w","source":"new"}`)
 	check("grok start", m, e, "grok-4.6", "high")
+	// 2.x has a file of its own for them, and goes on there with a session that 1.x began (2.0.25).
+	own := filepath.Join(d, "grok", "agent-host", "sessions", "33333333")
+	for text, want := range map[string][2]string{"other\nhigh": {"other", "high"}, "grok-5\n": {"grok-5", ""}, "": {"grok-4.6", "high"}} {
+		write(filepath.Join(own, "grok-session-effort"), text)
+		m, e = run("grok", "", `{"hook_event_name":"UserPromptSubmit","sessionId":"33333333","cwd":"/w"}`)
+		check("grok 2.x", m, e, want[0], want[1])
+	}
 
 	// Antigravity CLI: the first prompt's settings change, then a reply's id.
 	set := `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"\u003cUSER_REQUEST\u003e\nhi\n\u003c/USER_REQUEST\u003e\n\u003cUSER_SETTINGS_CHANGE\u003e\nThe user changed setting ` + "`Model Selection`" + ` from None to Gemini 4 Neon (High). No need to comment on this change.\n\u003c/USER_SETTINGS_CHANGE\u003e"}`

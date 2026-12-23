@@ -429,19 +429,32 @@ func GrokCost(home, sid string) string {
 	return ",\"cost\":{" + strings.Join(kv, ",") + ",\"scope\":\"session\"}"
 }
 
-// GrokModel is the model and the effort a Grok session runs on now, from its summary.json, JSON-escaped
-// as read: Grok writes both there as the session starts and at every /model and /effort
-// [measured 1.0.104]. The effort is "" for a model without one.
+// GrokModel is the model and the effort a Grok session runs on now, JSON-escaped as read: Grok writes
+// both as the session starts and at every /model and /effort, 1.x into its summary.json [measured
+// 1.0.104], 2.x into grok-session-effort, a line each [measured 2.0.25]. The effort is "" for a model
+// without one.
 func GrokModel(home, sid string) (model, effort string) {
+	if s := grokFile(home, sid, "grok-session-effort"); s != "" {
+		model, effort, _ = strings.Cut(strings.TrimRight(strings.ReplaceAll(s, "\r", ""), "\n"), "\n")
+		if reGrokModel.MatchString(model) {
+			return model, effort
+		}
+	}
 	g := jsonx.GetMap(grokFile(home, sid, "summary.json"), "current_model_id", "reasoning_effort")
 	return g["current_model_id"], g["reasoning_effort"]
 }
 
-// grokFile is the start of file name in a Grok session's folder, "" without one.
+// (A model's id is the user's own word for one in config.toml.)
+var reGrokModel = regexp.MustCompile(`^[^\x00-\x1f"\\]{1,200}$`)
+
+// grokFile is the start of file name in a Grok session's folder, "" without one. 2.x has a folder of its
+// own for each session, and goes on there with one that 1.x began.
 func grokFile(home, sid, name string) string {
-	fs, _ := filepath.Glob(filepath.Join(globQuote(home), "sessions", "*", sid, name))
-	if len(fs) == 0 {
-		return ""
+	fs := []string{filepath.Join(home, "agent-host", "sessions", sid, name)}
+	if !sys.IsFile(fs[0]) {
+		if fs, _ = filepath.Glob(filepath.Join(globQuote(home), "sessions", "*", sid, name)); len(fs) == 0 {
+			return ""
+		}
 	}
 	s, _ := sys.Head(fs[len(fs)-1], 262144)
 	return s

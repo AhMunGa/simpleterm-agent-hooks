@@ -544,7 +544,7 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   names one: Claude Code's `SessionStart` and `PostModelSwitch` input (the effort an `/effort` set
   for the session, else from `CLAUDE_CODE_EFFORT_LEVEL` or the settings; the session after a `/clear`
   has the model of the one before), Codex's input (the effort from the rollout or `config.toml`),
-  Grok Build's `summary.json`, Antigravity CLI's input (`modelName`), otherwise the end of the
+  Grok Build's `summary.json` (2.x: `grok-session-effort`), Antigravity CLI's input (`modelName`), otherwise the end of the
   agent's own record (Copilot CLI). OpenCode's plugin sends none: the app asks its service.
 - **Which terminal tab** (`tab`, SSH tunnel only, from 0.8.0): the app gives every shell it opens
   a marker in the environment (`LC_SIMPLETERM_TAB`), and the hook says what it can tell from it:
@@ -977,7 +977,7 @@ notification.
 | Codex | the last request's tokens (`baseline` 12000, as the Codex TUI counts) | from Codex | primary/secondary windows of each limit id, plan | the session rollout file (with its record's time) and [asking Codex](#asking-the-agent-for-its-limits) |
 | GitHub Copilot CLI | none | none | premium requests, chat and completions (items with a quota; 100 less the remaining percentage, monthly) | the session's `events.jsonl` (the newest model call) and Copilot's `copilot-user-cache.json` (the quota numbers only) |
 | Antigravity CLI | none | none | the windows `agy usage` shows | [asking agy](#asking-the-agent-for-its-limits) |
-| Grok Build | none | none | none; the session's tokens and cost | the session's `usage.json` |
+| Grok Build | none | none | none; the session's tokens and cost | the session's `usage.json` (2.x: under `agent-host/sessions/`) |
 | OpenCode | none | none | none | |
 
 Every window carries where it came from (`src`: `ask`, `file`, `vendor`) and when it was checked (`at`),

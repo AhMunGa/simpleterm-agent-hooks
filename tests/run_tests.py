@@ -4803,8 +4803,11 @@ def t_v2_usage(s):
         s.check("usage codex: a null limit_id is codex, reached false is not reached",
                 [x["id"] for x in p.get("lims", [])] == ["codex.primary", "codex.secondary"], str(p)[:300])
         # Grok: usage.json of its session (costUsdTicks 10^-10 USD each).
-        sd = s.home / ".grok" / "sessions" / "%2Fw%2Fgrokproj" / "gk-1"
-        write(sd / "usage.json", json.dumps({"sessionId": "gk-1", "session": {"inputTokens": 34380, "outputTokens": 93, "costUsdTicks": 303420000}}))
+        # 2.x keeps it in a folder of its own, and goes on there with a session that 1.x began.
+        def grok_cost(folder, tokens):
+            write(s.home / ".grok" / folder / "gk-1" / "usage.json",
+                  json.dumps({"sessionId": "gk-1", "session": {"inputTokens": tokens, "outputTokens": 93, "costUsdTicks": 303420000}}))
+        grok_cost("sessions/%2Fw%2Fgrokproj", 34380)
         got = usage()
         inp, env = grok_input("Stop", reason="end_turn", promptId="p1", stopHookActive=False, lastAssistantMessage="Grok done.")
         s.run("claude", inp, env)
@@ -4812,6 +4815,12 @@ def t_v2_usage(s):
         p = json.loads(u[0]) if u else {}
         s.check("usage grok: cost from usage.json, no limits", p.get("cost") == {"usd": 0.030342, "tok_in": 34380, "tok_out": 93, "scope": "session"}
                 and "lims" not in p and "ctx" not in p, str(p)[:300])
+        grok_cost("agent-host/sessions", 40000)
+        got = usage()
+        inp, env = grok_input("Stop", reason="end_turn", promptId="p2", stopHookActive=False, lastAssistantMessage="Grok done again.")
+        s.run("claude", inp, env)
+        u = wait_for(got, 20)
+        s.check("usage grok 2.x: cost from its own folder", bool(u) and json.loads(u[0]).get("cost", {}).get("tok_in") == 40000, str(u)[:300])
         s.check("usage: not to the relay", not [r for r in s.records("/v1/ingest") if r["body"]["ev"] == "usage"])
     finally:
         tun.terminate()
