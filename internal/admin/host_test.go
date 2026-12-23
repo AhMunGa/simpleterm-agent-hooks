@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 )
@@ -40,6 +41,13 @@ func linkConf(id, extra string) string {
 func in(v any) io.Reader {
 	b, _ := json.Marshal(v)
 	return strings.NewReader(string(b))
+}
+
+// fresh keeps a lock from counting as left behind (sys.lockStale) while a busy machine lets this test
+// stand still.
+func fresh(lock string) {
+	at := time.Now().Add(50 * time.Second)
+	_ = os.Chtimes(lock, at, at)
 }
 
 // answer is a reply as the app reads it.
@@ -89,7 +97,7 @@ func TestVersionCaps(t *testing.T) {
 	if err := json.Unmarshal([]byte(VersionJSON()), &v); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []string{"admin-v1", "state", "agents", "link", "conf", "alerts", "alerts-default"} {
+	for _, c := range []string{"admin-v1", "state", "agents", "link", "conf", "alerts"} {
 		if !slices.Contains(v.Caps, c) {
 			t.Errorf("caps %v lack %s", v.Caps, c)
 		}
@@ -230,28 +238,20 @@ func TestLinkSetRm(t *testing.T) {
 	check(map[string]any{"linkId": idA, "tunnelRouting": true}, "", false, linkConf(idA, "x=2\ntunnel_routing=1\n"))
 	check(map[string]any{"linkId": idA, "tunnelRouting": false}, "", true, linkConf(idA, "x=2\n"))
 	check(map[string]any{"linkId": idA, "tunnelRouting": false}, "", false, linkConf(idA, "x=2\n"))
-	// The device's level: before tunnel_routing=1, each line kept while the other changes.
-	check(map[string]any{"linkId": idA, "alerts": "none"}, "", true, linkConf(idA, "x=2\nalerts=none\n"))
-	check(map[string]any{"linkId": idA, "tunnelRouting": true}, "", true, linkConf(idA, "x=2\nalerts=none\ntunnel_routing=1\n"))
-	check(map[string]any{"linkId": idA, "alerts": "all"}, "", true, linkConf(idA, "x=2\nalerts=all\ntunnel_routing=1\n"))
-	check(map[string]any{"linkId": idA, "alerts": "all", "tunnelRouting": true}, "", false, linkConf(idA, "x=2\nalerts=all\ntunnel_routing=1\n"))
-	if ls := HostState().Links; len(ls) != 1 || ls[0].Alerts != "all" || !ls[0].TunnelRouting {
+	if ls := HostState().Links; len(ls) != 1 || ls[0].TunnelRouting {
 		t.Errorf("state: %+v", ls)
 	}
-	check(map[string]any{"linkId": idA, "alerts": "loud"}, "invalid-level", nil, linkConf(idA, "x=2\nalerts=all\ntunnel_routing=1\n"))
-	check(map[string]any{"linkId": idA, "alerts": ""}, "invalid-level", nil, "")
-	check(map[string]any{"linkId": idA, "alerts": "needs-reply", "tunnelRouting": false}, "", true, linkConf(idA, "x=2\nalerts=needs-reply\n"))
 	if !sys.Windows && perm(t, p) != 0o600 {
 		t.Errorf("a link file open to others stays so: %o", perm(t, p))
 	}
 	check(map[string]any{"linkId": idT, "tunnelRouting": true}, "absent", nil, "")
 	check(map[string]any{"linkId": idA}, "bad-request", nil, "")
-	check(map[string]any{"linkId": idA, "x": 2}, "bad-request", nil, linkConf(idA, "x=2\nalerts=needs-reply\n"))
+	check(map[string]any{"linkId": idA, "x": 2}, "bad-request", nil, linkConf(idA, "x=2\n"))
 	check(map[string]any{"linkId": "../" + idA[3:], "tunnelRouting": true}, "invalid-linkId", nil, "")
 	_ = os.WriteFile(filepath.Join(ld, idT+".conf"), []byte(linkConf(idA, "")), 0o600)
 	check(map[string]any{"linkId": idT, "tunnelRouting": true}, "not-a-link", nil, "")
 	// One the hook does not read is left as it is.
-	bad := strings.Replace(linkConf(idT, "alerts=none\n"), "relay=http", "relay=ftp", 1)
+	bad := strings.Replace(linkConf(idT, "x=3\n"), "relay=http", "relay=ftp", 1)
 	_ = os.WriteFile(filepath.Join(ld, idT+".conf"), []byte(bad), 0o600)
 	check(map[string]any{"linkId": idT, "tunnelRouting": true}, "not-a-link", nil, "")
 	if b, _ := os.ReadFile(filepath.Join(ld, idT+".conf")); string(b) != bad {
@@ -406,6 +406,7 @@ func TestConfSet(t *testing.T) {
 	lk := filepath.Join(d, "run", "write.lock")
 	_ = os.MkdirAll(filepath.Dir(lk), 0o700)
 	_ = os.WriteFile(lk, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600)
+	fresh(lk)
 	if m := answer(t, ConfSet(set("claude_wait", "1"))); m["error"] != "busy" || read() != want {
 		t.Errorf("a held lock: %v", m)
 	}
@@ -528,12 +529,12 @@ func TestConfSetVectors(t *testing.T) {
 func TestAlertsSet(t *testing.T) {
 	d := adminHome(t)
 	set := map[string]any{"agent": "claude-code", "sid": "s1", "marker": "tab 3", "level": "none", "at": 1793232000}
-	if m := answer(t, AlertsSet(in(map[string]any{"set": set}))); m["error"] != "not-set-up" {
+	if m := answer(t, AlertsSet(in(map[string]any{"set": []any{set}}))); m["error"] != "not-set-up" {
 		t.Fatalf("%v", m)
 	}
 	_ = os.MkdirAll(d, 0o700)
 	p := filepath.Join(d, "session-alerts")
-	m := answer(t, AlertsSet(in(map[string]any{"agents": []string{"codex"}, "set": set})))
+	m := answer(t, AlertsSet(in(map[string]any{"agents": []string{"codex"}, "set": []any{set}})))
 	want := "v=1\nagent\tcodex\tv=1\nagent\tclaude-code\tv=1\nclaude-code\ts1\ttab 3\tnone\t1793232000\n"
 	if b, _ := os.ReadFile(p); m["changed"] != true || string(b) != want {
 		t.Errorf("%v %q", m, b)
@@ -542,13 +543,13 @@ func TestAlertsSet(t *testing.T) {
 	if string(data) != want {
 		t.Errorf("the answer's file: %q", data)
 	}
-	if m = answer(t, AlertsSet(in(map[string]any{"set": set}))); m["changed"] != false {
+	if m = answer(t, AlertsSet(in(map[string]any{"set": []any{set}}))); m["changed"] != false {
 		t.Errorf("the same level: %v", m)
 	}
 	// Without at: the server's clock.
 	delete(set, "at")
 	set["level"] = "all"
-	if m = answer(t, AlertsSet(in(map[string]any{"set": set}))); m["changed"] != true {
+	if m = answer(t, AlertsSet(in(map[string]any{"set": []any{set}}))); m["changed"] != true {
 		t.Errorf("%v", m)
 	}
 	if b, _ := os.ReadFile(p); strings.Contains(string(b), "1793232000") || !strings.Contains(string(b), "claude-code\ts1\ttab 3\tall\t") {
@@ -568,11 +569,11 @@ func TestAlertsSet(t *testing.T) {
 	}{
 		{"nothing asked", map[string]any{}, "bad-request"},
 		{"an agent of another form", map[string]any{"agents": []string{"Claude Code"}}, "invalid-agent"},
-		{"the word agent", map[string]any{"set": map[string]any{"agent": "agent", "sid": "s", "marker": "-", "level": "all"}}, "invalid-agent"},
-		{"a marker with a line end", map[string]any{"set": map[string]any{"agent": "codex", "sid": "s", "marker": "tab\n3", "level": "all"}}, "invalid-marker"},
-		{"no sid, no marker", map[string]any{"set": map[string]any{"agent": "codex", "sid": "-", "marker": "-", "level": "all"}}, "invalid-sid"},
-		{"a level of another name", map[string]any{"set": map[string]any{"agent": "codex", "sid": "s", "marker": "-", "level": "loud"}}, "invalid-level"},
-		{"a time of another form", map[string]any{"set": map[string]any{"agent": "codex", "sid": "s", "marker": "-", "level": "all", "at": -1}}, "bad-request"},
+		{"the word agent", map[string]any{"set": []map[string]any{{"agent": "agent", "sid": "s", "marker": "-", "level": "all"}}}, "invalid-agent"},
+		{"a marker with a line end", map[string]any{"set": []map[string]any{{"agent": "codex", "sid": "s", "marker": "tab\n3", "level": "all"}}}, "invalid-marker"},
+		{"no sid, no marker", map[string]any{"set": []map[string]any{{"agent": "codex", "sid": "-", "marker": "-", "level": "all"}}}, "invalid-sid"},
+		{"a level of another name", map[string]any{"set": []map[string]any{{"agent": "codex", "sid": "s", "marker": "-", "level": "loud"}}}, "invalid-level"},
+		{"a time of another form", map[string]any{"set": []map[string]any{{"agent": "codex", "sid": "s", "marker": "-", "level": "all", "at": -1}}}, "bad-request"},
 		{"a default, no field of it", map[string]any{"default": "none"}, "bad-request"},
 	} {
 		if m := answer(t, AlertsSet(in(c.req))); m["error"] != c.code {

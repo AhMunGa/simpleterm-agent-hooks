@@ -38,6 +38,7 @@ type claudeWindow struct {
 // claudeStatus is what the session file says now.
 type claudeStatus struct {
 	mine, waiting bool
+	status        string
 	waitingFor    string
 	wat           string
 	at            int64 // milliseconds
@@ -54,7 +55,7 @@ func (h *Hook) claudeStatus(pid int) (s claudeStatus, ok bool) {
 	if g["status"] == "" || err != nil {
 		return s, false
 	}
-	return claudeStatus{mine: h.RawSid != "" && g["sessionId"] == h.RawSid, waiting: g["status"] == "waiting",
+	return claudeStatus{mine: h.RawSid != "" && g["sessionId"] == h.RawSid, waiting: g["status"] == "waiting", status: g["status"],
 		waitingFor: g["waitingFor"], wat: g["statusUpdatedAt"], at: at}, true
 }
 
@@ -65,12 +66,12 @@ func (w *claudeWindow) setMark() {
 	}
 }
 
-// dropMark: the hook ends. stands: its window does not, and is the session's still (ownWindow).
-func (w *claudeWindow) dropMark(stands bool) {
+// leave: a window that stands on is the session's still (ownWindow).
+func (w *claudeWindow) leave(still bool) {
 	if w.mark == "" {
 		return
 	}
-	if stands && !w.behind {
+	if still && !w.behind {
 		saw := w.wat
 		first(&saw, "0")
 		_ = sys.Write(w.h.run(w.h.Sid+".ownwin"), saw+" "+itoa(w.h.Start)+"\n")
@@ -84,7 +85,7 @@ func (w *claudeWindow) dropMark(stands bool) {
 // pair of tool and value counts.
 func (w *claudeWindow) look() windowState {
 	w.closed, w.shared = false, false
-	if w.h.Agent != "claude" || w.pid == 0 || w.mark == "" {
+	if w.pid == 0 || w.mark == "" {
 		return winShut
 	}
 	s, ok := w.h.claudeStatus(w.pid)
@@ -168,10 +169,14 @@ func (w *claudeWindow) alone() windowState {
 // hook must have seen its window open, and two looks in a row must then say the
 // session waits on nothing. Ending a request the user can still answer in the app is
 // the worse mistake, so only the plain reading ends it.
-func (w *claudeWindow) answered() bool {
-	if w.h.Agent != "claude" {
-		return false
+func (w *claudeWindow) answered() string {
+	if w.over() {
+		return "window closed"
 	}
+	return ""
+}
+
+func (w *claudeWindow) over() bool {
 	st := w.look()
 	switch {
 	case st == winOpen || w.shared:

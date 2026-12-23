@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -33,6 +34,7 @@ type subWorld struct {
 	killed map[int]bool
 	shut   bool // the test is over: so is every process
 	up     map[string]bool
+	maybe  map[string]time.Time // until then nobody knows whether the window is this one's
 	wrong  map[string]time.Time // until then another's window looks like this one's
 	may    []subAsker           // who may have asked
 }
@@ -45,11 +47,16 @@ type subAsk struct {
 }
 
 // fakeAgent is the adapter of the world: the engine asks it as any other.
-type fakeAgent struct{ w *subWorld }
+type fakeAgent struct {
+	script
+	w *subWorld
+}
 
 func (f fakeAgent) asks(*Hook) []subAsker { return f.w.may }
 func (f fakeAgent) watch(h *Hook) Watch   { return Watch{Pid: f.w.agent, At: h.Start, Asked: h.SubID} }
 func (fakeAgent) handed(*Hook) string     { return "n" }
+
+func (fakeAgent) doing(*Hook, string, int) (string, int64) { return "", 0 }
 func (fakeAgent) ends(h *Hook) ending {
 	return map[string]ending{"Tool": {what: endCall, out: "terminal"}, "Prompt": {what: endTurn, out: "terminal"},
 		"SubDone": {what: endTurn, out: "terminal"}}[h.Event]
@@ -59,7 +66,12 @@ func (f fakeAgent) window(h *Hook, w *Watch) window {
 		every: func(time.Duration) time.Duration { return 4 * time.Millisecond },
 		over:  func() bool { return !f.w.stands(w.Asked) && f.w.until(w.Asked).IsZero() },
 		look: func(bool) see {
+			f.w.mu.Lock()
+			maybe := f.w.maybe[w.Asked]
+			f.w.mu.Unlock()
 			switch until := f.w.until(w.Asked); {
+			case time.Now().Before(maybe):
+				return seeMaybe
 			case f.w.stands(w.Asked) || time.Now().Before(until):
 				return seeMine
 			case !until.IsZero():
@@ -71,15 +83,16 @@ func (f fakeAgent) window(h *Hook, w *Watch) window {
 
 func newSubWorld(t *testing.T) *subWorld {
 	w := &subWorld{t: t, h: costRun(t), plain: t.TempDir(), next: 1 << 30, killed: map[int]bool{}, up: map[string]bool{},
-		wrong: map[string]time.Time{}}
+		wrong: map[string]time.Time{}, maybe: map[string]time.Time{}}
 	for k, v := range map[string]string{"PLAIN": w.plain, "SUB_GRACE": "0.25", "SUB_SURE": "0.02", "RID": "", "TMS": "", "TS": ""} {
 		t.Setenv("SIMPLETERM_HOOK_TEST_"+k, v)
 	}
-	costLevel(t, costLink(t, w.h, idR, newFake(t).URL, false, false), "needs-reply")
+	costLink(t, w.h, idR, newFake(t).URL, false, false)
+	costSession(t, w.h, "needs-reply")
 	w.tun = costLink(t, w.h, idT, newFake(t).URL, false, true)
 	w.h.Agent, w.h.AwSid, w.h.AwWho = "fake", "s1", "m"
 	oldSpawn, oldPid, oldAlive, oldPause, oldBooted := spawnFed, selfPid, alive, pause, booted
-	agents["fake"] = fakeAgent{w}
+	agents["fake"] = fakeAgent{w: w}
 	spawnFed = func(_ string, _ *os.File, args ...string) error {
 		w.wg.Go(func() { RunJobs(args[1]) })
 		return nil
@@ -137,7 +150,7 @@ func (w *subWorld) ask(kind string) *subAsk {
 	case "held":
 		c.hold("req-" + a.id)
 		c.deliver(&Job{Kind: "send", Ev: c.newEvent("question", c.Rid), Scope: "tunnel"})
-		a.r = &request{h: c, id: "req-" + a.id, w: &claudeWindow{h: c},
+		a.r = &request{h: c, id: "req-" + a.id, w: untold{},
 			links: []*reqLink{{l: w.tun, took: true, ans: answer{code: 200, push: "sent"}, rid: c.Rid}}}
 	}
 	c.flush()
@@ -630,6 +643,53 @@ func TestSubWaitsBetween(t *testing.T) {
 	}
 }
 
+// The next window came up as the one before it went, and it takes a while to tell that it is the next
+// call's (Claude Code): the session waits on.
+func TestSubWaitsMaybe(t *testing.T) {
+	w := newSubWorld(t)
+	a := w.ask("told")
+	w.rest([]string{"asks"})
+	b := w.make("call")
+	w.set(b.id, true)
+	w.mu.Lock()
+	w.maybe[b.id] = time.Now().Add(900 * time.Millisecond)
+	w.mu.Unlock()
+	b.c.mayAsk("n", b.c.agent().watch(b.c))
+	b.c.flush()
+	w.end(a) // (its alert would go after 0.25 s)
+	time.Sleep(600 * time.Millisecond)
+	if subs, alert, _, _ := w.heard(); subs[b.id] != nil || len(alert.asked) != 1 || len(alert.over) != 0 {
+		t.Errorf("told %v, alerted %d times, taken back %d", subs[b.id], len(alert.asked), len(alert.over))
+	}
+	w.rest([]string{"asks", "the next one may ask", "the first is answered"})
+}
+
+// A request that may have been allowed long ago ends: nothing the user knew of waited, so the next one alerts
+// at once, though it comes in the same moment.
+func TestSubWaitsOldEnds(t *testing.T) {
+	w := newSubWorld(t)
+	a := w.ask("held")
+	a.c.Watch.Blind = true
+	w.hand(a)
+	w.rest([]string{"handed over"})
+	time.Sleep(50 * time.Millisecond) // (its process wrote the record)
+	for _, s := range w.h.subWaits("s1") {
+		old := time.Now().Add(-2 * subBlind)
+		if err := os.Chtimes(s.file, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.end(a)
+	for end := time.Now().Add(8 * time.Second); len(w.h.subWaits("s1")) > 0 && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
+	w.ask("told")
+	w.rest([]string{"handed over", "it ends long after", "another asks at once"})
+	if _, alert, _, _ := w.heard(); len(alert.asked) != 2 || len(alert.over) != 1 {
+		t.Errorf("alerted %d times, taken back %d", len(alert.asked), len(alert.over))
+	}
+}
+
 // Windows refuses to move or remove a file that another process reads just then: the end of a request is told
 // all the same.
 func TestSubWaitsEndWhileRead(t *testing.T) {
@@ -716,14 +776,58 @@ func TestFilesThroughSys(t *testing.T) {
 	}
 }
 
-// The engine of requests knows no agent by name: what one does differently is in its file.
+// The agents that the engine knows are those that setup puts our files into (internal/setup/agents.go,
+// which starts from this package).
+func TestAgentsOfSetup(t *testing.T) {
+	b, err := os.ReadFile("../setup/agents.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, table, ok := strings.Cut(string(b), "var agents = []agent{\n")
+	table, _, _ = strings.Cut(table, "\n}")
+	apps := map[string]bool{}
+	for name, a := range agents {
+		if _, is := a.(script); is || a.app() == "script" {
+			continue
+		}
+		if apps[a.app()] = true; !strings.Contains(table, strconv.Quote(a.app())) {
+			t.Errorf("setup does not know %s", name)
+		}
+	}
+	if n := strings.Count(table, "\n") + 1; !ok || n != len(apps) {
+		t.Errorf("setup knows %d agents, the engine %d", n, len(apps))
+	}
+}
+
+// The engine knows no agent by name: what one does differently is in its file.
 func TestEngineNamesNoAgent(t *testing.T) {
-	for _, f := range []string{"subwait.go", "waits.go"} {
+	files, _ := filepath.Glob("*.go")
+	// Nor does it call what is in one agent's file, but for the answers that every agent has.
+	var own []string
+	for _, f := range files {
+		if strings.HasPrefix(f, "agent_") && !strings.HasSuffix(f, "_test.go") {
+			b, _ := os.ReadFile(f)
+			for _, m := range regexp.MustCompile("(?m)^func (?:\\(h \\*Hook\\) )?([A-Za-z0-9]+)\\(").FindAllSubmatch(b, -1) {
+				own = append(own, string(m[1]))
+			}
+		}
+	}
+	calls := regexp.MustCompile("(?m)(?:^|[^.\\w]|\\b[a-z]\\.)(" + strings.Join(own, "|") + ")\\(")
+	for _, f := range files {
+		if f == "agents.go" || strings.HasPrefix(f, "agent_") || strings.HasSuffix(f, "_test.go") {
+			continue
+		}
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for name := range agents {
+		for _, m := range calls.FindAllStringSubmatch(regexp.MustCompile("(?m)//.*$").ReplaceAllString(string(b), ""), -1) {
+			t.Errorf("%s calls %s, which is one agent's", f, m[1])
+		}
+		for name, a := range agents {
+			if _, ok := a.(script); ok {
+				continue
+			}
 			if strings.Contains(string(b), strconv.Quote(name)) {
 				t.Errorf("%s names %q", f, name)
 			}

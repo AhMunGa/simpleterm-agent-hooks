@@ -24,7 +24,8 @@ import (
 // Hook is one run. Its exported fields go to a background child with the job
 // (job.go); strings named ...F are JSON-escaped and whole.
 type Hook struct {
-	Agent, App, Mode, Event string
+	Agent, App, Mode, Event string // Event: as the agent calls it
+	Ev                      event
 	StDir                   string
 	T0                      time.Time // when the run began
 	Start, Now, TS          int64     // seconds: the run's, this step's, the event's
@@ -92,7 +93,11 @@ type Hook struct {
 	// The model and effort the session uses, as far as known (model.go).
 	Mdl, Eff string
 	Tab      *tabid.Tab
-	Al       alertState
+	// Where the session began, once looked up (began).
+	Began     bool
+	BeganAt   string
+	BeganSign tabid.Sign
+	Al        alertState
 
 	procs     *tabid.Look
 	input     string
@@ -113,7 +118,7 @@ type Hook struct {
 // (if/hook-tab-opencode#hook-input).
 type ocTab struct {
 	Claims, N, Cl string
-	Bg, St        bool
+	Bg            bool
 	Pid           int // of the one TUI
 }
 

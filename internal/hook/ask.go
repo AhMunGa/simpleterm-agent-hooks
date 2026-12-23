@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -14,7 +13,6 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
-	"github.com/AhMunGa/simpleterm-agent-hooks/internal/version"
 )
 
 // Usage asks (if/usage-ask). At a turn's end the agent's own program is asked for the
@@ -29,6 +27,21 @@ type askPlan struct {
 	acct     usage.Account
 	exe, ver string
 	slot     string // run/ask.<agent>.<hash>
+}
+
+// probe is how an agent is asked.
+type probe struct {
+	only  bool   // no one but the agent can ask with its login (UsageVendor)
+	login string // the file of its login in its folder, "": none that tells
+	// able tells whether a version can be asked, nil: every one.
+	able func(ver string) bool
+	// at tells whether an event asks, and whether only to heal an entry (usageAsk).
+	at func(e event) (ask, heal bool)
+	// again tells whether the login changed since a sign-in failed (mark), nil: by its file.
+	again func(mark string) bool
+	// start is the program, and what is said to it; read is its answer.
+	start func(h *Hook, exe string, t *talk) (*exec.Cmd, error)
+	read  func(h *Hook, t *talk, ended bool) (usage.Report, string)
 }
 
 // resolve follows the links of an executable to the end.
@@ -66,26 +79,6 @@ func (h *Hook) askVersion(agent, exe string) string {
 		return v
 	}
 	return "unknown"
-}
-
-var reAgyVersion = regexp.MustCompile("^([0-9]+)[.]([0-9]+)[.]([0-9]+)")
-
-// agyAsks: 1.5.22 is the first agy with usage --json. A version that is not known is never
-// started with it.
-func agyAsks(v string) bool {
-	m := reAgyVersion.FindStringSubmatch(v)
-	if m == nil {
-		return false
-	}
-	n := 0
-	for _, p := range m[1:] {
-		k, err := strconv.Atoi(p)
-		if err != nil || k > 999 {
-			return false
-		}
-		n = n*1000 + k
-	}
-	return n >= 1005022
 }
 
 func (h *Hook) askStopped(agent, ver string) bool {
@@ -126,20 +119,6 @@ func (h *Hook) askCount(agent, ver string, failed bool) {
 	}
 }
 
-// agyTokens are the files where agy keeps its login, when it keeps it in a file. Only their
-// presence and time are looked at.
-func agyTokens() (out []string) {
-	for _, d := range [...]string{".gemini/antigravity-cli", ".gemini"} {
-		es, _ := os.ReadDir(filepath.Join(sys.Home(), filepath.FromSlash(d)))
-		for _, e := range es {
-			if strings.HasSuffix(e.Name(), "-oauth-token") {
-				out = append(out, filepath.Join(sys.Home(), filepath.FromSlash(d), e.Name()))
-			}
-		}
-	}
-	return out
-}
-
 // askSlot is run/ask.<agent>.<hash>: the start of the account's last ask.
 func (h *Hook) askSlot(a usage.Account) string { return h.run("ask." + a.Agent + "." + a.Hash()) }
 
@@ -155,6 +134,10 @@ func (h *Hook) askRecent(slot string) bool {
 // the version has to be found first.
 func (h *Hook) askReady(agent, exe string, measure func(exe string)) (p askPlan, why string) {
 	p = askPlan{acct: usage.AccountOf(agent)}
+	ask := agents[agent].probe()
+	if ask == nil {
+		return p, "unsupported"
+	}
 	if p.exe = resolve(exe); p.exe == "" {
 		return p, "no_command"
 	}
@@ -164,7 +147,7 @@ func (h *Hook) askReady(agent, exe string, measure func(exe string)) (p askPlan,
 			return p, "version_pending"
 		}
 	}
-	if agent == "agy" && !agyAsks(p.ver) {
+	if ask.able != nil && !ask.able(p.ver) {
 		return p, "unsupported"
 	}
 	if h.askStopped(agent, p.ver) || h.askFails(agent, p.ver) >= 3 {
@@ -172,22 +155,14 @@ func (h *Hook) askReady(agent, exe string, measure func(exe string)) (p askPlan,
 	}
 	p.slot = h.askSlot(p.acct)
 	login := ""
-	switch agent {
-	case "claude":
-		login = filepath.Join(p.acct.Dir, ".credentials.json")
-	case "codex":
-		login = filepath.Join(p.acct.Dir, "auth.json")
+	if ask.login != "" {
+		login = filepath.Join(p.acct.Dir, ask.login)
 	}
 	// After a failed sign-in, or an account without plan limits: not before the login changed.
-	// agy on macOS has no file that could tell, so its mark ends after an hour.
 	if mark := p.slot + ".auth"; sys.IsFile(mark) {
 		again := login != "" && sys.Newer(login, mark)
-		if agent == "agy" {
-			a, _ := sys.Age(mark)
-			again = a > time.Hour
-			for _, f := range agyTokens() {
-				again = again || sys.Newer(f, mark)
-			}
+		if ask.again != nil {
+			again = ask.again(mark)
 		}
 		if !again {
 			return p, "signed_out"
@@ -221,15 +196,12 @@ func (h *Hook) askReady(agent, exe string, measure func(exe string)) (p askPlan,
 // nothing until its end (AhMunGa/simple-term#1541). With nothing to heal that costs one read of
 // the entry.
 func (h *Hook) usageAsk() {
-	heal := false
-	switch h.Agent + ":" + h.Event {
-	case "claude:Stop", "claude:StopFailure", "codex:Stop", "agy:Stop":
-	case "claude:SessionStart", "claude:UserPromptSubmit", "claude:PostToolUse", "claude:PostToolUseFailure",
-		"claude:PostCompact", "claude:PostModelSwitch", "agy:PreInvocation":
-		if heal = usage.CacheIn(h.StDir).Stale(usage.AccountOf(h.Agent), h.Now); !heal {
-			return
-		}
-	default:
+	p := h.agent().probe()
+	if p == nil {
+		return
+	}
+	ask, heal := p.at(h.Ev)
+	if !ask || (heal && !usage.CacheIn(h.StDir).Stale(usage.AccountOf(h.Agent), h.Now)) {
 		return
 	}
 	if !h.usageOn() || !h.confOn("usage_ask") || !(h.tunnelLive() || h.usageActive()) {
@@ -245,13 +217,13 @@ func (h *Hook) usageAsk() {
 	if heal && (h.askRecent(h.askSlot(usage.AccountOf(h.Agent))) || h.keychainShut()) {
 		return
 	}
-	p, why := h.askReady(h.Agent, exe, func(exe string) { h.measureVersion(h.Agent, exe) })
+	plan, why := h.askReady(h.Agent, exe, func(exe string) { h.measureVersion(h.Agent, exe) })
 	if why != "" {
 		return
 	}
 	// The report carries the common fields of this turn's end.
 	h.common()
-	h.later(Job{Kind: "ask", A: []string{p.exe, p.ver, p.slot}})
+	h.later(Job{Kind: "ask", A: []string{plan.exe, plan.ver, plan.slot}})
 }
 
 // runAsk is the ask in the background. Its answer goes to the cache and, while the app is
@@ -314,43 +286,21 @@ func (h *Hook) askAgent(p askPlan) (r usage.Report, fail string) {
 	if n, ok := sys.Uint(sys.TestEnv("ASK_WAIT")); ok && n >= 1 && n <= 60 {
 		limit = time.Duration(n) * time.Second
 	}
-	var c *exec.Cmd
-	var err error
-	t := &talk{limit: limit}
-	switch p.acct.Agent {
-	case "claude":
-		c, err = probeCmd(h, p.exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--safe-mode",
-			"--strict-mcp-config", "--no-session-persistence", "--include-hook-events")
-		t.say = "{\"type\":\"control_request\",\"request_id\":\"1\",\"request\":{\"subtype\":\"get_usage\",\"skip_behaviors\":true}}\n"
-		t.is = func(l string) bool { return strings.Contains(l, "\"type\":\"control_response\"") }
-	case "codex":
-		c, err = probeCmd(h, p.exe, "app-server")
-		t.say = "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"simpleterm\",\"version\":\"" + version.Version + "\"}}}\n"
-		t.after = "\"id\":1,"
-		t.then = "{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"account/rateLimits/read\"}\n"
-		// A response, never a notification that nests an object with that id.
-		t.is = func(l string) bool {
-			return (strings.Contains(l, "\"id\":2,") || strings.Contains(l, "\"id\":2}")) && !strings.Contains(l, "\"method\":")
-		}
-	case "agy":
-		if c, err = probeCmd(h, p.exe, "usage", "--json"); err == nil {
-			err = h.agyEnv(c)
-		}
-	}
+	ask, t := agents[p.acct.Agent].probe(), &talk{limit: limit}
+	c, err := ask.start(h, p.exe, t)
 	if err != nil {
 		return r, usage.Failed
 	}
 	ended := t.run(c)
 	h.TS = testInt("TS", time.Now().Unix())
 	h.Now = h.TS
+	return ask.read(h, t, ended)
+}
+
+// line is the answer that came as a line, as the agent's own reader takes it.
+func (t *talk) line(h *Hook, ended bool, read func(line string, at int64) (usage.Report, string)) (r usage.Report, fail string) {
 	line := t.answer[:min(len(t.answer), 262144)]
 	switch {
-	case p.acct.Agent == "agy":
-		if !ended {
-			return r, usage.Timeout
-		}
-		out, errOut := string(t.out.b), string(t.err.b)
-		return usage.AgyAnswer(out, errOut, !strings.Contains(out, "\"SUCCESS\"") && keychainLocked(), h.TS)
 	case t.hookRan():
 		// The guard against recursion did not hold, or the ask ran as a turn.
 		return r, usage.Spent
@@ -358,10 +308,8 @@ func (h *Hook) askAgent(p askPlan) (r usage.Report, fail string) {
 		return r, usage.Timeout
 	case line == "":
 		return r, usage.Failed
-	case p.acct.Agent == "claude":
-		return usage.ClaudeAnswer(line, h.TS)
 	}
-	return usage.CodexAnswer(line, h.TS)
+	return read(line, h.TS)
 }
 
 // hookRan: Claude Code's output names a hook that ran in the ask (--include-hook-events).
@@ -372,33 +320,6 @@ func (t *talk) hookRan() bool {
 		}
 	}
 	return false
-}
-
-// agyEnv keeps agy's sign-in from opening a browser on the server: the commands that open one
-// fail. In an SSH session agy reads its login from a file alone; where there is none (not
-// macOS) it is not told of SSH, so that it opens the keyring the user signed in to.
-func (h *Hook) agyEnv(c *exec.Cmd) error {
-	drop, add := []string{"BROWSER", "DISPLAY", "WAYLAND_DISPLAY"}, []string{"BROWSER=false"}
-	if runtime.GOOS != "darwin" && len(agyTokens()) == 0 {
-		drop = append(drop, "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")
-	}
-	if !sys.Windows {
-		bin := filepath.Join(h.StDir, "probe", "bin")
-		if err := sys.MkPrivate(bin); err != nil {
-			return err
-		}
-		for _, n := range [...]string{"open", "xdg-open", "sensible-browser", "x-www-browser", "www-browser", "gnome-open", "wslview"} {
-			const fails = "#!/bin/sh\nexit 1\n"
-			if f := filepath.Join(bin, n); sys.Size(f) != int64(len(fails)) {
-				if err := sys.Replace(f, fails, 0o700); err != nil {
-					return err
-				}
-			}
-		}
-		drop, add = append(drop, "PATH"), append(add, "PATH="+bin+":"+os.Getenv("PATH"))
-	}
-	c.Env = sys.EnvWithout(c.Env, drop, add...)
-	return nil
 }
 
 // keychainShut is keychainLocked for this session, looked at once per 5 minutes

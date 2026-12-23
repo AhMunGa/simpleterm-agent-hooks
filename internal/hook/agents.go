@@ -1,13 +1,108 @@
 package hook
 
-import "time"
+import (
+	"io"
+	"strings"
+	"time"
+
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+)
 
 // agent is all that one coding agent's file answers (agent_*.go). The engine asks, and knows no agent by
 // name: a new one is a file and a line in agents, and what it leaves out does not compile.
-// (Requests are the first part of it: AhMunGa/simple-term#2122.)
 type agent interface {
+	app() string // its name in what is sent
+	events
 	requests
+	answers
+	sessions
 }
+
+// events: what its hooks tell, and what the engine does then.
+type events interface {
+	// foreign tells whether another agent runs this one's hook: it has its own, and this does nothing.
+	foreign() bool
+	// begins does what cannot wait until the event is read; false: it need not be read, nothing is to be done.
+	begins(h *Hook) bool
+	// input is the event's text (alone too, where nothing is done with it: Skip).
+	input(args []string, stdin io.Reader) string
+	// reads are the fields of it that are used. Agents name the same things differently (parse).
+	reads() []string
+	// event is what it tells of.
+	event(h *Hook) event
+	// prompts tells whether it asks the person at the agent's prompt (a permission, a question, a form, a
+	// plan to review, the agent waiting for input) or keeps what a later one asks.
+	prompts(h *Hook) prompting
+	// early does what comes before anything of the event is kept, and tells how far it goes.
+	early(h *Hook) reach
+	// enter comes when the waits it ends are over: a sub-agent's hook goes on as its session's. false: the
+	// hook ends here.
+	enter(h *Hook) bool
+	// on is what follows from it. (A sub-agent's start and end the engine tells itself.)
+	on(h *Hook)
+	// work is what on left for later (Job) in a kind of its own.
+	work(h *Hook, j *Job)
+}
+
+// event is what a hook tells of, whatever its agent calls it.
+type event int
+
+const (
+	evOther      event = iota // nothing that the engine has a name for
+	evStart                   // a session started, or goes on
+	evPrompt                  // a turn starts
+	evModelStart              // the model is called
+	evModelEnd                // the model's call is over
+	evAsk                     // a request that the hook may answer
+	evForm                    // a question
+	evAnswered                // a request, or a question, is over
+	evNotice                  // the agent notifies the person
+	evToolStart
+	evToolEnd
+	evToolFail
+	evSubStart // a sub-agent's
+	evSubStop
+	evStop   // the turn's end
+	evFail   // its end on an error
+	evCancel // its end by the person
+	evError  // an error, whatever it ends
+	evCompact
+	evSwitch // to another model
+	evView   // a screen shows the session now
+	evEnd    // the session's
+)
+
+// usualEvents are the names that most agents have from Claude Code, and those of ours (OpenCode's plugin).
+var usualEvents = map[string]event{"SessionStart": evStart, "UserPromptSubmit": evPrompt, "PreInvocation": evModelStart,
+	"PostModelRequest": evModelEnd, "PermissionRequest": evAsk, "Form": evForm, "FormEnd": evAnswered, "ReqEnd": evAnswered,
+	"Notification": evNotice, "PreToolUse": evToolStart, "PostToolUse": evToolEnd, "PostToolUseFailure": evToolFail,
+	"SubagentStart": evSubStart, "SubagentStop": evSubStop, "Stop": evStop, "StopFailure": evFail, "StopCancelled": evCancel,
+	"PostCompact": evCompact, "PostModelSwitch": evSwitch, "View": evView, "SessionEnd": evEnd}
+
+// prompting is whether an event asks the person.
+type prompting int
+
+const (
+	noPrompt  prompting = iota
+	mayPrompt           // the agent's own policy tells later
+	isPrompt
+)
+
+func promptIf(is bool) prompting {
+	if is {
+		return isPrompt
+	}
+	return noPrompt
+}
+
+// reach is how far an event goes.
+type reach int
+
+const (
+	reachAll   reach = iota
+	reachWaits       // it ends waits, no more
+	reachNone
+)
 
 // requests: whose a request is, where its window is seen, and what ends it.
 type requests interface {
@@ -25,10 +120,123 @@ type requests interface {
 	handed(h *Hook) string
 }
 
+// answers: how a request waits for the person's answer in the app, and how the agent is given it.
+type answers interface {
+	// waitKey is the setting that tells how long a hook of it may wait for a device.
+	waitKey() string
+	// shown follows the agent's own window of request id while the hook waits; pid: the agent, 0 not known.
+	shown(h *Hook, pid int, id string) standing
+	// questions are the names its questions have in its event.
+	questions() askFields
+	// others are the session's requests that are open now but id, and the decisions that settle them too; nil:
+	// the agent does not tell of them.
+	others(h *Hook, id string) (ids, settle []string)
+	// cut is what became of a request whose hook the agent ended: "terminal" (answered there) or "gone".
+	cut() string
+	// give is the text that gives it a decision, "" when it has none for it.
+	give(h *Hook, c choice) string
+	// undecided is what it is told by a run that decides nothing, "": nothing.
+	undecided(h *Hook) string
+	// sequences: it passes the terminal sequences of a hook's answer on. signals: it tells the terminal its state
+	// itself (OSC 7501), and a pause has to be said beside that.
+	sequences() bool
+	signals(h *Hook) bool
+}
+
+// sessions: what is known of the agent's sessions and their turns, from its events and its own records.
+type sessions interface {
+	// records tells whether a session has, or gets, a record in file f (sessFile).
+	records(h *Hook, f string) bool
+	// served: one service runs all its sessions, whichever tab shows them.
+	served() bool
+	// version is the agent's, and where it came from ("cache": measured, cachedVersion).
+	version(h *Hook) (v, src string)
+	// config is the variable that moves its own folder, and the folder below home that is no move.
+	config() (name, usual string)
+	// model is the model and effort the session uses, title its name (JSON-escaped), mode how it asks.
+	model(h *Hook) (model, effort string)
+	title(h *Hook) string
+	mode(h *Hook) string
+	// used is the session's context with the limits its files name, or its cost.
+	used(h *Hook) (u *usageLine, cost string)
+	// usedIn reads the same of any session from its files, nil: they do not tell (openSessions).
+	usedIn() func(h *Hook, dir, sid, file string) (*usageLine, string)
+	// probe is how it is asked for its limits, nil: it cannot be.
+	probe() *probe
+
+	// startedBy tells who started a turn (promptOrigin), and which work its prompt reports on.
+	startedBy(h *Hook) (report string)
+	// joins: a report's prompt (id) belongs to the turn (was) that is open.
+	joins(id, was string) bool
+	// endedBy is what only the turn's end tells of who started it (TurnBy).
+	endedBy(h *Hook)
+	// speaks: its events have the last message.
+	speaks() bool
+	// titles: a turn's end may be that of a hidden one that names the thread.
+	titles() bool
+	// lists are the names of its background tasks and its schedules in a turn's end.
+	lists() (tasks, schedules string)
+	// doneWait is for how many seconds another event may still take a done back.
+	doneWait() int64
+	// doing is what session id, of process pid, does now, waiting, running or idle, and since when (epoch
+	// seconds, 0: not told); "" where nothing tells. No agent runs a hook for every turn or window that Esc
+	// closed.
+	doing(h *Hook, id string, pid int) (st string, since int64)
+	// opens tells whether a line of its record starts a turn, and verdict what one says of a turn (failWatch).
+	opens(line string) (turn string, is bool)
+	verdict(line, turn string, at, cut int64) turnVerdict
+}
+
+// standing is the agent's own window of a request beside the hook that waits.
+type standing interface {
+	// answered tells how it is known that the user answered there, "": it is not.
+	answered() string
+	// leave: the hook ends, and the window stands on (still) or does not.
+	leave(still bool)
+}
+
+// untold is a window that nothing shows.
+type untold struct{}
+
+func (untold) answered() string { return "" }
+func (untold) leave(bool)       {}
+
+var usualQuestions = askFields{path: "questions", q: "question", label: "label", free: true}
+
 var agents = map[string]agent{
 	"claude": claude{}, "codex": codex{}, "opencode": openCode{}, "agy": agy{}, "grok": grok{}, "copilot": copilot{},
+	"codex-notify": codexNotify{},
 	// A script's request (simpleterm ask) has no agent.
 	"ask": script{}, "notify": script{},
+}
+
+// byApp is the agent that is app in what is sent, and its name; nil: none.
+func byApp(app string) (name string, a agent) {
+	for name, a := range agents {
+		if _, only := a.(codexNotify); !only && a.app() == app {
+			return name, a
+		}
+	}
+	return "", nil
+}
+
+// servedApp tells whether that agent runs all its sessions in one service.
+func servedApp(app string) bool {
+	_, a := byApp(app)
+	return a != nil && a.served()
+}
+
+// cutShort: "idle" where an agent's record says last that its turn was broken off (end), and nothing went on
+// since (goes); "" for any other.
+func cutShort(file, end string, goes ...string) string {
+	s, _, _ := sys.Tail(file, 256<<10)
+	at := strings.LastIndex(s, end)
+	for _, g := range goes {
+		if strings.LastIndex(s, g) >= at {
+			return ""
+		}
+	}
+	return "idle"
 }
 
 func (h *Hook) agent() agent {
@@ -61,6 +269,7 @@ const (
 	seeNone  see = iota // not there: not yet, or no more
 	seeMine             // it stands
 	seeOther            // another's stands, and this one may come after it
+	seeMaybe            // one stands that may be this one's: not told of yet, but the session waits on
 	seeLost             // nothing can be told
 )
 
@@ -97,21 +306,21 @@ const (
 // waiting call's end, a turn's end, the next prompt, a sub-agent's end, the session's. Never a
 // notification, a tool's start, a view event, or a hook of another session.
 func endsUsual(h *Hook) ending {
-	switch h.Event {
-	case "PostToolUse", "PostToolUseFailure", "postToolUse":
+	switch h.Ev {
+	case evToolEnd, evToolFail:
 		return ending{what: endCall, out: "terminal"}
-	case "UserPromptSubmit", "userPromptSubmitted", "Stop", "StopFailure", "agentStop":
+	case evPrompt, evStop, evFail:
 		return ending{what: endTurn, out: "terminal"}
-	case "StopCancelled":
+	case evCancel:
 		// A report that came after the next prompt ends nothing of the new turn.
 		if !h.turnOther() {
 			return ending{what: endTurn, out: "terminal"}
 		}
-	case "SubagentStop", "subagentStop":
+	case evSubStop:
 		if h.AgentID != "" {
 			return ending{what: endTurn, out: "terminal"}
 		}
-	case "SessionEnd", "sessionEnd":
+	case evEnd:
 		return ending{what: endSession, out: "gone"}
 	}
 	return ending{}
@@ -151,3 +360,49 @@ func (script) watch(*Hook) Watch           { return Watch{} }
 func (script) window(*Hook, *Watch) window { return noWindow() }
 func (script) ends(*Hook) ending           { return ending{} }
 func (script) handed(*Hook) string         { return "n" }
+
+func (script) app() string { return "script" }
+
+func (script) foreign() bool                            { return false }
+func (script) begins(*Hook) bool                        { return true }
+func (script) input(_ []string, stdin io.Reader) string { return readInput(stdin) }
+func (script) reads() []string                          { return nil }
+func (script) event(*Hook) event                        { return evOther }
+func (script) prompts(*Hook) prompting                  { return noPrompt }
+func (script) early(*Hook) reach                        { return reachAll }
+func (script) enter(*Hook) bool                         { return true }
+func (script) on(*Hook)                                 {}
+
+func (script) waitKey() string                             { return "claude_wait" }
+func (script) undecided(*Hook) string                      { return "" }
+func (script) sequences() bool                             { return false }
+func (script) questions() askFields                        { return usualQuestions }
+func (script) others(*Hook, string) (ids, settle []string) { return nil, nil }
+func (script) cut() string                                 { return "gone" }
+func (script) shown(*Hook, int, string) standing           { return untold{} }
+func (script) give(*Hook, choice) string                   { return "" }
+
+func (script) version(*Hook) (v, src string)                                     { return "", "" }
+func (script) config() (name, usual string)                                      { return "", "" }
+func (script) mode(h *Hook) string                                               { return h.PMode }
+func (script) model(*Hook) (model, effort string)                                { return "", "" }
+func (script) title(*Hook) string                                                { return "" }
+func (script) used(*Hook) (u *usageLine, cost string)                            { return nil, "" }
+func (script) usedIn() func(h *Hook, dir, sid, file string) (*usageLine, string) { return nil }
+func (script) startedBy(h *Hook) (report string)                                 { return h.startedUsual() }
+func (script) joins(_, _ string) bool                                            { return false }
+func (script) endedBy(*Hook)                                                     {}
+func (script) speaks() bool                                                      { return true }
+func (script) titles() bool                                                      { return false }
+func (script) lists() (tasks, schedules string)                                  { return "background_tasks", "session_crons" }
+func (script) doneWait() int64                                                   { return 3 }
+func (script) opens(string) (turn string, is bool)                               { return "", false }
+func (script) verdict(string, string, int64, int64) turnVerdict                  { return turnVerdict{} }
+func (script) probe() *probe                                                     { return nil }
+func (script) records(*Hook, string) bool                                        { return false }
+func (script) served() bool                                                      { return false }
+
+func (script) signals(*Hook) bool { return false }
+func (script) work(*Hook, *Job)   {}
+
+func (script) doing(*Hook, string, int) (string, int64) { return "", 0 }

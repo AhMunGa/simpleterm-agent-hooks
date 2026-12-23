@@ -217,7 +217,9 @@ function pendingFile(sessionID) {
   return join(run, "oc." + name + ".pending");
 }
 
-function writePending(sessionID) {
+// Windows refuses to rename over a file that a hook reads just then: again a moment later, with what is
+// open by then.
+function writePending(sessionID, tries = 20) {
   const f = pendingFile(sessionID);
   if (!f) return;
   const ids = [...(pending.get(sessionID) || [])];
@@ -225,7 +227,8 @@ function writePending(sessionID) {
     writeFileSync(f + ".tmp", ids.join("\n") + (ids.length ? "\n" : ""), { mode: 0o600 });
     renameSync(f + ".tmp", f);
   } catch {
-    // no record: the hook then sees no other open request
+    // After the last: no record, the hook then sees no other open request.
+    if (tries > 0 && process.platform === "win32") setTimeout(() => writePending(sessionID, tries - 1), 25).unref?.();
   }
 }
 
@@ -490,7 +493,8 @@ function inLane(sessionID, work) {
 // still tabs (seen), with its tab's values; a session's hooks run with the
 // values of the one TUI it is bound to (#binding, #hook-input).
 const TAB_NAMES = ["TMUX", "TMUX_PANE", "STY", "HERDR_ENV", "HERDR_PANE_ID", "HERDR_SESSION", "HERDR_SOCKET_PATH",
-  "ZELLIJ", "ZELLIJ_PANE_ID", "ZELLIJ_SESSION_ID", "ZELLIJ_SESSION_NAME", "ZELLIJ_SOCKET_DIR"];
+  "ZELLIJ", "ZELLIJ_PANE_ID", "ZELLIJ_SESSION_ID", "ZELLIJ_SESSION_NAME", "ZELLIJ_SOCKET_DIR",
+  "ORCA_PANE_KEY"];
 // Taken out of the service's environment for every hook while claims come.
 const TAB_STRIP = ["LC_SIMPLETERM_TAB", "SIMPLETERM", ...TAB_NAMES, "HERDR_TAB_ID", "HERDR_WORKSPACE_ID", "HERDR_STARTUP_CWD"];
 const MARKER = /^st1-[0-9a-f]{16}$/;
@@ -618,12 +622,11 @@ async function bindTab(root) {
 
 // The hook input field oc_tab (#hook-input).
 function ocTab(b) {
-  const st = b.naming.some((c) => c.st);
-  if (b.bind === "one") return { bind: "one", pid: b.claim.pid, bg: b.bg, st };
+  if (b.bind === "one") return { bind: "one", pid: b.claim.pid, bg: b.bg };
   if (b.bind === "many") {
     const cl = [];
     for (const c of b.naming) if (MARKER.test(c.tab) && !cl.includes(c.tab) && cl.length < 8) cl.push(c.tab);
-    return { bind: "many", n: b.naming.length, cl, st };
+    return { bind: "many", n: b.naming.length, cl };
   }
   return { bind: "none" };
 }
