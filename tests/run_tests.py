@@ -4828,11 +4828,19 @@ def t_v2_usage(s):
         s.check("usage codex: a null limit_id is codex, reached false is not reached",
                 [x["id"] for x in p.get("lims", [])] == ["codex.primary", "codex.secondary"], str(p)[:300])
         # Grok: usage.json of its session (costUsdTicks 10^-10 USD each).
-        # 2.x keeps it in a folder of its own, and goes on there with a session that 1.x began.
-        def grok_cost(folder, tokens):
-            write(s.home / ".grok" / folder / "gk-1" / "usage.json",
-                  json.dumps({"sessionId": "gk-1", "session": {"inputTokens": tokens, "outputTokens": 93, "costUsdTicks": 303420000}}))
-        grok_cost("sessions/%2Fw%2Fgrokproj", 34380)
+        # 2.x keeps it in a folder of its own, and counts from 0 there in a session that 1.x began (measured, 2.0.25: no
+        # costUsdTicks in it, though the model's answer gave a cost).
+        def grok_used(folder, tokens, **more):
+            return write(s.home / ".grok" / folder / "gk-1" / "usage.json",
+                         json.dumps({"sessionId": "gk-1", "session": dict({"inputTokens": tokens, "outputTokens": 93}, **more)}))
+
+        def grok_turn(prompt):
+            got = usage()
+            inp, env = grok_input("Stop", reason="end_turn", promptId=prompt, stopHookActive=False, lastAssistantMessage="Grok done, " + prompt)
+            s.run("claude", inp, env)
+            u = wait_for(got, 20)
+            return json.loads(u[0]).get("cost") if u else None
+        old = grok_used("sessions/%2Fw%2Fgrokproj", 34380, costUsdTicks=303420000)
         got = usage()
         inp, env = grok_input("Stop", reason="end_turn", promptId="p1", stopHookActive=False, lastAssistantMessage="Grok done.")
         s.run("claude", inp, env)
@@ -4840,12 +4848,13 @@ def t_v2_usage(s):
         p = json.loads(u[0]) if u else {}
         s.check("usage grok: cost from usage.json, no limits", p.get("cost") == {"usd": 0.030342, "tok_in": 34380, "tok_out": 93, "scope": "session"}
                 and "lims" not in p and "ctx" not in p, str(p)[:300])
-        grok_cost("agent-host/sessions", 40000)
-        got = usage()
-        inp, env = grok_input("Stop", reason="end_turn", promptId="p2", stopHookActive=False, lastAssistantMessage="Grok done again.")
-        s.run("claude", inp, env)
-        u = wait_for(got, 20)
-        s.check("usage grok 2.x: cost from its own folder", bool(u) and json.loads(u[0]).get("cost", {}).get("tok_in") == 40000, str(u)[:300])
+        grok_used("agent-host/sessions", 40000)
+        c = grok_turn("p2")
+        s.check("usage grok: a session of 1.x that went on in 2.x: the tokens of both, no dollars, as 2.x's are not known",
+                c == {"tok_in": 74380, "tok_out": 186, "scope": "session"}, str(c))
+        unlink_q(old)
+        c = grok_turn("p3")
+        s.check("usage grok 2.x: tokens from its own folder", c == {"tok_in": 40000, "tok_out": 93, "scope": "session"}, str(c))
         s.check("usage: not to the relay", not [r for r in s.records("/v1/ingest") if r["body"]["ev"] == "usage"])
     finally:
         tun.terminate()

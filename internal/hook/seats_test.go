@@ -350,6 +350,47 @@ func TestBeganBehindServer(t *testing.T) {
 	}
 }
 
+// As it takes a prompt, or begins, the only screen of that server is this session's: where that one runs is
+// where it began. At any other event it may be another's.
+func TestBeganByOnlyScreen(t *testing.T) {
+	bin := t.TempDir()
+	for pid, stat := range map[string]string{"1": "1 (init) S 0", "39": "39 (login) S 1", "40": "40 (-zsh) S 39", "41": "41 (codex) S 40"} {
+		putFile(t, filepath.Join(bin, "proc", pid, "stat"), stat+" 0 0\n")
+	}
+	for ev, want := range map[event]string{evStart: "terminal", evPrompt: "terminal", evToolEnd: "", evAsk: "", evStop: ""} {
+		h := seatRun(t)
+		t.Setenv("SIMPLETERM_HOOK_TEST_IDBIN", bin)
+		t.Setenv("SIMPLETERM_HOOK_TEST_IDPPID", "99")
+		h.Agent, h.App, h.Ev, h.Began = "codex", "codex", ev, false
+		h.Tab = &tabid.Tab{St: "c", Why: "daemon", Daemon: true, TUI: 41}
+		if at, _ := h.began(); at != want {
+			t.Errorf("event %d: it began in %q, want %q", ev, at, want)
+		}
+	}
+}
+
+// A hook of another session of OpenCode's service makes no record, nor does a sub-agent's: a prompt does, and
+// what has one keeps it.
+func TestRecordsOpenCode(t *testing.T) {
+	h := seatRun(t)
+	seatProcs(t, func(int) string { return "opencode" }, func() int { return 0 })
+	h.Agent, h.App = "opencode", "opencode"
+	has := func(when string, ev event, claims, parent string, want bool) {
+		t.Helper()
+		h.Ev, h.OC.Claims, h.SubParSession = ev, claims, parent
+		if got := h.sessFile() != ""; got != want {
+			t.Errorf("%s: a record: %v", when, got)
+		}
+	}
+	has("another session's hook", evToolEnd, "one", "", false)
+	has("its start", evStart, "one", "", false)
+	has("a prompt that no tab claims", evPrompt, "", "", false)
+	has("a sub-agent's prompt", evPrompt, "one", "p1", false)
+	has("a prompt", evPrompt, "one", "", true)
+	putFile(t, filepath.Join(h.StDir, "sessions", "opencode", "s1.json"), "{}")
+	has("one that has a record", evToolEnd, "one", "", true)
+}
+
 // Whose prompt counts, and which of two.
 func TestSpokenTo(t *testing.T) {
 	h := seatRun(t)

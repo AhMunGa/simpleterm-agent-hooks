@@ -336,6 +336,12 @@ func (grok) model(h *Hook) (m, e string) {
 }
 
 func (grok) title(h *Hook) string {
+	if wire.IsID(h.RawSid) {
+		if t := usage.GrokTitle(usage.AccountOf(h.Agent).Dir, h.RawSid); t != "" {
+			return t
+		}
+	}
+	// 1.x has it beside the session's record.
 	f := inputFile(h.TPath)
 	if f != "" {
 		s, _ := sys.Head(filepath.Join(filepath.Dir(f), "summary.json"), 65536)

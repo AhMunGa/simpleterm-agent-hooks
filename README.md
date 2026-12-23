@@ -30,7 +30,7 @@ it, and it ends by itself.
 | Codex | permission, plan, done, sign-in | allow, deny, deny with a reason: in the connected app, or from another device when no app is connected (Codex hides its prompt while a hook waits, up to 60 s) | Codex sends OSC 7501 itself | context, limits (the rollout and [asking Codex](#asking-the-agent-for-its-limits)), plan |
 | GitHub Copilot CLI | permission and question (alerts), plan, done, error, sign-in | not yet: its permission hook also runs for calls that never prompt, so it is not used until those can be told apart | no | premium requests, chat and completions quota (from its session events and its own cache) |
 | Antigravity CLI (`agy`) | question, plan, done, error, sign-in; commands, file writes and edits, reads outside the workspace, MCP calls in tmux, herdr and Zellij, or with `agy_wait` | opt-in (`agy_wait`, only while the app is not connected): allow, deny, deny with a reason, approve a plan | agy sends OSC 7501 itself | limits by [asking agy](#asking-the-agent-for-its-limits) (1.5.22 and later) |
-| Grok Build | permission, question and plan (alerts), idle question, done, error, sign-in | no: a Grok hook can block but not approve | no | session tokens and cost |
+| Grok Build | permission, question and plan (alerts), idle question, done, error, sign-in | no: a Grok hook can block but not approve | no | session tokens (1.x: and their cost) |
 | OpenCode 2.x | permission, question (input form, alert), done, error, sign-in | allow, always (the pattern), deny, deny with a reason; device or terminal, first answer wins | the TUI sends OSC 7501 itself | no |
 
 "Alert only" means the device shows that the agent is waiting; you answer in the terminal.
@@ -1022,7 +1022,7 @@ notification.
 | Codex | the last request's tokens (`baseline` 12000, as the Codex TUI counts) | from Codex | primary/secondary windows of each limit id, plan | the session rollout file (with its record's time) and [asking Codex](#asking-the-agent-for-its-limits) |
 | GitHub Copilot CLI | none | none | premium requests, chat and completions (items with a quota; 100 less the remaining percentage, monthly) | the session's `events.jsonl` (the newest model call) and Copilot's `copilot-user-cache.json` (the quota numbers only) |
 | Antigravity CLI | none | none | the windows `agy usage` shows | [asking agy](#asking-the-agent-for-its-limits) |
-| Grok Build | none | none | none; the session's tokens and cost | the session's `usage.json` (2.x: under `agent-host/sessions/`) |
+| Grok Build | none | none | none; the session's tokens, in 1.x their cost too | the session's `usage.json` (2.x: under `agent-host/sessions/`); the tokens of both where a session went from one to the other |
 | OpenCode | none | none | none | |
 
 Every window carries where it came from (`src`: `ask`, `file`, `vendor`) and when it was checked (`at`),
@@ -1249,7 +1249,8 @@ rm -rf ~/.simpleterm
 
 The first line takes SimpleTerm out of every agent. The second also deletes the program, the link files and the
 state; revoke the link in the app. What the agents keep themselves stays: Codex the approvals in its
-`config.toml` (`[hooks.state."simpleterm@simpleterm:…"]`), which count for nothing without the plugin.
+`config.toml` (`[hooks.state."simpleterm@simpleterm:…"]`), which count for nothing without the plugin. A clone that broke
+off under `~/.codex/.tmp` is Codex's own too: it clears it at its next start.
 
 ## Windows
 
