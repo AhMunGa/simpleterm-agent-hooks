@@ -13196,6 +13196,12 @@ def t_daemon_tabid(s):
                     "%s %r %.1f s" % (code, out[-200:], took))
         agent_run([["claude", "--model", "opus"]], ["claude"], cc_event("wk-sub-claude", "Stop", last_assistant_message="done", transcript_path="/nonexistent/t.jsonl"),
                   {"SIMPLETERM_SUBAGENT": "1"})
+        # The user switched the bell of one on by hand (a line of its own); another's is off.
+        write(s.home / ".simpleterm" / "session-alerts", "v=1\nagent\tclaude-code\tv=1\n" + "".join(
+            "claude-code\t%s\t-\t%s\t%d\n" % (sid, level, time.time()) for sid, level in (("wk-bell-on", "needs-reply"), ("wk-bell-off", "none"))))
+        for sid in ("wk-bell-on", "wk-bell-off"):
+            agent_run([["claude", "--model", "opus"]], ["claude"], cc_event(sid, "Stop", last_assistant_message="Which one?", transcript_path="/nonexistent/t.jsonl"),
+                      {"SIMPLETERM_SUBAGENT": "1"})
         # A sub-agent of a tab's session (agent_id, the same process) asks on its session's screen (if/event-v2-turn#sub):
         # with no window nothing is sent; its start is told.
         code, out, took = agent_run([["claude", "--model", "opus"]], ["claude"], v2_perm(session="sa-claude-sub", agent_id="a1b2c3", agent_type="Explore"))
@@ -13214,6 +13220,9 @@ def t_daemon_tabid(s):
                                                                        {q[0] for q in quiet[:-1]}], str(sorted(got)))
         s.check("subordinate: nothing of a worker session is sent, its turn's end neither",
                 not [r for r in ingests(s, None, tctl) if (r.get("plain_json") or {}).get("sid") in {w[0] for w in workers}], str(sorted(got)))
+        bell = {(r.get("plain_json") or {}).get("sid") for r in ingests(s, "done", tctl)}
+        s.check("subordinate: a worker whose bell the user switched on is told as any session, one whose bell is off is not",
+                "wk-bell-on" in bell and "wk-bell-off" not in bell, str(sorted(str(b) for b in bell)))
         s.check("nested: a sub-agent of a tab's session sends no request without a window, and its start is told",
                 "sa-claude-sub" not in got and "sub_start" in states("sa-claude-sub"), "%s %s" % (str(got.get("sa-claude-sub"))[:200], states("sa-claude-sub")))
         s.check("nested: a run of one prompt tells its turn's end",

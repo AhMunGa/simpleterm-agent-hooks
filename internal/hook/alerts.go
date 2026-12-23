@@ -478,6 +478,12 @@ func (h *Hook) alertEarly() {
 	if h.RawSid == "" || (!sys.IsFile(h.alertFile()) && !h.starts()) {
 		return
 	}
+	h.alertSession()
+	h.alertSync()
+}
+
+// alertSession names the session whose line counts: a sub-agent's is its session's.
+func (h *Hook) alertSession() {
 	s := h.RawSid
 	if wire.IsID(h.SubParSession) && wire.IsID(s) {
 		s = h.SubParSession
@@ -486,7 +492,6 @@ func (h *Hook) alertEarly() {
 		h.Al.Sid = s
 	}
 	h.Al.Bg = h.inBackground()
-	h.alertSync()
 }
 
 // alertCounts is what the level kept back of this session: done, error, info.

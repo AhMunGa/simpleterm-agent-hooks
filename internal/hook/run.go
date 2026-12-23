@@ -126,14 +126,14 @@ func Run(agent, mode string, args []string, stdin io.Reader) {
 // agent's session started (a command it ran, its MCP server) has that session's environment and
 // terminal, and nobody at a prompt of its own: nothing of it is sent, recorded or waited for. So
 // for a session started as another's worker in a pane or tab of its own (subordinate), where the
-// process table shows no agent above it. A run of one prompt (claude -p, codex exec, ...) is
+// process table shows no agent above it, but for one whose bell the user switched on (belled). A run of one prompt (claude -p, codex exec, ...) is
 // reported, but asks nobody: no one answers at its prompt, and a wait would only hold it up. A
 // sub-agent of a session (agent_id) runs in the session's own process and is the session's; so is
 // what it asks, for its window stands on the session's screen (if/event-v2-turn#sub). What the
 // process table cannot tell is reported.
 func (h *Hook) ours() bool {
 	why := ""
-	if subordinate() {
+	if subordinate() && !h.belled() {
 		why = "subordinate"
 	} else if o := h.look().Origin(); o.Under != "" {
 		why = "nested under=" + o.Under
@@ -154,6 +154,15 @@ func (h *Hook) ours() bool {
 // own and reports to the one that started it, not to a person.
 func subordinate() bool {
 	return os.Getenv("SIMPLETERM_SUBAGENT") == "1" || os.Getenv("SIMPLETERM_TEAM") != ""
+}
+
+// belled tells whether the user switched this session's bell on by hand: it has a line of its own
+// that lets something through (if/session-alerts-file).
+func (h *Hook) belled() bool {
+	h.alertSession()
+	h.Al.Mk = h.alertMarker()
+	h.alertLevel(false, false, false)
+	return h.Al.Once || (h.ownLevel() != "" && h.ownLevel() != "none")
 }
 
 // asks tells whether the event asks the person at the agent's prompt (a permission, a question,

@@ -525,7 +525,7 @@ as before. A request it skips leaves a line in `agent-hook.log` (`skip nested un
 or tab of its own (a team lead's worker) has no agent above it in the process table, so whoever starts
 it says so in its environment: `SIMPLETERM_SUBAGENT=1`, or a team's name in `SIMPLETERM_TEAM`. The hook
 then sends, records and waits for nothing of it, as for an agent another agent started (Antigravity CLI
-still gets its default answer). A sub-agent of a session runs in the session's own process: its start
+still gets its default answer). Switch its bell on in the app and it is told as any session. A sub-agent of a session runs in the session's own process: its start
 and stop are reported as before, and its permission requests, questions and plans go to the app over
 the SSH tunnel, with who asks, but to no relay link at any level: a sub-agent raises no alert. A sub-agent is told by the agent id in its hook input (`agent_id`, `agentId` or `subagentId`),
 OpenCode's by its child session, Grok Build's own hooks by `subagentType`, Copilot CLI's by the id its
