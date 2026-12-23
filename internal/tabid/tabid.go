@@ -42,7 +42,9 @@ type Tab struct {
 	Mux, Pane, MSess, MSock string
 	St, Tm, Why             string
 	N                       int // -1: not counted
-	Cl                      []string
+	// Front: somebody has the pane in front as this event comes (FrontNow).
+	Front Sign
+	Cl    []string
 	// The hook runs in Codex's daemon; a TUI of the session was looked at; its
 	// environment has a well-formed marker; the multiplexer it runs in; it is
 	// tied to the session by its arguments.
@@ -231,10 +233,8 @@ type kind struct {
 	// which it keeps for each pane (Tab.Blocked reads it), nil where none does.
 	told  func() []string
 	every time.Duration
-	// view is the command that says who looks at the pane, and typed reads from its output whether
-	// a prompt that came just now (seconds since 1970) was typed there; nil where nothing says so.
-	view  func(pane string) []string
-	typed func(out, pane string, now int64) bool
+	// front asks whether somebody has the pane in front, where clients does not tell it (Tab.Front).
+	front func(pane string) Sign
 }
 
 // kinds are the multiplexers in the order that decides when the ancestors do not: herdr
@@ -267,27 +267,6 @@ func init() {
 				return []string{Tool("tmux"), "-u", "-S", sock, "capture-pane", "-p", "-t", pane}
 			},
 			every: time.Second,
-			// A key of the user's moves the time of the client it came by, send-keys moves none
-			// (3.8a, measured). #{pane_id} is the pane that client has in front.
-			view: func(string) []string {
-				sock, _, _ := strings.Cut(os.Getenv("TMUX"), ",")
-				if sock == "" {
-					return nil
-				}
-				return []string{Tool("tmux"), "-u", "-S", sock, "list-clients", "-F", "#{client_activity} #{pane_id}"}
-			},
-			typed: func(out, pane string, now int64) bool {
-				for _, l := range strings.Split(out, "\n") {
-					f := strings.Fields(l)
-					if len(f) != 2 || f[1] != pane {
-						continue
-					}
-					if t, ok := sys.Uint(f[0]); ok && now-t <= 5 {
-						return true
-					}
-				}
-				return false
-			},
 		},
 		{
 			name: "screen",
@@ -307,18 +286,7 @@ func init() {
 				return []string{Tool("herdr"), "pane", "read", pane, "--source", "visible", "--format", "text"}
 			},
 			every: 2 * time.Second,
-			// The pane in front (0.9.5, measured: a tab opened with --no-focus has none).
-			view: func(pane string) []string { return []string{Tool("herdr"), "pane", "get", pane} },
-			typed: func(out, _ string, _ int64) bool {
-				var r struct {
-					Result struct {
-						Pane struct {
-							Focused *bool `json:"focused"`
-						} `json:"pane"`
-					} `json:"result"`
-				}
-				return json.Unmarshal([]byte(out), &r) != nil || r.Result.Pane.Focused == nil || *r.Result.Pane.Focused
-			},
+			front: herdrFront,
 		},
 		{
 			// Zellij (0.46.1, measured) gives a pane its number and its session's name and id. The
@@ -344,16 +312,6 @@ func init() {
 			// it may still be there. What an agent told of itself stands there either way.
 			told:  func() []string { return []string{Tool("zellij"), "action", "list-panes", "--json", "--all"} },
 			every: 2 * time.Second,
-			// One line for each client: its id, the pane it has in front, what runs there.
-			view: func(string) []string { return []string{Tool("zellij"), "action", "list-clients"} },
-			typed: func(out, pane string, _ int64) bool {
-				for _, l := range strings.Split(out, "\n") {
-					if f := strings.Fields(l); len(f) > 1 && f[1] == pane {
-						return true
-					}
-				}
-				return false
-			},
 		},
 		{
 			// Orca (1.4.316, measured) names a pane by its tab and its leaf in one key, too long for
@@ -416,22 +374,6 @@ func (t Tab) ToldCmd() ([]string, time.Duration) {
 		return nil, 0
 	}
 	return k.told(), k.every
-}
-
-// Typed tells whether a prompt that came just now was typed in the hook's own pane: somebody has
-// it in front. An agent gives a prompt to a worker in a pane nobody looks at. Where that cannot be
-// told (no multiplexer, one that does not say, a command that fails) it was typed.
-func (t Tab) Typed(now int64) bool {
-	k := kindOf(t.Mux)
-	if t.Pane == "" || k == nil || k.view == nil {
-		return true
-	}
-	c := k.view(t.Pane)
-	if len(c) == 0 {
-		return true
-	}
-	out, err := sys.Output(time.Second, c[0], c[1:]...)
-	return err != nil || k.typed(out, t.Pane, now)
 }
 
 // Blocked tells from Zellij's list of panes (0.46.1, measured) whether app says in this pane that
@@ -739,13 +681,14 @@ func (d *detector) tmuxClients(sock, pane string) {
 	if id = strings.TrimSpace(id); id == "" {
 		return
 	}
-	l, err := sys.Output(2*time.Second, d.tmux, "-S", sock, "list-clients", "-F", "#{client_pid}:#{session_id}")
+	l, err := sys.Output(2*time.Second, d.tmux, "-S", sock, "list-clients", "-F", "#{client_pid}:#{session_id}:#{client_activity}:#{pane_id}")
 	if err != nil {
 		return
 	}
-	d.t.N = 0
+	d.t.N, d.t.Front = 0, tmuxFront(l, pane, time.Now().Unix())
 	sys.Lines(l, func(s string) {
 		a, b, _ := strings.Cut(s, ":")
+		b, _, _ = strings.Cut(b, ":")
 		if pid, ok := sys.Uint(a); ok && b == id {
 			d.cand(int(pid))
 		}
@@ -843,6 +786,7 @@ func (d *detector) zellijClients() {
 	if !head {
 		return
 	}
+	d.t.Front = zellijFront(l, d.t.Pane)
 	// A name with a blank comes split: its first word is compared.
 	name, _, _ := strings.Cut(d.env("ZELLIJ_SESSION_NAME"), " ")
 	var pids []int

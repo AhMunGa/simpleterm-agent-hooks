@@ -96,24 +96,27 @@ func TestLevels(t *testing.T) {
 		name, text string
 		spoken     string // the sessions spoken to, the latest first
 		over       string // the sessions that ended
+		untold     string // spoken to just now, with nothing to say by whom
 		alerts     string
 		sent       string
 	}{
-		{"its line: all", "v=1\n" + line("s1", "all"), "", "", "all", all},
-		{"its line: needs-reply", "v=1\n" + line("s1", "needs-reply"), "", "", "needs-reply", needs},
-		{"its line: none, though spoken to", "v=1\nplaces\t3\tv=1\n" + line("s1", "none"), "s1", "", "none", ""},
-		{"no line, never spoken to", "v=1\nplaces\t3\tv=1\n", "", "", "none", ""},
-		{"no line, the last one spoken to", "v=1\nplaces\t1\tv=1\n", "s1 s2", "", "needs-reply", needs},
-		{"no line, another was spoken to after it", "v=1\nplaces\t1\tv=1\n", "s2 s1", "", "none", ""},
-		{"no places here", "v=1\nplaces\t0\tv=1\n", "s1", "", "none", ""},
-		{"the lines take the places", "v=1\nplaces\t2\tv=1\n" + line("s2", "all") + line("s3", "needs-reply"), "s1", "", "none", ""},
-		{"a session with a line ended", "v=1\nplaces\t2\tv=1\n" + line("s2", "all") + line("s3", "needs-reply"), "s1", "s3", "needs-reply", needs},
+		{"its line: all", "v=1\n" + line("s1", "all"), "", "", "", "all", all},
+		{"its line: needs-reply", "v=1\n" + line("s1", "needs-reply"), "", "", "", "needs-reply", needs},
+		{"its line: none, though spoken to", "v=1\nplaces\t3\tv=1\n" + line("s1", "none"), "s1", "", "", "none", ""},
+		{"no line, never spoken to", "v=1\nplaces\t3\tv=1\n", "", "", "", "none", ""},
+		{"no line, the last one spoken to", "v=1\nplaces\t1\tv=1\n", "s1 s2", "", "", "needs-reply", needs},
+		{"no line, another was spoken to after it", "v=1\nplaces\t1\tv=1\n", "s2 s1", "", "", "none", ""},
+		{"no places here", "v=1\nplaces\t0\tv=1\n", "s1", "", "", "none", ""},
+		{"the lines take the places", "v=1\nplaces\t2\tv=1\n" + line("s2", "all") + line("s3", "needs-reply"), "s1", "", "", "none", ""},
+		{"a session with a line ended", "v=1\nplaces\t2\tv=1\n" + line("s2", "all") + line("s3", "needs-reply"), "s1", "s3", "", "needs-reply", needs},
 		{"one that is off takes none, and one with a line stands in nobody's way",
-			"v=1\nplaces\t2\tv=1\n" + line("s2", "none") + line("s3", "needs-reply"), "s2 s3 s1", "", "needs-reply", needs},
-		{"no file: three", "", "s2 s3 s1", "", "needs-reply", needs},
-		{"no file: not a fourth", "", "s2 s3 s4 s1", "", "none", ""},
-		{"a file that says no places: three less the lines", "v=1\n" + line("s2", "all") + line("s3", "all"), "s4 s1", "", "none", ""},
-		{"a later format", "v=2\n" + line("s1", "none"), "s1", "", "needs-reply", needs},
+			"v=1\nplaces\t2\tv=1\n" + line("s2", "none") + line("s3", "needs-reply"), "s2 s3 s1", "", "", "needs-reply", needs},
+		{"no file: three", "", "s2 s3 s1", "", "", "needs-reply", needs},
+		{"no file: not a fourth", "", "s2 s3 s4 s1", "", "", "none", ""},
+		{"a file that says no places: three less the lines", "v=1\n" + line("s2", "all") + line("s3", "all"), "s4 s1", "", "", "none", ""},
+		{"a later format", "v=2\n" + line("s1", "none"), "s1", "", "", "needs-reply", needs},
+		{"one of which nothing is told comes after those with a person", "v=1\nplaces\t1\tv=1\n", "s2", "", "s1", "none", ""},
+		{"and takes what they leave", "v=1\nplaces\t2\tv=1\n", "s2", "", "s1", "needs-reply", needs},
 	} {
 		t.Run(f.name, func(t *testing.T) {
 			h := costRun(t)
@@ -125,7 +128,10 @@ func TestLevels(t *testing.T) {
 				costAlerts(t, h, f.text)
 			}
 			for k, sid := range strings.Fields(f.spoken) {
-				_ = sys.Write(h.run("spoke.claude-code."+sid), itoa(now-int64(k)*60)+"\n")
+				_ = sys.Write(h.run("spoke.claude-code."+sid), itoa(now-int64(k)*60)+" 1 claude-code "+sid+"\n")
+			}
+			for _, sid := range strings.Fields(f.untold) {
+				_ = sys.Write(h.run("spoke.claude-code."+sid), itoa(now)+" 0 claude-code "+sid+"\n")
 			}
 			for _, sid := range strings.Fields(f.over) {
 				_ = sys.Write(h.run("over.claude-code."+sid), "")
@@ -179,6 +185,14 @@ func TestSpokenTo(t *testing.T) {
 	sub.SubID = "sub1"
 	sub.spokenTo()
 	may("a sub-agent's prompt", "none")
+	h.PromptBy = "schedule"
+	h.spokenTo()
+	may("a schedule's", "none")
+	h.PromptBy = "user"
+	t.Setenv("SIMPLETERM_SUBAGENT", "1")
+	h.spokenTo()
+	may("one to a session marked as a worker", "none")
+	t.Setenv("SIMPLETERM_SUBAGENT", "")
 	h.spokenTo()
 	may("a prompt", "needs-reply")
 	h.Now += 86401
@@ -188,25 +202,25 @@ func TestSpokenTo(t *testing.T) {
 	may("ended", "none")
 	h.spokenTo()
 	may("resumed and spoken to", "needs-reply")
-	h.Tab.Mux, h.Tab.Pane = "tmux", "%1"
-	_ = os.Remove(h.run("spoke.claude-code.s1"))
+	if sys.Windows {
+		return
+	}
+	// Whether somebody has its pane in front, as herdr says it.
 	bin := t.TempDir()
 	t.Setenv("SIMPLETERM_HOOK_TEST", "1")
 	t.Setenv("SIMPLETERM_HOOK_TEST_IDBIN", bin)
-	t.Setenv("TMUX", "/tmp/x,1,0")
+	h.Tab.Mux, h.Tab.Pane, h.Began = "herdr", "w1:p1", false
 	for _, c := range []struct{ out, want string }{
-		{"1 %1", "none"}, // that client's last key is long ago
-		{itoa(time.Now().Unix()) + " %2", "none"},
-		{itoa(time.Now().Unix()) + " %1", "needs-reply"},
+		{`{"result":{"pane":{"focused":false}}}`, "none"},
+		{`{"result":{"pane":{"focused":true}}}`, "needs-reply"},
+		{"no answer", "needs-reply"},
 	} {
-		if sys.Windows {
-			break
-		}
-		if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\necho '"+c.out+"'\n"), 0o700); err != nil {
+		_ = os.Remove(h.run("spoke.claude-code.s1"))
+		if err := os.WriteFile(filepath.Join(bin, "herdr"), []byte("#!/bin/sh\necho '"+c.out+"'\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		h.spokenTo()
-		may("tmux says "+c.out, c.want)
+		may("herdr says "+c.out, c.want)
 	}
 }
 

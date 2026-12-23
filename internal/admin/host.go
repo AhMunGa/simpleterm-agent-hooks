@@ -32,7 +32,7 @@ import (
 // Caps are what this program offers the app besides its hooks (version --json), so that the app
 // asks by capability, never by comparing versions: admin-v1 is the frame above, the others name
 // their commands (link: link put, set and rm).
-var Caps = []string{"admin-v1", "state", "link", "conf", "alerts", "alerts-default", "reinstall", "setup"}
+var Caps = []string{"admin-v1", "state", "link", "conf", "alerts", "reinstall", "setup"}
 
 // VersionJSON is the answer of version --json.
 func VersionJSON() string {
@@ -266,6 +266,7 @@ type State struct {
 	Values          map[string]string `json:"values"`   // agent-hook.conf's keys that have a line, the value as read
 	Settings        map[string]any    `json:"settings"` // agent-hook.conf as the hooks take it
 	Alerts          File              `json:"alerts"`
+	Bells           []string          `json:"bells"` // the sessions that alert now, "<agent> <sid> <level>"
 	Links           []LinkState       `json:"links"`
 }
 
@@ -273,7 +274,7 @@ type State struct {
 func HostState() State {
 	s := ScanHost()
 	out := State{V: 1, OK: true, Version: version.Version, Caps: Caps, OS: platform(), Source: s.Source, Agents: s.Agents,
-		ReinstallAgents: []string{}, Settings: s.Conf, Values: map[string]string{}, Links: []LinkState{}}
+		ReinstallAgents: []string{}, Settings: s.Conf, Values: map[string]string{}, Bells: []string{}, Links: []LinkState{}}
 	out.Binary, _ = current(installDir())
 	d := stDir()
 	if d == "" {
@@ -289,6 +290,7 @@ func HostState() State {
 	out.Conf, conf = readFile(filepath.Join(d, "agent-hook.conf"), maxConf)
 	out.Values = hook.ConfValues(string(conf))
 	out.Alerts, _ = readFile(filepath.Join(d, "session-alerts"), maxConf)
+	out.Bells = append(out.Bells, hook.Bells()...)
 	out.Links = linkStates(filepath.Join(d, "links"), filepath.Join(d, "run"))
 	return out
 }

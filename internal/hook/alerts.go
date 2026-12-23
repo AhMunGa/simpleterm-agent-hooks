@@ -496,12 +496,12 @@ func (h *Hook) alertCounts() (c [3]int64, ok bool) {
 	return c, true
 }
 
-// alertParams are a state's alerts (the level the session alerts at) and alerts_skipped
-// (if/event-v2-turn#state-alerts).
+// alertParams are a state's alerts (the level the session alerts at), bells (every session of this
+// host that alerts now, for the app's list) and alerts_skipped (if/event-v2-turn#state-alerts).
 func (h *Hook) alertParams() []wire.Param {
 	h.common()
 	h.alertLevel(false, false, false)
-	ps := at(nil, "alerts", h.level())
+	ps := at(at(nil, "alerts", h.level()), "bells", strings.Join(bellTexts(h.bells()), "\n"))
 	if c, ok := h.alertCounts(); ok {
 		ps = at(ps, "askip", itoa(c[0])+" "+itoa(c[1])+" "+itoa(c[2]))
 	}

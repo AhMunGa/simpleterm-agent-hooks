@@ -565,9 +565,7 @@ func (h *Hook) newTurn(prompt string) {
 		h.usageReport()
 		h.printState("running", "")
 	}
-	if h.PromptBy == "user" {
-		h.spokenTo()
-	}
+	h.spokenTo()
 	h.turnRuns()
 	h.sessTurn("running", prompt)
 }

@@ -702,9 +702,8 @@ class Suite:
             # The tab identity (SimpleTerm if/hook-tab-identity) reads no other process and no tmux
             # server here: on the machine running the suite they are the user's. t_v2_tab hands it stand-ins.
             "SIMPLETERM_HOOK_TEST_IDBIN": "none",
-            # Where no session-alerts line applies a relay link whose file says no level is at needs-reply
-            # (if/session-alerts-file#default), which keeps a done or an error from it. The suite runs at all, so that a case's relay sees every
-            # event; a case of the levels themselves passes SIMPLETERM_HOOK_TEST_RELAY_LEVEL="" (NEEDS_REPLY).
+            # A session without a session-alerts line is silent but in a place left over (if/session-alerts-hook#places). The suite runs
+            # at all, so that a case's relay sees every event; a case of the levels themselves passes NEEDS_REPLY or OWN_RULE.
             "SIMPLETERM_HOOK_TEST_RELAY_LEVEL": "all",
             # One long poll is 25 s (poll_wait is no key since 0.19.0); the mock relays answer a poll the hook gave up only
             # when it is over, and every case waits for them at its end, so the suite polls 2 s at a time (a test build only).
@@ -12055,7 +12054,7 @@ def t_alerts_relay(s):
         raw = [r.get("plain") for r in tctl("/_ctl/records")["records"] if r["path"] == "/v1/ingest" and r["body"]["ev"] == "state"
                and (r.get("plain_json") or {}).get("sid") == "sa1"]
         s.check("alerts: a state carries alerts and alerts_skipped after st", bool(raw) and
-                '"st":"running","alerts":"needs-reply","alerts_skipped":{"done":3,"error":0,"info":1}' in raw[-1], str(raw)[:400])
+                '"st":"running","alerts":"needs-reply","bells":["claude-code sa1 needs-reply"],"alerts_skipped":{"done":3,"error":0,"info":1}' in raw[-1], str(raw)[:400])
         s.check("alerts: the relay gets no state", "state" not in relay("sa1"), str(relay("sa1")))
         # sub_start and sub_stop carry alerts too.
         sub = lambda name: json.dumps({"session_id": "sa1", "cwd": "/w", "hook_event_name": name, "agent_id": "ag1", "agent_type": "explore"})
@@ -12106,6 +12105,9 @@ def t_alerts_relay(s):
         s.settle("the place goes on")
         s.check("alerts S4: spoken to after it, another session has the place", len(relay("sd1")) == 1
                 and len(relay("sd2")) == 1, str((relay("sd1"), relay("sd2"))))
+        bells = [p.get("bells") for e, p in tunnel("sd2") if e == "state"][-1:]
+        s.check("alerts S4: a state says who alerts here now, to the tunnel alone", bells == [["claude-code sd2 needs-reply"]]
+                and all("bells" not in p for e, p in evs(s.records(), "sd2")), str(bells))
         run("claude", cc_event("sd2", "SessionEnd", reason="other"), {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_NOW": "1040"})
         perm("sd1", 1050)
         s.settle("the place is given up")
@@ -12583,7 +12585,7 @@ def t_cli(s):
     s.check("cli version", s.cli("version")[:2] == (0, "simpleterm-hook %s\n" % v), str(s.cli("version")))
     s.check("cli version --json: the version and the caps of the admin commands",
             json.loads(s.cli("version", "--json")[1]) == {"v": 1, "version": v,
-                                                           "caps": ["admin-v1", "state", "link", "conf", "alerts", "alerts-default", "reinstall", "setup"]})
+                                                           "caps": ["admin-v1", "state", "link", "conf", "alerts", "reinstall", "setup"]})
     s.check("cli help", s.cli("help")[0] == 0 and "usage vendor" in s.cli("help")[1])
     for a in ((), ("bogus",), ("usage",), ("usage", "ask"), ("usage", "ask", "--agent", "copilot"), ("usage", "read", "--agent", "x"),
               ("scan", "--x"), ("self-update", "--check", "--rollback"), ("image",), ("image", "bogus"), ("image", "preview", "--max", "x"),

@@ -35,6 +35,16 @@ func (h *Hook) tab() *tabid.Tab {
 	return h.Tab
 }
 
+// began is where this session began and what that says of its prompts (tabid.Look.Began), looked
+// up once a run.
+func (h *Hook) began() (string, tabid.Sign) {
+	if !h.Began {
+		h.Began = true
+		h.BeganAt, h.BeganSign = h.look().Began(*h.tab())
+	}
+	return h.BeganAt, h.BeganSign
+}
+
 // inBackground: an OpenCode session in another tab of the TUI it is bound to
 // (if/hook-tab-opencode#events).
 func (h *Hook) inBackground() bool {
@@ -249,6 +259,10 @@ func (h *Hook) common() {
 	a = at(at(a, "mdl", h.Mdl), "eff", h.Eff)
 	t := h.tab()
 	a = at(at(at(at(a, "mux", t.Mux), "pane", t.Pane), "msess", t.MSess), "msock", t.MSock)
+	if h.App != "script" {
+		began, _ := h.began()
+		a = at(a, "began", began)
+	}
 	if t.St != "" {
 		a = at(at(at(a, "tab.st", t.St), "tab.tm", t.Tm), "tab.why", t.Why)
 		// cl goes with n, empty or not (if/hook-tab-identity#tab-field).
