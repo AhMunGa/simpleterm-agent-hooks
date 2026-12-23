@@ -33,10 +33,10 @@ func cleanID(v string) string {
 type waitLink struct{ rid, file string }
 
 // keepAlert keeps the alert about to be sent (rid) to every link as a wait of this
-// session. match: "c <call id>" (the asking tool's start), "r <request id>" (OpenCode:
+// session, also where no link hears of it: an app that connects later asks what waits (Live). match: "c <call id>" (the asking tool's start), "r <request id>" (OpenCode:
 // its answer events), "t" (the same tool with the same input), "n" (no tool end ends it).
 func (h *Hook) keepAlert(rid, match string) {
-	if h.AwSid == "" || len(h.Links) == 0 || h.Spec == nil {
+	if h.AwSid == "" || h.Spec == nil {
 		return
 	}
 	// Only the links the alert goes to are kept: the tunnels, and the relay links whose level
@@ -49,13 +49,10 @@ func (h *Hook) keepAlert(rid, match string) {
 			to = append(to, waitLink{rid, f})
 		}
 	}
-	// A sub-agent's is kept with no link too: its end takes its session's alert back.
-	if len(to) > 0 || h.SubID != "" {
-		// An alert without a request is named by its own rid (if/event-v2-request#res).
-		id := h.Spec.S("req.id")
-		first(&id, rid)
-		h.writeWait(rid, id, match, to)
-	}
+	// An alert without a request is named by its own rid (if/event-v2-request#res).
+	id := h.Spec.S("req.id")
+	first(&id, rid)
+	h.writeWait(rid, id, match, to)
 }
 
 // keep keeps the copies of a request that is handed back to the agent's window: each link
@@ -70,9 +67,6 @@ func (r *request) keep() {
 		if k.told() {
 			to = append(to, waitLink{k.rid, k.l.File})
 		}
-	}
-	if len(to) == 0 && h.SubID == "" {
-		return
 	}
 	h.writeWait(h.Rid, r.id, h.agent().handed(h), to)
 }

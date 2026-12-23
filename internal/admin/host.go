@@ -267,7 +267,7 @@ type State struct {
 	Settings        map[string]any    `json:"settings"` // agent-hook.conf as the hooks take it
 	Alerts          File              `json:"alerts"`
 	Bells           []string          `json:"bells"` // the sessions that alert now, "<agent> <sid> <level> <why> <when> <1 or 0>[ <marker>]"
-	Live            []string          `json:"live"`  // the sessions known to live, "<agent> <sid> <terminal, ssh or -> <marker or ->"
+	Live            []string          `json:"live"`  // the sessions known to live, "<agent> <sid> <waiting, running, idle or -[+<seconds>]> <terminal, ssh or -> <marker or ->"
 	Links           []LinkState       `json:"links"`
 }
 

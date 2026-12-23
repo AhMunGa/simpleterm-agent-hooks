@@ -392,6 +392,13 @@ func TestCodexAppServer(t *testing.T) {
 			&Tab{St: "c", Why: "daemon", Mux: "tmux", N: 2, Cl: []string{mkB, mkC}, Daemon: true}},
 		{"daemon, the notify program", "codex-notify", daemon(tui(50, "codex", mkB), tui(51, "codex -C /w", mkC)), stale, unbound,
 			&Tab{St: "c", Why: "daemon", Mux: "tmux", N: 2, Cl: []string{mkB, mkC}, Daemon: true}},
+		// Outside every tab and multiplexer: the process that tells where the session began.
+		{"daemon, the session's TUI at the desk", "codex", daemon(tui(50, "codex", mkB), tui(51, "codex resume "+sid, "")), stale, unbound,
+			&Tab{St: "b", Mux: "tmux", N: -1, Daemon: true, Judged: true, Tied: true, TUI: 51}},
+		{"daemon, the only TUI at the desk", "codex", daemon(tui(50, "codex", "")), stale, unbound,
+			&Tab{St: "c", Why: "daemon", Mux: "tmux", N: 1, Daemon: true, Judged: true, TUI: 50}},
+		{"daemon, the only TUI in a tab", "codex", daemon(tui(50, "codex", mkB)), stale, unbound,
+			&Tab{St: "c", Why: "daemon", Mux: "tmux", N: 1, Cl: []string{mkB}, Daemon: true, Judged: true, Bound: true}},
 		// --managed-daemon as the last word.
 		{"daemon, its last word", "codex", table{hook, p(90, 1, "codex", "codex app-server --managed-daemon")}, stale, unbound,
 			&Tab{St: "c", Why: "daemon", Mux: "tmux", N: 0, Daemon: true}},

@@ -36,6 +36,8 @@ func (agy) ends(h *Hook) ending {
 
 func (agy) handed(*Hook) string { return "n" }
 
+func (agy) doing(*Hook, string, int) (string, int64) { return "", 0 }
+
 func (agy) watch(h *Hook) Watch {
 	pid, _ := agentPid()
 	w := Watch{Pid: pid, At: h.Start}

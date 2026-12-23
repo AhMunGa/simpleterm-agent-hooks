@@ -52,6 +52,8 @@ func (copilot) window(_ *Hook, w *Watch) window {
 func (copilot) ends(h *Hook) ending { return endsUsual(h) }
 func (copilot) handed(*Hook) string { return "n" }
 
+func (copilot) doing(*Hook, string, int) (string, int64) { return "", 0 }
+
 // copilotOpen is who asks ("" for the session itself) and the id of the open request in events s
 // that the notification's text names; else of the one asked last, within the last seconds, but one with
 // another command only at last: its own may still come. One that was told already is another's.

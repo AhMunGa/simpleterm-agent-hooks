@@ -50,6 +50,8 @@ type fakeAgent struct{ w *subWorld }
 func (f fakeAgent) asks(*Hook) []subAsker { return f.w.may }
 func (f fakeAgent) watch(h *Hook) Watch   { return Watch{Pid: f.w.agent, At: h.Start, Asked: h.SubID} }
 func (fakeAgent) handed(*Hook) string     { return "n" }
+
+func (fakeAgent) doing(*Hook, string, int) (string, int64) { return "", 0 }
 func (fakeAgent) ends(h *Hook) ending {
 	return map[string]ending{"Tool": {what: endCall, out: "terminal"}, "Prompt": {what: endTurn, out: "terminal"},
 		"SubDone": {what: endTurn, out: "terminal"}}[h.Event]

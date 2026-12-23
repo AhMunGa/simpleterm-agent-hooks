@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
 )
@@ -144,7 +145,7 @@ func TestLive(t *testing.T) {
 		s.sign = tabid.Person
 		putSeat(h, s)
 	}
-	want := "claude-code s2 - tmux %3 work, codex s1 terminal -, opencode ses_3 - -"
+	want := "claude-code s2 - - tmux %3 work, codex s1 - terminal -, opencode ses_3 - - -"
 	if got := strings.Join(h.live(), ", "); got != want {
 		t.Errorf("%s\nwant %s", got, want)
 	}
@@ -153,6 +154,76 @@ func TestLive(t *testing.T) {
 	}
 	if n := len(h.live()); n != maxLive {
 		t.Errorf("%d of them", n)
+	}
+}
+
+// What a session does now, also where no app was there to hear of it: a request that stands in it, and
+// what its agent's own record says of a turn that ended with no hook.
+func TestDoing(t *testing.T) {
+	const claudeSays = `{"sessionId":"s1","status":"%s","waitingFor":"%s","statusUpdatedAt":1793231965237}`
+	line := func(kind string) string {
+		return `{"type":"event_msg","payload":{"type":"` + kind + `","turn_id":"t1"}}` + "\n"
+	}
+	for _, c := range []struct {
+		name, agent, record string
+		asks                bool
+		want                string
+	}{
+		{"claude asks", "claude-code", fmt.Sprintf(claudeSays, "waiting", "permission prompt"), false, "waiting+35"},
+		{"claude has a question", "claude-code", fmt.Sprintf(claudeSays, "waiting", "input needed"), false, "waiting+35"},
+		{"claude has a menu open", "claude-code", fmt.Sprintf(claudeSays, "waiting", "dialog open"), false, "-"},
+		{"claude works, its request was answered", "claude-code", fmt.Sprintf(claudeSays, "busy", ""), true, "running+35"},
+		{"claude rests after Esc in the window", "claude-code", fmt.Sprintf(claudeSays, "idle", ""), true, "idle+35"},
+		{"another session is in claude's process", "claude-code", strings.Replace(fmt.Sprintf(claudeSays, "busy", ""), "s1", "s2", 1), true, "waiting+60"},
+		{"codex asks", "codex", line("task_started"), true, "waiting+60"},
+		{"codex works", "codex", line("task_started"), false, "-"},
+		{"codex rests after Esc in the window", "codex", line("task_started") + line("turn_aborted"), true, "idle"},
+		{"codex asks in the turn after it", "codex", line("turn_aborted") + line("task_started"), true, "waiting+60"},
+		{"codex has no record", "codex", "", false, "-"},
+		{"grok asks", "grok-build", "", true, "waiting+60"},
+		{"opencode tells nothing", "opencode", "", false, "-"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := seatRun(t)
+			seatProcs(t, func(int) string { return c.agent }, func() int { return 0 })
+			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+			for name, app := range apps {
+				if agents[name] == nil || app != c.agent {
+					continue
+				}
+				h.Agent, h.AwSid, h.AwWho, h.Links = name, "s1", "m", nil
+				if c.asks {
+					h.Tool = "Bash"
+					h.ask(name + "_perm")
+					h.wait("permission", "shared")
+					fs, _ := filepath.Glob(h.run("aw." + name + ".s1.m.*"))
+					if len(fs) != 1 {
+						t.Fatalf("%d records of the request", len(fs))
+					}
+					at := time.Unix(h.Now-60, 0)
+					_ = os.Chtimes(fs[0], at, at)
+				}
+			}
+			switch f := filepath.Join(t.TempDir(), "rollout.jsonl"); c.agent {
+			case "claude-code":
+				putFile(t, filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "sessions", "7.json"), c.record)
+			case "codex":
+				putFile(t, f, c.record)
+				putFile(t, filepath.Join(h.StDir, "sessions", "codex", "s1.json"), `{"v":1,"sid":"s1","tpath":"`+jsonx.Esc(f)+`"}`)
+			}
+			h.App, h.Al.Sid = "", ""
+			putSeat(h, seat{agent: c.agent, sid: "s1", pid: 7, seen: h.Now, began: "terminal", marker: "-"})
+			if got, want := strings.Join(h.live(), ", "), c.agent+" s1 "+c.want+" terminal -"; got != want {
+				t.Errorf("%q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func putFile(t *testing.T, f, text string) {
+	t.Helper()
+	if err := cmp.Or(os.MkdirAll(filepath.Dir(f), 0o700), os.WriteFile(f, []byte(text), 0o600)); err != nil {
+		t.Fatal(err)
 	}
 }
 

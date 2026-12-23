@@ -492,9 +492,7 @@ func (h *Hook) permission() {
 			return
 		}
 		h.ask(kind)
-		if len(h.Links) > 0 {
-			h.wait("question", "shared")
-		}
+		h.wait("question", "shared")
 		return
 	}
 	d := in.Detail
@@ -510,9 +508,7 @@ func (h *Hook) permission() {
 	if h.Agent == "codex" {
 		mode = "hidden"
 	}
-	if len(h.Links) > 0 {
-		h.wait("permission", mode)
-	}
+	h.wait("permission", mode)
 }
 
 func (h *Hook) sessionEnd() {
@@ -852,9 +848,7 @@ func (h *Hook) agyStop() {
 		_ = sys.Remove(f)
 		h.MsgF = "approve plan"
 		h.ask("agy_plan")
-		if len(h.Links) > 0 {
-			h.wait("question", "agyplan")
-		}
+		h.wait("question", "agyplan")
 		h.turnEnded()
 		h.turnCleanup()
 		h.sessTurn("idle", "")

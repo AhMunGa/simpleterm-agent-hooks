@@ -114,8 +114,8 @@ func bellTexts(bs []Chosen) (w []string) {
 const maxLive = 64
 
 // Live are the sessions known to live here, for simpleterm-hook state: the app shows also those begun
-// in no tab or pane that it reads. <agent> <sid> <terminal, ssh or -> <marker or ->, and nothing that was
-// said in them. One that ended is not among them (living).
+// in no tab or pane that it reads. <agent> <sid> <waiting, running, idle or -, and +<seconds it has been so>
+// where that is known> <terminal, ssh or -> <marker or ->, and nothing that was said in them. One that ended is not among them (living).
 func Live() []string {
 	h := New("notify", "")
 	if h == nil {
@@ -125,12 +125,59 @@ func Live() []string {
 }
 
 func (h *Hook) live() (w []string) {
+	asks := h.asking()
 	for _, s := range h.living() {
 		if len(w) < maxLive {
-			w = append(w, strings.Join([]string{s.agent, s.sid, s.began, s.marker}, " "))
+			w = append(w, strings.Join([]string{s.agent, s.sid, h.doing(s, asks), s.began, s.marker}, " "))
 		}
 	}
 	return w
+}
+
+// doing is what session s does now, "-" where nothing tells more than its record. What its agent says goes
+// before a request that no hook ended.
+func (h *Hook) doing(s seat, asks map[string]int64) string {
+	for name, app := range apps {
+		if a := agents[name]; a != nil && app == s.agent {
+			st, since := a.doing(h, s.sid, s.pid)
+			if at := asks[name+"."+sidKey(s.sid)]; st == "" && at > 0 {
+				st, since = "waiting", at
+			}
+			if st != "" && since > 0 {
+				st += "+" + itoa(max(h.Now-since, 0))
+			}
+			return cmp.Or(st, "-")
+		}
+	}
+	return "-"
+}
+
+// asking are the sessions that a request stands in, their own or a sub-agent's, and since when the first of
+// them does (run/aw...).
+func (h *Hook) asking() map[string]int64 {
+	asks := map[string]int64{}
+	put := func(key string, at int64) {
+		if was := asks[key]; was == 0 || at < was {
+			asks[key] = at
+		}
+	}
+	es, _ := os.ReadDir(h.runDir())
+	for _, e := range es {
+		// aw.<agent>.<session>.<who>.<rid>
+		if p := strings.Split(e.Name(), "."); len(p) == 5 && p[0] == "aw" && wire.IsHex(p[4], 16) {
+			st, err := e.Info()
+			if err != nil {
+				continue
+			}
+			put(p[1]+"."+p[2], st.ModTime().Unix())
+			if rec, err := sys.Head(h.run(e.Name()), 65536); err == nil {
+				if s, ok := subOf(h.run(e.Name()), rec); ok {
+					put(p[1]+"."+s.key, st.ModTime().Unix())
+				}
+			}
+		}
+	}
+	return asks
 }
 
 // seat is what this host keeps of a session, in two files that no two events write from what they
