@@ -2,6 +2,7 @@ package setup
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +25,10 @@ import (
 func TestMain(m *testing.M) {
 	switch strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") {
 	case "codex":
+		if len(os.Args) == 2 && os.Args[1] == "--version" {
+			fmt.Println(cmp.Or(os.Getenv("SETUP_TEST_CODEX_IS"), "codex-cli 0.180.0"))
+			os.Exit(0)
+		}
 		os.Exit(standIn(os.Args[1:]))
 	case "copilot":
 		fmt.Println(os.Getenv("SETUP_TEST_COPILOT"))
@@ -405,8 +410,14 @@ func TestNeverStarted(t *testing.T) {
 	if got := Look(); len(got) != 0 {
 		t.Errorf("reads alone found %+v", got)
 	}
-	for copilot, want := range map[string]string{"copilot version: v1.34.1": "claude-code codex antigravity opencode", "GitHub Copilot CLI 1.0.118.": "claude-code codex antigravity opencode copilot-cli"} {
+	for _, c := range []struct{ copilot, codex, want string }{
+		{"copilot version: v1.34.1", "", "claude-code codex antigravity opencode"},
+		{"GitHub Copilot CLI 1.0.118.\nRun 'copilot update' to check for updates.", "", "claude-code codex antigravity opencode copilot-cli"},
+		{"Cannot find GitHub Copilot CLI", "codex 1.2.0, a codec", "claude-code antigravity opencode"},
+	} {
+		copilot, want := c.copilot, c.want
 		t.Setenv("SETUP_TEST_COPILOT", copilot)
+		t.Setenv("SETUP_TEST_CODEX_IS", c.codex)
 		r := Run(false)
 		var got []string
 		for _, a := range r.Agents {
@@ -417,6 +428,9 @@ func TestNeverStarted(t *testing.T) {
 		}
 		if !r.Done("setup") || strings.Join(got, " ") != want {
 			t.Errorf("%s: %v", copilot, got)
+		}
+		if _, err := os.Lstat(h.in(".codex")); (err == nil) != strings.Contains(want, "codex") {
+			t.Errorf("%s: a folder for codex: %v", c.codex, err == nil)
 		}
 		if n := len(Look()); n != len(got) {
 			t.Errorf("reads alone then: %d", n)

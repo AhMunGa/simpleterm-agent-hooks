@@ -208,6 +208,16 @@ func widen() bool {
 
 var reNumber = regexp.MustCompile(`(\d+)\.(\d+)\.(\d+)`)
 
+// says: asked for its version, the command answers as the agent does, and is not another program of its name.
+func (p plain) says(its *regexp.Regexp) bool {
+	x := p.executable()
+	if x == "" {
+		return false
+	}
+	out, _ := hook.AgentOutput(15*time.Second, x, "--version")
+	return its.MatchString(out)
+}
+
 // atLeast: the agent's command names a version of at least want; one that names none counts.
 func (p plain) atLeast(want ...int) bool {
 	x := p.executable()
@@ -351,14 +361,9 @@ func (c copilot) found(h *host) bool { return sys.IsDir(c.dir(h)) }
 func (c copilot) files() []file      { return from("copilot", "hooks", "simpleterm.json") }
 
 // (AWS has a copilot of its own.)
-func (c copilot) hasCommand() bool {
-	x := c.executable()
-	if x == "" {
-		return false
-	}
-	out, _ := hook.AgentOutput(15*time.Second, x, "--version")
-	return strings.Contains(out, "GitHub")
-}
+var reCopilot = regexp.MustCompile(`(?m)^GitHub Copilot CLI v?\d+\.\d+`)
+
+func (c copilot) hasCommand() bool { return c.says(reCopilot) }
 func (c copilot) off(p *place) offness {
 	var s struct {
 		NoHooks bool `json:"disableAllHooks"`

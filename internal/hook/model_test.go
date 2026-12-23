@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // mdl and eff of each agent (SimpleTerm if/hook-events-identification#model): from the hook
@@ -176,6 +177,17 @@ func TestModelInfo(t *testing.T) {
 		write(filepath.Join(own, "grok-session-effort"), text)
 		m, e = run("grok", "", `{"hook_event_name":"UserPromptSubmit","sessionId":"33333333","cwd":"/w"}`)
 		check("grok 2.x", m, e, want[0], want[1])
+	}
+	// 1.x goes on with it, and 2.x again: each writes its own file anew.
+	write(filepath.Join(own, "grok-session-effort"), "grok-5\nhigh")
+	old := filepath.Join(d, "grok", "sessions", "%2Fw", "33333333", "summary.json")
+	for k, want := range []string{"grok-4.6", "grok-5"} {
+		at := time.Now().Add(time.Duration(k+1) * time.Minute)
+		if err := os.Chtimes([]string{old, filepath.Join(own, "grok-session-effort")}[k], at, at); err != nil {
+			t.Fatal(err)
+		}
+		m, e = run("grok", "", `{"hook_event_name":"UserPromptSubmit","sessionId":"33333333","cwd":"/w"}`)
+		check("grok, the version that went on with it last", m, e, want, "high")
 	}
 
 	// Antigravity CLI: the first prompt's settings change, then a reply's id.
