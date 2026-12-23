@@ -90,7 +90,7 @@ W4 hook, running event of codex s9, marker tab st1-0123456789abcdef, now 200
    after  "v=1\ncodex\ts9\ttab st1-0123456789abcdef\tall\t200\textra\n"
 W11 hook, running event of opencode ses_b with bg 1, marker tmux %3, now 200
    before "v=1\nopencode\tses_a\ttmux %3\tnone\t100\n"
-   after  unchanged; the level of ses_b is that of #default
+   after  unchanged; ses_b has no line
 W12 hook, screen-change state of opencode ses_b without bg, marker tmux %3, now 200
    before "v=1\nopencode\tses_a\ttmux %3\tnone\t100\n"
    after  unchanged

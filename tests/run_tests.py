@@ -4569,6 +4569,8 @@ def v2_run_case(s, case, conf=None, want_n=0):
             link, ev, rid = f.name.split(".")[:3]
             if rid in (V2_RID, V2_URID):
                 text = f.read_bytes().decode("utf-8", "replace").replace(pv, '"pv":"@PV@"')
+                # A place left over says when its session got its prompt: this run's clock.
+                text = re.sub(r' free \d+"', ' free @NOW@"', text)
                 got.append("%s %s %s" % (V2_LINK_NAMES.get(link, link), ev, text))
         return sorted(got), outs
     finally:
@@ -11729,7 +11731,7 @@ HOOK_APP = {"claude": "claude-code", "codex": "codex", "codex-notify": "codex", 
 
 def al_all(s, *sessions):
     """A session-alerts file in which each session (app, sid) is at all, with those agents' lines: for a case about a done
-    or an error on a relay link, which is at needs-reply where the levels do not apply
+    or an error on a relay link, which a session without a line does not send
     (if/session-alerts-file#default). Write it after s.setup, which removes ~/.simpleterm."""
     apps = []
     for a, _ in sessions:
@@ -11844,9 +11846,6 @@ def t_alerts_vectors(s):
         if nl:
             g = al_lookup(s, agent, nl.group(1), marker)
             s.check("alerts %s: then %s has no line" % (vid, nl.group(1)), g[0] == "-", str(g))
-        if "that of #default" in after_l:
-            g = al_lookup(s, agent, sid, marker, "1" if bg else "")
-            s.check("alerts %s: then %s has no line" % (vid, sid), g[0] == "-", str(g))
 
 
 def t_alerts_file(s):
@@ -12054,7 +12053,7 @@ def t_alerts_relay(s):
         raw = [r.get("plain") for r in tctl("/_ctl/records")["records"] if r["path"] == "/v1/ingest" and r["body"]["ev"] == "state"
                and (r.get("plain_json") or {}).get("sid") == "sa1"]
         s.check("alerts: a state carries alerts and alerts_skipped after st", bool(raw) and
-                '"st":"running","alerts":"needs-reply","bells":["claude-code sa1 needs-reply hand 100"],"alerts_skipped":{"done":3,"error":0,"info":1}' in raw[-1], str(raw)[:400])
+                re.search(r'"st":"running","alerts":"needs-reply","bells":\["claude-code sa1 needs-reply hand \d+"\],"alerts_skipped":\{"done":3,"error":0,"info":1\}', raw[-1]), str(raw)[:400])
         s.check("alerts: the relay gets no state", "state" not in relay("sa1"), str(relay("sa1")))
         # sub_start and sub_stop carry alerts too.
         sub = lambda name: json.dumps({"session_id": "sa1", "cwd": "/w", "hook_event_name": name, "agent_id": "ag1", "agent_type": "explore"})
@@ -12542,10 +12541,10 @@ def t_release_build(s):
     p = s.proc_run([str(rel), "hook", "claude"], input=cc_event("rel", "Stop", stop_hook_active=False, last_assistant_message="x", background_tasks=[], session_crons=[]).encode(),
                    env=env, cwd=str(s.tmp), timeout=60)
     skip = s.home / ".simpleterm" / "relay-skip" / "log"
-    wait_for(lambda: skip.exists() and "done needs-reply" in skip.read_text(), 20)
+    wait_for(lambda: skip.exists() and "done none" in skip.read_text(), 20)
     s.settle("the release build's background send")
-    s.check("release build: no test relay level, a done at needs-reply stays off the relay",
-            p.returncode == 0 and not ingests(s) and skip.exists() and "claude-code done needs-reply" in skip.read_text(),
+    s.check("release build: no test relay level, a session nobody chose or spoke to is silent",
+            p.returncode == 0 and not ingests(s) and skip.exists() and "claude-code done none" in skip.read_text(),
             "%s %s" % (ingests(s), skip.read_text() if skip.exists() else "no skip log"))
     p = s.proc_run([str(rel), "__test", "home", "claude"], env=env, cwd=str(s.tmp), timeout=60, stdin=subprocess.DEVNULL)
     s.check("release build: no test mode", p.returncode == 2 and p.stdout == b"", "%s %r" % (p.returncode, p.stdout))
