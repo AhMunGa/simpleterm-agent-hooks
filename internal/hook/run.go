@@ -454,6 +454,10 @@ func (h *Hook) handle() {
 	case "claude:SubagentStart", "grok:SubagentStart", "copilot:subagentStart", "codex:SubagentStart", "opencode:SubagentStart":
 		h.sendState("sub_start", nil)
 	case "claude:SubagentStop", "grok:SubagentStop", "copilot:subagentStop", "codex:SubagentStop", "opencode:SubagentStop":
+		if h.Agent == "codex" && h.AgentID != "" {
+			// A hook of it that waits sees that it ended (answeredLocally).
+			_ = sys.Append(h.run(h.Sid+".res"), itoa(time.Now().Unix())+" sub "+h.AgentID+"\n")
+		}
 		h.sendState("sub_stop", nil)
 	case "claude:SessionEnd", "grok:SessionEnd", "copilot:sessionEnd", "codex:SessionEnd":
 		h.sessionEnd()
@@ -663,6 +667,10 @@ func (h *Hook) claude() {
 		h.stopFlow()
 		h.sessTurn("idle", "")
 	case "StopFailure":
+		// As its Stop.
+		if h.AgentID != "" {
+			return
+		}
 		h.noteTurn()
 		h.failed(h.told(), h.Last)
 		h.usageReport()
@@ -912,23 +920,14 @@ func (h *Hook) grok() {
 		h.newTurn(h.Prompt)
 	case "PreToolUse":
 		// Which tool asks next: the Notification of a permission prompt names none.
-		h.keepFacts("pre.", "grokpre", "toolName", "toolUseId", "toolInput")
 		// And whose it is: a sub-agent's prompt comes as its session's.
-		if h.SubID != "" {
-			_ = sys.Write(h.run(h.Sid+".grokpre.sub"), h.SubID+"\n"+h.SubType+"\n"+h.SubName+"\n")
-		} else {
-			_ = os.Remove(h.run(h.Sid + ".grokpre.sub"))
-		}
+		h.grokKeep()
 		// The asking tool's call id, per tool: a parallel call's start must not replace it.
 		if h.Tool == "exit_plan_mode" || h.Tool == "ask_user_question" {
 			_ = sys.Write(h.run(h.Sid+".grokcall."+h.Tool), h.ToolUseID)
 		}
 	case "PostToolUse":
-		for _, l := range h.keptFacts("grokpre", 24*time.Hour) {
-			if l.P == "pre.toolUseId" && l.V == h.ToolUseID && l.V != "" {
-				_ = os.Remove(h.run(h.Sid + ".grokpre"))
-			}
-		}
+		h.grokRan()
 	case "Notification":
 		// Grok asks in its own prompt and takes no answer from a hook: alerts only.
 		nt, call := h.NType, ""
@@ -954,16 +953,15 @@ func (h *Hook) grok() {
 			return
 		}
 		h.MsgF = h.Last
-		h.addFacts(h.keptFacts("grokpre", 10*time.Minute))
-		if nt == "permission_prompt" {
-			if s, _ := sys.Head(h.run(h.Sid+".grokpre.sub"), 1024); wire.IsID(sys.LineOf(s, 1)) {
-				h.SubID, h.SubType, h.SubName = sys.LineOf(s, 1), sys.LineOf(s, 2), sys.LineOf(s, 3)
-			}
-		}
-		h.ask("grok_notif", wire.Param{K: "ntype", V: nt})
 		// The plan's review and the question end with their tool's call; a permission prompt
 		// names no call.
 		match := "n"
+		if nt == "permission_prompt" {
+			match = h.grokAsks()
+		} else {
+			h.addFacts(h.keptFacts("grokpre", 10*time.Minute))
+		}
+		h.ask("grok_notif", wire.Param{K: "ntype", V: nt})
 		if call != "" {
 			match = h.keptCall("grokcall." + call)
 		}
@@ -1024,6 +1022,7 @@ func (h *Hook) copilot() {
 		default:
 			return
 		}
+		h.copilotAsks()
 		h.MsgF = h.Last
 		h.ask("cop_notif")
 		h.keepAlert(h.Rid, match)

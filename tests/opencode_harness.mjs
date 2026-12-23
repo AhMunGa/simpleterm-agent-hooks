@@ -194,6 +194,11 @@ if (kind === "tui") {
         : {}),
       session: {
         get: async ({ sessionID }) => {
+          const left = (scenario.fails || {})[sessionID];
+          if (left > 0) {
+            scenario.fails[sessionID] -= 1;
+            throw new Error("not now");
+          }
           const dl = delays[sessionID];
           if (dl && dl.times > 0) {
             dl.times -= 1;

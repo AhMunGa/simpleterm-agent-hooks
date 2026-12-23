@@ -64,6 +64,7 @@ type Hook struct {
 	// Whose kept waits these are (waits.go): the event's own session, and m or
 	// a<subagent>.
 	AwSid, AwWho string
+	Follows      int    // the process that watches the window of the wait it keeps (subStands), 0: none
 	Last         string // the last assistant message
 	InputCut     bool
 

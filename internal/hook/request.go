@@ -164,6 +164,7 @@ func (h *Hook) wait(ev, mode string) {
 	if r.mode == "shared" || r.mode == "hidden" {
 		r.relink(r.mode == "shared")
 	}
+	h.subStands(h.Rid, os.Getpid())
 	r.sendAll()
 	for _, k := range r.links {
 		r.poll(k)
@@ -647,6 +648,9 @@ func (h *Hook) resultEvent(scope, id, rrid, out, what string) *Event {
 // finish tells every link that took the request how it ended, in the background. from
 // is the link whose decision applied.
 func (r *request) finish(out string, from *reqLink, act string) {
+	if out != "window" || r.id == "" || r.h.AwSid == "" {
+		r.h.subGone(r.h.Rid)
+	}
 	if r.id == "" {
 		return
 	}

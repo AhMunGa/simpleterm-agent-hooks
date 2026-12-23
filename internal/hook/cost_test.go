@@ -159,25 +159,38 @@ func TestLinkLevels(t *testing.T) {
 	}
 }
 
-// A sub-agent raises no alert: at any level no relay link gets its request, and none its end; the
-// tunnel gets both.
-func TestSubAgentNoRelay(t *testing.T) {
-	ra, tun := newFake(t), newFake(t)
+// A sub-agent raises no alert: no relay link gets its request, at any level. Its session alerts once
+// while any of them waits, at its own level, and that is taken back after the last of them. The
+// tunnel gets all of it.
+func TestSubAgentAlert(t *testing.T) {
+	spawn := spawnFed
+	spawnFed = func(_ string, _ *os.File, args ...string) error { RunJobs(args[1]); return nil }
+	t.Cleanup(func() { spawnFed = spawn })
+	ra, rb, tun := newFake(t), newFake(t), newFake(t)
 	h := costRun(t)
-	costLevel(t, costLink(t, h, idR, ra.URL, false, false), "all")
+	costLevel(t, costLink(t, h, idR, ra.URL, false, false), "needs-reply")
+	costLevel(t, costLink(t, h, idR2, rb.URL, false, false), "none")
 	costLink(t, h, idT, tun.URL, false, true)
-	h.AwSid, h.AwWho, h.SubID = "s1", "asub1", "sub1"
-	asEvent(h, "question", false)
-	h.keepAlert(h.Rid, "n")
-	h.deliver(&Job{Kind: "send", Ev: h.newEvent("question", h.Rid), Scope: "all", Hold: h.holdRelays("question", h.Rid)})
-	h.jobs = nil
-	h.endWaits("terminal", false, "")
-	if len(h.jobs) != 1 {
-		t.Fatalf("jobs %+v", h.jobs)
+	got := func(when string, a, b, c int) {
+		t.Helper()
+		if x, y, z := len(ra.got("/v1/ingest")), len(rb.got("/v1/ingest")), len(tun.got("/v1/ingest")); x != a || y != b || z != c {
+			t.Errorf("%s: the relays got %d and %d, the tunnel %d; want %d, %d and %d", when, x, y, z, a, b, c)
+		}
 	}
-	h.sendResults(h.jobs[0].To)
-	if a, b := len(ra.got("/v1/ingest")), len(tun.got("/v1/ingest")); a != 0 || b != 2 {
-		t.Errorf("the relay got %d, the tunnel %d; want 0 and 2", a, b)
+	var subs []*Hook
+	for _, who := range []string{"sub1", "sub2"} {
+		c := *h
+		c.AwSid, c.AwWho, c.SubID = "s1", "a"+who, who
+		asEvent(&c, "question", false)
+		c.keepAlert(c.Rid, "n")
+		c.deliver(&Job{Kind: "send", Ev: c.newEvent("question", c.Rid), Scope: "all", Hold: c.holdRelays("question", c.Rid)})
+		subs = append(subs, &c)
+	}
+	got("two ask", 1, 0, 3)
+	for k, c := range subs {
+		c.endWaits("terminal", false, "")
+		c.flush()
+		got("ended "+c.SubID, 1+k, 0, 4+2*k)
 	}
 }
 

@@ -413,11 +413,18 @@ async function sessionInfo(ctx, sessionID) {
 
 async function parentOf(ctx, sessionID) {
   let parent = sessions.parent.get(sessionID);
-  if (parent === undefined) {
-    parent = (await sessionInfo(ctx, sessionID)).parentID || "";
-    sessions.parent.set(sessionID, parent);
+  // A session that could not be read is asked again, and not remembered as one
+  // without a parent: its subagent would ask as a session of its own.
+  for (const ms of [0, 200, 1000]) {
+    if (parent !== undefined) break;
+    if (ms) await new Promise((done) => setTimeout(done, ms));
+    try {
+      const info = await ctx.session.get({ sessionID });
+      parent = (info && info.parentID) || "";
+      sessions.parent.set(sessionID, parent);
+    } catch {}
   }
-  return parent;
+  return parent || "";
 }
 
 // The background shells of the session or of a direct child that were still

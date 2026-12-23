@@ -48,7 +48,8 @@ func (h *Hook) keepAlert(rid, match string) {
 			to = append(to, waitLink{rid, f})
 		}
 	}
-	if len(to) > 0 {
+	// A sub-agent's is kept with no link too: its end takes its session's alert back.
+	if len(to) > 0 || h.SubID != "" {
 		h.writeWait(rid, h.Spec.S("req.id"), match, to)
 	}
 }
@@ -66,7 +67,7 @@ func (r *request) keep() {
 			to = append(to, waitLink{k.rid, k.l.File})
 		}
 	}
-	if len(to) == 0 {
+	if len(to) == 0 && h.SubID == "" {
 		return
 	}
 	match := "n"
@@ -105,6 +106,9 @@ func (h *Hook) writeWait(rid, id, match string, to []waitLink) {
 		b.WriteString("f " + d.field + " " + d.sum + "\n")
 	}
 	_ = sys.Write(h.run("aw."+h.Agent+"."+h.AwSid+"."+h.AwWho+"."+rid), b.String())
+	if h.SubID != "" {
+		h.subStands(rid, h.Follows)
+	}
 }
 
 type fieldDigest struct{ field, sum string }
@@ -224,6 +228,7 @@ func (h *Hook) endWaits(out string, toolEnd bool, req string) {
 			continue
 		}
 		_ = os.Remove(mine)
+		h.subGone(name[strings.LastIndexByte(name, '.')+1:])
 		if age > time.Hour {
 			continue
 		}
@@ -312,6 +317,9 @@ func (h *Hook) waitEnds() {
 			h.endWaits("terminal", false, "")
 		}
 	case "SessionEnd", "sessionEnd":
+		if h.SubID == "" {
+			h.subsEnd()
+		}
 		h.endWaits("gone", false, "")
 	}
 }

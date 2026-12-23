@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -323,10 +324,13 @@ func (h *Hook) parse() {
 	}
 	h.DirV = h.Cwd
 	h.CwdF = jsonx.Norm(jsonx.Base(h.Cwd), false)
-	if wire.IsID(h.AgentID) {
-		h.SubID = h.AgentID
+	if h.AgentID != "" {
+		// A name that is no id (name@team) is a sub-agent's all the same.
+		h.SubID = reNoID.ReplaceAllString(h.AgentID[:min(len(h.AgentID), 128)], ".")
 	}
 }
+
+var reNoID = regexp.MustCompile("[^A-Za-z0-9._:-]")
 
 // --- sub-agents (if/event-v2-turn#sub) ----------------------------------------------------------
 
@@ -397,8 +401,9 @@ func (h *Hook) subAgent() bool {
 		return h.AgentID != "" || h.SubType == ""
 	case "copilot:subagentStart":
 		// Its own hooks come under its id, a request without agentId: known from here (ofSubAgent).
+		// Line 3: what it is (copilotAsks).
 		if wire.IsID(h.AgentID) && wire.IsID(h.RawSid) && h.AgentID != h.RawSid {
-			_ = sys.Write(h.run(sidKey(h.AgentID)+".subof"), h.RawSid+"\n")
+			_ = sys.Write(h.run(sidKey(h.AgentID)+".subof"), h.RawSid+"\n\n"+jsonx.Trim(h.SubType, 64, 256)+"\n")
 		}
 	case "copilot:userPromptSubmitted", "copilot:agentStop":
 		if h.AgentID != "" && h.RawSid == h.AgentID {
@@ -409,8 +414,11 @@ func (h *Hook) subAgent() bool {
 		}
 	case "agy:PreInvocation", "agy:Stop":
 		if p := h.agyUp(); p != "" {
-			if h.Event == "Stop" && h.agyLift(p) {
-				h.sendState("sub_stop", nil)
+			if h.Event == "Stop" {
+				h.agyCallOver()
+				if h.agyLift(p) {
+					h.sendState("sub_stop", nil)
+				}
 			}
 			return false
 		}

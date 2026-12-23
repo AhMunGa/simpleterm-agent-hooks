@@ -609,7 +609,7 @@ func (h *Hook) holdRelays(ev, rid string) holds {
 	h.alertLevel(false, false, false)
 	// A sub-agent raises no alert (if/session-alerts-hook#sub): the tunnels get its request, for the
 	// app's card and its row, and no relay link does, at any level.
-	if h.SubID != "" {
+	if h.SubID != "" || h.AgentID != "" {
 		for _, l := range relays {
 			out[l.ID] = true
 		}

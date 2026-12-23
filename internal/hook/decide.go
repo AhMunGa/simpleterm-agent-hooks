@@ -198,8 +198,8 @@ func agentPid() (agent int, shells []int) {
 	return 0, shells
 }
 
-// resFile holds what the session did since: "<second> turn -" for a prompt,
-// "<second> tool <fingerprint>" for a tool that ran.
+// resFile holds what the session did since: "<second> turn -" for a prompt or a turn's end,
+// "<second> tool <fingerprint>" for a tool that ran, "<second> sub <id>" for a sub-agent's end.
 func (h *Hook) resNotes() string {
 	s, _ := sys.Read(h.run(h.Sid + ".res"))
 	return s
@@ -207,7 +207,8 @@ func (h *Hook) resNotes() string {
 
 // answeredLocally tells whether the agent moved on from a request (answered at the
 // terminal). Notes already there when the wait began (base) do not count: the prompt
-// that started this turn, or an earlier identical call, can carry the same second.
+// that started this turn, or an earlier identical call, can carry the same second. The turn of
+// the session goes on and ends beside what a sub-agent asks: that one's own end counts for it.
 func (h *Hook) answeredLocally(base string, since int64, fp string) bool {
 	done := false
 	sys.Lines(strings.TrimPrefix(h.resNotes(), base), func(l string) {
@@ -215,8 +216,13 @@ func (h *Hook) answeredLocally(base string, since int64, fp string) bool {
 		if len(f) < 2 {
 			return
 		}
-		if t, ok := sys.Uint(f[0]); ok && t >= since && (f[1] == "turn" || (f[1] == "tool" && len(f) > 2 && f[2] == fp)) {
-			done = true
+		t, ok := sys.Uint(f[0])
+		switch {
+		case !ok || t < since:
+		case f[1] == "turn":
+			done = done || h.AgentID == ""
+		case len(f) > 2:
+			done = done || (f[1] == "tool" && f[2] == fp) || (f[1] == "sub" && h.AgentID != "" && f[2] == h.AgentID)
 		}
 	})
 	return done

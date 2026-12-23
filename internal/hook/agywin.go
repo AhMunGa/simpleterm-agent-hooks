@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
 )
@@ -44,29 +45,63 @@ func (h *Hook) agyCallOver() { _ = os.Remove(h.run(h.AwSid + ".aq")) }
 // (measured on 1.6.1 and 1.6.2).
 var reAgyNeeds = regexp.MustCompile("⚑ [0-9]+ needs? you")
 
-// agyScreen tells whether a screen shows that agy waits for the user, by its last two lines (a
-// window quoted in the conversation above does not count). ok is false for one with nothing on
-// it.
-func agyScreen(s string) (open, ok bool) {
+// agySeen is what a look at agy told: whether it waits for the user (ok is false where nothing can
+// be told), and whether a sub-agent of it asks, with what then. A sub-agent's window is a strip
+// above the input, "self: <role> needs approval for Bash", the command, "ctrl+k approve · alt+j
+// manage" (1.6.3, measured); the last line is the same for both.
+type agySeen struct {
+	open, sub, ok bool
+	what          string // without its blanks, "": not shown
+}
+
+// agyScreen reads a screen by its last two lines (a window quoted in the conversation above does
+// not count).
+func agyScreen(s string) (a agySeen) {
 	var last [2]string
+	strip, in := "", false
 	for _, l := range strings.Split(s, "\n") {
-		if l = strings.Trim(l, " \t\r│┃╭╮╰╯─━"); l != "" {
-			last[0], last[1] = last[1], l
+		if l = strings.Trim(l, " \t\r│┃╭╮╰╯─━"); l == "" {
+			continue
+		}
+		last[0], last[1] = last[1], l
+		switch {
+		case strings.Contains(l, " needs approval for "):
+			strip, in, a.sub = "", true, false
+		case in && strings.HasPrefix(l, "ctrl+k approve"):
+			in, a.sub, a.what = false, true, strip
+		case in:
+			strip += noBlanks(l)
 		}
 	}
-	return reAgyNeeds.MatchString(last[0] + " " + last[1]), last[1] != ""
+	a.open, a.ok = reAgyNeeds.MatchString(last[0]+" "+last[1]), last[1] != ""
+	return a
+}
+
+func noBlanks(s string) string { return strings.Join(strings.Fields(s), "") }
+
+// agyMine tells whether the window a look found is this call's: the session's own shows no strip,
+// and a sub-agent's shows its command there.
+func (h *Hook) agyMine(a agySeen) bool {
+	if a.sub != (h.SubID != "") {
+		return false
+	}
+	cmd := []rune(noBlanks(jsonx.Map(h.facts())["toolCall.args.CommandLine"].V))
+	return a.what == "" || strings.Contains(a.what, string(cmd[:min(len(cmd), 24)]))
 }
 
 // agyLook is the command that looks at the hook's own pane, how often it may run, and how its
-// output says whether the window is open: the pane's screen, or where that cannot be trusted
-// (Zellij) what agy told of itself there.
-func (h *Hook) agyLook() (look []string, every time.Duration, read func(string) (open, ok bool)) {
+// output is read: the pane's screen, or where that cannot be trusted (Zellij) what agy told of
+// itself there ("Approve subagent action" for a sub-agent's window).
+func (h *Hook) agyLook() (look []string, every time.Duration, read func(string) agySeen) {
 	t := h.tab()
 	if look, every = t.ScreenCmd(); look != nil {
 		return look, every, agyScreen
 	}
 	look, every = t.ToldCmd()
-	return look, every, func(out string) (bool, bool) { return t.Blocked(out, "antigravity") }
+	return look, every, func(out string) agySeen {
+		open, msg, ok := t.Blocked(out, "antigravity")
+		return agySeen{open: open, ok: ok, sub: strings.Contains(strings.ToLower(msg), "subagent")}
+	}
 }
 
 // agyWatch looks at the hook's own pane every second (tmux) or 2 from a call on. It ends
@@ -86,11 +121,19 @@ func (h *Hook) agyWatch() {
 	}
 	wait, limit := testSeconds("PW_EVERY", every.Seconds()), testSeconds("PW_READ", 5)
 	first, life := testSeconds("PW_FIRST", 10), testSeconds("PW_LIFE", 3600)
+	h.Follows = os.Getpid()
 	start := time.Now()
+	from := start // when its own window may have come up
 	told, miss, fail := false, 0, 0
 	for {
 		time.Sleep(wait)
-		if !mine() || time.Since(start) >= life || (!told && time.Since(start) >= first) {
+		if !mine() || (!told && time.Since(from) >= first) {
+			return
+		}
+		if time.Since(start) >= life {
+			if told {
+				h.endWaits("terminal", false, "")
+			}
 			return
 		}
 		s, err := sys.Output(limit, look[0], look[1:]...)
@@ -98,9 +141,14 @@ func (h *Hook) agyWatch() {
 		if !mine() {
 			return
 		}
-		open, ok := read(s)
+		a := read(s)
+		open := a.open && h.agyMine(a)
+		if a.open && !open {
+			// Another's stands: this call's comes up after it.
+			from = time.Now()
+		}
 		switch {
-		case err != nil || !ok:
+		case err != nil || !a.ok:
 			if fail++; fail >= 3 {
 				if told {
 					h.endWaits("gone", false, "")
