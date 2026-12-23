@@ -4783,7 +4783,7 @@ def t_v2_usage(s):
             # Copilot (sh only): the newest model call's quota; items unlimited or without requests are left out.
             ev = write(s.tmp / "cop" / "events.jsonl", COPILOT_QUOTA_LINE + "\n")
             got = usage()
-            s.run("copilot", json.dumps({"hookName": "agentStop", "sessionId": "cp1", "cwd": "/w/c", "transcriptPath": str(ev)}))
+            s.run("copilot", json.dumps({"hookName": "agentStop", "sessionId": "cp1", "cwd": "/w/c", "transcriptPath": str(ev)}), args=("agentStop",))
             u = wait_for(got, 20)
             p = json.loads(u[0]) if u else {}
             s.check("usage copilot: chat and completions, pct 100 less remaining, a month's window, file, at",
@@ -8458,7 +8458,7 @@ def t_v2_mux(s):
             # … and a usage report (Copilot's quota file, sh only).
             ev = write(s.tmp / "mxcop" / "events.jsonl", COPILOT_QUOTA_LINE + "\n")
             tctl("/_ctl/reset", {})
-            s.run("copilot", json.dumps({"hookName": "agentStop", "sessionId": "mx-use-herdr", "cwd": "/w/c", "transcriptPath": str(ev)}), herdr)
+            s.run("copilot", json.dumps({"hookName": "agentStop", "sessionId": "mx-use-herdr", "cwd": "/w/c", "transcriptPath": str(ev)}), herdr, args=("agentStop",))
             wait_for(lambda: plains(tctl("/_ctl/records")["records"], "usage"), 20)
             raw = plains(tctl("/_ctl/records")["records"], "usage").get("mx-use-herdr")
             s.check("mux mx-use-herdr: usage has mux herdr, pane w1:p3", raw is not None and '"mux":"herdr","pane":"w1:p3",' in raw, str(raw)[:300])
