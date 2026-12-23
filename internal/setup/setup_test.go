@@ -66,7 +66,7 @@ func standIn(a []string) int {
 				keep = append(keep, l)
 			}
 		}
-		text = strings.Join(keep, "\n")
+		text = strings.TrimRight(strings.Join(keep, "\n"), "\n") + "\n"
 		return add("")
 	}
 	cache := filepath.Join(dir, "plugins", "cache", "simpleterm", "simpleterm")
