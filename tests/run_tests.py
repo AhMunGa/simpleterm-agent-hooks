@@ -12268,11 +12268,12 @@ def t_alerts_relay(s):
                 wait_for(lambda: "question" in relay(sid), 10)
             s.settle("alert-only wait (%s)" % lvl)
             kept = aw_recs(rid)
+            lines = kept[0].read_text().splitlines() if kept else []
             if ans:
-                s.check("alerts: an alert-only wait kept from the relay by its rid's answer keeps no wait (file says all)",
-                        "question" not in relay(sid) and kept == [], str((relay(sid), [p.name for p in kept])))
+                # (It is kept all the same: an app that connects later asks what waits.)
+                s.check("alerts: an alert-only wait kept from the relay by its rid's answer names no link (file says all)",
+                        "question" not in relay(sid) and len(kept) == 1 and not any(x.startswith("l ") for x in lines), str((relay(sid), lines)))
             else:
-                lines = kept[0].read_text().splitlines() if kept else []
                 s.check("alerts: an alert-only wait sent by its rid's answer keeps its relay wait (file says none)",
                         "question" in relay(sid) and any(x.startswith("l %s " % rid) for x in lines), str((relay(sid), lines)))
         # A plan question kept from every relay link (none): its record says norelay, and its end goes to the tunnel only.
