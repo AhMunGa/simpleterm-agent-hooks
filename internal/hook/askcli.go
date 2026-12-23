@@ -727,13 +727,13 @@ func (a *asker) startGuard() {
 	c.jobs = nil
 	path := h.run("job." + strconv.Itoa(os.Getpid()) + "." + wire.RandHex(4))
 	if writeJobs(path, []Job{{Kind: "askguard", H: &c, To: to, A: []string{r.id}, N: deadline.Unix() + 60}}) != nil {
-		_ = os.Remove(path)
+		_ = sys.Remove(path)
 		_ = wr.Close()
 		return
 	}
 	if spawnFed(h.runDir(), rd, "__bg", path) != nil {
 		h.log("job start-failed")
-		_ = os.Remove(path)
+		_ = sys.Remove(path)
 		_ = wr.Close()
 		return
 	}

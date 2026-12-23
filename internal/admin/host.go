@@ -33,7 +33,7 @@ import (
 // Caps are what this program offers the app besides its hooks (version --json), so that the app
 // asks by capability, never by comparing versions: admin-v1 is the frame above, the others name
 // their commands (link: link put, set and rm; agents: setup, status and remove).
-var Caps = []string{"admin-v1", "state", "agents", "link", "conf", "alerts"}
+var Caps = []string{"admin-v1", "state", "agents", "link", "conf", "alerts", "alerts-default"}
 
 // VersionJSON is the answer of version --json.
 func VersionJSON() string {

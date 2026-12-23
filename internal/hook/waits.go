@@ -15,7 +15,8 @@ import (
 // next ending hook tells the links (tunnels and relays) that they are over. Record
 // run/aw.<agent>.<session>.<m|a<subagent>>.<rid>: line 1 the req.id, 2 how the waiting
 // call's tool end is known, then "l <rid> <link file>" for each link the wait went to,
-// then for match t one "f <field> <digest>" per top-level field of the tool input.
+// then for match t one "f <field> <digest>" per top-level field of the tool input, and "s ..." and
+// "w ..." for what a sub-agent asks (subwait.go).
 // Written before the alert goes out, never after its answer: an end that overtakes the
 // alert is kept by the relay (if/relay-resolved#relay).
 
@@ -48,8 +49,12 @@ func (h *Hook) keepAlert(rid, match string) {
 			to = append(to, waitLink{rid, f})
 		}
 	}
-	if len(to) > 0 {
-		h.writeWait(rid, h.Spec.S("req.id"), match, to)
+	// A sub-agent's is kept with no link too: its end takes its session's alert back.
+	if len(to) > 0 || h.SubID != "" {
+		// An alert without a request is named by its own rid (if/event-v2-request#res).
+		id := h.Spec.S("req.id")
+		first(&id, rid)
+		h.writeWait(rid, id, match, to)
 	}
 }
 
@@ -66,22 +71,30 @@ func (r *request) keep() {
 			to = append(to, waitLink{k.rid, k.l.File})
 		}
 	}
-	if len(to) == 0 {
+	if len(to) == 0 && h.SubID == "" {
 		return
 	}
-	match := "n"
-	switch {
-	case h.Agent == "opencode":
-		match = "r " + h.ReqIn
-	case (h.Agent == "claude" || h.Agent == "codex") && h.Event == "PermissionRequest":
-		match = "t"
-	}
-	h.writeWait(h.Rid, r.id, match, to)
+	h.writeWait(h.Rid, r.id, h.agent().handed(h), to)
 }
 
 func (h *Hook) writeWait(rid, id, match string, to []waitLink) {
-	var digests []fieldDigest
-	m := "n"
+	m, fields := h.matchLines(match)
+	var b strings.Builder
+	b.WriteString(cleanID(id) + "\n" + m + "\n")
+	for _, l := range to {
+		b.WriteString("l " + l.rid + " " + l.file + "\n")
+	}
+	b.WriteString(fields)
+	if h.SubID != "" {
+		h.stands(rid, b.String())
+		return
+	}
+	_ = sys.Write(h.waitFile(rid), b.String())
+}
+
+// matchLines are line 2 of a record and its field lines: how the end of the waiting call is known (toolEnds).
+func (h *Hook) matchLines(match string) (m, fields string) {
+	m = "n"
 	switch kind, v, _ := strings.Cut(match, " "); kind {
 	case "c", "r":
 		if v = cleanID(v); v != "" {
@@ -90,21 +103,14 @@ func (h *Hook) writeWait(rid, id, match string, to []waitLink) {
 	case "t":
 		// Without a whole input or a field to tell the call by, no tool end ends it: late,
 		// never early.
-		if digests = h.inputDigests(); len(digests) > 0 && cleanID(h.Tool) != "" {
+		if ds := h.inputDigests(); len(ds) > 0 && cleanID(h.Tool) != "" {
 			m = "t " + cleanID(h.Tool)
-		} else {
-			digests = nil
+			for _, d := range ds {
+				fields += "f " + d.field + " " + d.sum + "\n"
+			}
 		}
 	}
-	var b strings.Builder
-	b.WriteString(cleanID(id) + "\n" + m + "\n")
-	for _, l := range to {
-		b.WriteString("l " + l.rid + " " + l.file + "\n")
-	}
-	for _, d := range digests {
-		b.WriteString("f " + d.field + " " + d.sum + "\n")
-	}
-	_ = sys.Write(h.run("aw."+h.Agent+"."+h.AwSid+"."+h.AwWho+"."+rid), b.String())
+	return m, fields
 }
 
 type fieldDigest struct{ field, sum string }
@@ -204,114 +210,119 @@ func (h *Hook) endWaits(out string, toolEnd bool, req string) {
 		}
 	}
 	es, _ := os.ReadDir(h.runDir())
-	var to []Addressed
-	var c *Hook
-	n := 0
+	var files []string
 	for _, e := range es {
 		name := e.Name()
 		// One being ended by another hook (renamed) has no rid at its end.
 		if !strings.HasPrefix(name, pre) || !wire.IsHex(name[strings.LastIndexByte(name, '.')+1:], 16) {
 			continue
 		}
-		f := h.run(name)
-		rec, err := sys.Head(f, 65536)
+		rec, err := sys.Head(h.run(name), 65536)
 		if err != nil || (req != "" && sys.LineOf(rec, 2) != "r "+req) || (toolEnd && !h.toolEnds(rec)) {
 			continue
 		}
-		age, _ := sys.Age(f)
-		mine := f + ".x" + strconv.Itoa(os.Getpid())
-		if os.Rename(f, mine) != nil {
+		files = append(files, h.run(name))
+	}
+	h.over(files, out)
+}
+
+// over ends the waits kept in files: each link they went to hears out. Of several that end one, the
+// first does. One older than the relay keeps a request (1 hour) is dropped unsent.
+func (h *Hook) over(files []string, out string) {
+	var to []Addressed
+	var c *Hook
+	n, subs := 0, map[string]bool{}
+	for _, f := range files {
+		rec, err := sys.Head(f, 65536)
+		if err != nil {
 			continue
 		}
-		_ = os.Remove(mine)
+		w, sub := subOf(f, rec)
+		unlock := func() {}
+		if sub {
+			unlock = h.subLock(w.key)
+		}
+		age, _ := sys.Age(f)
+		mine := f + ".x" + strconv.Itoa(os.Getpid())
+		if err = sys.Rename(f, mine); err == nil {
+			// As it is now: a request handed to its window got its links just before.
+			rec, _ = sys.Head(mine, 65536)
+			_ = sys.Remove(mine)
+		}
+		unlock()
+		if err != nil {
+			continue
+		}
+		subs[w.key] = sub
 		if age > time.Hour {
 			continue
 		}
 		n++
-		if c == nil {
+		if sub {
+			// Its session's, though a hook of the sub-agent may end it.
+			c = h.asSession(w.id)
+		} else {
 			// The common fields in a copy: this hook may still lift a sub-agent to its parent.
 			cp := *h
-			cp.jobs = nil
-			cp.common()
-			h.jobs = append(h.jobs, cp.jobs...)
 			c = &cp
 		}
-		id := cleanID(sys.LineOf(rec, 1))
-		sys.Lines(rec, func(l string) {
-			p := strings.SplitN(l, " ", 3)
-			if len(p) != 3 || p[0] != "l" || !wire.IsHex(p[1], 16) {
-				return
-			}
-			// Tunnels too: a late hook (agy's next model call) sends the app no state that
-			// would close the card (AhMunGa/simple-term#1541).
-			if l, _ := links.Load(p[2], h.runDir()); l != nil {
-				to = append(to, Addressed{p[2], c.resultEvent("req", id, p[1], out, "")})
-			}
-		})
+		c.jobs = nil
+		c.common()
+		h.jobs = append(h.jobs, c.jobs...)
+		to = append(to, c.results(rec, out)...)
 	}
-	if n == 0 {
-		return
+	if n > 0 {
+		h.log("wait-end out="+out, "n="+strconv.Itoa(n))
 	}
-	h.log("wait-end out="+out, "n="+strconv.Itoa(n))
 	if len(to) > 0 {
+		c.jobs = nil
 		c.later(Job{Kind: "results", To: to})
-		h.jobs = append(h.jobs, c.jobs[len(c.jobs)-1])
+		h.jobs = append(h.jobs, c.jobs...)
+	}
+	for key, sub := range subs {
+		if sub {
+			h.settle(key, "")
+		}
 	}
 }
 
-// titleReply: the Stop of a hidden turn that names the thread (Codex) is no turn end. For
-// Claude Code there is no evidence that one comes, but its Stop is checked too.
-func (h *Hook) titleReply() bool {
-	r := strings.TrimLeft(h.Last, " ")
-	return h.Event == "Stop" && (h.Agent == "codex" || h.Agent == "claude") && (strings.HasPrefix(r, "{\\\"title\\\":") || strings.HasPrefix(r, "{\"title\":"))
+// results tell each link of the wait in rec that it came to out.
+func (h *Hook) results(rec, out string) (to []Addressed) {
+	id := cleanID(sys.LineOf(rec, 1))
+	sys.Lines(rec, func(l string) {
+		p := strings.SplitN(l, " ", 3)
+		if len(p) != 3 || p[0] != "l" || !wire.IsHex(p[1], 16) {
+			return
+		}
+		// Tunnels too: a late hook (Antigravity's next model call) sends the app no state that
+		// would close the card (AhMunGa/simple-term#1541).
+		if l, _ := links.Load(p[2], h.runDir()); l != nil {
+			to = append(to, Addressed{p[2], h.resultEvent("req", id, p[1], out, "")})
+		}
+	})
+	return to
 }
 
-// turnOther is true when the event names a turn other than the one the mark has: the
-// report of a cancelled turn that came after the next turn had started (Grok Build
-// 1.0.77 documents that it can).
-func (h *Hook) turnOther() bool {
-	if !wire.IsID(h.Tid) {
-		return false
-	}
-	t := sys.Line(h.run(h.Sid+".turn"), 5)
-	return t != "" && t != h.Tid
-}
-
-// waitEnds: the session's ending hooks end its kept waits (if/relay-wait-ends#agents):
-// the waiting call's tool end, a turn end, the next prompt, OpenCode's answer events of
-// that request, for a sub-agent's wait its own end; the session end says gone. Never a
-// notification, a tool start (but Antigravity CLI's), a view event, or a hook of another session.
+// waitEnds: what this event ends (agent.ends): waits that are kept, and calls that may ask.
 func (h *Hook) waitEnds() {
-	switch h.Event {
-	case "PostToolUse", "PostToolUseFailure", "postToolUse":
-		if h.Agent != "agy" && h.Agent != "opencode" {
-			h.endWaits("terminal", true, "")
+	switch e := h.agent().ends(h); e.what {
+	case endCall:
+		h.callsOver(h.AwSid+"."+h.AwWho+".", true)
+		h.endWaits(e.out, true, "")
+	case endTurn:
+		h.callsOver(h.AwSid+"."+h.AwWho+".", false)
+		h.endWaits(e.out, false, "")
+	case endRequest:
+		h.endWaits(e.out, false, e.req)
+	case endSession:
+		if h.SubID == "" {
+			h.callsOver(h.AwSid+".", false)
+			h.subsEnd()
 		}
-	case "PreToolUse":
-		// agy runs its calls one after the other: the call before was answered.
-		if h.Agent == "agy" {
-			h.endWaits("terminal", false, "")
-		}
-	case "UserPromptSubmit", "userPromptSubmitted", "StopFailure", "agentStop", "PreInvocation":
-		h.endWaits("terminal", false, "")
-	case "Stop":
-		if !h.titleReply() {
-			h.endWaits("terminal", false, "")
-		}
-	case "StopCancelled":
-		// A report that came after the next prompt ends nothing of the new turn.
-		if !h.turnOther() {
-			h.endWaits("terminal", false, "")
-		}
-	case "FormEnd", "ReqEnd":
-		if r := cleanID(h.ReqIn); h.Agent == "opencode" && r != "" {
-			h.endWaits("terminal", false, r)
-		}
-	case "SubagentStop", "subagentStop":
-		if h.AgentID != "" {
-			h.endWaits("terminal", false, "")
-		}
-	case "SessionEnd", "sessionEnd":
-		h.endWaits("gone", false, "")
+		h.endWaits(e.out, false, "")
+	}
+	// What went with a sub-agent's request, or was to tell of it, may have been killed.
+	if key, _ := h.session(); key != "" && (sys.IsFile(h.run("sh."+key)) || len(h.subWaits(key)) > 0) {
+		h.settle(key, "")
 	}
 }

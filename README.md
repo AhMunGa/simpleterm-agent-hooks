@@ -225,6 +225,7 @@ app.
 | Agent event | Alert (`ev`) | Badge (Claude Code, SimpleTerm sessions only) |
 |---|---|---|
 | Claude `PermissionRequest` | `permission` (waits for your answer, up to 540 s); for `AskUserQuestion` a `question` you can answer on every device | waiting, then running |
+| Claude `PermissionRequest` of a subagent (`agent_id`) | `question`, once Claude Code's session file says that a prompt is on the screen; answered there, as Claude Code hides a subagent's prompt while its hook waits. One that your rules or the classifier settle sends nothing. It goes to the SSH tunnel only, as every request of a sub-agent; its session alerts once meanwhile | none (Claude Code's own report says it) |
 | Claude `PreToolUse` `AskUserQuestion`, `Notification` (idle, elicitation, input needed) | `question` (one per question: the `PermissionRequest` of the same question goes first, the `PreToolUse` one only when none came within `ask_delay`; `idle_prompt` once, for a turn whose end no hook told, such as Esc while the model writes, and to the SSH tunnel only: none after a `/model` or `/effort` of a session without a turn) | waiting (idle keeps done; `agent_needs_input`, another session's, leaves the badge) |
 | Claude `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` | none (context, see below) | running |
 | Claude `Stop` / `StopFailure` | `done` (sent 3 s later on Claude Code, see below; none for a subagent's own `Stop`, with `agent_id`) / `error` or `auth` | done / error (a login error too) |
@@ -461,19 +462,34 @@ that you or a script start (`claude -p`, `codex exec`, `e`, `review` or `mcp-ser
 its permission requests, questions, forms and plans are sent nowhere and wait for nothing, and the
 agent decides as it does without the hook. Where the process table cannot be read, the hook goes on
 as before. A request it skips leaves a line in `agent-hook.log` (`skip nested under=<agent>`,
-`skip headless`, `skip subordinate` or `skip subagent`).
+`skip headless` or `skip subordinate`).
 
-**Workers and sub-agents ask nobody.** A session that another session started as its worker in a pane
+**Workers ask nobody, and sub-agents raise no alert.** A session that another session started as its worker in a pane
 or tab of its own (a team lead's worker) has no agent above it in the process table, so whoever starts
 it says so in its environment: `SIMPLETERM_SUBAGENT=1`, or a team's name in `SIMPLETERM_TEAM`. The hook
 then sends, records and waits for nothing of it, as for an agent another agent started (Antigravity CLI
-still gets its default answer). A sub-agent of a session runs in the session's own process: its start
-and stop are reported as before, but its permission requests, questions and plans are sent nowhere and
-wait for nothing. Its window opens on the session's screen, where the session's own report says that
-it waits. A sub-agent is told by the agent id in its hook input (`agent_id`, `agentId` or `subagentId`),
-OpenCode's by its child session, Grok Build's own hooks by `subagentType`, Copilot CLI's by the id its
-`subagentStart` named, and Antigravity CLI's by a conversation that another one started. Codex's hooks
-name no sub-agent, so its request stays its session's.
+still gets its default answer). Switch its bell on in the app and it is told as any session.
+
+A sub-agent of a session runs in the session's own process. Its start and stop are reported as before, and its
+permission requests, questions and plans go to the app over the SSH tunnel, with who asks, but to no relay link
+at any level. While a prompt of one waits for you, its session does: that session alerts once, however many
+sub-agents ask, as its own requests do (at `needs-reply` and up), with nothing of what is asked, and the alert is
+taken back when none of their prompts is left. Only a prompt that is there counts, and each agent shows it in a way of
+its own:
+
+| Agent | Whose the prompt is | That it stands, and that it was answered |
+|---|---|---|
+| Claude Code | `agent_id` | its session file says that a prompt stands and since when, not whose: one that came up after the call is the call's. The sub-agent's transcript has the result of a call you refused |
+| Codex (0.177.4, 0.180.0) | `agent_id`; one older than 0.177.4 gives none: its request stays its session's | the hook holds it, then the prompt has it. The sub-agent's rollout says that you refused; a call you allowed there is not to be seen before it ends (after 10 s at most for one that goes on) |
+| OpenCode (2.6.7) | the child session | the hook holds it beside the prompt; the plugin tells of every answer |
+| Antigravity CLI (1.6.3) | a conversation that another one started | the pane: a strip with the command above the input. It gives up on a sub-agent's call by itself after 60 s without an answer, and does not run it |
+| Grok Build (1.0.104) | the notification names the session alone; `events.jsonl` of the session and of each sub-agent has the prompt | the same file: `permission_resolved` |
+| Grok Build (2.0.25) | no such file: the sub-agent with a call that began within 1 s before the notification, where it is the only one; else the session | not to be seen before the call or its turn ends, as in Codex |
+| Copilot CLI (1.0.118) | the notification names the session alone; the session's `events.jsonl` has the request, with the sub-agent's id | the same file: `permission.completed` |
+
+In doubt a prompt is the session's own, and alerts as one: where more than one may have asked, where the record of Grok
+Build 1.x or Copilot CLI does not tell within 1.5 s, and until a window stood for half a second. Two sub-agents of Claude Code that ask at the same moment cannot be told apart by its session
+file: a call that your rules allow just then shows in the app as asking until it has run.
 
 **The end of a Copilot CLI session.** Copilot CLI writes no OSC 7501 `clear` when it exits
 (1.0.109), so SimpleTerm would keep it as the tab's agent until the next shell prompt. On
@@ -659,7 +675,7 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   (how a request ended: applied, answered in the terminal, left to the agent's window, ...).
 - **Session records** (SimpleTerm sessions only, `SIMPLETERM=1`): `~/.simpleterm/sessions/<agent>/`
   keeps one record per session (id, folder, title, last prompt, times, transcript path, permission
-  mode, settings folder, state), a `.beat` file whose time is the session's last hook event (touched
+  mode, settings folder, state, the first 200 characters of the agent's last message), a `.beat` file whose time is the session's last hook event (touched
   at most every 30 seconds) and an `.ended` file after the session ended, for the app's "resume"
   list. 30 days, 200 records at most. For OpenCode only a session that a SimpleTerm tab shows.
 - **Alert levels per session** (SimpleTerm `if/session-alerts-hook`, `if/session-alerts-file`, issue
@@ -826,7 +842,7 @@ by comparing versions:
 
 ```
 $ simpleterm-hook version --json
-{"v":1,"version":"0.19.1","caps":["admin-v1","state","agents","link","conf","alerts"]}
+{"v":1,"version":"0.19.1","caps":["admin-v1","state","agents","link","conf","alerts","alerts-default"]}
 ```
 
 | Cap | Commands |
@@ -837,6 +853,7 @@ $ simpleterm-hook version --json
 | `link` | `link put`, `link set`, `link rm` |
 | `conf` | `conf set` |
 | `alerts` | `alerts set` |
+| `alerts-default` | `alerts set` takes the level `default` |
 
 | Command | Standard input | Answer (besides `v`, `ok`) |
 |---|---|---|
@@ -848,7 +865,7 @@ $ simpleterm-hook version --json
 | `link set` | `{"linkId","alerts":"<level>","tunnelRouting":true\|false}`, `alerts` or `tunnelRouting` or both | `linkId`, `changed`. The two lines the app changes after writing a link: its device's level for the sessions that have none of their own (`all`, `needs-reply`, `none`), and whether the device takes the tunnel's route. Each goes wherever it was and comes last, `alerts=<level>` before `tunnel_routing=1` (none for `false`); one not named stays. The file is 600 |
 | `link rm` | `{"linkId"}` or `{"linkIds":[...]}` (64 at most) | `removed`, `absent`: ids. Every id is checked before one file goes |
 | `conf set` | `{"set":{"<key>":"<value>",...}}`: a value as the app writes it, `null` or `""` for the default | `changed`, `file`, `values`, `settings`. Changes keys of `agent-hook.conf` (below) |
-| `alerts set` | `{"agents":["<agent>",...],"set":{"agent","sid","marker","level","at"}}`, one of them or both (32 agents at most) | `changed`, `file`. The app's write of `session-alerts` (SimpleTerm `if/session-alerts-file#writing-app`): the agent lines that are missing, and the level of one session with its pane's and sid's other lines removed (`at` defaults to now) |
+| `alerts set` | `{"agents":["<agent>",...],"set":{"agent","sid","marker","level","at"}}`, one of them or both (32 agents at most) | `changed`, `file`. The app's write of `session-alerts` (SimpleTerm `if/session-alerts-file#writing-app`): the agent lines that are missing, and the level of one session with its pane's and sid's other lines removed (`at` defaults to now). The level `default` removes the session's lines, so each device's own level applies again |
 
 A file in an answer is `{"exists","symlink","error","size","mode","data","cut"}`: its bytes in base64 (at most the
 file's limit; `cut`: it is longer), so a comment in another code page (CP949, say) and Windows line ends come back as
@@ -1336,7 +1353,8 @@ Windows: which tab looks at a tmux, herdr or Zellij pane, and the watch on the C
 .githooks/pre-push                     opt-in: scripts/pre-pr-check.sh before every push (Development)
 plugins/                               what each agent is given, one folder per agent, built into the program (plugins.go)
 cmd/simpleterm-hook/                   the program's commands
-internal/hook/                         what a hook does, per agent; usage asks; simpleterm ask
+internal/hook/                         what a hook does; usage asks; simpleterm ask. agents.go: what an agent's file
+                                       (agent_*.go) answers; subwait.go: a sub-agent's request, for all of them
 internal/wire/, jsonx/, text/          the event format and its encryption; JSON; reading a message's text
 internal/links/, tabid/, usage/        link files and HTTP; the terminal tab; limits and their cache
 internal/ctl/                          ctl: OpenCode's background service for the app
