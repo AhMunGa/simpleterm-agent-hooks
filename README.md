@@ -763,9 +763,10 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
     process of its own (Codex's shared server, OpenCode), it told something within the last hour. In
     doubt it holds none, and the session that asks alerts. So more than three may alert for a while:
     too many are better than an approval nobody hears of.
-  - What is kept: `~/.simpleterm/run/live.<agent>.<session>` (its last hook event, its agent's process
-    and its pane) and `spoke.<agent>.<session>` (when you last wrote to it, and whether something says
-    that it was you). Both go at its end, or 30 days after its last event.
+  - What is kept: `~/.simpleterm/run/live.<agent>.+<process>` (the session its agent's process was
+    heard with last, when, and its pane; `live.<agent>.<session>` where it has no process of its own),
+    which goes at its end, and `spoke.<agent>.<session>` (when you last wrote to it, and whether
+    something says that it was you). Both go 30 days after its last event.
   - Without the file, or without `places` in it, there are three places. Every other session is silent.
   - A script's alerts (`simpleterm notify`, `simpleterm ask`) belong to no session: they always go.
 

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -110,8 +111,10 @@ func bellTexts(bs []Chosen) (w []string) {
 }
 
 // seat is what this host keeps of a session, in two files that no two events write from what they
-// read: run/live.<session>, by every hook event of it (seen, its agent's process, 0 where that is not
-// its own, whose it is and its marker), and run/spoke.<session>, by a prompt alone (at, sign).
+// read: run/live.<its agent's process>, by every hook event (seen, that process, whose it is and its
+// marker), and run/spoke.<session>, by a prompt alone (at, sign). A process has one file, and the
+// conversation it was heard with last (/clear, a new one) is in it, whatever the clock says. A session
+// with no process of its own has one for itself, with 0.
 type seat struct {
 	seen, at           int64
 	pid                int
@@ -120,6 +123,13 @@ type seat struct {
 }
 
 func seatName(agent, sid string) string { return agent + "." + recName(sid) }
+
+func liveName(agent, sid string, pid int) string {
+	if pid > 0 {
+		return "live." + agent + ".+" + strconv.Itoa(pid)
+	}
+	return "live." + seatName(agent, sid)
+}
 
 // order is where it stands among the others, the latest first.
 func (s seat) order() int64 {
@@ -130,10 +140,9 @@ func (s seat) order() int64 {
 }
 
 // living are the sessions known to live, the one spoken to last first. The session whose hook this is
-// does. Another one does while its agent's process runs that agent, where it is the one of that
-// process heard last (/clear, a new conversation); one with no process of its own, within an hour of
-// its last hook event. OpenCode and Antigravity CLI never tell a session's end, Codex not when its
-// terminal was closed.
+// does. Another one does while its agent's process runs that agent; one with no process of its own,
+// within an hour of its last hook event. OpenCode and Antigravity CLI never tell a session's end, Codex
+// not when its terminal was closed.
 func (h *Hook) living() (out []seat) {
 	own := seatName(h.App, h.Al.Sid)
 	fs, _ := filepath.Glob(h.run("live.*"))
@@ -154,17 +163,19 @@ func (h *Hook) living() (out []seat) {
 		all = append(all, s)
 	}
 	slices.SortFunc(all, func(a, b seat) int { return cmp.Compare(b.seen, a.seen) })
-	proc, pane := map[string]bool{}, map[string]bool{}
+	had, pane := map[string]bool{}, map[string]bool{}
 	for _, s := range all {
-		p := s.agent + " " + itoa(int64(s.pid))
+		name := seatName(s.agent, s.sid)
 		switch {
-		case seatName(s.agent, s.sid) == own:
+		case had[name]: // it went on in another process
+			continue
+		case name == own:
 		case s.pid == 0 && max(h.Now-s.seen, s.seen-h.Now) >= heardFor:
 			continue
-		case s.pid > 0 && (proc[p] || !agentRuns(h, s.agent, s.pid)):
+		case s.pid > 0 && !agentRuns(h, s.agent, s.pid):
 			continue
 		}
-		proc[p] = true
+		had[name] = true
 		if pane[s.marker] {
 			s.marker = "-" // another session is in that pane now
 		}
@@ -243,31 +254,33 @@ func (h *Hook) placeSeen(anew bool) {
 		return
 	}
 	name := seatName(h.App, id)
-	f := h.run("live." + name)
-	was, _, _ := strings.Cut(sys.Line(f, 1), " ")
-	seen, ok := sys.Uint(was)
-	if ok && !anew && h.Now >= seen && h.Now-seen < 30 || h.look().Origin().Headless {
+	pid := agentProcess(h)
+	f := h.run(liveName(h.App, id, pid))
+	if w := strings.Fields(sys.Line(f, 1)); len(w) > 3 && w[3] == id && !anew {
+		if seen, _ := sys.Uint(w[0]); h.Now >= seen && h.Now-seen < 30 {
+			return
+		}
+	}
+	if h.look().Origin().Headless {
 		return
 	}
-	_ = sys.Write(f, strings.Join([]string{itoa(h.Now), itoa(int64(agentProcess(h))), h.App, id, h.alertMarker()}, " ")+"\n")
+	_ = sys.Write(f, strings.Join([]string{itoa(h.Now), strconv.Itoa(pid), h.App, id, h.alertMarker()}, " ")+"\n")
 	// (turnCleanup goes by its time.)
 	now := time.Now()
 	_ = os.Chtimes(h.run("spoke."+name), now, now)
 }
 
-// placeLeft is for its end: its line stays for a resume, and nothing else of it. Not when it goes on
-// already, here (its end can come late) or in another process.
+// placeLeft is for its end. Not when it goes on already here (its end can come late), or another
+// conversation does. Its line and when it was spoken to stay for a resume.
 func (h *Hook) placeLeft() {
 	h.common()
 	if !wire.IsID(h.Al.Sid) {
 		return
 	}
-	name := seatName(h.App, h.Al.Sid)
-	st, err := sys.Stat(h.run("live." + name))
-	if w := strings.Fields(sys.Line(h.run("live."+name), 1)); err == nil && len(w) > 1 &&
-		(st.ModTime().After(h.T0) || w[1] != itoa(int64(agentProcess(h)))) {
+	f := h.run(liveName(h.App, h.Al.Sid, agentProcess(h)))
+	st, err := sys.Stat(f)
+	if w := strings.Fields(sys.Line(f, 1)); err != nil || st.ModTime().After(h.T0) || len(w) > 3 && w[3] != h.Al.Sid {
 		return
 	}
-	_ = os.Remove(h.run("live." + name))
-	_ = os.Remove(h.run("spoke." + name))
+	_ = os.Remove(f)
 }
