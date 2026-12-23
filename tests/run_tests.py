@@ -9389,8 +9389,22 @@ def sub_claude_windows(a, w, check):
     check("nor one that has just come, however long that one stands", ("rm -rf build", B) not in w.app()[n:])
     wait_for(lambda: ("rm -rf build", B) in w.app()[n:], 10)
     check("but it is when it has waited a minute itself", ("rm -rf build", B) in w.app()[n:])
-    del a.extra["SIMPLETERM_HOOK_TEST_HW_STUCK"]
     a.state("busy")
+    wait_for(lambda: w.stand() == 0, 8)
+    # The same behind the session's own window, whose call may have been allowed and run on.
+    n = len(w.app())
+    a.state("waiting")
+    a.hook(v2_perm("git push", session="win-1", **a.who(None)), wait=False)
+    time.sleep(2.2)
+    a.request(B, "rm -rf tmp")
+    time.sleep(2.5)
+    check("a request behind the session's own window is not told yet", ("rm -rf tmp", B) not in w.app()[n:])
+    wait_for(lambda: ("rm -rf tmp", B) in w.app()[n:], 10)
+    check("but it is when it has waited a minute there", ("rm -rf tmp", B) in w.app()[n:])
+    del a.extra["SIMPLETERM_HOOK_TEST_HW_STUCK"]
+    a.cmd[None] = "git push"
+    a.state("busy")
+    a.ran(None)
     wait_for(lambda: w.stand() == 0, 8)
     # One tool of two calls, told apart by what they are given alone.
     n = len(w.app())

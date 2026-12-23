@@ -95,7 +95,7 @@ func (claude) window(h *Hook, w *Watch) window {
 				return seeNone
 			case told:
 				return seeMine
-			case h.ownWindow(s) || (stood && !w.long() && len(h.subWaits(key)) > 0):
+			case !w.long() && (h.ownWindow(s) || (stood && len(h.subWaits(key)) > 0)):
 				free = time.Time{}
 				return seeOther
 			case !stood:

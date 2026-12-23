@@ -786,7 +786,7 @@ func TestEngineNamesNoAgent(t *testing.T) {
 			}
 		}
 	}
-	calls := regexp.MustCompile("(?:\\bh\\.|[^.A-Za-z0-9_ ]\\s*|\\n\\s+|[=,&|!(] )(" + strings.Join(own, "|") + ")\\(")
+	calls := regexp.MustCompile("(?m)(?:^|[^.\\w]|\\b[a-z]\\.)(" + strings.Join(own, "|") + ")\\(")
 	for _, f := range files {
 		if f == "agents.go" || strings.HasPrefix(f, "agent_") || strings.HasSuffix(f, "_test.go") {
 			continue

@@ -8,8 +8,10 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
 // StandIn is a stand-in agent of the tests (SIMPLETERM_HOOK_TEST=1 in a test build only): this
@@ -86,7 +88,7 @@ func TestMode(mode, agent string, a []string) {
 			h.print("ask")
 		}
 	case "planfp":
-		h.print(planPrint(arg(0)))
+		h.print(wire.Sha256(jsonx.Decode(arg(0))))
 	case "alerts":
 		h.Al.Sid, h.Al.Bg = arg(0), arg(1) == "1"
 		h.Al.Mk = h.alertMarker()
