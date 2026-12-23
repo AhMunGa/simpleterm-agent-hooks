@@ -118,6 +118,16 @@ func Open() *Look {
 // Origin is what the hook's ancestors tell of the agent that runs it.
 func (l *Look) Origin() Origin { return l.d.origin() }
 
+// Agent is the process of the session's agent, known by its name: what stands between the hook and it
+// (a shell, a helper of the agent's) ends with the hook. 0 where none was found, and for a host that
+// serves several sessions (Codex's shared server: Tab.Daemon tells it).
+func (l *Look) Agent() int {
+	if l.d.origin().Host {
+		return 0
+	}
+	return l.d.self
+}
+
 // Detect applies if/hook-tab-identity#rules.
 func (l *Look) Detect(in Input) Tab {
 	d := &l.d

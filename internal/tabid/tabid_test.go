@@ -1027,6 +1027,30 @@ func TestScriptOrigin(t *testing.T) {
 
 // A script runs deeper below its agent than a hook (npm run, make, shells): 12 processes between
 // still find the host; a plain tab's deep chain ends at the way into the machine.
+// The agent's own process, not that of what it ran the hook with, which is gone a moment later: a
+// session is known to have ended by it.
+func TestAgentProcess(t *testing.T) {
+	p := func(pid, ppid int, comm, args string) fake {
+		return fake{sys.Proc{Pid: pid, Ppid: ppid, Comm: comm}, args, "", nil}
+	}
+	shell := p(80, 1, "-zsh", "-zsh")
+	for _, c := range []struct {
+		name  string
+		procs table
+		want  int
+	}{
+		{"through a shell", table{p(100, 90, "sh", "sh -c hook"), p(90, 80, "claude", "claude"), shell}, 90},
+		{"through a helper of its own", table{p(100, 95, "sh", "sh -c hook"), p(95, 90, "env", "env -i sh -c hook"), p(90, 80, "codex", "codex"), shell}, 90},
+		{"none known by its name", table{p(100, 90, "sh", "sh -c hook"), p(90, 80, "runner", "runner"), shell}, 0},
+		{"a host of several sessions", table{p(100, 90, "sh", "sh -c hook"), p(90, 80, "claude", "claude --bg-spare"), p(80, 1, "claude", "claude daemon run --origin transient")}, 0},
+	} {
+		l := &Look{detector{p: newMemo(c.procs), start: 100, env: func(string) string { return "" }}}
+		if got := l.Agent(); got != c.want {
+			t.Errorf("%s: %d, want %d", c.name, got, c.want)
+		}
+	}
+}
+
 func TestScriptOriginDeep(t *testing.T) {
 	p := func(pid, ppid int, comm, args string) fake {
 		return fake{sys.Proc{Pid: pid, Ppid: ppid, Comm: comm}, args, "", nil}

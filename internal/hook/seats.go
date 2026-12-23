@@ -160,14 +160,13 @@ func (h *Hook) keepSpoken(name string, s spoken) {
 	_ = sys.Write(h.run("spoke."+name), strings.Join([]string{itoa(s.at), itoa(int64(s.sign)), s.agent, s.sid, itoa(int64(s.pid)), s.marker}, " ")+"\n")
 }
 
-// ownPid is the process of the session's agent; 0 where it serves many sessions, and in a test that
-// plays the processes.
+// ownPid is the process of the session's agent; 0 where nothing tells it, and where it serves many
+// sessions.
 func (h *Hook) ownPid() int {
-	if h.Agent == "opencode" || h.tab().Daemon || sys.TestEnv("PROC") != "" {
+	if h.Agent == "opencode" || h.tab().Daemon {
 		return 0
 	}
-	pid, _ := agentPid()
-	return pid
+	return h.look().Agent()
 }
 
 func seatName(agent, sid string) string { return agent + "." + recName(sid) }

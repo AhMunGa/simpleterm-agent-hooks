@@ -224,6 +224,12 @@ func TestSpokenTo(t *testing.T) {
 	t.Setenv("SIMPLETERM_SUBAGENT", "")
 	h.spokenTo()
 	may("a prompt", "needs-reply")
+	// (Neither when this machine started nor who runs the test decides anything here.)
+	was, wasBooted := alive, booted
+	t.Cleanup(func() { alive, booted = was, wasBooted })
+	booted = func() time.Time { return time.Time{} }
+	h.keepSpoken("claude-code.s1", spoken{h.Now, tabid.Person, "claude-code", "s1", 4242, "-"})
+	alive = func(int) bool { return true }
 	spoke := h.run("spoke.claude-code.s1")
 	old := func(d time.Duration) {
 		at := time.Now().Add(-d)
@@ -241,8 +247,14 @@ func TestSpokenTo(t *testing.T) {
 	h.spokenTo()
 	may("spoken to again", "needs-reply")
 
+	// The machine started again since: its process id says nothing.
+	h.keepSpoken("claude-code.s1", spoken{h.Now, tabid.Person, "claude-code", "s1", 4242, "-"})
+	old(time.Hour)
+	booted = func() time.Time { return time.Now().Add(-time.Minute) }
+	may("the machine started again", "none")
+	booted = func() time.Time { return time.Time{} }
+
 	// Its agent was killed: no hook tells that.
-	was := alive
 	alive = func(int) bool { return false }
 	h.keepSpoken("claude-code.s1", spoken{h.Now, tabid.Person, "claude-code", "s1", 4242, "-"})
 	may("its agent is gone", "none")
@@ -252,7 +264,7 @@ func TestSpokenTo(t *testing.T) {
 	}
 	h.keepSpoken("claude-code.s1", spoken{h.Now, tabid.Person, "claude-code", "s1", 0, "-"})
 	may("one that has no process of its own", "needs-reply")
-	alive = was
+	alive = func(int) bool { return true }
 
 	// One prompt of which nothing is told leaves the day's better sign.
 	h.Began, h.BeganSign = true, tabid.Untold
