@@ -165,7 +165,17 @@ func (h *Hook) sessWrite(state, prompt string) {
 	}
 	h.common()
 	old, _ := sys.Head(f+".json", 4096)
-	was := jsonx.GetMap(old, "started_at", "last_prompt", "title", "title_src", "mux", "mdl", "eff", "state")
+	was := jsonx.GetMap(old, "started_at", "last_prompt", "last_words", "title", "title_src", "mux", "mdl", "eff", "state")
+	words := was["last_words"]
+	if prompt != "" {
+		// The user spoke after them.
+		words = ""
+	}
+	if state == "idle" {
+		if w := h.lastWords(); w != "" {
+			words = w
+		}
+	}
 	if state == "" && (was["state"] == "running" || was["state"] == "idle") {
 		state = was["state"]
 	}
@@ -243,12 +253,28 @@ func (h *Hook) sessWrite(state, prompt string) {
 		}
 	}
 	str("mux", mux)
+	// The words last, and only where they fit: a record is read without them too.
+	if words != "" && b.Len()+len(words)+len(",\"last_words\":\"\"}\n") <= 4096 {
+		str("last_words", words)
+	}
 	b.WriteString("}")
 	if b.Len() > 4096 {
 		return
 	}
 	_ = sys.Replace(f+".json", b.String()+"\n", 0o600)
 	h.sessKeep()
+}
+
+// lastWords are the last words of the turn that ends, JSON-escaped: the beginning of the agent's
+// last message, for the app's list of sessions (if/session-record#fields). OpenCode's plugin gives
+// the session's title in that place.
+func (h *Hook) lastWords() string {
+	if h.Agent == "opencode" {
+		return ""
+	}
+	w := h.TLast
+	first(&w, h.Last)
+	return jsonx.Trim(w, 200, 800)
 }
 
 // sessModelOf is the model and effort a record keeps: those known now, else the ones it had.
@@ -289,7 +315,7 @@ func (h *Hook) sessModel() {
 func (h *Hook) sessStart() {
 	if f := h.sessFile(); f != "" {
 		h.sessBeat(true)
-		_ = os.Remove(f + ".ended")
+		_ = sys.Remove(f + ".ended")
 	}
 }
 
@@ -335,7 +361,7 @@ func (h *Hook) sessKeep() {
 	for k, b := range names {
 		if k >= 200 || time.Since(last[b]) > 31*24*time.Hour {
 			for _, ext := range [...]string{".json", ".beat", ".ended"} {
-				_ = os.Remove(b + ext)
+				_ = sys.Remove(b + ext)
 			}
 		}
 	}

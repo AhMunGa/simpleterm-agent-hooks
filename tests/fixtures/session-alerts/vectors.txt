@@ -1,4 +1,4 @@
-# Session alert vectors, copied verbatim from the SimpleTerm interface specs (2026-12-22); tests/run_tests.py
+# Session alert vectors, copied verbatim from the SimpleTerm interface specs (2026-12-23); tests/run_tests.py
 # reads them for the sh and the PowerShell hook (t_alerts_vectors, t_alerts_relay). Notation: if/session-alerts-file#vectors
 # (\t is a TAB, \n an LF; a file with the header v=1 also holds the agent lines of claude-code, codex and opencode
 # right after the header unless the row says otherwise). Do not edit a row here: change the spec, then copy it again.
@@ -48,6 +48,8 @@ R12 F="v=1\ncodex\ts1\t-\tnone\t100\n"   (no agent lines)
 R13 F="v=1\nopencode\tses_a\ttmux %3\tnone\t100\n"
     opencode | ses_a | tmux %3  -> none
     opencode | ses_b | tmux %3  -> none found    (no step 2)
+R14 F="v=1\ncodex\ts1\t-\tnone\t50\ncodex\ts1\t-\tdefault\t100\n"
+    codex | s1 | -              -> none          (default is no level: that line is not read)
 
 == app-writes if/session-alerts-file#vectors-write
 W0 app, first state with alerts from claude-code, file absent

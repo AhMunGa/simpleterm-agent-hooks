@@ -89,7 +89,7 @@ func TestVersionCaps(t *testing.T) {
 	if err := json.Unmarshal([]byte(VersionJSON()), &v); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []string{"admin-v1", "state", "link", "conf", "alerts", "reinstall", "setup"} {
+	for _, c := range []string{"admin-v1", "state", "link", "conf", "alerts", "alerts-default", "reinstall", "setup"} {
 		if !slices.Contains(v.Caps, c) {
 			t.Errorf("caps %v lack %s", v.Caps, c)
 		}
