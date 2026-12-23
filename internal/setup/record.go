@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -50,6 +51,11 @@ func (h *host) load() record {
 	}
 	r.V = 1
 	r.Places = slices.DeleteFunc(r.Places, func(p *placed) bool { return p == nil || byName(p.Agent) == nil || !filepath.IsAbs(p.Dir) })
+	// (A damaged record names nothing outside the agent's folder.)
+	for _, p := range r.Places {
+		maps.DeleteFunc(p.Files, func(rel string, _ []string) bool { return !filepath.IsLocal(filepath.FromSlash(rel)) })
+		p.Made = slices.DeleteFunc(p.Made, func(rel string) bool { return !filepath.IsLocal(filepath.FromSlash(rel)) })
+	}
 	return r
 }
 

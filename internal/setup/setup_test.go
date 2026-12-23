@@ -37,8 +37,13 @@ func standIn(a []string) int {
 	}
 	conf := filepath.Join(dir, "config.toml")
 	text, _, _ := read(conf)
+	sitting := os.Getenv("SETUP_TEST_LOG") + ".sit"
 	if a[0] == "sit" {
-		time.Sleep(20 * time.Second)
+		_ = os.WriteFile(sitting, nil, 0o600)
+		for k := 0; k < 600 && !sys.IsFile(sitting+".stop"); k++ {
+			time.Sleep(100 * time.Millisecond)
+		}
+		_ = os.Remove(sitting)
 		return 0
 	}
 	if strings.Contains(text, "BROKEN") {
@@ -94,8 +99,12 @@ func standIn(a []string) int {
 	if mode == "leaves a child" {
 		c := exec.Command(os.Args[0], "sit")
 		c.Stdout = os.Stdout
+		c.Dir = os.TempDir()
 		sys.Detach(c)
 		_ = c.Start()
+		for k := 0; k < 100 && !sys.IsFile(sitting); k++ {
+			time.Sleep(50 * time.Millisecond)
+		}
 	}
 	in := bufio.NewScanner(os.Stdin)
 	for in.Scan() {
@@ -409,6 +418,19 @@ func TestVersionBefore(t *testing.T) {
 	if s, _, _ := read(grok); s != p.files()[0].text {
 		t.Errorf("%q", s)
 	}
+	// A record names nothing outside the agent's folder.
+	h, _ = here()
+	p = h.place(byName("grok-build"), h.in(".grok"))
+	p.rec.Files["../mine.json"], p.rec.Made = []string{wire.Sha256("mine")}, append(p.rec.Made, "../empty")
+	put(t, h.in("mine.json"), "mine")
+	if err := errors.Join(h.save(), os.Mkdir(h.in("empty"), 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	_ = Remove()
+	if !sys.IsFile(h.in("mine.json")) || !sys.IsDir(h.in("empty")) {
+		t.Error("removed what is outside the agent's folder")
+	}
+	want(t, Run(false), nil)
 	// Without a record: what is to the byte what is built in is ours, and nothing else.
 	if err := os.Remove(h.recordPath()); err != nil {
 		t.Fatal(err)
@@ -791,10 +813,17 @@ func TestPartlyOff(t *testing.T) {
 func TestServerThatLeavesAChild(t *testing.T) {
 	everyone(t)
 	t.Setenv("SETUP_TEST_CODEX", "leaves a child")
-	at := time.Now()
+	sitting := os.Getenv("SETUP_TEST_LOG") + ".sit"
 	want(t, Run(false), nil)
-	if d := time.Since(at); d > 10*time.Second {
-		t.Errorf("%v", d)
+	if !sys.IsFile(sitting) {
+		t.Error("waited until the child ended, or it never ran")
+	}
+	put(t, sitting+".stop", "")
+	for k := 0; k < 100 && sys.IsFile(sitting); k++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if sys.Windows {
+		time.Sleep(time.Second) // (its program is in a folder that goes with the test)
 	}
 }
 
