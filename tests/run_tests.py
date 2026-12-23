@@ -9378,6 +9378,7 @@ def sub_claude_windows(a, w, check):
     a.request(A, "npm run dev")
     a.state("waiting")
     wait_for(lambda: ("npm run dev", A) in w.app()[n:], 8)
+    time.sleep(2.2)  # (two that ask in the same second cannot be told apart)
     a.request(B, "rm -rf cache")
     time.sleep(4)
     check("a request behind another's window is not told yet", ("rm -rf cache", B) not in w.app()[n:])
