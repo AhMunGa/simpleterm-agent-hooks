@@ -704,6 +704,8 @@ class Suite:
             # The tab identity (SimpleTerm if/hook-tab-identity) reads no other process and no tmux
             # server here: on the machine running the suite they are the user's. t_v2_tab hands it stand-ins.
             "SIMPLETERM_HOOK_TEST_IDBIN": "none",
+            # Nor does it find the agents installed for the whole machine (/opt/homebrew/bin, /usr/local/bin).
+            "SIMPLETERM_HOOK_TEST_ALONE": "1",
             # Where no session-alerts line applies a relay link whose file says no level is at needs-reply
             # (if/session-alerts-file#default), which keeps a done or an error from it. The suite runs at all, so that a case's relay sees every
             # event; a case of the levels themselves passes SIMPLETERM_HOOK_TEST_RELAY_LEVEL="" (NEEDS_REPLY).
