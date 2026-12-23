@@ -10797,6 +10797,61 @@ def t_ci_gate(s):
             all("`%s`" % d in dev for d in CI.DOC_FILES + CI.DOC_DIRS) and "`ci-ok`" in dev, dev[:200])
 
 
+# --- a release is started and approved (release.yml), never tagged by hand ---
+
+def step_script(lines, name):
+    """The shell of a job's step by its name, its "run: |" lines unindented."""
+    at = next(i for i, l in enumerate(lines) if l.strip() == "- name: " + name)
+    at = next(i for i in range(at, len(lines)) if lines[i].strip() == "run: |") + 1
+    body = []
+    for l in lines[at:]:
+        if l.strip() and not l.startswith(" " * 10):
+            break
+        body.append(l[10:])
+    return "\n".join(body)
+
+
+def t_release_start(s):
+    """release.yml: ready refuses what cannot go out, before the owner is asked; only the job behind the approval has the
+    key, and it pushes that one tag."""
+    wf = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    jobs, on = workflow_jobs(wf), wf[:wf.find("\njobs:")]
+    ready, tag = jobs.get("ready", []), jobs.get("tag", [])
+    s.check("release start: by hand only, and no permission but those a job asks for",
+            re.search(r"(?m)^on:\n  workflow_dispatch:", on) and "push:" not in on and "pull_request" not in on
+            and re.search(r"(?m)^permissions: \{\}$", on) and not re.search(r":\s*write\b", wf), on)
+    s.check("release start: the tag waits for ready and for the approval of the environment",
+            sorted(jobs) == ["ready", "tag"] and job_key(tag, "needs") == "ready" and job_key(tag, "environment") == "release"
+            and job_key(ready, "environment") is None and job_key(tag, "if") is None, str(jobs.keys()))
+    s.check("release start: the key is in that job alone, which pushes one tag",
+            "secrets." not in "\n".join(ready) and "secrets." not in on and [l.strip() for l in tag if "git push" in l]
+            == ['run: git tag "v$VERSION" && git push origin "refs/tags/v$VERSION"'], "\n".join(tag))
+    typed = [l.strip() for l in wf.splitlines() if "inputs.version" in l]
+    s.check("release start: what was typed reaches a shell as a variable only",
+            typed and all(l in ("VERSION: ${{ inputs.version }}", "run-name: release v${{ inputs.version }}") for l in typed), str(typed))
+    if IS_WIN:
+        return
+    origin, work = s.tmp / "release-origin.git", s.tmp / "release-work"
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+    who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    for args in (["init", "-q", "--bare", str(origin)], ["init", "-q", str(work)],
+                 ["-C", str(work)] + who + ["commit", "-q", "--allow-empty", "-m", "x"], ["-C", str(work), "tag", "v0.20.0"],
+                 ["-C", str(work), "remote", "add", "origin", str(origin)], ["-C", str(work), "push", "-q", "origin", "v0.20.0"],
+                 ["-C", str(work), "tag", "-d", "v0.20.0"]):
+        p = s.proc_run(["git"] + args, env=env, stdin=subprocess.DEVNULL)
+        if p.returncode:
+            raise RuntimeError("git %s: %s" % (args, p.stderr))
+    script = step_script(ready, "A version that has no tag, on main")
+    for version, ref, want in (("0.21.0", "refs/heads/main", None), ("0.21.0", "refs/heads/fix/x", "run this on main"),
+                               ("0.20.0", "refs/heads/main", "v0.20.0 is a tag already"), ("v0.21.0", "refs/heads/main", "three numbers"),
+                               ("0.21", "refs/heads/main", "three numbers"), ("0.21.0\nx", "refs/heads/main", "three numbers"),
+                               ("0.21.0;id", "refs/heads/main", "three numbers"), ("", "refs/heads/main", "three numbers")):
+        p = s.proc_run(["bash", "-e", "-c", script], env=dict(env, VERSION=version, GITHUB_REF=ref), cwd=str(work), stdin=subprocess.DEVNULL)
+        out = (p.stdout + p.stderr).decode("utf-8", "replace")
+        s.check("release start: %r on %s: %s" % (version, ref, want or "goes on"),
+                (p.returncode == 0 and out == "") if want is None else (p.returncode == 1 and want in out), "%s %r" % (p.returncode, out))
+
+
 # --- session alert levels (SimpleTerm if/session-alerts-file, if/session-alerts-hook, if/event-v2-turn#alerts-skipped) ---
 
 AL_APP = {"claude-code": "claude", "codex": "codex", "opencode": "opencode"}
@@ -13436,7 +13491,7 @@ def t_watchdog(s):
 
 TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t_timeout, t_multi_link,
          t_tunnel, t_revoked, t_simpleterm_gating, t_hook_needs, t_local_answer, t_same_second_prompt, t_notifications, t_background_work, t_background_work_kinds, t_background_screen_values, t_background_screen_clear, t_question_while_background, t_copilot_session_end, t_usage_ask_deadline, t_service_shells, t_user_prompt_old_tasks, t_schedules, t_schedule_end, t_done_delay, t_background_events_and_badges, t_small_audit_fixes, t_codex_goal, t_agent_gone, t_run_limit, t_events,
-         t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_versions_rule, t_release_notes, t_changelog_rule, t_release_check, t_ci_gate, t_cli, t_image_preview, t_usage_read, t_usage_active, t_usage_vendor, t_scan_doctor, t_admin, t_install, t_opencode_sub,
+         t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_versions_rule, t_release_notes, t_changelog_rule, t_release_check, t_ci_gate, t_release_start, t_cli, t_image_preview, t_usage_read, t_usage_active, t_usage_vendor, t_scan_doctor, t_admin, t_install, t_opencode_sub,
          t_usage_claude, t_usage_window, t_usage_claude_big, t_usage_claude_huge, t_usage_relay_policy, t_usage_delivery, t_usage_codex, t_notify,
          t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
