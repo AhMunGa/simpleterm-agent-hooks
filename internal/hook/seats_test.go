@@ -156,6 +156,22 @@ func TestLive(t *testing.T) {
 	}
 }
 
+// The only screen of Codex's shared server says where a session began as it takes a prompt, and that
+// stays: a later event can come when the only screen is another session's.
+func TestBeganBehindServer(t *testing.T) {
+	h := seatRun(t)
+	h.Agent, h.App, h.Event, h.Tab = "codex", "codex", "PostToolUse", &tabid.Tab{St: "c", Why: "daemon", Daemon: true}
+	h.Began = false
+	if at, _ := h.began(); at != "" {
+		t.Errorf("nothing is known, and it began in %q", at)
+	}
+	h.Began = false
+	putSeat(h, seat{agent: "codex", sid: "s1", seen: h.Now, began: "ssh", marker: "-"})
+	if at, _ := h.began(); at != "ssh" {
+		t.Errorf("it began in ssh, now in %q", at)
+	}
+}
+
 // Whose prompt counts, and which of two.
 func TestSpokenTo(t *testing.T) {
 	h := seatRun(t)
@@ -288,8 +304,11 @@ func TestPlaceSeen(t *testing.T) {
 	is("a prompt", event("UserPromptSubmit"), start+25, 41)
 	pid = 43
 	is("in another process", event("PostToolUse"), start+25, 43)
+	h.Now++
+	putSeat(h, seat{agent: "claude-code", sid: "s0", pid: 43, seen: h.Now, marker: "-"})
+	is("instead of the conversation before it", event("PostToolUse"), start+26, 43)
 	h.Now += 30
-	is("a tool", event("PostToolUse"), start+55, 43)
+	is("a tool", event("PostToolUse"), start+56, 43)
 	h.Now -= 86400
 	is("the clock went back", event("PostToolUse"), h.Now, 43)
 

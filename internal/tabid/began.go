@@ -32,12 +32,22 @@ func (l *Look) Began(t Tab) (at string, sign Sign) {
 	case t.Mux == "orca":
 		// The user opens its terminals in its window; nothing more is told.
 		return "", Person
+	case t.Daemon && t.TUI > 0:
+		// Whether that one gave the prompt is not told.
+		if at, _ = l.d.holder(t.TUI); at == "script" {
+			at = ""
+		}
+		return at, t.Front
 	case t.Mux != "" || t.Daemon || t.St == "c":
 		return "", t.Front
 	case t.St == "a":
 		return "", Nobody
 	}
-	switch at, talks := l.d.holder(); {
+	pid := l.d.self
+	if l.d.in.OC2 && l.d.in.Pid > 0 {
+		pid = l.d.in.Pid
+	}
+	switch at, talks := l.d.holder(pid); {
 	case at == "script":
 		return "", Nobody
 	case at == "terminal", at == "ssh" && talks:
@@ -66,14 +76,10 @@ func startsAny(s string, names []string) bool {
 	return false
 }
 
-// holder is what opened the terminal the agent runs in, by the command names and arguments of the
+// holder is what opened the terminal that agent process pid runs in, by the command names and arguments of the
 // processes above it: "terminal", "ssh", "script", "" for a program that is none of them. talks:
 // a shell that reads its commands from that terminal is between.
-func (d *detector) holder() (at string, talks bool) {
-	pid := d.self
-	if d.in.OC2 && d.in.Pid > 0 {
-		pid = d.in.Pid
-	}
+func (d *detector) holder(pid int) (at string, talks bool) {
 	p, ok := d.p.Get(pid)
 	if pid == 0 || !ok {
 		return "", false

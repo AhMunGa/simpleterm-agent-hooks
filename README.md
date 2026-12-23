@@ -614,7 +614,9 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   diagnosis and records; nothing is switched on or off by a version.
 - **Where it began** (`began`): `terminal` for a session in a terminal window of this machine, `ssh` for
   one in another SSH login than the app's; none in a multiplexer (`mux` says it), in the app's own tab and
-  where nothing tells it. An alert shows it, as you may have no tab of that session.
+  where nothing tells it. An alert shows it, as you may have no tab of that session. With Codex's shared
+  server it is where the screen of the session runs: the one started as `resume <session>`, else the
+  only one there is as it takes a prompt.
 - **Which model** (`mdl`, `eff`, SSH tunnel only, and the session record): the model and effort the
   session uses as far as the hook knows them, so the app can show them before the agent's own record
   names one: Claude Code's `SessionStart` and `PostModelSwitch` input (the effort an `/effort` set

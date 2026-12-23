@@ -51,6 +51,7 @@ type Tab struct {
 	Daemon, Judged, Bound bool
 	BMux                  string
 	Tied                  bool
+	TUI                   int // that one's process, where it is in no multiplexer and no tab of the app
 }
 
 // Tool is a multiplexer's command: its name, in tests the stand-in.
@@ -1325,6 +1326,9 @@ func (d *detector) daemon(host int) {
 			mark, read = d.p.Env(tui, marker)
 			d.t.Bound = read && MarkOK(mark)
 			d.t.BMux = MuxName(mux)
+			if mux == "" && mark == "" {
+				d.t.TUI = tui
+			}
 		}
 	}
 	// Not tied by its arguments: n and cl of the candidates stand. Ancestors or

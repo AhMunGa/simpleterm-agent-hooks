@@ -41,6 +41,15 @@ func (h *Hook) began() (string, tabid.Sign) {
 	if !h.Began {
 		h.Began = true
 		h.BeganAt, h.BeganSign = h.look().Began(*h.tab())
+		// The only screen of Codex's shared server is this session's as it takes a prompt; later that one
+		// may have gone, and the only one be another's.
+		if t := h.tab(); t.Daemon && !t.Tied && !h.starts() && h.Event != "UserPromptSubmit" {
+			_, id := h.session()
+			h.BeganAt = ""
+			if w := strings.Fields(sys.Line(h.run(liveName(h.App, id, 0)), 1)); len(w) > 4 && w[4] != "-" {
+				h.BeganAt = w[4]
+			}
+		}
 	}
 	return h.BeganAt, h.BeganSign
 }
