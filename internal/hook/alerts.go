@@ -471,7 +471,7 @@ func removeOld(dir, prefix string, age time.Duration) {
 			continue
 		}
 		if st, err := e.Info(); err == nil && time.Since(st.ModTime()) > age {
-			_ = os.Remove(filepath.Join(dir, e.Name()))
+			_ = sys.Remove(filepath.Join(dir, e.Name()))
 		}
 	}
 }
@@ -650,7 +650,7 @@ func (h *Hook) cooled(e *Event) (undo func()) {
 	_ = sys.Replace(f, itoa(h.Now)+"\n", 0o600)
 	return func() {
 		if err != nil {
-			_ = os.Remove(f)
+			_ = sys.Remove(f)
 		} else {
 			_ = sys.Replace(f, old, 0o600)
 		}

@@ -63,7 +63,7 @@ func (h *Hook) printState(st, msg string) {
 	case "":
 	case "bg_clear":
 		s += seq("bg_clear")
-		_ = os.Remove(h.run(h.Sid + ".bgclr"))
+		_ = sys.Remove(h.run(h.Sid + ".bgclr"))
 		h.BgVal = ""
 	default:
 		s += seq(h.BgVal + msg)
@@ -103,7 +103,7 @@ func (h *Hook) noteTool() {
 func (h *Hook) noteTurn() {
 	_ = sys.Restart(h.run(h.Sid+".res"), itoa(time.Now().Unix())+" turn -\n")
 	for _, e := range [...]string{".goal", ".bg"} {
-		_ = os.Remove(h.run(h.Sid + e))
+		_ = sys.Remove(h.run(h.Sid + e))
 	}
 	if sys.IsFile(h.run(h.Sid + ".bgclr")) {
 		h.BgVal = "bg_clear"
@@ -134,7 +134,7 @@ func (h *Hook) turnCleanup() {
 			keep *= 30
 		}
 		if st, err := e.Info(); err == nil && time.Since(st.ModTime()) > keep {
-			_ = os.Remove(h.run(n))
+			_ = sys.Remove(h.run(n))
 		}
 	}
 }
@@ -147,7 +147,7 @@ func (h *Hook) bgHandOut() {
 	m := h.run(h.Sid + ".bgclr")
 	if h.Agent == "claude" && (h.Reason == "clear" || h.Reason == "resume") && sys.IsFile(m) {
 		if sys.Write(h.run("bgclr."+wire.Key(h.Cwd)), "") == nil {
-			_ = os.Remove(m)
+			_ = sys.Remove(m)
 		}
 	}
 }
@@ -161,7 +161,7 @@ func (h *Hook) bgHandIn() {
 	if a < 2*time.Minute {
 		_ = sys.Write(h.run(h.Sid+".bgclr"), "")
 	}
-	_ = os.Remove(f)
+	_ = sys.Remove(f)
 }
 
 // --- who started a turn ----------------------------------------------------------------------
@@ -309,7 +309,7 @@ func (h *Hook) turnBy() string {
 func (h *Hook) turnParams(end, asks string, late bool) []wire.Param {
 	ps := []wire.Param{{K: "turn", V: "1"}, {K: "end", V: end}, {K: "by", V: h.turnBy()}}
 	if f := h.Fault; end != "error" {
-		_ = os.Remove(h.run(h.Sid + ".fault"))
+		_ = sys.Remove(h.run(h.Sid + ".fault"))
 	} else if f.Kind != "" {
 		ps = at(ps, "ekind", f.Kind)
 		if h.again() {
@@ -571,7 +571,7 @@ func (h *Hook) lateDone(j *Job) {
 			return
 		}
 	}
-	if os.Remove(f) == nil {
+	if sys.Remove(f) == nil {
 		h.sendAgain("done", "all")
 	}
 }
@@ -640,7 +640,7 @@ const schedMax = 32
 func (h *Hook) schedTasks(ids []string) {
 	f := h.run(h.Sid + ".schedtasks")
 	if h.Crons.N == 0 {
-		_ = os.Remove(f)
+		_ = sys.Remove(f)
 		return
 	}
 	var keep []string
@@ -662,7 +662,7 @@ func (h *Hook) schedTasks(ids []string) {
 
 func writeOrRemove(f, s string) {
 	if s == "" {
-		_ = os.Remove(f)
+		_ = sys.Remove(f)
 	} else {
 		_ = sys.Write(f, s+"\n")
 	}

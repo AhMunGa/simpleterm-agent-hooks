@@ -343,7 +343,7 @@ func (h *Hook) runFailWatch(j *Job) {
 		h.X = h.turnParams("error", "", false)
 		h.sendAgain(ev, "all")
 	} else {
-		_ = os.Remove(mark)
+		_ = sys.Remove(mark)
 	}
 	// These turns end with no hook: the state comparison starts over, unless a newer
 	// state went meanwhile (the next turn's running).
@@ -358,7 +358,7 @@ func (h *Hook) runFailWatch(j *Job) {
 func (h *Hook) copilotEnd() (t fault.Told, say string, ok bool) {
 	mark := h.run(h.Sid + ".aw")
 	turn, off := "", int64(-1)
-	if f := strings.Fields(sys.Line(mark, 1)); len(f) > 3 && os.Remove(mark) == nil {
+	if f := strings.Fields(sys.Line(mark, 1)); len(f) > 3 && sys.Remove(mark) == nil {
 		turn = f[1]
 		if n, ok := sys.Uint(f[3]); ok {
 			off = n

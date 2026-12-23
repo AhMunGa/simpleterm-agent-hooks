@@ -39,6 +39,7 @@ type subWorld struct {
 
 type subAsk struct {
 	id, kind string
+	rid      string // of its call, or its request
 	c        *Hook
 	r        *request // held: while its hook waits
 }
@@ -154,14 +155,19 @@ func (w *subWorld) make(kind string) *subAsk {
 	c.SubID, c.AwWho, c.Rid, c.jobs = a.id, "a"+a.id, wire.RandHex(8), nil
 	c.Common, c.AT = false, nil
 	c.prep(nil)
+	a.rid = c.Rid
 	w.asks = append(w.asks, a)
 	return a
 }
 
-// end: the user answered.
+// end: the user answered. Another window that stands is known by then, or it would be a wait of its own: its
+// process had its first look.
 func (w *subWorld) end(a *subAsk) {
 	if !w.stands(a.id) {
 		return
+	}
+	for end := time.Now().Add(20 * time.Second); w.unseen(a) && time.Now().Before(end); {
+		time.Sleep(2 * time.Millisecond)
 	}
 	w.set(a.id, false)
 	if a.r != nil {
@@ -171,8 +177,23 @@ func (w *subWorld) end(a *subAsk) {
 	}
 }
 
+// unseen tells whether one stands beside a that no process looked at yet.
+func (w *subWorld) unseen(a *subAsk) bool {
+	subs, _, _, _ := w.heard()
+	for _, b := range w.asks {
+		up, _ := filepath.Glob(w.h.run("up.s1." + b.rid))
+		if b != a && w.stands(b.id) && (subs[b.id] == nil || len(subs[b.id].asked) == 0) && len(up) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // hookEnds: a hook of the sub-agent says that it is over, before anything saw it.
 func (w *subWorld) hookEnds(a *subAsk) {
+	for end := time.Now().Add(20 * time.Second); w.unseen(a) && time.Now().Before(end); {
+		time.Sleep(2 * time.Millisecond)
+	}
 	x := *a.c
 	x.jobs, x.held, x.Watch, x.Event = nil, false, Watch{}, "SubDone"
 	x.waitEnds()
@@ -427,12 +448,21 @@ func TestSubWaitsAnyOrder(t *testing.T) {
 			if _, _, own, _ := w.heard(); len(own.asked) != owns || len(own.over) != owns {
 				t.Errorf("the session's own: asked %d, told %d, taken back %d\nafter %s", owns, len(own.asked), len(own.over), strings.Join(did, ", "))
 			}
-			if fs, _ := filepath.Glob(filepath.Join(w.h.runDir(), "*")); len(fs) > 0 {
+			left := func() (left []string) {
+				fs, _ := filepath.Glob(filepath.Join(w.h.runDir(), "*"))
 				for _, f := range fs {
-					if b := filepath.Base(f); strings.HasPrefix(b, "aw.") || strings.HasPrefix(b, "sh.") {
-						t.Errorf("left: %s", b)
+					if b := filepath.Base(f); strings.HasPrefix(b, "aw.") || strings.HasPrefix(b, "sh.") || strings.HasPrefix(b, "up.") {
+						left = append(left, b)
 					}
 				}
+				return left
+			}
+			// (The last process may have the lock yet.)
+			for end := time.Now().Add(8 * time.Second); len(left()) > 0 && time.Now().Before(end); {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if l := left(); len(l) > 0 {
+				t.Errorf("left: %s", strings.Join(l, " "))
 			}
 		})
 	}
@@ -568,6 +598,54 @@ func TestSubWaitsCutShort(t *testing.T) {
 	}
 }
 
+// The next window came up, and is looked at for whose it is, as the one before it goes: the session waits on,
+// and says so once, however long that look and the telling take.
+func TestSubWaitsNext(t *testing.T) {
+	w := newSubWorld(t)
+	t.Setenv("SIMPLETERM_HOOK_TEST_SUB_SURE", "1.2")
+	a := w.ask("told")
+	w.rest([]string{"asks"})
+	w.ask("call")
+	w.end(a) // (its alert would go after 0.25 s)
+	time.Sleep(600 * time.Millisecond)
+	if _, alert, _, _ := w.heard(); len(alert.asked) != 1 || len(alert.over) != 0 {
+		t.Errorf("alerted %d times, taken back %d", len(alert.asked), len(alert.over))
+	}
+	w.rest([]string{"asks", "the next asks", "the first is answered"})
+}
+
+// A request comes between the end of the last one and the word of it: the same wait.
+func TestSubWaitsBetween(t *testing.T) {
+	w := newSubWorld(t)
+	w.ask("told")
+	w.rest([]string{"asks"})
+	if err := os.Remove(w.h.subWaits("s1")[0].file); err != nil { // (over, before it settles)
+		t.Fatal(err)
+	}
+	w.ask("told")
+	time.Sleep(100 * time.Millisecond)
+	w.session("Tool")
+	time.Sleep(400 * time.Millisecond)
+	if _, alert, _, _ := w.heard(); len(alert.asked) != 1 || len(alert.over) != 0 {
+		t.Errorf("alerted %d times, taken back %d", len(alert.asked), len(alert.over))
+	}
+}
+
+// Windows refuses to move or remove a file that another process reads just then: the end of a request is told
+// all the same.
+func TestSubWaitsEndWhileRead(t *testing.T) {
+	w := newSubWorld(t)
+	a := w.ask("told")
+	w.rest([]string{"asks"})
+	f, err := os.Open(w.h.subWaits("s1")[0].file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(150*time.Millisecond, func() { _ = f.Close() })
+	w.hookEnds(a)
+	w.rest([]string{"asks", "ended while another reads the record"})
+}
+
 // After a restart another process may have the number of the one that went with a request: the record is of the
 // time before, so nothing waits, and the next window alerts.
 func TestSubWaitsRestart(t *testing.T) {
@@ -626,6 +704,16 @@ func TestSubWaitsBlind(t *testing.T) {
 	w.rest([]string{"handed over", "long after, another asks"})
 	if _, alert, _, _ := w.heard(); len(alert.asked) != 2 {
 		t.Errorf("alerted %d times", len(alert.asked))
+	}
+}
+
+// Every file of the hook goes through sys, which tries again where Windows refuses it for a moment.
+func TestFilesThroughSys(t *testing.T) {
+	fs, _ := filepath.Glob("*.go")
+	for _, f := range fs {
+		if b, _ := os.ReadFile(f); !strings.HasSuffix(f, "_test.go") && (strings.Contains(string(b), "os.Rename(") || strings.Contains(string(b), "os.Remove(")) {
+			t.Errorf("%s moves or removes a file by os", f)
+		}
 	}
 }
 

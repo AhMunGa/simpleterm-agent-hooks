@@ -288,7 +288,7 @@ func (h *Hook) sessModel() {
 func (h *Hook) sessStart() {
 	if f := h.sessFile(); f != "" {
 		h.sessBeat(true)
-		_ = os.Remove(f + ".ended")
+		_ = sys.Remove(f + ".ended")
 	}
 }
 
@@ -334,7 +334,7 @@ func (h *Hook) sessKeep() {
 	for k, b := range names {
 		if k >= 200 || time.Since(last[b]) > 31*24*time.Hour {
 			for _, ext := range [...]string{".json", ".beat", ".ended"} {
-				_ = os.Remove(b + ext)
+				_ = sys.Remove(b + ext)
 			}
 		}
 	}
