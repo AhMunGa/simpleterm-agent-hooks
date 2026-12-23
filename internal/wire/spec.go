@@ -334,7 +334,7 @@ func (x *specer) req(rk string) []int {
 	}
 	tn := x.fs("tool_name")
 	switch rk {
-	case "claude_perm", "claude_askpre":
+	case "claude_perm", "claude_askpre", "claude_seen":
 		tool = tn
 		switch {
 		case tool == "Bash":
@@ -362,6 +362,10 @@ func (x *specer) req(rk string) []int {
 				can = append(can, "allow_scope")
 			}
 			can = append(can, "deny", "deny_reason")
+		}
+		if rk == "claude_seen" {
+			// A subagent's: its window is open, answered there alone.
+			wait, can, x.scopes = "none", nil, nil
 		}
 	case "claude_notif":
 		wait = "none"
@@ -549,7 +553,7 @@ var grokQ = qFields{"question", "header", "multi_select", "options", "label", "d
 
 func (x *specer) ask(rk, win, tool string) {
 	switch rk {
-	case "claude_perm", "claude_askpre":
+	case "claude_perm", "claude_askpre", "claude_seen":
 		switch win {
 		case "shell":
 			x.askShell(x.fs("tool_input.command"), x.fs("tool_input.description"))

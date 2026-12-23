@@ -1,0 +1,121 @@
+package hook
+
+import (
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/links"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
+)
+
+// A request of a Claude Code subagent (if/event-v2-turn#sub). Its window opens on the screen of
+// its session and waits for the person, as any other does ("from the general-purpose agent"),
+// but only once this hook ended: a hook that waited would hide it [measured 2.1.357]. The hook
+// also runs for a request that the user's rules or the classifier settle with no window. So it
+// answers nothing and ends at once, and a job follows the session file: the request is told when
+// the session waits for a permission, to be answered in that window, and ended when it waits no
+// more.
+
+// helperAsks follows a subagent's request.
+func (h *Hook) helperAsks() {
+	pid, _ := agentPid()
+	if len(h.Links) == 0 || pid == 0 || sys.Write(h.helperCall(), h.Rid+"\n") != nil {
+		return
+	}
+	h.claudeAgent()
+	h.facts()
+	h.later(Job{Kind: "helperwin", N: int64(pid)})
+}
+
+// helperCall is the file of the call this event is about, one for each call of each subagent.
+func (h *Hook) helperCall() string { return h.run("hw." + h.Sid + "." + h.AwWho + "." + h.FP) }
+
+// helperCallOver: the call ran, or its subagent ended: a request of it waits no more.
+func (h *Hook) helperCallOver() {
+	switch h.Event {
+	case "PostToolUse", "PostToolUseFailure":
+		_ = os.Remove(h.helperCall())
+	case "SubagentStop":
+		fs, _ := filepath.Glob(h.run("hw." + h.Sid + "." + h.AwWho + ".*"))
+		for _, f := range fs {
+			_ = os.Remove(f)
+		}
+	}
+}
+
+// helperWatch tells of the request when its window stands and of its end when it closed. A window
+// that stood before is another request's: this one waits behind it ("1 of 2"), or is settled
+// without a window in a moment.
+func (h *Hook) helperWatch(pid int) {
+	f, call := h.helperCall(), h.Rid
+	mine := func() bool { return sys.Line(f, 1) == call }
+	defer func() {
+		if mine() {
+			_ = os.Remove(f)
+		}
+	}()
+	want := "permission prompt"
+	if h.Tool == "AskUserQuestion" {
+		want = "input needed"
+	}
+	every := testSeconds("HW_EVERY", 0.5)
+	first, behind, life := testSeconds("HW_FIRST", 30), testSeconds("HW_BEHIND", 5), testSeconds("PW_LIFE", 3600)
+	start := time.Now()
+	told, miss, fail := false, 0, 0
+	for {
+		time.Sleep(every)
+		if !mine() || time.Since(start) >= life {
+			return
+		}
+		s, ok := h.claudeStatus(pid)
+		switch {
+		case !ok || !s.mine:
+			// Claude Code ended, or shows another session now.
+			if fail++; fail >= 6 {
+				if told {
+					h.endWaits("gone", false, "")
+				}
+				return
+			}
+		case s.waiting && (s.waitingFor == want || s.waitingFor == "permission prompt"):
+			miss, fail = 0, 0
+			if !told && (s.at >= (h.Start-1)*1000 || time.Since(start) >= behind) {
+				told = true
+				h.helperTell()
+			}
+		case told:
+			fail = 0
+			if miss++; miss >= 2 {
+				h.endWaits("terminal", false, "")
+				return
+			}
+		case time.Since(start) >= first:
+			return
+		}
+	}
+}
+
+// helperTell sends the request whose window stands now.
+func (h *Hook) helperTell() {
+	ev := "permission"
+	if h.Tool == "AskUserQuestion" {
+		ev = "question"
+	}
+	h.tellWindow("claude_seen", ev, "t")
+}
+
+// tellWindow sends the request of a window that is open now, and keeps it as a wait that match
+// ends (keepAlert).
+func (h *Hook) tellWindow(kind, ev, match string) {
+	h.Now = time.Now().Unix()
+	h.TS, h.Rid = h.Now, wire.RandHex(8)
+	// The links as they are now: the app may have connected since the call.
+	h.Links = links.List(h.linkDir(), h.runDir())
+	h.ask(kind)
+	h.flush()
+	h.log(kind+" rid="+h.Rid, "open")
+	h.keepAlert(h.Rid, match)
+	h.deliver(&Job{Ev: h.newEvent(ev, h.Rid), Scope: "all", Hold: h.holdRelays(ev, h.Rid)})
+}

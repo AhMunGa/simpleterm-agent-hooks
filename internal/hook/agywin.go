@@ -6,10 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AhMunGa/simpleterm-agent-hooks/internal/links"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
-	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
 // Antigravity CLI's own approval window (if/hook-events#agy-window). Its PreToolUse runs for
@@ -17,8 +15,9 @@ import (
 // multiplexer that tells of its pane the hook looks: a window that opens within seconds of a call
 // is that call's, told as a question a phone can only show, and ended when the window closed.
 // A call agy allows by itself sends nothing. agy runs its calls one after the other, and writes
-// the result of one before the next one's hook: run/<session>.aq names the call that may ask
-// now, and the next call, the next model call and the turn's end take it away. The screen is
+// the result of one before the next one's hook: run/<conversation>.aq names the call that may ask
+// now, and the next call, the next model call and the turn's end take it away. A sub-agent's
+// conversation has its own: its session goes on and ends its turn beside it. The screen is
 // only tested; it is never stored, logged or sent.
 
 // agyCall follows a call that agy may ask about.
@@ -31,7 +30,7 @@ func (h *Hook) agyCall() {
 	if look, _, _ := h.agyLook(); look == nil {
 		return
 	}
-	if sys.Write(h.run(h.Sid+".aq"), h.Rid+"\n") != nil {
+	if sys.Write(h.run(h.AwSid+".aq"), h.Rid+"\n") != nil {
 		return
 	}
 	h.facts()
@@ -39,7 +38,7 @@ func (h *Hook) agyCall() {
 }
 
 // agyCallOver: another call, another model call or the turn's end: the call before waits no more.
-func (h *Hook) agyCallOver() { _ = os.Remove(h.run(h.Sid + ".aq")) }
+func (h *Hook) agyCallOver() { _ = os.Remove(h.run(h.AwSid + ".aq")) }
 
 // agy counts what waits for the user in its last line, whatever the width: "⚑ 1 needs you"
 // (measured on 1.6.1 and 1.6.2).
@@ -74,7 +73,7 @@ func (h *Hook) agyLook() (look []string, every time.Duration, read func(string) 
 // without a send when no window opened within 10 s or the call is over (the hook that said so
 // ended what was told). A pane that cannot be read 3 times in a row is gone, and so is its agent.
 func (h *Hook) agyWatch() {
-	f, call := h.run(h.Sid+".aq"), h.Rid
+	f, call := h.run(h.AwSid+".aq"), h.Rid
 	mine := func() bool { return sys.Line(f, 1) == call }
 	defer func() {
 		if mine() {
@@ -112,7 +111,7 @@ func (h *Hook) agyWatch() {
 			miss, fail = 0, 0
 			if !told {
 				told = true
-				h.agyTell()
+				h.tellWindow("agy_seen", "question", "n")
 			}
 		default:
 			fail = 0
@@ -122,17 +121,4 @@ func (h *Hook) agyWatch() {
 			}
 		}
 	}
-}
-
-// agyTell sends the question of a window that is open now.
-func (h *Hook) agyTell() {
-	h.Now = time.Now().Unix()
-	h.TS, h.Rid = h.Now, wire.RandHex(8)
-	// The links as they are now: the app may have connected since the call.
-	h.Links = links.List(h.linkDir(), h.runDir())
-	h.ask("agy_seen")
-	h.flush()
-	h.log("agy-window rid="+h.Rid, "open")
-	h.keepAlert(h.Rid, "n")
-	h.deliver(&Job{Ev: h.newEvent("question", h.Rid), Scope: "all", Hold: h.holdRelays("question", h.Rid)})
 }

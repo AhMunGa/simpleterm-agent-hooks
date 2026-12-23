@@ -128,8 +128,9 @@ func Run(agent, mode string, args []string, stdin io.Reader) {
 // for a session started as another's worker in a pane or tab of its own (subordinate), where the
 // process table shows no agent above it. A run of one prompt (claude -p, codex exec, ...) is
 // reported, but asks nobody: no one answers at its prompt, and a wait would only hold it up. A
-// sub-agent of a session (agent_id) runs in the session's own process and is the session's, but
-// asks nobody either (subAsks). What the process table cannot tell is reported.
+// sub-agent of a session (agent_id) runs in the session's own process and is the session's; so is
+// what it asks, for its window stands on the session's screen (if/event-v2-turn#sub). What the
+// process table cannot tell is reported.
 func (h *Hook) ours() bool {
 	why := ""
 	if subordinate() {
@@ -138,8 +139,6 @@ func (h *Hook) ours() bool {
 		why = "nested under=" + o.Under
 	} else if o.Headless && h.asks() {
 		why = "headless"
-	} else if h.subAsks() {
-		why = "subagent"
 	} else {
 		return true
 	}
@@ -155,30 +154,6 @@ func (h *Hook) ours() bool {
 // own and reports to the one that started it, not to a person.
 func subordinate() bool {
 	return os.Getenv("SIMPLETERM_SUBAGENT") == "1" || os.Getenv("SIMPLETERM_TEAM") != ""
-}
-
-// ofSubAgent tells whether the hook is a sub-agent's (if/hook-events-turn#sub-agents): agent_id
-// in its input, OpenCode's child session (parent_session_id), Grok's own hooks by subagentType
-// alone, Copilot CLI's by the id kept at its start (its request comes under its own sessionId
-// without agentId). Codex's hooks name no sub-agent: its request is its session's.
-func (h *Hook) ofSubAgent() bool {
-	switch {
-	case h.AgentID != "" || h.SubID != "" || h.SubParSession != "":
-		return true
-	case h.Agent == "grok":
-		return h.SubType != ""
-	case h.Agent == "copilot":
-		return wire.IsID(sys.Line(h.run(h.Sid+".subof"), 1))
-	}
-	return false
-}
-
-// subAsks tells whether a sub-agent asks (if/event-v2-turn#sub): nobody sits at a sub-agent's
-// prompt, and its window opens on its session's screen, whose own report says that the session
-// waits. Nothing of the request is sent, recorded or waited for; its start and stop are told as
-// before (sub_start, sub_stop). The window's screen signal (signal) is the session's and stays.
-func (h *Hook) subAsks() bool {
-	return h.Mode != "signal" && h.asks() && h.ofSubAgent()
 }
 
 // asks tells whether the event asks the person at the agent's prompt (a permission, a question,
@@ -442,9 +417,12 @@ func (h *Hook) handle() {
 		}
 	case "SessionEnd", "sessionEnd", "View":
 	default:
-		if h.AgentID == "" {
+		if h.AgentID == "" && h.SubID == "" {
 			_ = os.Remove(h.run(h.Sid + ".pend"))
 		}
+	}
+	if h.Agent == "claude" && h.AgentID != "" {
+		h.helperCallOver()
 	}
 	// A later hook of a Codex session ends its open plan question: the session went on. Not
 	// the Stop of Codex's title generation, and not a subagent's hook.
@@ -500,6 +478,14 @@ func (h *Hook) permission() {
 		return
 	}
 	kind := map[string]string{"claude": "claude_perm", "codex": "codex_perm", "opencode": "oc_perm"}[h.Agent]
+	if h.Agent == "claude" && h.AgentID != "" {
+		h.MsgF = "approve " + h.Tool + ": " + in.Detail
+		if h.Tool == "AskUserQuestion" {
+			h.MsgF = in.Question
+		}
+		h.helperAsks()
+		return
+	}
 	if h.Tool == "AskUserQuestion" {
 		// The question's decidable report (if/hook-events#can): this one, not the PreToolUse
 		// before it, which waits ask_delay seconds for it.
@@ -522,8 +508,7 @@ func (h *Hook) permission() {
 	first(&d, in.Desc)
 	h.MsgF = "approve " + h.Tool + ": " + d
 	h.ask(kind)
-	// Codex hides its prompt while the hook waits. (A subagent's request never comes here:
-	// subAsks.)
+	// Codex hides its prompt while the hook waits, a subagent's too.
 	mode := "shared"
 	if h.Agent == "codex" {
 		mode = "hidden"
@@ -586,7 +571,7 @@ func (h *Hook) claude() {
 	in := &h.In
 	switch h.Event {
 	case "PreToolUse":
-		if h.Tool != "AskUserQuestion" {
+		if h.Tool != "AskUserQuestion" || h.AgentID != "" {
 			return
 		}
 		h.MsgF = in.Question
@@ -790,6 +775,9 @@ func (h *Hook) agy() {
 		}
 		switch h.Tool {
 		case "ask_question":
+			if h.SubID != "" {
+				return
+			}
 			h.MsgF = in.Question
 			h.ask("agy_ask")
 			h.keepAlert(h.Rid, "n")
@@ -809,7 +797,7 @@ func (h *Hook) agy() {
 				d = in.Server + "/" + in.MTool
 			}
 			h.MsgF = "approve " + h.Tool + ": " + d
-			if h.waitCap("agy") <= 0 {
+			if h.SubID != "" || h.waitCap("agy") <= 0 {
 				h.agyCall()
 				return
 			}
@@ -911,6 +899,12 @@ func (h *Hook) grok() {
 	case "PreToolUse":
 		// Which tool asks next: the Notification of a permission prompt names none.
 		h.keepFacts("pre.", "grokpre", "toolName", "toolUseId", "toolInput")
+		// And whose it is: a sub-agent's prompt comes as its session's.
+		if h.SubID != "" {
+			_ = sys.Write(h.run(h.Sid+".grokpre.sub"), h.SubID+"\n"+h.SubType+"\n"+h.SubName+"\n")
+		} else {
+			_ = os.Remove(h.run(h.Sid + ".grokpre.sub"))
+		}
 		// The asking tool's call id, per tool: a parallel call's start must not replace it.
 		if h.Tool == "exit_plan_mode" || h.Tool == "ask_user_question" {
 			_ = sys.Write(h.run(h.Sid+".grokcall."+h.Tool), h.ToolUseID)
@@ -947,6 +941,11 @@ func (h *Hook) grok() {
 		}
 		h.MsgF = h.Last
 		h.addFacts(h.keptFacts("grokpre", 10*time.Minute))
+		if nt == "permission_prompt" {
+			if s, _ := sys.Head(h.run(h.Sid+".grokpre.sub"), 1024); wire.IsID(sys.LineOf(s, 1)) {
+				h.SubID, h.SubType, h.SubName = sys.LineOf(s, 1), sys.LineOf(s, 2), sys.LineOf(s, 3)
+			}
+		}
 		h.ask("grok_notif", wire.Param{K: "ntype", V: nt})
 		// The plan's review and the question end with their tool's call; a permission prompt
 		// names no call.

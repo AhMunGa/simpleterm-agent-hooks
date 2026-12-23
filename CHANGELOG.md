@@ -13,6 +13,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 ## Unreleased
 
 - **A push for an MCP tool says that it has arguments:** it named the tool alone, and now gives how many characters they are.
+- **An approval a subagent asks for reaches you like any other,** with the whole command and which subagent asks, once its prompt is on the screen.
 
 ## 0.19.1 - 2026-12-23
 
