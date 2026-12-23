@@ -5208,7 +5208,7 @@ def t_v2_usage_ask(s):
     """SimpleTerm if/usage-ask#conditions: the usage ask — only while the app is connected (a tunnel's last event an HTTP 200 within 10
     minutes), after a turn, every 5 minutes at most, SIMPLETERM_PROBE=1 and ~/.simpleterm/probe, the answer to the
     tunnel as src ask with uq, no ask again after a failed sign-in until the credentials change, usage_ask=off, any
-    session version, Codex on by default and usage_ask_codex=off."""
+    session version, Codex on by default."""
     tun, tctl = s.spawn_mock()
     try:
         tr = write(s.tmp / "tr.jsonl", json.dumps({"type": "user", "version": "2.1.316", "message": {"role": "user", "content": "x"}}) + "\n")
@@ -5358,14 +5358,14 @@ def t_v2_usage_ask(s):
         # API key login: SimpleTerm if/usage-ask-refresh#fields).
         xp = base64.urlsafe_b64encode(json.dumps({"exp": int(time.time()) + 7200}).encode()).decode().rstrip("=")
         write(s.home / ".codex" / "auth.json", json.dumps({"OPENAI_API_KEY": None, "tokens": {"access_token": "eyJhbGciOiJub25lIn0.%s.c2ln" % xp}}))
-        # On by default; usage_ask_codex=off turns off Codex's asks only.
+        # On by default; usage_ask=off turns it off.
         for v in ("off", "No", "OFF   # not Codex", '"false"', "0"):
-            setup({"id": 1, "result": {"userAgent": "x"}}, conf={"usage_ask_codex": v})
+            setup({"id": 1, "result": {"userAgent": "x"}}, conf={"usage_ask": v})
             cseed()
             (s.tmp / "reply2").write_text(reply2)
             s.run("codex", cstop, {"SIMPLETERM": "1"})
             s.settle("the Stop hook's ask, if any")
-            s.check("ask codex: usage_ask_codex=%s -> not asked" % v, asks() == 0, str(asks()))
+            s.check("ask codex: usage_ask=%s -> not asked" % v, asks() == 0, str(asks()))
         setup({"id": 1, "result": {"userAgent": "x"}})
         cseed()
         (s.tmp / "reply2").write_text(reply2)

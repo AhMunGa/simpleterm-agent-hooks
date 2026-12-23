@@ -17,6 +17,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 - **Codex needs no separate step:** its approval of our hooks is part of setup, and an update asks for it no more.
 - **Grok Build has a file of its own:** no more error lines about Claude Code's events in its hook list.
 - **Copilot CLI and Codex tell a finished turn once:** with the plugin and a hooks file both there, it came twice.
+- **One key turns every usage ask off:** `usage_ask=off`, for Codex too; `usage_ask_codex` is gone.
 - **The plugin commands of each agent, `scan` and `reinstall set` are gone:** `setup` replaces them, and takes the old plugins away.
 - **A push for an MCP tool says that it has arguments:** it named the tool alone, and now gives how many characters they are.
 

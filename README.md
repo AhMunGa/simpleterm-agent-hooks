@@ -854,7 +854,7 @@ writes: `usage` `0` or `1`, a word key `on` or `off`, seconds without leading ze
 (`claude_wait`, `codex_wait`, `opencode_wait` 0-540, `agy_wait` 0-110, the others 0-86400). `poll_wait` is no
 key since 0.19.0 (`invalid-key`): a long poll is 25 seconds, and a line of it stays as any line the hooks do not read.
 The keys change one after another in the order of the program's key table (`usage`, `usage_ask`,
-`usage_ask_codex`, `claude_wait`, `codex_wait`, `opencode_wait`, `agy_wait`, `bg_done_after`,
+`claude_wait`, `codex_wait`, `opencode_wait`, `agy_wait`, `bg_done_after`,
 `codex_goal_check`, `done_delay`, `ask_delay`, `relay_cooldown`), all or none, as the app's rules say
 (SimpleTerm `if/hook-conf-file#writing`, its write vectors W1-W26 in
 [tests/fixtures/conf/write-vectors.json](tests/fixtures/conf/write-vectors.json)): a key's first line in
@@ -1073,8 +1073,7 @@ to have it asked again. A keychain that is locked to the SSH session is `login_l
 agent that runs on the Mac's own screen asks again (above), within 5 minutes.
 
 **To turn asking off**, set `usage_ask=off` (or `0`, `no`, `false`, in any case) in
-`~/.simpleterm/agent-hook.conf`; to turn off only Codex's, set `usage_ask_codex=off`. Its limits still come
-from its rollout. To have a stopped version asked again, delete its line from
+`~/.simpleterm/agent-hook.conf`. Codex's limits still come from its rollout. To have a stopped version asked again, delete its line from
 `~/.simpleterm/run/ask.<agent>.off` (and `ask.<agent>.fail` if it names that version).
 
 ### Asking the vendor
@@ -1097,7 +1096,6 @@ opencode_wait=540 # the same for OpenCode
 agy_wait=0        # the same for Antigravity (commands, file writes and edits, reads outside the workspace, MCP calls); 0 (off) by default, at most 110
 usage=1           # 0: send no context or rate limits
 usage_ask=on      # off: never ask an agent for its limits
-usage_ask_codex=on # off: do not ask Codex (its app-server; see "Asking the agent for its limits")
 bg_done_after=600 # a pause with only shells/monitors left: done after this many seconds; 0: never
 codex_goal_check=5 # seconds to wait for a Codex /goal's next turn before sending done
 done_delay=3      # seconds a done waits for a newer event of the session (another Stop hook); 0: at once (default 3 on Claude Code and Grok Build, 0 on the others)

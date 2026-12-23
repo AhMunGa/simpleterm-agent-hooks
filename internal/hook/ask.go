@@ -232,7 +232,7 @@ func (h *Hook) usageAsk() {
 	default:
 		return
 	}
-	if !h.usageOn() || !h.confOn("usage_ask") || (h.Agent == "codex" && !h.confOn("usage_ask_codex")) || !(h.tunnelLive() || h.usageActive()) {
+	if !h.usageOn() || !h.confOn("usage_ask") || !(h.tunnelLive() || h.usageActive()) {
 		return
 	}
 	exe := sys.LookPath(h.Agent)

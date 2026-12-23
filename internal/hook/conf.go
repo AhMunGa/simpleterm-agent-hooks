@@ -32,7 +32,7 @@ const bom = "\xef\xbb\xbf"
 const (
 	kSecs = iota // seconds: an integer, [0-9]{1,12} read as decimal (0090 is 90), else the default
 	kFlag        // usage: such an integer, 0 is off; anything else is on
-	kWord        // usage_ask, usage_ask_codex: off, 0, no or false in any case is off, anything else on
+	kWord        // usage_ask: off, 0, no or false in any case is off, anything else on
 )
 
 // confKey is a key of agent-hook.conf: how the hooks take its value and what conf set writes.
@@ -54,7 +54,6 @@ const day = 86400
 var confKeys = [...]confKey{
 	{name: "usage", kind: kFlag, def: "1"},
 	{name: "usage_ask", kind: kWord, def: "on"},
-	{name: "usage_ask_codex", kind: kWord, def: "on"},
 	{name: "claude_wait", def: "540", hi: 540, cap: true},
 	{name: "codex_wait", def: "60", hi: 540, cap: true},
 	{name: "opencode_wait", def: "540", hi: 540, cap: true},
@@ -243,7 +242,7 @@ func (h *Hook) usageOn() bool {
 	return !ok || n != 0
 }
 
-// confOn is a word key (usage_ask, usage_ask_codex): on unless off, 0, no or false.
+// confOn is a word key (usage_ask): on unless off, 0, no or false.
 func (h *Hook) confOn(key string) bool {
 	switch strings.ToLower(h.confVal(key)) {
 	case "off", "0", "no", "false":
