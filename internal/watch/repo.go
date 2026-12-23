@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
@@ -40,8 +41,8 @@ var settings = []string{"-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null
 
 // What git cost so far, for the tests that measure (cost_hooktest.go).
 var (
-	gitTime time.Duration
-	gitRuns int
+	gitTime atomic.Int64 // nanoseconds
+	gitRuns atomic.Int32
 )
 
 // ask runs git in dir and gives its output and its exit code; -1 when it did not end by itself.
@@ -55,8 +56,8 @@ func ask(ctx context.Context, git, dir string, input []byte, args ...string) ([]
 	c.WaitDelay = time.Second
 	sys.Hidden(c)
 	out, err := c.Output()
-	if gitRuns++; c.ProcessState != nil {
-		gitTime += c.ProcessState.UserTime() + c.ProcessState.SystemTime()
+	if gitRuns.Add(1); c.ProcessState != nil {
+		gitTime.Add(int64(c.ProcessState.UserTime() + c.ProcessState.SystemTime()))
 	}
 	var ended *exec.ExitError
 	switch {

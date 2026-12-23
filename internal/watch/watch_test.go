@@ -22,6 +22,9 @@ var (
 	steps = flag.Int("watch.steps", 60, "how many changes in each")
 )
 
+// A random order looks for what is told within seconds.
+func init() { againMost = 2 * time.Second }
+
 // box is a repository of the test's own, and git that reads no settings but its.
 type box struct {
 	t   testing.TB
@@ -320,8 +323,8 @@ func TestAFileThatChangesAgainAndAgain(t *testing.T) {
 			a.looks()
 		}
 	}
-	// At once, then after 1, 2 and 4 seconds.
-	if told < 2 || told > 5 {
+	// At once, then after 1 and 2 seconds, and here every 2.
+	if told < 2 || told > 6 {
 		t.Errorf("told %d times in 8 s of a file that is written without a pause", told)
 	}
 	if a.seen.Load() == 0 {
@@ -497,8 +500,6 @@ func TestNeverMissesAChange(t *testing.T) {
 }
 
 func randomOrder(t *testing.T, r *rand.Rand) {
-	defer func(d time.Duration) { againMost = d }(againMost)
-	againMost = 2 * time.Second
 	b := newBox(t)
 	a := watchBox(t, b.dir)
 	a.expect("ready")

@@ -23,6 +23,6 @@ func init() {
 			folders = c.count()
 		}
 		_ = sys.Append(f, fmt.Sprintf("%.1f s own %.1f ms git %.1f ms runs %d folders %d\n", time.Since(began).Seconds(),
-			float64(ownTime().Microseconds())/1000, float64(gitTime.Microseconds())/1000, gitRuns, folders))
+			float64(ownTime().Microseconds())/1000, float64(gitTime.Load())/1e6, gitRuns.Load(), folders))
 	}
 }
