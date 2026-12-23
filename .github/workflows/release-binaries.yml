@@ -10,6 +10,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write
+      statuses: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -18,6 +19,12 @@ jobs:
       # --force because checkout fetches an annotated tag as its commit, which a fetch of tags does not replace by itself.
       - name: The tag is on main
         run: git fetch -q --tags --force origin main && git merge-base --is-ancestor HEAD FETCH_HEAD
+      # GitHub's own macOS job is not waited for (test.yml): scripts/mac-check.sh ran every check at this commit on a Mac.
+      - name: The tag's commit passed on a Mac
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/commits/$(git rev-parse HEAD)/status" | python3 -I scripts/ci.py mac
       # Before anything is built: the tag names version.go's version, the manifests are neither ahead of it nor behind a
       # change of the plugins, and CHANGELOG.md has its notes (a section with a bullet that says what changed, every
       # bullet one line). A tag without them fails here, in seconds, and no release goes out: fix it on main and tag the

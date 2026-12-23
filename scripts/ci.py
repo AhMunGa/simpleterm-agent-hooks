@@ -3,14 +3,17 @@
 
   python3 -I scripts/ci.py changes             # the changes job: code=true|false to $GITHUB_OUTPUT
   python3 -I scripts/ci.py ok test build       # the ci-ok job: the run's verdict from $NEEDS, exit 1 on a fault
+  python3 -I scripts/ci.py mac                 # a commit's statuses on stdin: exit 1 without a pass on a Mac
   python3 -I scripts/ci.py local               # scripts/pre-pr-check.sh: code=true|false for a push from here
 
 A pull request that changes only docs (DOC_FILES, DOC_DIRS) gets code=false: its run skips the test and build jobs,
-whose minutes on 3 systems tell nothing about a text, and still runs the release rules (scripts/release-check.py,
+whose minutes on 2 systems tell nothing about a text, and still runs the release rules (scripts/release-check.py,
 which checks CHANGELOG.md) in seconds. Any other file, a push to main and a run by hand get code=true, and so does a
 pull request whose files git does not tell. ci-ok passes only when every job it needs passed, or was skipped (the jobs
 named after `ok`) in a code=false run; a failed or cancelled job, or one skipped otherwise, fails it. So ci-ok is the
-one check to require on main: it is there and decided on every run, docs-only or not. `local` makes the first decision
+one check to require on main: it is there and decided on every run, docs-only or not. macOS is no job it needs: it asks
+for the commit status MAC_CONTEXT instead (`mac`), which scripts/mac-check.sh sets after every check passed on a Mac;
+release-binaries.yml asks the same of a tag's commit. `local` makes the first decision
 for a push, by the same docs (is_doc): code=false lets scripts/pre-pr-check.sh skip go vet and go test, as CI skips
 its test jobs. tests/run_tests.py tests them (t_ci_gate). Python 3.7 or later, standard library only.
 """
@@ -137,6 +140,34 @@ def gate_faults(needs, skippable):
     return faults
 
 
+MAC_CONTEXT = "macos"
+
+
+def mac_fault(status):
+    """Why a commit has no pass on a Mac, None when it has: `status` is GitHub's combined status of it (the newest of
+    each context)."""
+    if not isinstance(status, dict) or not isinstance(status.get("statuses"), list):
+        return "GitHub did not tell the commit's statuses"
+    for one in status["statuses"]:
+        if isinstance(one, dict) and one.get("context") == MAC_CONTEXT:
+            return None if one.get("state") == "success" else "the status %s is %s" % (MAC_CONTEXT, one.get("state"))
+    return "no status %s" % MAC_CONTEXT
+
+
+def cmd_mac():
+    try:
+        status = json.load(sys.stdin)
+    except ValueError:
+        status = None
+    fault = mac_fault(status)
+    if fault:
+        print("macOS: %s\n  On a Mac, at this commit: scripts/mac-check.sh (after a push of a commit that passed: --tell), "
+              "then run this job again." % fault)
+        return 1
+    print("macOS: ok")
+    return 0
+
+
 def cmd_changes(root):
     event = os.environ.get("GITHUB_EVENT_NAME", "")
     files = changed_files(root) if event == "pull_request" else None
@@ -187,6 +218,7 @@ def main(argv=None):
     c.add_argument("--root", default=str(ROOT), help="the checkout (default: this one)")
     o = sub.add_parser("ok", help="the run's verdict from $NEEDS (toJSON(needs)); exit 1 on a fault")
     o.add_argument("skippable", nargs="*", help="the jobs a docs-only pull request skips")
+    sub.add_parser("mac", help="a commit's combined status on stdin: exit 1 without a pass on a Mac")
     lo = sub.add_parser("local", help="code=true|false for a push from here: false only when it changes docs alone")
     lo.add_argument("--root", default=str(ROOT), help="the checkout (default: this one)")
     args = ap.parse_args(argv)
@@ -196,6 +228,8 @@ def main(argv=None):
         return cmd_local(args.root)
     if args.cmd == "ok":
         return cmd_ok(args.skippable)
+    if args.cmd == "mac":
+        return cmd_mac()
     ap.print_usage(sys.stderr)
     return 2
 
