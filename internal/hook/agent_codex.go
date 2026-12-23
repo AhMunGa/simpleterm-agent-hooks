@@ -35,3 +35,8 @@ func (codex) ends(h *Hook) ending {
 }
 
 func (codex) handed(*Hook) string { return "t" }
+
+// doing: Esc ends a turn, and closes its window, with no hook; the session's rollout says so.
+func (codex) doing(h *Hook, id string, _ int) (string, int64) {
+	return cutShort(h.recorded("codex", id), `"type":"turn_aborted"`, `"type":"task_started"`), 0
+}

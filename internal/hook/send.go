@@ -31,6 +31,7 @@ type Event struct {
 	RRid               string // resolved: the request it ends, named to a relay in plain text
 	Applied            bool   // resolved: to the relay link whose decision was printed
 	Replay             bool   // a request sent again to a connection that opened while it waits
+	Waited             int64  // on a replay: the seconds its hook has waited already
 	Fast               bool   // to a relay: the tunnels were asked first and this link needs the push now (if/relay-http#fast)
 	NoTunnel           bool   // to a relay: no tunnel link was there to ask; a link with tunnel_routing=1 needs the push now
 	WaitSec            int64  // a copy with a nonce: the seconds from its ts until the hook stops waiting (wait_sec)
@@ -52,7 +53,7 @@ func (h *Hook) plain(l *links.Link, e *Event) (string, wire.Meta) {
 	}
 	w := wire.Event{Rid: e.Rid, Ev: e.Ev, App: h.App, Nonce: e.Nonce, Host: jsonx.TextAll(l.Label), Cwd: h.CwdF,
 		Title: e.TitleF, HasTitle: e.Ev == "notify", Msg: e.MsgF, HasMsg: !e.NoMsg, TS: e.TS,
-		Spec: spec, Tunnel: l.Tunnel, Decide: e.Nonce != "", WaitOv: e.WaitOv, Replay: e.Replay, WaitSec: e.WaitSec}
+		Spec: spec, Tunnel: l.Tunnel, Decide: e.Nonce != "", WaitOv: e.WaitOv, Replay: e.Replay, Waited: e.Waited, WaitSec: e.WaitSec}
 	if e.Ev == "usage" {
 		w.UsageV1, w.UsageV2 = e.UsageV1, e.UsageV2
 	}

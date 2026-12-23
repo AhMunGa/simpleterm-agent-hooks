@@ -27,3 +27,5 @@ func (openCode) ends(h *Hook) ending {
 }
 
 func (openCode) handed(h *Hook) string { return "r " + h.ReqIn }
+
+func (openCode) doing(*Hook, string, int) (string, int64) { return "", 0 }

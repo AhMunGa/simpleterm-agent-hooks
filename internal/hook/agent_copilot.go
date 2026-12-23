@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -51,6 +52,11 @@ func (copilot) window(_ *Hook, w *Watch) window {
 
 func (copilot) ends(h *Hook) ending { return endsUsual(h) }
 func (copilot) handed(*Hook) string { return "n" }
+
+// doing: Esc cancels a request and its turn with no hook; the session's events say so [measured 1.0.129].
+func (copilot) doing(_ *Hook, id string, _ int) (string, int64) {
+	return cutShort(filepath.Join(copilotHome(), "session-state", id, "events.jsonl"), `"type":"abort"`, `"type":"user.message"`), 0
+}
 
 // copilotOpen is who asks ("" for the session itself) and the id of the open request in events s
 // that the notification's text names; else of the one asked last, within the last seconds, but one with

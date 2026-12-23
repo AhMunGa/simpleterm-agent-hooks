@@ -1,12 +1,18 @@
 package hook
 
-import "time"
+import (
+	"strings"
+	"time"
+
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+)
 
 // agent is all that one coding agent's file answers (agent_*.go). The engine asks, and knows no agent by
 // name: a new one is a file and a line in agents, and what it leaves out does not compile.
 // (Requests are the first part of it: AhMunGa/simple-term#2122.)
 type agent interface {
 	requests
+	states
 }
 
 // requests: whose a request is, where its window is seen, and what ends it.
@@ -23,6 +29,27 @@ type requests interface {
 	ends(h *Hook) ending
 	// handed is what ends a request that its hook left to the agent's window (writeWait).
 	handed(h *Hook) string
+}
+
+// states: what the agent's own records tell of a session.
+type states interface {
+	// doing is what session id, of process pid, does now, waiting, running or idle, and since when (epoch
+	// seconds, 0: not told); "" where nothing tells. No agent runs a hook for every turn or window that Esc
+	// closed.
+	doing(h *Hook, id string, pid int) (st string, since int64)
+}
+
+// cutShort: "idle" where an agent's record says last that its turn was broken off (end), and nothing went on
+// since (goes); "" for any other.
+func cutShort(file, end string, goes ...string) string {
+	s, _, _ := sys.Tail(file, 256<<10)
+	at := strings.LastIndex(s, end)
+	for _, g := range goes {
+		if strings.LastIndex(s, g) >= at {
+			return ""
+		}
+	}
+	return "idle"
 }
 
 var agents = map[string]agent{
@@ -151,3 +178,5 @@ func (script) watch(*Hook) Watch           { return Watch{} }
 func (script) window(*Hook, *Watch) window { return noWindow() }
 func (script) ends(*Hook) ending           { return ending{} }
 func (script) handed(*Hook) string         { return "n" }
+
+func (script) doing(*Hook, string, int) (string, int64) { return "", 0 }

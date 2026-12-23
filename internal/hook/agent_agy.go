@@ -36,6 +36,11 @@ func (agy) ends(h *Hook) ending {
 
 func (agy) handed(*Hook) string { return "n" }
 
+// doing: Esc cancels its step, and runs no hook [measured 1.6.3].
+func (agy) doing(h *Hook, id string, _ int) (string, int64) {
+	return cutShort(h.recorded("antigravity", id), `"status":"CANCELED"`, `"type":"USER_INPUT"`, `"type":"PLANNER_RESPONSE"`), 0
+}
+
 func (agy) watch(h *Hook) Watch {
 	pid, _ := agentPid()
 	w := Watch{Pid: pid, At: h.Start}

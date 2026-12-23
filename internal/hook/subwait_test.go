@@ -50,6 +50,8 @@ type fakeAgent struct{ w *subWorld }
 func (f fakeAgent) asks(*Hook) []subAsker { return f.w.may }
 func (f fakeAgent) watch(h *Hook) Watch   { return Watch{Pid: f.w.agent, At: h.Start, Asked: h.SubID} }
 func (fakeAgent) handed(*Hook) string     { return "n" }
+
+func (fakeAgent) doing(*Hook, string, int) (string, int64) { return "", 0 }
 func (fakeAgent) ends(h *Hook) ending {
 	return map[string]ending{"Tool": {what: endCall, out: "terminal"}, "Prompt": {what: endTurn, out: "terminal"},
 		"SubDone": {what: endTurn, out: "terminal"}}[h.Event]
@@ -75,7 +77,8 @@ func newSubWorld(t *testing.T) *subWorld {
 	for k, v := range map[string]string{"PLAIN": w.plain, "SUB_GRACE": "0.25", "SUB_SURE": "0.02", "RID": "", "TMS": "", "TS": ""} {
 		t.Setenv("SIMPLETERM_HOOK_TEST_"+k, v)
 	}
-	costLevel(t, costLink(t, w.h, idR, newFake(t).URL, false, false), "needs-reply")
+	costLink(t, w.h, idR, newFake(t).URL, false, false)
+	costSession(t, w.h, "needs-reply")
 	w.tun = costLink(t, w.h, idT, newFake(t).URL, false, true)
 	w.h.Agent, w.h.AwSid, w.h.AwWho = "fake", "s1", "m"
 	oldSpawn, oldPid, oldAlive, oldPause, oldBooted := spawnFed, selfPid, alive, pause, booted

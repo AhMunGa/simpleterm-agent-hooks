@@ -54,6 +54,14 @@ func TestWaitSecField(t *testing.T) {
 			}
 		}
 	}
+	// How long it has waited stands beside a replay alone.
+	for replay, want := range map[bool]string{true: ",\"replay\":true,\"waited\":240,\"wait_sec\":300,", false: ",\"wait_sec\":300,"} {
+		p, _ := Build(&Event{Rid: "0123456789abcdef", Ev: "permission", App: "claude-code", TS: "1793232000", Spec: &sp, Tunnel: true, Decide: true,
+			Nonce: "n1", Replay: replay, Waited: 240, WaitSec: 300})
+		if !strings.Contains(p, want) || strings.Contains(p, "waited") != replay {
+			t.Errorf("replay %v: %s", replay, p)
+		}
+	}
 	if got := ev(true, true, true, "n1", 37, strings.Repeat("x", 9000)); !strings.Contains(got,
 		"}},\"replay\":true,\"wait_sec\":37,\"cut\":{\"req.ask.cmd\":9000},\"ts\":1793232000}") {
 		t.Errorf("a replay with a cut: %s", got[len(got)-120:])

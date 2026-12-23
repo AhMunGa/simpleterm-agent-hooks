@@ -58,7 +58,7 @@ func TestWaitEndsReachTunnels(t *testing.T) {
 			t.Errorf("ends %v", got)
 		}
 	})
-	// Its device's level keeps the alert from the relay link: the tunnels still get it, and its end.
+	// The session's level keeps the alert from the relay link: the tunnels still get it, and its end.
 	t.Run("relays held", func(t *testing.T) {
 		h, tun, relay := waitHook(t)
 		id := strings.TrimSuffix(filepath.Base(relay), ".conf")

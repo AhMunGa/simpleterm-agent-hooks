@@ -23,8 +23,13 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 - **The plugin commands of each agent, `scan` and `reinstall set` are gone:** `setup` replaces them, and takes the old plugins away.
 - **A push for an MCP tool says that it has arguments:** it named the tool alone, and now gives how many characters they are.
 - **A subagent's approval shows in the app,** with its whole command; however many ask, their session alerts once ([README](README.md#what-it-sends)).
-- **A worker session can alert you when you want it to:** switch its bell on in the app; without that it stays silent, as before.
-- **The app shows what each agent said last as soon as it opens,** from the session's record on your own host.
+- **A worker session can alert you when you want it to:** switch its bell on in the app or write to it there; without that it stays silent.
+- **Three sessions alert at most, one of them when it is done too:** those you write to or choose; the rest stay silent ([README](README.md#what-it-sends)).
+- **A session you began at your computer alerts too while one of the three is free,** but not a script's or one another agent started.
+- **An alert says which folder its agent is in and where it was started,** as you may have no tab of it.
+- **The app shows what each agent said last as soon as it opens,** from the session's record on your own host, wherever you began it.
+- **The app can list every session that runs on your host,** also one you began in a terminal window there, and says which waits for you and since when.
+- **A request says since when it waits, also after the app was closed,** so the one that waited longest is on top.
 
 ## 0.19.1 - 2026-12-23
 

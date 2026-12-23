@@ -13,17 +13,19 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
-// Session records (if/session-record#files): sessions started in SimpleTerm
-// (SIMPLETERM=1) with an id that can be resumed.
+// Session records (if/session-record#files): every session with an id that can be resumed, wherever it
+// was begun and whether the app is connected or not. What the app shows of a session comes from here
+// as it connects.
 
-// sessFile is the session's record without its extension, "" when the session has
-// none and gets none.
+// sessFile is the session's record without its extension, "" when the session has none and gets none:
+// a run of one prompt (claude -p, codex exec) is no conversation, one whose prompts a program writes may be a
+// script's, which would push the others out, and a sub-agent's is its session's.
+// (A worker's run ends before: ours.)
 func (h *Hook) sessFile() string {
 	switch h.Agent {
 	case "claude", "codex", "grok", "agy", "copilot":
 	case "opencode":
-		// Only with the tab claims, and only a root session
-		// (if/session-record#opencode2).
+		// Only with the tab claims, and only a root session (if/session-record#opencode2).
 		if h.OC.Claims == "" || h.SubParSession != "" {
 			return ""
 		}
@@ -33,44 +35,25 @@ func (h *Hook) sessFile() string {
 	if !wire.IsID(h.RawSid) {
 		return ""
 	}
-	f := filepath.Join(h.StDir, "sessions", h.App, recName(h.RawSid))
-	switch h.Agent {
-	case "codex":
-		// A hook in Codex's daemon has the environment of the TUI that started the
-		// daemon, so its SIMPLETERM says nothing about this session
-		// (if/session-record#scope). A record that is there is kept up without a look
-		// at any process. A new one is made only when a session starts or takes a
-		// prompt, and in the daemon only for a TUI whose own environment has the marker.
-		// Another app's app-server (an IDE's) is in no tab: its SIMPLETERM is that of a tab
-		// that started the app, if one did (AhMunGa/simple-term#1603).
-		if hasRecord(f) {
-			return f
-		}
-		if h.Event != "SessionStart" && h.Event != "UserPromptSubmit" {
-			return ""
-		}
-		t := h.tab()
-		if t.Daemon {
-			if t.Bound {
-				return f
-			}
-			return ""
-		}
-		if t.St == "b" {
-			return ""
-		}
-	case "opencode":
-		// The service's SIMPLETERM is not the session's: a new record is made at a
-		// prompt when a TUI with SIMPLETERM=1 names the session.
-		if hasRecord(f) || (h.Event == "UserPromptSubmit" && h.OC.St) {
-			return f
-		}
+	if o := origin(h); o.Headless || o.Driven {
 		return ""
 	}
-	if os.Getenv("SIMPLETERM") != "1" {
+	f := filepath.Join(h.StDir, "sessions", h.App, recName(h.RawSid))
+	// These two have hooks that tell of a session without its start or a prompt (a title made in
+	// passing, another session of the service): such a one makes no record.
+	if (h.Agent == "codex" && h.Event != "SessionStart" || h.Agent == "opencode") && h.Event != "UserPromptSubmit" && !hasRecord(f) {
 		return ""
 	}
 	return f
+}
+
+// origin is what the processes above the hook tell of its agent (a variable for the tests).
+var origin = func(h *Hook) tabid.Origin { return h.look().Origin() }
+
+// recorded is the agent's own record of session id of app, as the session's record names it, "" for none.
+func (h *Hook) recorded(app, id string) string {
+	rec, _ := sys.Head(filepath.Join(h.StDir, "sessions", app, recName(id)+".json"), 4096)
+	return inputFile(jsonx.GetMap(rec, "tpath")["tpath"])
 }
 
 func hasRecord(f string) bool { return sys.IsFile(f+".json") || sys.IsFile(f+".beat") }
@@ -155,8 +138,8 @@ func (h *Hook) sessTitle() string {
 	return ""
 }
 
-// sessWrite writes the session's record (state running or idle, "" for the one it had;
-// prompt JSON-escaped), 4096 bytes at most. It keeps started_at, the last prompt, a title
+// sessWrite writes the session's record (state running or idle, "" for the one it had, with its
+// time: no turn; prompt JSON-escaped), 4096 bytes at most. It keeps started_at, the last prompt, a title
 // and the model it cannot find again from the record before.
 func (h *Hook) sessWrite(state, prompt string) {
 	f := h.sessFile()
@@ -165,7 +148,7 @@ func (h *Hook) sessWrite(state, prompt string) {
 	}
 	h.common()
 	old, _ := sys.Head(f+".json", 4096)
-	was := jsonx.GetMap(old, "started_at", "last_prompt", "last_words", "title", "title_src", "mux", "mdl", "eff", "state")
+	was := jsonx.GetMap(old, "started_at", "last_at", "last_prompt", "last_words", "title", "title_src", "mux", "mdl", "eff", "state")
 	words := was["last_words"]
 	if prompt != "" {
 		// The user spoke after them.
@@ -175,6 +158,10 @@ func (h *Hook) sessWrite(state, prompt string) {
 		if w := h.lastWords(); w != "" {
 			words = w
 		}
+	}
+	at := itoa(h.Now)
+	if _, ok := sys.Uint(was["last_at"]); ok && state == "" {
+		at = was["last_at"] // nothing was said
 	}
 	if state == "" && (was["state"] == "running" || was["state"] == "idle") {
 		state = was["state"]
@@ -214,7 +201,7 @@ func (h *Hook) sessWrite(state, prompt string) {
 		str("title_src", src)
 	}
 	str("last_prompt", last)
-	b.WriteString(",\"last_at\":" + itoa(h.Now) + ",\"started_at\":" + started)
+	b.WriteString(",\"last_at\":" + at + ",\"started_at\":" + started)
 	if p := inputFile(h.TPath); filepath.IsAbs(p) {
 		str("tpath", jsonx.Text(p, 100000, 1024))
 	}
@@ -238,6 +225,9 @@ func (h *Hook) sessWrite(state, prompt string) {
 		mux = tabid.MuxName(was["mux"])
 		if t.Judged && (t.Tied || old == "") {
 			mux = t.BMux
+		} else if old == "" {
+			// No TUI to look at: not known, which is not "none".
+			mux = "unknown"
 		}
 	}
 	if h.Agent == "opencode" {

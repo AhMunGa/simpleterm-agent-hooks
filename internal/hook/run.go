@@ -13,6 +13,7 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/fault"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
@@ -93,23 +94,6 @@ func Run(agent, mode string, args []string, stdin io.Reader) {
 		return
 	}
 	h.refreshLinks()
-	// Nothing to do without a link or a SimpleTerm session. An OpenCode session that a
-	// SimpleTerm TUI names is recorded with no link either (if/session-record#opencode2).
-	if len(h.Links) == 0 && os.Getenv("SIMPLETERM") != "1" && (h.Agent != "opencode" || !h.OC.St) {
-		// But the app takes its tunnel's file with it, and for a day after it looked at this
-		// host's usage the cache is kept up at turn ends (if/usage-cache#active).
-		switch {
-		case h.AgentID != "" || !h.usageActive():
-		case h.Event == "Stop" || h.Event == "StopFailure":
-			if !h.titleReply() {
-				h.usageReport()
-			}
-		default:
-			// A heal (usageAsk).
-			h.usageAsk()
-		}
-		return
-	}
 	// Where it cannot be made the states still go to the screen.
 	_ = sys.MkPrivate(h.StDir, h.runDir())
 	if h.Agent == "opencode" {
@@ -153,13 +137,13 @@ func subordinate() bool {
 	return os.Getenv("SIMPLETERM_SUBAGENT") == "1" || os.Getenv("SIMPLETERM_TEAM") != ""
 }
 
-// belled tells whether the user switched this session's bell on by hand: it has a line of its own
-// that lets something through (if/session-alerts-file).
+// belled tells whether the user chose this session in the app, by its bell or by writing to it: it
+// has a line that lets something through (if/session-alerts-file).
 func (h *Hook) belled() bool {
 	h.alertSession()
 	h.Al.Mk = h.alertMarker()
 	h.alertLevel(false, false, false)
-	return h.ownLevel() != "" && h.ownLevel() != "none"
+	return h.Al.Found != "-" && h.Al.Found != "none"
 }
 
 // asks tells whether the event asks the person at the agent's prompt (a permission, a question,
@@ -398,6 +382,13 @@ func (h *Hook) handle() {
 			copilotClear()
 		}
 	}
+	switch h.Event {
+	case "SessionEnd", "sessionEnd":
+	case "SessionStart", "sessionStart", "UserPromptSubmit", "userPromptSubmitted", "PreInvocation":
+		h.placeSeen(true)
+	default:
+		h.placeSeen(false)
+	}
 	// Before the sub-agent branches: a sub-agent's waits are kept under its own id.
 	h.FP = wire.Key(h.Tool + "\t" + jsonx.Trim(h.In.Detail, 200, 800))
 	h.waitEnds()
@@ -498,9 +489,7 @@ func (h *Hook) permission() {
 			return
 		}
 		h.ask(kind)
-		if len(h.Links) > 0 {
-			h.wait("question", "shared")
-		}
+		h.wait("question", "shared")
 		return
 	}
 	d := in.Detail
@@ -516,9 +505,7 @@ func (h *Hook) permission() {
 	if h.Agent == "codex" {
 		mode = "hidden"
 	}
-	if len(h.Links) > 0 {
-		h.wait("permission", mode)
-	}
+	h.wait("permission", mode)
 }
 
 func (h *Hook) sessionEnd() {
@@ -540,6 +527,7 @@ func (h *Hook) sessionEnd() {
 	h.modelHandOut()
 	// The record first: Codex gives this hook 3 seconds at most.
 	h.sessEnd()
+	h.placeLeft()
 	if h.Agent == "codex" {
 		h.planMoved("gone")
 	}
@@ -557,6 +545,7 @@ func (h *Hook) newTurn(prompt string) {
 		h.usageReport()
 		h.printState("running", "")
 	}
+	h.spokenTo(tabid.Person)
 	h.turnRuns()
 	h.sessTurn("running", prompt)
 }
@@ -743,6 +732,7 @@ func (h *Hook) opencode() {
 		h.noteTurn()
 		h.PromptBy = "user"
 		h.turnMark()
+		h.spokenTo(tabid.Person)
 		h.sendState("running", nil)
 		h.sessTurn("running", "")
 	case "View":
@@ -822,6 +812,15 @@ func (h *Hook) agy() {
 		// background task's report and a scheduled run alike.
 		h.noteTurn()
 		if in.Invocation == "0" { // the turn's first model call
+			// A person's prompt stands in its record by now, the message that wakes a scheduled run
+			// not yet [measured 1.6.3]: of a turn that is not there nothing is told.
+			says := tabid.Person
+			if t, ok := readAgyTurn(inputFile(h.TPath)); ok && t.ended {
+				says = tabid.Untold
+			} else if ok {
+				h.PromptBy = t.by
+			}
+			h.spokenTo(says)
 			h.turnRuns()
 		} else {
 			h.sendState("running", nil)
@@ -846,9 +845,7 @@ func (h *Hook) agyStop() {
 		_ = sys.Remove(f)
 		h.MsgF = "approve plan"
 		h.ask("agy_plan")
-		if len(h.Links) > 0 {
-			h.wait("question", "agyplan")
-		}
+		h.wait("question", "agyplan")
 		h.turnEnded()
 		h.turnCleanup()
 		h.sessTurn("idle", "")
