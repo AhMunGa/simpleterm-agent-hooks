@@ -75,7 +75,7 @@ func (w *claudeWindow) dropMark(stands bool) {
 		first(&saw, "0")
 		_ = sys.Write(w.h.run(w.h.Sid+".ownwin"), saw+" "+itoa(w.h.Start)+"\n")
 	}
-	_ = os.Remove(w.mark)
+	_ = sys.Remove(w.mark)
 }
 
 // look is the state of a decidable request's window. "permission prompt" is the

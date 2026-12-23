@@ -3,7 +3,6 @@ package hook
 import (
 	"encoding/json"
 	"io"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -370,7 +369,7 @@ func (h *Hook) subAgent() bool {
 			// started it when that was not the main session.
 			f := h.run(h.Sid + ".subof")
 			s, _ := sys.Head(f, 1024)
-			_ = os.Remove(f)
+			_ = sys.Remove(f)
 			if p := sys.LineOf(s, 2); wire.IsID(p) {
 				h.SubPar = p
 			}
@@ -409,7 +408,7 @@ func (h *Hook) subAgent() bool {
 	case "copilot:userPromptSubmitted", "copilot:agentStop":
 		if h.AgentID != "" && h.RawSid == h.AgentID {
 			if h.Event == "agentStop" {
-				_ = os.Remove(h.run(h.Sid + ".subof"))
+				_ = sys.Remove(h.run(h.Sid + ".subof"))
 			}
 			return h.Event == "agentStop" && h.liftTo(h.SubPar)
 		}

@@ -36,7 +36,8 @@ import (
 // while it is being sent the process that does. Both change under the lock run/sh.<session>.lock, and
 // settle brings the alert in line.
 //
-// run/call.<session>.<who>.<slot>: a call that may ask at a window no hook tells of (mayAsk).
+// run/call.<session>.<who>.<slot>: a call that may ask at a window no hook tells of (mayAsk);
+// run/up.<session>.<call>: its window seems to stand, and is looked at for a moment more (follow).
 //
 // In doubt a prompt is the session's own: one that rings under the wrong name is seen, one that was
 // taken for another's is not. So it is a sub-agent's only where that one alone may have asked (whoAsks),
@@ -48,6 +49,8 @@ const (
 	subLost = 10 * time.Second
 	// subBlind is how long a request that nothing sees counts as one the user just heard of.
 	subBlind = 10 * time.Second
+	// subNear is how long a window that seems to stand (run/up...) keeps the session's alert from going.
+	subNear = 5 * time.Second
 	// subLife is how long a process goes with a request at most.
 	subLife = time.Hour
 )
@@ -245,7 +248,7 @@ func (h *Hook) letGo() {
 	}
 	key, _ := h.session()
 	unlock := h.subLock(key)
-	err := os.Remove(h.waitFile(h.Rid))
+	err := sys.Remove(h.waitFile(h.Rid))
 	unlock()
 	if err == nil {
 		h.settle(key, "")
@@ -331,7 +334,8 @@ func (h *Hook) settle(key, fresh string) {
 		ring = true
 	case ending && age <= subLost:
 		_ = sys.Write(f, alert+"\n"+id+"\n") // the same wait
-	case ending || (fresh != "" && !known):
+	// (Alone beside an alert that stands, it takes the place of one that went just now.)
+	case ending || (fresh != "" && n > 1 && !known):
 		ring = true
 	}
 	mine := wire.RandHex(8)
@@ -364,13 +368,17 @@ func (h *Hook) settle(key, fresh string) {
 // subOver takes the session's alert back, unless another window came up in the place of the last.
 func (h *Hook) subOver(key, alert string) {
 	time.Sleep(testSeconds("SUB_GRACE", 2))
+	// A window that came up meanwhile and is not told of yet is the same wait.
+	for end := time.Now().Add(subNear); h.near(key) && time.Now().Before(end); {
+		time.Sleep(20 * time.Millisecond)
+	}
 	h.sweep(key)
 	f := h.run("sh." + key)
 	unlock := h.subLock(key)
 	s, _ := sys.Head(f, 1024)
 	over := sys.LineOf(s, 1) == alert && sys.LineOf(s, 3) == "0" && len(h.subWaits(key)) == 0
 	if over {
-		_ = os.Remove(f)
+		_ = sys.Remove(f)
 	}
 	unlock()
 	if over {
@@ -378,6 +386,17 @@ func (h *Hook) subOver(key, alert string) {
 		c.over([]string{c.waitFile(alert)}, "terminal")
 		h.jobs = append(h.jobs, c.jobs...)
 	}
+}
+
+// near tells whether a window of session key seems to stand that is not told of yet.
+func (h *Hook) near(key string) bool {
+	fs, _ := filepath.Glob(h.run("up." + key + ".*"))
+	for _, f := range fs {
+		if age, ok := sys.Age(f); ok && age < subNear {
+			return true
+		}
+	}
+	return false
 }
 
 // subsEnd: the session ended, and with it what its sub-agents ask. Its alert is a wait of its own
@@ -389,7 +408,7 @@ func (h *Hook) subsEnd() {
 		files = append(files, w.file)
 	}
 	h.over(files, "gone")
-	_ = os.Remove(h.run("sh." + key))
+	_ = sys.Remove(h.run("sh." + key))
 }
 
 // asSession is this run as the session id itself, with nothing of the sub-agent or its request.
@@ -416,6 +435,7 @@ type follow struct {
 	rid  string      // "": not told yet
 	pid  int         // the agent, 0: not known
 	over func() bool // before it was told: the call is over
+	near string      // the file that says that its window seems to stand (run/up...)
 }
 
 func (h *Hook) follow(f follow) {
@@ -465,8 +485,9 @@ func (h *Hook) follow(f follow) {
 		if saw != seeLost {
 			lost = 0
 		}
-		if saw != seeMine {
+		if saw != seeMine && !stands.IsZero() {
 			stands = time.Time{}
+			_ = sys.Remove(f.near)
 		}
 		switch {
 		case saw == seeMine:
@@ -476,10 +497,12 @@ func (h *Hook) follow(f follow) {
 			}
 			if stands.IsZero() {
 				stands = at
+				_ = sys.Write(f.near, "")
 			}
 			if at.Sub(stands) >= sure {
 				h.tellWindow(f.kind, f.match)
 				f.rid, stands = h.Rid, time.Time{}
+				_ = sys.Remove(f.near)
 			}
 		case saw == seeLost:
 			if lost++; lost >= f.lost {
@@ -545,12 +568,15 @@ func (h *Hook) goWithCall(slot string) {
 	mine := func() bool { return sys.Line(f, 1) == call }
 	defer func() {
 		if mine() {
-			_ = os.Remove(f)
+			_ = sys.Remove(f)
 		}
 	}()
 	h.Follows = selfPid()
 	v := h.agent().window(h, &h.Watch)
-	h.follow(follow{window: v, self: h.Follows, pid: h.Watch.Pid, over: func() bool { return !mine() || (v.over != nil && v.over()) }})
+	key, _ := h.session()
+	near := h.run("up." + key + "." + call)
+	defer sys.Remove(near)
+	h.follow(follow{window: v, self: h.Follows, pid: h.Watch.Pid, near: near, over: func() bool { return !mine() || (v.over != nil && v.over()) }})
 }
 
 // callsOver: the calls of files run/call.<pre>... ask no more; toolEnd: the one this event is the end of.
@@ -558,7 +584,7 @@ func (h *Hook) callsOver(pre string, toolEnd bool) {
 	fs, _ := filepath.Glob(h.run("call." + pre + "*"))
 	for _, f := range fs {
 		if rec, _ := sys.Head(f, 65536); !toolEnd || h.toolEnds(rec) {
-			_ = os.Remove(f)
+			_ = sys.Remove(f)
 		}
 	}
 }

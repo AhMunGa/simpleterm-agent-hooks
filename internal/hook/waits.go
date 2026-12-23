@@ -244,10 +244,10 @@ func (h *Hook) over(files []string, out string) {
 		}
 		age, _ := sys.Age(f)
 		mine := f + ".x" + strconv.Itoa(os.Getpid())
-		if err = os.Rename(f, mine); err == nil {
+		if err = sys.Rename(f, mine); err == nil {
 			// As it is now: a request handed to its window got its links just before.
 			rec, _ = sys.Head(mine, 65536)
-			_ = os.Remove(mine)
+			_ = sys.Remove(mine)
 		}
 		unlock()
 		if err != nil {

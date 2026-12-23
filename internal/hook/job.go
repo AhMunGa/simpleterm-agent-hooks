@@ -59,12 +59,12 @@ func (h *Hook) flush() {
 	path := h.run("job." + strconv.Itoa(os.Getpid()) + "." + wire.RandHex(4))
 	if err := writeJobs(path, jobs); err != nil {
 		h.log("job write-failed")
-		_ = os.Remove(path)
+		_ = sys.Remove(path)
 		return
 	}
 	if err := spawn(h.runDir(), "__bg", path); err != nil {
 		h.log("job start-failed")
-		_ = os.Remove(path)
+		_ = sys.Remove(path)
 	}
 }
 
@@ -120,7 +120,7 @@ func RunJobs(path string) {
 	var jobs []Job
 	err = gob.NewDecoder(f).Decode(&jobs)
 	_ = f.Close()
-	_ = os.Remove(path)
+	_ = sys.Remove(path)
 	if err != nil {
 		return
 	}
@@ -185,7 +185,7 @@ func (j *Job) do() {
 // dotted number, as the output's form is not measured.
 func (h *Hook) runVersion(agent, exe string) {
 	c := h.run("ver." + agent)
-	defer os.Remove(c + ".lock")
+	defer sys.Remove(c + ".lock")
 	out, _ := probeOutput(h, exe, "--version")
 	v := reDotted.FindString(strings.ToValidUTF8(out[:min(len(out), 4096)], ""))
 	if !verOK(v) {

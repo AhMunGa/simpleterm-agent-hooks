@@ -187,7 +187,7 @@ func (h *Hook) toldModel() (model, eff string) {
 	if h.Event == "SessionStart" && h.Src == "clear" {
 		// Named by the folder and taken within two minutes, as bgHandOut's.
 		f = h.run("mdl." + wire.Key(h.Cwd))
-		defer os.Remove(f)
+		defer sys.Remove(f)
 		if a, ok := sys.Age(f); !ok || a > 2*time.Minute {
 			return "", ""
 		}

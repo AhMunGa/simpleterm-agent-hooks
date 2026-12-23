@@ -3131,6 +3131,7 @@ def t_usage_delivery(s):
         s.run("codex", stop)
         s.check("usage delivery: unchanged usage goes again once the tunnel is back",
                 wait_for(lambda: ingests(s, "usage", tctl), 20), s.log_text()[-300:])
+        s.settle("the send that got there")  # (it counts as sent once the answer is in, not when the mock has it)
         n = len(ingests(s, "usage", tctl))
         s.run("codex", stop)
         s.settle("the Stop hook's sends")

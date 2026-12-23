@@ -1,7 +1,6 @@
 package hook
 
 import (
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -191,7 +190,7 @@ func (h *Hook) ownWindowOver() {
 	switch h.Event {
 	case "PostToolUse", "PostToolUseFailure", "Stop", "StopFailure", "UserPromptSubmit":
 		if h.AgentID == "" {
-			_ = os.Remove(h.run(h.Sid + ".ownwin"))
+			_ = sys.Remove(h.run(h.Sid + ".ownwin"))
 		}
 	}
 }

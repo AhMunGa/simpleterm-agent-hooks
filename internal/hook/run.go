@@ -419,12 +419,12 @@ func (h *Hook) handle() {
 	switch h.Event {
 	case "Stop", "agentStop":
 		if h.Agent == "agy" {
-			_ = os.Remove(h.run(h.Sid + ".pend"))
+			_ = sys.Remove(h.run(h.Sid + ".pend"))
 		}
 	case "SessionEnd", "sessionEnd", "View":
 	default:
 		if h.AgentID == "" && h.SubID == "" {
-			_ = os.Remove(h.run(h.Sid + ".pend"))
+			_ = sys.Remove(h.run(h.Sid + ".pend"))
 		}
 	}
 	// A later hook of a Codex session ends its open plan question: the session went on. Not
@@ -532,12 +532,12 @@ func (h *Hook) sessionEnd() {
 		}
 	}
 	for _, e := range [...]string{".ownwin", ".cerr", ".fault", ".schedtasks", ".cronids", ".aw.sent"} {
-		_ = os.Remove(h.run(h.Sid + e))
+		_ = sys.Remove(h.run(h.Sid + e))
 	}
 	// A watch for a failed turn ends with a Copilot session. Codex keeps the children of
 	// a hook that ended in time (measured), so the watch of its last turn reads on.
 	if h.Agent != "codex" {
-		_ = os.Remove(h.run(h.Sid + ".aw"))
+		_ = sys.Remove(h.run(h.Sid + ".aw"))
 	}
 	h.bgHandOut()
 	h.modelHandOut()
@@ -846,7 +846,7 @@ func (h *Hook) agyStop() {
 		// The turn ended on a plan for review: a question, decidable only on a v2 relay while
 		// no tunnel answers (if/hook-events#request-source).
 		h.addFacts(h.keptFacts("agyplan", time.Hour))
-		_ = os.Remove(f)
+		_ = sys.Remove(f)
 		h.MsgF = "approve plan"
 		h.ask("agy_plan")
 		if len(h.Links) > 0 {
@@ -917,7 +917,7 @@ func (h *Hook) grok() {
 	case "PostToolUse":
 		// The call that was kept ran, so it asks no more.
 		if jsonx.Map(h.keptFacts(grokPre(h.SubID), 24*time.Hour))["pre.toolUseId"].V == h.ToolUseID {
-			_ = os.Remove(h.run(h.Sid + "." + grokPre(h.SubID)))
+			_ = sys.Remove(h.run(h.Sid + "." + grokPre(h.SubID)))
 		}
 	case "Notification":
 		// Grok asks in its own prompt and takes no answer from a hook: alerts only.
@@ -1025,8 +1025,8 @@ func (h *Hook) copilot() {
 		if sys.IsFile(h.run(h.Sid + ".aw")) {
 			h.turnEnded()
 		}
-		_ = os.Remove(h.run(h.Sid + ".aw"))
-		_ = os.Remove(h.run(h.Sid + ".aw.sent"))
+		_ = sys.Remove(h.run(h.Sid + ".aw"))
+		_ = sys.Remove(h.run(h.Sid + ".aw.sent"))
 		h.newTurn(h.Prompt)
 	case "sessionStart":
 		h.sessStart()
@@ -1183,5 +1183,5 @@ func (h *Hook) ensureCLI() {
 	if err == nil && sys.Rename(tmp, cli) == nil {
 		h.log("cli installed")
 	}
-	_ = os.Remove(tmp)
+	_ = sys.Remove(tmp)
 }
