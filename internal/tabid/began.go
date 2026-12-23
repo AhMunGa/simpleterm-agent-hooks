@@ -25,9 +25,17 @@ const (
 // sign is what that says of a prompt that came just now; in a multiplexer, whether somebody has the
 // pane in front (Tab.FrontNow tells it where that takes a question of its own).
 func (l *Look) Began(t Tab) (at string, sign Sign) {
-	if o := l.d.origin(); !o.Talks() || o.Under != "" {
+	o := l.d.origin()
+	if o.Headless || o.Under != "" {
 		return "", Nobody
 	}
+	if at, sign = l.began(t); o.Driven {
+		sign = min(sign, Untold)
+	}
+	return at, sign
+}
+
+func (l *Look) began(t Tab) (at string, sign Sign) {
 	switch {
 	case t.Mux == "orca":
 		// The user opens its terminals in its window; nothing more is told.

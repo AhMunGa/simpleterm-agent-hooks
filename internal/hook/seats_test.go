@@ -188,21 +188,46 @@ func TestAsksBesideAnother(t *testing.T) {
 	}
 }
 
-// Where nobody talks there is no conversation: it is not among those that live, and has no record.
+// As a session ends it is told of neither as one that alerts nor as one that lives.
+func TestEndedIsGone(t *testing.T) {
+	h := seatRun(t)
+	h.Began, h.BeganSign, h.Al.Sid, h.Ev, h.T0 = true, tabid.Person, h.RawSid, evPrompt, time.Now().Add(time.Minute)
+	seatProcs(t, func(int) string { return "claude-code" }, func() int { return 7 })
+	h.placeSeen(true)
+	h.spokenTo(tabid.Person)
+	h.alertLevel(false, false, false)
+	if bells, live := h.bells(), h.live(); len(bells) != 1 || len(live) != 1 {
+		t.Fatalf("before its end: %q, %q", bellTexts(bells), live)
+	}
+	h.Ev = evEnd
+	h.placeLeft()
+	h.alertLevel(false, false, false)
+	if bells, live := h.bells(), h.live(); len(bells) != 0 || len(live) != 0 {
+		t.Errorf("at its end: %q, %q", bellTexts(bells), live)
+	}
+}
+
+// A run of one prompt is no conversation: it is not among those that live, and has no record. One whose
+// prompts a program writes lives, and has no record.
 func TestNobodyTalks(t *testing.T) {
-	was := talks
-	t.Cleanup(func() { talks = was })
-	for _, some := range []bool{true, false} {
+	was := origin
+	t.Cleanup(func() { origin = was })
+	for _, c := range []struct {
+		o              tabid.Origin
+		lives, records bool
+	}{
+		{tabid.Origin{}, true, true}, {tabid.Origin{Headless: true}, false, false}, {tabid.Origin{Driven: true}, true, false},
+	} {
 		h := seatRun(t)
-		talks = func(*Hook) bool { return some }
+		origin = func(*Hook) tabid.Origin { return c.o }
 		seatProcs(t, func(int) string { return "claude-code" }, func() int { return 7 })
 		h.Began, h.BeganAt, h.Ev, h.Prompt = true, "terminal", evPrompt, "go on"
 		h.placeSeen(true)
 		h.sessTurn("running", h.Prompt)
 		h.App, h.Al.Sid = "", ""
 		recs, _ := filepath.Glob(filepath.Join(h.StDir, "sessions", "*", "*"))
-		if got := len(h.live()) > 0; got != some || (len(recs) > 0) != some {
-			t.Errorf("somebody talks: %v; it lives: %v, records %q", some, got, recs)
+		if got := len(h.live()) > 0; got != c.lives || (len(recs) > 0) != c.records {
+			t.Errorf("%+v: it lives: %v, records %q", c.o, got, recs)
 		}
 	}
 }

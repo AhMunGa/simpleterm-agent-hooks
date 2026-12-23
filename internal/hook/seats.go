@@ -344,8 +344,8 @@ func (h *Hook) placeSeen(anew bool) {
 			return
 		}
 	}
-	if !talks(h) {
-		return
+	if origin(h).Headless {
+		return // no conversation
 	}
 	at, _ := h.began()
 	_ = sys.Write(f, strings.Join([]string{itoa(h.Now), strconv.Itoa(pid), h.App, id, cmp.Or(at, "-"), h.alertMarker()}, " ")+"\n")

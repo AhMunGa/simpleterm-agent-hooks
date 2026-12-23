@@ -911,17 +911,14 @@ type Origin struct {
 	// Headless: it runs one prompt and ends, with no prompt of its own (claude -p, codex exec,
 	// opencode run, ...): nobody answers a request there.
 	Headless bool
-	// Driven: another program writes its prompts, one after the other (Claude Code for an SDK), and nobody
-	// is at them. An editor's runs in the same way and says so: there a person is.
+	// Driven: another program writes its prompts, one after the other (Claude Code for an SDK), and nothing
+	// tells whether a person gave them to it. Claude Code's own editor extension runs in the same way and says
+	// so, and so does a conversation of Orca's: there a person is.
 	Driven bool
 	// Under is the agent whose session started it (a command that session ran, its MCP server),
 	// "" for none: its environment, pane and terminal are that session's.
 	Under string
 }
-
-// Talks tells whether somebody may talk in the session: it does not run one prompt, and no program writes
-// them.
-func (o Origin) Talks() bool { return !o.Headless && !o.Driven }
 
 // origin walks up from the hook once. The agent is the nearest one among 6 ancestors (an agent
 // runs its hooks through a shell or two). Its own processes are those of the same agent right
@@ -969,7 +966,7 @@ func (d *detector) origin() Origin {
 	d.self = self
 	o.Agent, o.Host, o.Headless = family(name), hostCmd(name, rest), headless(name, rest)
 	o.Driven = name == "claude" && strings.Contains(" "+strings.ReplaceAll(strings.Join(rest, " "), "=", " ")+" ", " --input-format stream-json ") &&
-		!strings.HasPrefix(d.env("CLAUDE_CODE_ENTRYPOINT"), "claude-")
+		!strings.HasPrefix(d.env("CLAUDE_CODE_ENTRYPOINT"), "claude-") && !strings.HasPrefix(d.env("ORCA_PANE_KEY"), "structured-agent-session-")
 	for k := 0; ; k++ {
 		if k == 6 {
 			// (Longer than any launcher or host's chain: what is above is not known.)

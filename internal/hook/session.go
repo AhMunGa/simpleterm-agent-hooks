@@ -18,21 +18,25 @@ import (
 // as it connects.
 
 // sessFile is the session's record without its extension, "" when the session has none and gets none:
-// a run of one prompt (claude -p, codex exec) is no conversation, nor is one that a program holds, and a
-// sub-agent's is its session's.
+// a run of one prompt (claude -p, codex exec) is no conversation, one whose prompts a program writes may be a
+// script's, which would push the others out, and a sub-agent's is its session's.
 // (A worker's run ends before: ours.)
 func (h *Hook) sessFile() string {
 	if !wire.IsID(h.RawSid) {
 		return ""
 	}
-	if f := filepath.Join(h.StDir, "sessions", h.App, recName(h.RawSid)); h.agent().records(h, f) && talks(h) {
-		return f
+	f := filepath.Join(h.StDir, "sessions", h.App, recName(h.RawSid))
+	if !h.agent().records(h, f) {
+		return ""
 	}
-	return ""
+	if o := origin(h); o.Headless || o.Driven {
+		return ""
+	}
+	return f
 }
 
-// talks tells whether the session is one that somebody talks in (a variable for the tests).
-var talks = func(h *Hook) bool { return h.look().Origin().Talks() }
+// origin is what the processes above the hook tell of its agent (a variable for the tests).
+var origin = func(h *Hook) tabid.Origin { return h.look().Origin() }
 
 // recorded is the agent's own record of session id of app, as the session's record names it, "" for none.
 func (h *Hook) recorded(app, id string) string {
