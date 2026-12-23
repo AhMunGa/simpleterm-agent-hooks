@@ -62,13 +62,13 @@ after asking; it does not edit your agents' settings files.
 macOS, Linux and the BSDs:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/AhMunGa/simpleterm-agent-hooks/v0.17.0/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/AhMunGa/simpleterm-agent-hooks/v0.19.1/scripts/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/AhMunGa/simpleterm-agent-hooks/v0.17.0/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/AhMunGa/simpleterm-agent-hooks/v0.19.1/scripts/install.ps1 | iex
 ```
 
 The script takes the file for your system from the newest [release](https://github.com/AhMunGa/simpleterm-agent-hooks/releases),
@@ -91,7 +91,7 @@ release ([Update](#update)). The SimpleTerm app installs the release it was buil
 
 ```sh
 claude plugin marketplace remove simpleterm-agent-hooks
-claude plugin marketplace add "https://github.com/AhMunGa/simpleterm-agent-hooks.git#v0.17.0"
+claude plugin marketplace add "https://github.com/AhMunGa/simpleterm-agent-hooks.git#v0.19.1"
 claude plugin install simpleterm@simpleterm-agent-hooks
 ```
 
@@ -103,7 +103,7 @@ In a running session, run `/reload-plugins`.
 
 ```sh
 codex plugin marketplace remove simpleterm-agent-hooks
-codex plugin marketplace add https://github.com/AhMunGa/simpleterm-agent-hooks --ref v0.17.0
+codex plugin marketplace add https://github.com/AhMunGa/simpleterm-agent-hooks --ref v0.19.1
 codex plugin add simpleterm@simpleterm-agent-hooks
 ```
 
@@ -119,7 +119,7 @@ that changes only the program asks nothing.
 
 ```sh
 copilot plugin marketplace remove simpleterm-agent-hooks --force
-copilot plugin marketplace add "https://github.com/AhMunGa/simpleterm-agent-hooks.git#v0.17.0"
+copilot plugin marketplace add "https://github.com/AhMunGa/simpleterm-agent-hooks.git#v0.19.1"
 copilot plugin install simpleterm-copilot@simpleterm-agent-hooks
 ```
 
@@ -141,14 +141,14 @@ terminal. Errors that Copilot retries are no alerts; the turn that ends on one i
 #### Antigravity CLI (`agy`)
 
 ```sh
-agy plugin install https://github.com/AhMunGa/simpleterm-agent-hooks/tree/v0.17.0/plugins/antigravity
+agy plugin install https://github.com/AhMunGa/simpleterm-agent-hooks/tree/v0.19.1/plugins/antigravity
 ```
 
 If your `agy` does not take a GitHub folder, install from a copy:
 
 ```sh
 mkdir -p -m 700 ~/.simpleterm
-git clone --depth 1 --branch v0.17.0 https://github.com/AhMunGa/simpleterm-agent-hooks ~/.simpleterm/src
+git clone --depth 1 --branch v0.19.1 https://github.com/AhMunGa/simpleterm-agent-hooks ~/.simpleterm/src
 agy plugin install ~/.simpleterm/src/plugins/antigravity
 ```
 
@@ -200,7 +200,7 @@ If the Claude Code plugin above is installed, **Grok already uses it**: install 
 hook sees Grok's `GROK_HOOK_EVENT` and reports `grok-build` events. Otherwise:
 
 ```sh
-grok plugin install "AhMunGa/simpleterm-agent-hooks@v0.17.0#plugins/simpleterm" --trust
+grok plugin install "AhMunGa/simpleterm-agent-hooks@v0.19.1#plugins/simpleterm" --trust
 ```
 
 Keep the quotes: zsh with `extendedglob` and csh read a bare `#`. Grok loads a plugin name once,
@@ -210,7 +210,7 @@ anyway). Grok has no hook that can approve a permission, so its permission waits
 #### OpenCode 2.x
 
 ```sh
-opencode plugin add "github:AhMunGa/simpleterm-agent-hooks#v0.17.0::path:plugins/opencode"
+opencode plugin add "github:AhMunGa/simpleterm-agent-hooks#v0.19.1::path:plugins/opencode"
 ```
 
 `opencode plugin add` records the plugin in `~/.config/opencode/opencode.json`. To leave that
@@ -880,7 +880,7 @@ by comparing versions:
 
 ```
 $ simpleterm-hook version --json
-{"v":1,"version":"0.19.0","caps":["admin-v1","state","link","conf","alerts","reinstall","setup"]}
+{"v":1,"version":"0.19.1","caps":["admin-v1","state","link","conf","alerts","reinstall","setup"]}
 ```
 
 | Cap | Commands |
@@ -1276,7 +1276,7 @@ agy plugin uninstall simpleterm-antigravity
 copilot plugin uninstall simpleterm-copilot@simpleterm-agent-hooks
 copilot plugin marketplace remove simpleterm-agent-hooks
 grok plugin uninstall simpleterm --confirm
-opencode plugin remove "github:AhMunGa/simpleterm-agent-hooks#v0.17.0::path:plugins/opencode"
+opencode plugin remove "github:AhMunGa/simpleterm-agent-hooks#v0.19.1::path:plugins/opencode"
 ```
 
 Run the lines for the agents you installed. To remove the program, the link files and the state too: `rm -rf ~/.simpleterm`, and revoke the link in the app.

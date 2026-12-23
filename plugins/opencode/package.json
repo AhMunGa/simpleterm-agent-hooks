@@ -1,6 +1,6 @@
 {
   "name": "simpleterm-opencode",
-  "version": "0.17.0",
+  "version": "0.19.1",
   "description": "SimpleTerm agent hooks for OpenCode 2.x: permission approvals and alerts in the SimpleTerm app",
   "type": "module",
   "exports": {
