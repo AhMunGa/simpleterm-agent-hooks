@@ -282,5 +282,5 @@ func (h *Hook) placeLeft() {
 	if w := strings.Fields(sys.Line(f, 1)); err != nil || st.ModTime().After(h.T0) || len(w) > 3 && w[3] != h.Al.Sid {
 		return
 	}
-	_ = os.Remove(f)
+	_ = sys.Remove(f)
 }
