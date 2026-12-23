@@ -135,8 +135,8 @@ func (h *Hook) sessTitle() string {
 	return ""
 }
 
-// sessWrite writes the session's record (state running or idle, "" for the one it had;
-// prompt JSON-escaped), 4096 bytes at most. It keeps started_at, the last prompt, a title
+// sessWrite writes the session's record (state running or idle, "" for the one it had, with its
+// time: no turn; prompt JSON-escaped), 4096 bytes at most. It keeps started_at, the last prompt, a title
 // and the model it cannot find again from the record before.
 func (h *Hook) sessWrite(state, prompt string) {
 	f := h.sessFile()
@@ -145,7 +145,7 @@ func (h *Hook) sessWrite(state, prompt string) {
 	}
 	h.common()
 	old, _ := sys.Head(f+".json", 4096)
-	was := jsonx.GetMap(old, "started_at", "last_prompt", "last_words", "title", "title_src", "mux", "mdl", "eff", "state")
+	was := jsonx.GetMap(old, "started_at", "last_at", "last_prompt", "last_words", "title", "title_src", "mux", "mdl", "eff", "state")
 	words := was["last_words"]
 	if prompt != "" {
 		// The user spoke after them.
@@ -155,6 +155,10 @@ func (h *Hook) sessWrite(state, prompt string) {
 		if w := h.lastWords(); w != "" {
 			words = w
 		}
+	}
+	at := itoa(h.Now)
+	if _, ok := sys.Uint(was["last_at"]); ok && state == "" {
+		at = was["last_at"] // nothing was said
 	}
 	if state == "" && (was["state"] == "running" || was["state"] == "idle") {
 		state = was["state"]
@@ -194,7 +198,7 @@ func (h *Hook) sessWrite(state, prompt string) {
 		str("title_src", src)
 	}
 	str("last_prompt", last)
-	b.WriteString(",\"last_at\":" + itoa(h.Now) + ",\"started_at\":" + started)
+	b.WriteString(",\"last_at\":" + at + ",\"started_at\":" + started)
 	if p := inputFile(h.TPath); filepath.IsAbs(p) {
 		str("tpath", jsonx.Text(p, 100000, 1024))
 	}

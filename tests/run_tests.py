@@ -8413,10 +8413,11 @@ def t_v2_sessions(s):
     j = json.loads((sd / (ms + ".json")).read_text()) if (sd / (ms + ".json")).exists() else {}
     s.check("session: SessionStart's model and the settings' effort before any prompt",
             j.get("mdl") == "claude-opus-5-5" and j.get("eff") == "xhigh" and j.get("state") == "idle", str(j))
+    (sd / (ms + ".json")).write_text(json.dumps(dict(j, last_at=1793232000), separators=(",", ":")) + "\n")
     s.run("claude", mev("PostModelSwitch", from_model="claude-opus-5-5", to_model="claude-fable-5-2"), menv)
     j = json.loads((sd / (ms + ".json")).read_text())
-    s.check("session: PostModelSwitch rewrites mdl and eff, the state stays",
-            j.get("mdl") == "claude-fable-5-2" and j.get("eff") == "high" and j.get("state") == "idle", str(j))
+    s.check("session: PostModelSwitch rewrites mdl and eff, the state and the time of the last turn stay",
+            j.get("mdl") == "claude-fable-5-2" and j.get("eff") == "high" and j.get("state") == "idle" and j.get("last_at") == 1793232000, str(j))
     s.run("claude", mev("UserPromptSubmit", prompt="go"), menv)
     j = json.loads((sd / (ms + ".json")).read_text())
     s.check("session: a prompt keeps the model it cannot read again", j.get("mdl") == "claude-fable-5-2" and j.get("state") == "running", str(j))
