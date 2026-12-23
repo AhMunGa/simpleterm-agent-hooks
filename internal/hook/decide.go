@@ -26,10 +26,9 @@ func (h *Hook) print(s string) { _, _ = os.Stdout.WriteString(s + "\n") }
 // agyDefault: Antigravity gets an explicit answer from every run. PreToolUse:
 // allow, which leaves the call to its permission policy; others {} (go on).
 func (h *Hook) agyDefault() {
-	if h.Agent != "agy" || h.answered {
+	if h.Agent != "agy" || !h.answer() {
 		return
 	}
-	h.answered = true
 	if h.Mode == "PreToolUse" {
 		h.print("{\"decision\":\"allow\"}")
 	} else {

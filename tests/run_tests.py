@@ -30,6 +30,7 @@ import select
 import shutil
 import socketserver
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -2686,6 +2687,46 @@ def t_agent_gone(s):
     n = len(s.records("/v1/decision"))
     s.settle("the hook's polls")
     s.check("agent gone: polling stopped", len(s.records("/v1/decision")) == n, "%d -> %d" % (n, len(s.records("/v1/decision"))))
+
+
+def t_run_limit(s):
+    """An agent is held for seconds at most by a run that waits for nobody, whatever is broken around it: standard input
+    left open, half an event, a tunnel that takes a request and says nothing (a device asleep)."""
+    s.setup([(LINK_A, {})])
+
+    def held(agent, event, *args):
+        t = time.monotonic()
+        p = s.popen(list(s.argv) + [agent] + list(args), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    env=s.env(), cwd=str(s.tmp))
+        p.stdin.write(event.encode())
+        p.stdin.flush()
+        rc = p.wait(60)
+        p.stdin.close()
+        out, err = p.stdout.read().decode(), p.stderr.read().decode()
+        p.stdout.close()
+        p.stderr.close()
+        return rc, out, err, time.monotonic() - t
+
+    stop = json.dumps({"session_id": "rl", "hook_event_name": "Stop", "cwd": "/x", "last_assistant_message": "ok"})
+    rc, _, err, el = held("claude", stop)
+    s.check("open input, a whole event: the hook ends", rc == 0 and not err and el < 5, "%d %s %.1f s" % (rc, err, el))
+    s.check("open input, a whole event: told", wait_for(lambda: s.records("/v1/ingest"), 10))
+    call = json.dumps({"conversationId": "rl", "toolCall": {"name": "run_command", "args": {"CommandLine": "ls"}}})
+    rc, out, err, el = held("agy", call[:-5], "PreToolUse")
+    s.check("open input, half an event: Antigravity gets its answer", rc == 0 and json.loads(out or "{}") == {"decision": "allow"},
+            "%d %r %s" % (rc, out, err))
+    s.check("open input, half an event: held 5 s", 4 < el < 15, "%.1f s" % el)
+
+    quiet = socket.socket()
+    quiet.bind(("127.0.0.1", 0))
+    quiet.listen(16)
+    try:
+        s.setup([(LINK_T, {"kind": "tunnel", "relay_url": "http://127.0.0.1:%d" % quiet.getsockname()[1]})])
+        end = json.dumps({"session_id": "rl2", "hook_event_name": "SessionEnd", "cwd": "/x", "reason": "exit"})
+        rc, _, err, el = s.run("claude", end)
+        s.check("a silent tunnel holds an agent's exit 2 s", rc == 0 and not err and 1.5 < el < 4.5, "%d %s %.1f s" % (rc, err, el))
+    finally:
+        quiet.close()
 
 
 def t_events(s):
@@ -12247,7 +12288,8 @@ def t_install(s):
                     p = s.proc_run(argv + args, env=env, cwd=str(s.tmp), timeout=120, stdin=subprocess.DEVNULL)
                     there = (bindir / ("simpleterm-hook" + EXE)).exists()
                     s.check("install %s %s: %s -> %s" % (sh, " ".join(args), what, "installed" if want else "not installed"), (p.returncode == 0) == want and there == want,
-                            "%s %r %r" % (p.returncode, p.stdout[-200:], p.stderr[-300:]))
+                            # (The program's own words come first, PowerShell's after them.)
+                            "%s %r %r" % (p.returncode, p.stdout[-200:], p.stderr[:600]))
             got = sorted(f.name for f in bindir.iterdir())
             s.check("install %s: the version and the name the hooks call" % sh, got == sorted(["simpleterm-hook" + EXE, "simpleterm-hook-%s%s" % (v, EXE)]), str(got))
         # The program in its place makes the short command.
@@ -13391,7 +13433,7 @@ def t_watchdog(s):
 
 
 TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t_timeout, t_multi_link,
-         t_tunnel, t_revoked, t_simpleterm_gating, t_hook_needs, t_local_answer, t_same_second_prompt, t_notifications, t_background_work, t_background_work_kinds, t_background_screen_values, t_background_screen_clear, t_question_while_background, t_copilot_session_end, t_usage_ask_deadline, t_service_shells, t_user_prompt_old_tasks, t_schedules, t_schedule_end, t_done_delay, t_background_events_and_badges, t_small_audit_fixes, t_codex_goal, t_agent_gone, t_events,
+         t_tunnel, t_revoked, t_simpleterm_gating, t_hook_needs, t_local_answer, t_same_second_prompt, t_notifications, t_background_work, t_background_work_kinds, t_background_screen_values, t_background_screen_clear, t_question_while_background, t_copilot_session_end, t_usage_ask_deadline, t_service_shells, t_user_prompt_old_tasks, t_schedules, t_schedule_end, t_done_delay, t_background_events_and_badges, t_small_audit_fixes, t_codex_goal, t_agent_gone, t_run_limit, t_events,
          t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_versions_rule, t_release_notes, t_changelog_rule, t_release_check, t_ci_gate, t_cli, t_image_preview, t_usage_read, t_usage_active, t_usage_vendor, t_scan_doctor, t_admin, t_install, t_opencode_sub,
          t_usage_claude, t_usage_window, t_usage_claude_big, t_usage_claude_huge, t_usage_relay_policy, t_usage_delivery, t_usage_codex, t_notify,
          t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,

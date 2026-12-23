@@ -130,6 +130,8 @@ func has(list []string, v string) bool {
 // Which relay links get it, and with fast, the tunnels' answers say (route).
 func (h *Hook) wait(ev, mode string) {
 	limit := h.waitCap(h.Agent)
+	// And what follows the wait: its end goes to the links.
+	h.allow(time.Duration(limit)*time.Second + 20*time.Second)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	r := &request{h: h, ev: ev, mode: mode, id: h.Spec.S("req.id"), win: h.Spec.S("req.win"), base: h.resNotes(),
@@ -171,7 +173,7 @@ func (h *Hook) wait(ev, mode string) {
 	r.w.dropMark()
 	if from != nil && c.act != "" {
 		if s := h.emit(c); s != "" {
-			h.answered = true
+			h.answer()
 			h.print(s)
 			h.log("permission", c.act)
 			r.finish("applied", from, c.act)

@@ -28,6 +28,9 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 - **The app sees which release each agent's plugin came from:** `state` and `scan` give its `ref`, for OpenCode at any release ([Admin commands](README.md#admin-commands)).
 - **A plugin from your own fork or folder stays yours:** `scan` marks it `not_ours`, and the app neither updates nor removes it.
 - **A plugin turned off in Codex shows as off:** `scan` and `doctor` said it was on.
+- **Installing on Windows waits for the virus scanner:** it could fail now and then while the scanner still read the new program; it tries for 30 seconds.
+- **A hook that cannot go on lets the agent go after 5 seconds:** one with its input left open or a disk that hangs held it up to 2 minutes.
+- **An agent ends at once with your device asleep:** its last hook waited up to 6 seconds for the SSH connection's answer; now 2 at most.
 - **Two hooks at once no longer lose a report:** one that read a state file while the other rewrote it could find it empty or, on Windows, gone.
 - **A long command shows its beginning and its end:** an approval says how much is left out between them, and a push holds about 1,200 bytes of it.
 

@@ -97,7 +97,9 @@ type Hook struct {
 	conf      *string
 	jobs      []Job
 	askReport usage.Report
-	answered  bool // the agent has its answer (Antigravity always gets one)
+	answered  int32       // atomic: the agent has its answer (Antigravity always gets one)
+	limit     *time.Timer // ends the run (guard)
+	leaving   bool        // the agent is exiting and waits for this run (inline)
 	tail      string
 	tailRead  bool // tail holds the end of the agent's record (recTail)
 	mdlRead   bool // Mdl and Eff are filled (modelInfo)

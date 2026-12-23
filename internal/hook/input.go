@@ -1,11 +1,13 @@
 package hook
 
 import (
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
@@ -34,14 +36,43 @@ type eventFields struct {
 	Stamp, Key                            string
 }
 
+// inputQuiet is how long nothing more comes before an event that is whole counts as all there is.
+const inputQuiet = time.Second
+
 // readInput reads the event (256 KiB at most). The rest of a larger one is read and
-// dropped: an agent still writing to a hook that ended gets a broken pipe.
+// dropped: an agent still writing to a hook that ended gets a broken pipe. One that is whole is
+// taken though the agent leaves standard input open.
 func readInput(r io.Reader) string {
-	b, _ := io.ReadAll(io.LimitReader(r, maxInput))
-	if len(b) == maxInput {
+	got := make(chan []byte)
+	go func() {
+		defer close(got)
+		for n := 0; n < maxInput; {
+			b := make([]byte, min(65536, maxInput-n))
+			k, err := r.Read(b)
+			got <- b[:k]
+			if n += k; err != nil {
+				return
+			}
+		}
 		_, _ = io.Copy(io.Discard, r)
+	}()
+	var b []byte
+	quiet := time.NewTimer(inputQuiet)
+	defer quiet.Stop()
+	for {
+		select {
+		case p, more := <-got:
+			if b = append(b, p...); more {
+				quiet.Reset(inputQuiet)
+				continue
+			}
+		case <-quiet.C:
+			if len(b) == maxInput || !json.Valid(b) {
+				continue
+			}
+		}
+		return strings.ReplaceAll(string(b), "\x00", "")
 	}
-	return strings.ReplaceAll(string(b), "\x00", "")
 }
 
 func lists(name string, n int, fields ...string) (out []string) {

@@ -47,12 +47,50 @@ func versioned(v string) string { return prefix + v + ext }
 
 // says is the version a program names itself.
 func says(file string) string {
-	out, err := sys.Output(10*time.Second, file, "version")
-	v, ok := strings.CutPrefix(strings.TrimSpace(out), "simpleterm-hook ")
-	if err != nil || !ok || !reVersion.MatchString(v) {
-		return ""
-	}
+	v, _ := saysIn(file, 10*time.Second)
 	return v
+}
+
+func saysIn(file string, limit time.Duration) (string, error) {
+	out, err := sys.Output(limit, file, "version")
+	if err != nil {
+		return "", err
+	}
+	v, ok := strings.CutPrefix(strings.TrimSpace(out), "simpleterm-hook ")
+	if !ok || !reVersion.MatchString(v) {
+		return "", errors.New("it does not say its version")
+	}
+	return v, nil
+}
+
+// scanned is how long an installation on Windows waits for a file it has just written, which a
+// virus scanner reads first: meanwhile its first start is held or refused, and so is a rename.
+const scanned = 30 * time.Second
+
+// patient does fn again on Windows until it worked or scanned is over.
+func patient(fn func() error) error {
+	err := fn()
+	for end := time.Now().Add(scanned); sys.Windows && err != nil && !errors.Is(err, os.ErrNotExist) && time.Now().Before(end); {
+		time.Sleep(250 * time.Millisecond)
+		err = fn()
+	}
+	return err
+}
+
+// runs tells why a program just written does not run as version v, nil when it does. A variable:
+// a test puts a program there that does not answer.
+var runs = func(file, v string) error {
+	limit := 10 * time.Second
+	if sys.Windows {
+		limit = scanned
+	}
+	return patient(func() error {
+		got, err := saysIn(file, limit)
+		if err == nil && got != v {
+			err = errors.New("it says " + got)
+		}
+		return err
+	})
 }
 
 // current is the version the hooks run, "" without one, and the pointer's target.
@@ -66,9 +104,6 @@ func current(dir string) (v, target string) {
 	}
 	return says(p), target
 }
-
-// answers is current; a test puts a program there that does not answer.
-var answers = current
 
 // newer compares two versions; a pre-release comes before its release.
 func newer(a, b string) bool {
@@ -131,11 +166,11 @@ func point(dir, name string) error {
 	old := filepath.Join(dir, "simpleterm-hook.old-"+strconv.FormatInt(time.Now().UnixNano()/100, 10)+".exe")
 	if there {
 		// A program that runs can be moved, not replaced.
-		if err := sys.Rename(p, old); err != nil {
+		if err := move(p, old); err != nil {
 			return err
 		}
 	}
-	if err := sys.Rename(tmp, p); err != nil {
+	if err := move(tmp, p); err != nil {
 		if there {
 			_ = sys.Rename(old, p)
 		}
@@ -148,6 +183,9 @@ func point(dir, name string) error {
 	return nil
 }
 
+// move renames a program (patient).
+func move(from, to string) error { return patient(func() error { return os.Rename(from, to) }) }
+
 // keep makes a copy of the program p as simpleterm-hook.prev.
 func keep(dir, p string) error {
 	f := filepath.Join(dir, previous)
@@ -156,7 +194,7 @@ func keep(dir, p string) error {
 	if err := copyFile(p, tmp); err != nil {
 		return err
 	}
-	return sys.Rename(tmp, f)
+	return move(tmp, f)
 }
 
 func copyFile(from, to string) error {
@@ -176,17 +214,17 @@ func copyFile(from, to string) error {
 // put installs the program in file (in dir, checked by the caller) as version v and lets the
 // hooks run it once it answers, also through the command; else the old one stays.
 func put(dir, file, v string) error {
-	if says(file) != v {
-		return errors.New("the program does not run here")
+	if err := runs(file, v); err != nil {
+		return fmt.Errorf("the program does not run here: %w", err)
 	}
 	was, target := current(dir)
-	if err := sys.Rename(file, filepath.Join(dir, versioned(v))); err != nil {
+	if err := move(file, filepath.Join(dir, versioned(v))); err != nil {
 		return err
 	}
 	if err := point(dir, versioned(v)); err != nil {
 		return err
 	}
-	if now, _ := answers(dir); now != v {
+	if why := runs(filepath.Join(dir, pointer), v); why != nil {
 		switch prev := filepath.Join(dir, previous); {
 		case target != "":
 			_ = point(dir, target)
@@ -198,7 +236,7 @@ func put(dir, file, v string) error {
 				_ = point(dir, versioned(was))
 			}
 		}
-		return errors.New("the new program does not answer; the old one stays")
+		return fmt.Errorf("the new program does not answer (%w); the old one stays", why)
 	}
 	// The one in use and the one before it stay.
 	for _, o := range installed(dir) {
@@ -224,7 +262,7 @@ func Install() error {
 	}
 	up := filepath.Join(dir, "."+versioned(version.Version)+".up"+ext)
 	defer os.Remove(up)
-	if err := copyFile(self, up); err != nil {
+	if err := patient(func() error { return copyFile(self, up) }); err != nil {
 		return err
 	}
 	if err := put(dir, up, version.Version); err != nil {
