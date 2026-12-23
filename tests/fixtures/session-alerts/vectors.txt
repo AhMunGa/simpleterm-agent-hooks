@@ -48,12 +48,8 @@ R12 F="v=1\ncodex\ts1\t-\tnone\t100\n"   (no agent lines)
 R13 F="v=1\nopencode\tses_a\ttmux %3\tnone\t100\n"
     opencode | ses_a | tmux %3  -> none
     opencode | ses_b | tmux %3  -> none found    (no step 2)
-R14 F="v=1\ncodex\ts1\t-\tdefault\t100\tonce\n"
-    codex | s1 | -              -> none found    (once gives no level)
-R15 F="v=1\ncodex\ts1\t-\tnone\t50\ncodex\ts1\t-\tdefault\t100\n"
-    codex | s1 | -              -> none          (default without once is not read)
-R16 F="v=1\ncodex\ts1\t-\tnone\t100\tonce\n"
-    codex | s1 | -              -> none found    (none is back once the work ended)
+R14 F="v=1\ncodex\ts1\t-\tnone\t50\ncodex\ts1\t-\tdefault\t100\n"
+    codex | s1 | -              -> none          (default is no level: that line is not read)
 
 == app-writes if/session-alerts-file#vectors-write
 W0 app, first state with alerts from claude-code, file absent

@@ -159,37 +159,6 @@ func TestLinkLevels(t *testing.T) {
 	}
 }
 
-// Once: the first done goes to a link at needs-reply, also for a session that was off, and the next
-// does not, though a writer that holds the lock keeps the line from changing; then the level that
-// was there is back.
-func TestOnceWithoutLock(t *testing.T) {
-	const agent = "v=1\nagent\tclaude-code\tv=1\n"
-	h := costRun(t)
-	costLink(t, h, idR, "http://127.0.0.1:1", false, false)
-	line := "claude-code\ts1\t-\tnone\t" + itoa(h.Now)
-	costAlerts(t, h, agent+line+"\tonce\n")
-	unlock, err := sys.Lock(WriteLock(h.StDir), time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []int{0, 1} {
-		asEvent(h, "done", false)
-		if got := h.holdRelays("done", h.Rid); len(got) != want {
-			t.Errorf("held %v, want %d", got, want)
-		}
-		h.onceOver()
-	}
-	if h.ownLevel() != "none" {
-		t.Errorf("level %q", h.ownLevel())
-	}
-	unlock()
-	h.alertLevel(false, false, false)
-	b, _ := os.ReadFile(h.alertFile())
-	if string(b) != agent+line+"\n" || sys.IsFile(h.onceNote()) {
-		t.Errorf("file %q, note %v", b, sys.IsFile(h.onceNote()))
-	}
-}
-
 // A sub-agent raises no alert: no relay link gets its request, at any level. Its session alerts once
 // while any of them waits, at its own level, and that is taken back after the last of them. The
 // tunnel gets all of it.

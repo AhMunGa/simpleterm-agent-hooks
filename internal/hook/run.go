@@ -162,7 +162,7 @@ func (h *Hook) belled() bool {
 	h.alertSession()
 	h.Al.Mk = h.alertMarker()
 	h.alertLevel(false, false, false)
-	return h.Al.Once || (h.ownLevel() != "" && h.ownLevel() != "none")
+	return h.ownLevel() != "" && h.ownLevel() != "none"
 }
 
 // asks tells whether the event asks the person at the agent's prompt (a permission, a question,
@@ -352,7 +352,6 @@ func (h *Hook) interrupted() {
 	h.noteTurn()
 	h.printState("idle", "")
 	h.sendState("idle", h.turnParams("interrupt", "", false))
-	h.onceOver()
 	h.turnClose()
 	h.sessTurn("idle", "")
 }
@@ -554,7 +553,6 @@ func (h *Hook) sessionEnd() {
 	h.modelHandOut()
 	// The record first: Codex gives this hook 3 seconds at most.
 	h.sessEnd()
-	h.onceOver()
 	if h.Agent == "codex" {
 		h.planMoved("gone")
 	}

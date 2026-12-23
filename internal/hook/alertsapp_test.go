@@ -18,7 +18,6 @@ func TestEditAlerts(t *testing.T) {
 	set := func(agent, sid, mk, level string) *AlertSet {
 		return &AlertSet{Agent: agent, Sid: sid, Marker: mk, Level: level, At: 1793232000}
 	}
-	once := func(s *AlertSet) *AlertSet { s.Once = true; return s }
 	agent := "agent | claude-code | v=1"
 	for _, c := range []struct {
 		name    string
@@ -52,20 +51,6 @@ func TestEditAlerts(t *testing.T) {
 			file("v=1", agent, "claude-code | s0 | tab 3 | none | 1", "claude-code | s1 | tmux %1 | all | 2", "claude-code | s9 | tab 4 | none | 5"),
 			AlertEdit{Set: set("claude-code", "s1", "tab 3", "default")}, file("v=1", agent, "claude-code | s9 | tab 4 | none | 5"), true, nil},
 		{"default without a line: nothing", file("v=1"), AlertEdit{Set: set("claude-code", "s1", "tab 3", "default")}, file("v=1"), false, nil},
-		{"once: the level stays in its line", file("v=1", agent, "claude-code | s1 | tab 3 | none | 7"),
-			AlertEdit{Set: once(set("claude-code", "s1", "tab 3", "default"))},
-			file("v=1", agent, "claude-code | s1 | tab 3 | none | 1793232000 | once"), true, nil},
-		{"once without a level before", file("v=1", agent),
-			AlertEdit{Set: once(set("claude-code", "s1", "tab 3", "default"))},
-			file("v=1", agent, "claude-code | s1 | tab 3 | default | 1793232000 | once"), true, nil},
-		{"once again: from now on", file("v=1", agent, "claude-code | s1 | tab 3 | none | 7 | once"),
-			AlertEdit{Set: once(set("claude-code", "s1", "tab 3", "default"))},
-			file("v=1", agent, "claude-code | s1 | tab 3 | none | 1793232000 | once"), true, nil},
-		{"a level takes once back", file("v=1", agent, "claude-code | s1 | tab 3 | none | 7 | once"),
-			AlertEdit{Set: set("claude-code", "s1", "tab 3", "none")}, file("v=1", agent, "claude-code | s1 | tab 3 | none | 1793232000"), true, nil},
-		{"default takes once back", file("v=1", agent, "claude-code | s1 | tab 3 | default | 7 | once"),
-			AlertEdit{Set: set("claude-code", "s1", "tab 3", "default")}, file("v=1", agent), true, nil},
-		{"once with a level", "", AlertEdit{Set: once(set("codex", "s", "tab 1", "all"))}, "", false, ErrAlertsLevel},
 		{"lines that are not read stay", file("v=1", "a later line | x", agent, "claude-code | s1 | tab 3 | some-level | 1"),
 			AlertEdit{Set: set("claude-code", "s1", "tab 3", "all")},
 			file("v=1", "a later line | x", agent, "claude-code | s1 | tab 3 | some-level | 1", "claude-code | s1 | tab 3 | all | 1793232000"), true, nil},
