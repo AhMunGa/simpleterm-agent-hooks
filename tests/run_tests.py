@@ -8673,7 +8673,7 @@ class SubAgent:
         self.dir.mkdir(parents=True)
         self.extra = dict(NEEDS_REPLY, SIMPLETERM="1", LC_SIMPLETERM_TAB="st1-00000000000000a1", SIMPLETERM_HOOK_TEST="1",
                           SIMPLETERM_HOOK_TEST_SUB_GRACE="1.2", SIMPLETERM_HOOK_TEST_HW_EVERY="0.1", SIMPLETERM_HOOK_TEST_HW_FIRST="4",
-                          SIMPLETERM_HOOK_TEST_HW_BEHIND="1", SIMPLETERM_HOOK_TEST_PW_EVERY="0.2", SIMPLETERM_HOOK_TEST_PW_FIRST="4")
+                          SIMPLETERM_HOOK_TEST_HW_BEHIND="1", SIMPLETERM_HOOK_TEST_HW_STUCK="8", SIMPLETERM_HOOK_TEST_PW_EVERY="0.2", SIMPLETERM_HOOK_TEST_PW_FIRST="4")
         self.begin()
         self.p = s.popen([sys.executable, "-I", "-c", SUB_STAND], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=s.env(self.extra), cwd=str(s.tmp))
         self.began()
@@ -9371,6 +9371,18 @@ def sub_claude_windows(a, w, check):
     a.state("waiting")
     wait_for(lambda: len(w.app()) >= n + 2, 8)
     check("once that is answered, the request is", ("rm -rf dist", A) in w.app()[n:] and SUB_HELD in w.app()[n:])
+    a.state("busy")
+    wait_for(lambda: w.stand() == 0, 8)
+    # A window follows the one before with no word in the session file, and the call allowed there runs on (npm run dev).
+    n = len(w.app())
+    a.request(A, "npm run dev")
+    a.state("waiting")
+    wait_for(lambda: ("npm run dev", A) in w.app()[n:], 8)
+    a.request(B, "rm -rf cache")
+    time.sleep(4)
+    check("a request behind another's window is not told yet", ("rm -rf cache", B) not in w.app()[n:])
+    wait_for(lambda: ("rm -rf cache", B) in w.app()[n:], 12)
+    check("but it is when that one goes on and on", ("rm -rf cache", B) in w.app()[n:])
     a.state("busy")
     wait_for(lambda: w.stand() == 0, 8)
     # One tool of two calls, told apart by what they are given alone.
@@ -10202,7 +10214,7 @@ def t_opencode_tui(s):
         return
     env = {"LC_SIMPLETERM_TAB": MK_A, "SIMPLETERM": "1", "TMUX": "/tmp/tmux-501/default,77,0", "TMUX_PANE": "%3",
            "HERDR_TAB_ID": "w1:t1", "OPENCODE_OTHER": "x", "HERDR_SOCKET_PATH": "/x" * 600, "ZELLIJ": "0", "ZELLIJ_PANE_ID": "3",
-           "ZELLIJ_SESSION_ID": "bbfe833db359"}
+           "ZELLIJ_SESSION_ID": "bbfe833db359", "ORCA_PANE_KEY": "tab:5e80e60a"}
 
     def run(steps, **kw):
         sc = dict({"env": env, "route": {"type": "session", "sessionID": "ses_A"}, "tabs": ["ses_A", "ses_B"],
@@ -10230,7 +10242,7 @@ def t_opencode_tui(s):
     s.check("opencode tui: the claim's fields (the tab's values only, a long one left out) at this TUI's location",
             first.get("v") == 1 and isinstance(first.get("pid"), int) and first["pid"] > 1 and isinstance(first.get("t"), int)
             and first.get("tab") == MK_A and first.get("st") is True
-            and first.get("env") == {k: env[k] for k in ("TMUX", "TMUX_PANE", "ZELLIJ", "ZELLIJ_PANE_ID", "ZELLIJ_SESSION_ID")}
+            and first.get("env") == {k: env[k] for k in ("TMUX", "TMUX_PANE", "ZELLIJ", "ZELLIJ_PANE_ID", "ZELLIJ_SESSION_ID", "ORCA_PANE_KEY")}
             and cl[0].get("rpc") == "simpleterm-tab" and cl[0].get("opts") == {"location": {"directory": "/w/proj"}}, str(cl[:1]))
     q, c2 = at(calls, "quiet"), at(calls, "connected")
     s.check("opencode tui: no claim while nothing changes; server.connected sends it again",

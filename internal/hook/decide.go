@@ -11,6 +11,7 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/links"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
@@ -184,13 +185,11 @@ func agentPid() (agent int, shells []int) {
 		if !ok {
 			return 0, shells
 		}
-		switch strings.ToLower(strings.TrimPrefix(sys.Base(p.Comm), "-")) {
-		case "sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "fish", "busybox", "cmd", "powershell", "pwsh", "conhost":
-			shells = append(shells, pid)
-			pid = p.Ppid
-		default:
+		if !tabid.IsShell(p.Comm) {
 			return pid, shells
 		}
+		shells = append(shells, pid)
+		pid = p.Ppid
 	}
 	if pid > 1 {
 		return pid, shells

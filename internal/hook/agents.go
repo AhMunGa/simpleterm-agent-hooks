@@ -61,6 +61,7 @@ const (
 	seeNone  see = iota // not there: not yet, or no more
 	seeMine             // it stands
 	seeOther            // another's stands, and this one may come after it
+	seeMaybe            // one stands that may be this one's: not told of yet, but the session waits on
 	seeLost             // nothing can be told
 )
 

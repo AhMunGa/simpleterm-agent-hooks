@@ -33,6 +33,7 @@ type subWorld struct {
 	killed map[int]bool
 	shut   bool // the test is over: so is every process
 	up     map[string]bool
+	maybe  map[string]time.Time // until then nobody knows whether the window is this one's
 	wrong  map[string]time.Time // until then another's window looks like this one's
 	may    []subAsker           // who may have asked
 }
@@ -59,7 +60,12 @@ func (f fakeAgent) window(h *Hook, w *Watch) window {
 		every: func(time.Duration) time.Duration { return 4 * time.Millisecond },
 		over:  func() bool { return !f.w.stands(w.Asked) && f.w.until(w.Asked).IsZero() },
 		look: func(bool) see {
+			f.w.mu.Lock()
+			maybe := f.w.maybe[w.Asked]
+			f.w.mu.Unlock()
 			switch until := f.w.until(w.Asked); {
+			case time.Now().Before(maybe):
+				return seeMaybe
 			case f.w.stands(w.Asked) || time.Now().Before(until):
 				return seeMine
 			case !until.IsZero():
@@ -71,7 +77,7 @@ func (f fakeAgent) window(h *Hook, w *Watch) window {
 
 func newSubWorld(t *testing.T) *subWorld {
 	w := &subWorld{t: t, h: costRun(t), plain: t.TempDir(), next: 1 << 30, killed: map[int]bool{}, up: map[string]bool{},
-		wrong: map[string]time.Time{}}
+		wrong: map[string]time.Time{}, maybe: map[string]time.Time{}}
 	for k, v := range map[string]string{"PLAIN": w.plain, "SUB_GRACE": "0.25", "SUB_SURE": "0.02", "RID": "", "TMS": "", "TS": ""} {
 		t.Setenv("SIMPLETERM_HOOK_TEST_"+k, v)
 	}
@@ -626,6 +632,53 @@ func TestSubWaitsBetween(t *testing.T) {
 	w.session("Tool")
 	time.Sleep(400 * time.Millisecond)
 	if _, alert, _, _ := w.heard(); len(alert.asked) != 1 || len(alert.over) != 0 {
+		t.Errorf("alerted %d times, taken back %d", len(alert.asked), len(alert.over))
+	}
+}
+
+// The next window came up as the one before it went, and it takes a while to tell that it is the next
+// call's (Claude Code): the session waits on.
+func TestSubWaitsMaybe(t *testing.T) {
+	w := newSubWorld(t)
+	a := w.ask("told")
+	w.rest([]string{"asks"})
+	b := w.make("call")
+	w.set(b.id, true)
+	w.mu.Lock()
+	w.maybe[b.id] = time.Now().Add(900 * time.Millisecond)
+	w.mu.Unlock()
+	b.c.mayAsk("n", b.c.agent().watch(b.c))
+	b.c.flush()
+	w.end(a) // (its alert would go after 0.25 s)
+	time.Sleep(600 * time.Millisecond)
+	if subs, alert, _, _ := w.heard(); subs[b.id] != nil || len(alert.asked) != 1 || len(alert.over) != 0 {
+		t.Errorf("told %v, alerted %d times, taken back %d", subs[b.id], len(alert.asked), len(alert.over))
+	}
+	w.rest([]string{"asks", "the next one may ask", "the first is answered"})
+}
+
+// A request that may have been allowed long ago ends: nothing the user knew of waited, so the next one alerts
+// at once, though it comes in the same moment.
+func TestSubWaitsOldEnds(t *testing.T) {
+	w := newSubWorld(t)
+	a := w.ask("held")
+	a.c.Watch.Blind = true
+	w.hand(a)
+	w.rest([]string{"handed over"})
+	time.Sleep(50 * time.Millisecond) // (its process wrote the record)
+	for _, s := range w.h.subWaits("s1") {
+		old := time.Now().Add(-2 * subBlind)
+		if err := os.Chtimes(s.file, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.end(a)
+	for end := time.Now().Add(8 * time.Second); len(w.h.subWaits("s1")) > 0 && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
+	w.ask("told")
+	w.rest([]string{"handed over", "it ends long after", "another asks at once"})
+	if _, alert, _, _ := w.heard(); len(alert.asked) != 2 || len(alert.over) != 1 {
 		t.Errorf("alerted %d times, taken back %d", len(alert.asked), len(alert.over))
 	}
 }

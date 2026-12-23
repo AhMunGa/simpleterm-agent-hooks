@@ -18,6 +18,7 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/links"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
@@ -225,9 +226,7 @@ func askScript() string {
 	if !ok {
 		return ""
 	}
-	switch strings.ToLower(strings.TrimPrefix(sys.Base(p.Comm), "-")) {
-	case "sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "fish", "busybox", "pwsh", "powershell":
-	default:
+	if !tabid.IsShell(p.Comm) {
 		return ""
 	}
 	args := strings.Fields(t.Args(pp))

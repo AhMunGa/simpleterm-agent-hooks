@@ -1061,3 +1061,11 @@ func TestScriptOriginDeep(t *testing.T) {
 		}
 	}
 }
+
+func TestIsShell(t *testing.T) {
+	for comm, want := range map[string]bool{"-tcsh": true, "/bin/csh": true, "zsh": true, "claude": false, "": false} {
+		if IsShell(comm) != want {
+			t.Errorf("IsShell(%q) is not %v", comm, want)
+		}
+	}
+}

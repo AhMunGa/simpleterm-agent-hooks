@@ -89,7 +89,7 @@ func (claude) window(h *Hook, w *Watch) window {
 				return seeNone
 			case told:
 				return seeMine
-			case h.ownWindow(s) || (stood && len(h.subWaits(key)) > 0):
+			case h.ownWindow(s) || (stood && h.othersWait(key)):
 				free = time.Time{}
 				return seeOther
 			case !stood:
@@ -101,8 +101,20 @@ func (claude) window(h *Hook, w *Watch) window {
 			if time.Since(start) >= behind && time.Since(free) >= min(behind, time.Second) {
 				return seeMine
 			}
-			return seeOther
+			return seeMaybe
 		}}
+}
+
+// othersWait tells whether the window that stands may be of another sub-agent's request that is known.
+// Not for good: nothing shows that a call was allowed, and one that runs on (a server) would hide who
+// asks behind it. A request too many is better then than one nobody hears of.
+func (h *Hook) othersWait(key string) bool {
+	for _, w := range h.subWaits(key) {
+		if w.age < testSeconds("HW_STUCK", 60) {
+			return true
+		}
+	}
+	return false
 }
 
 // claudeResult tells when the call that asks has its result, one that was refused too, which no hook

@@ -231,7 +231,7 @@ func (h *Hook) endWaits(out string, toolEnd bool, req string) {
 func (h *Hook) over(files []string, out string) {
 	var to []Addressed
 	var c *Hook
-	n, subs := 0, map[string]bool{}
+	n, subs := 0, map[string]subGone{}
 	for _, f := range files {
 		rec, err := sys.Head(f, 65536)
 		if err != nil {
@@ -244,7 +244,7 @@ func (h *Hook) over(files []string, out string) {
 		}
 		age, _ := sys.Age(f)
 		mine := f + ".x" + strconv.Itoa(os.Getpid())
-		if err = sys.Rename(f, mine); err == nil {
+		if err = h.putAway(f, mine); err == nil {
 			// As it is now: a request handed to its window got its links just before.
 			rec, _ = sys.Head(mine, 65536)
 			_ = sys.Remove(mine)
@@ -253,7 +253,14 @@ func (h *Hook) over(files []string, out string) {
 		if err != nil {
 			continue
 		}
-		subs[w.key] = sub
+		if sub {
+			if _, seen := subs[w.key]; !seen {
+				subs[w.key] = subOld
+			}
+			if !w.w.Blind || age < subBlind {
+				subs[w.key] = subJust
+			}
+		}
 		if age > time.Hour {
 			continue
 		}
@@ -279,10 +286,8 @@ func (h *Hook) over(files []string, out string) {
 		c.later(Job{Kind: "results", To: to})
 		h.jobs = append(h.jobs, c.jobs...)
 	}
-	for key, sub := range subs {
-		if sub {
-			h.settle(key, "")
-		}
+	for key, gone := range subs {
+		h.settleAfter(key, "", gone)
 	}
 }
 
