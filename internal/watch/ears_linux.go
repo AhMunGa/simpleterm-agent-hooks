@@ -1,6 +1,7 @@
 package watch
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"os"
@@ -40,6 +41,7 @@ type inotify struct {
 // use is what a user has of inotify.
 type use struct {
 	ours      int // folders other runs of this program listen to
+	before    int // those of them that began before this one
 	all       int // all folders
 	instances int
 }
@@ -70,10 +72,27 @@ func (u use) room() int {
 	return max(0, min(allowed(folders)-u.ours, (folders-u.all)/2))
 }
 
+// age orders processes by when they began.
+type age struct{ ticks, pid int }
+
+func ageOf(pid int) age {
+	b, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	// The name, in brackets, may hold anything. The 22nd field is the 20th after it.
+	_, after, _ := strings.Cut(string(b[max(0, bytes.LastIndexByte(b, ')')):]), ") ")
+	if f := strings.Fields(after); len(f) > 19 {
+		ticks, _ := strconv.Atoi(f[19])
+		return age{ticks, pid}
+	}
+	return age{0, pid}
+}
+
+func (a age) before(b age) bool { return a.ticks < b.ticks || a.ticks == b.ticks && a.pid < b.pid }
+
 // inUse reads what the user's processes have open. The kernel tells of its counts nowhere else.
 func inUse() use {
 	var u use
 	self := os.Getpid()
+	me := ageOf(self)
 	ps, _ := os.ReadDir("/proc")
 	for _, p := range ps {
 		pid, err := strconv.Atoi(p.Name())
@@ -99,6 +118,9 @@ func inUse() use {
 		if folders > 0 && pid != self {
 			if name, _ := os.ReadFile(dir + "/comm"); strings.TrimSpace(string(name)) == ownName {
 				u.ours += folders
+				if ageOf(pid).before(me) {
+					u.before += folders
+				}
 			}
 		}
 	}
@@ -135,10 +157,11 @@ func (e *inotify) count() int {
 func (e *inotify) deep() bool            { return false }
 func (e *inotify) heard() <-chan []sound { return e.out }
 
-// crowded: two that began at the same moment did not see each other.
+// crowded: those that began at the same moment did not see each other. The ones that began last step
+// back, and not all of them.
 func (e *inotify) crowded() bool {
 	folders, _ := limits()
-	return inUse().ours+e.count() > allowed(folders)
+	return inUse().before+e.count() > allowed(folders)
 }
 
 func (e *inotify) add(dir string) error {

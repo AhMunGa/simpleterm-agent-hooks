@@ -95,8 +95,20 @@ func TestSharesTheLimitWithItsOwnKind(t *testing.T) {
 
 	// Another process is counted by what it has open: this test's own child here.
 	d := t.TempDir()
+	comm, _ := os.ReadFile("/proc/self/comm")
+	old := ownName
+	ownName = strings.TrimSpace(string(comm))
+	defer func() { ownName = old }()
+	e, err := newEars()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.close()
+	if err := e.add(d); err != nil {
+		t.Fatal(err)
+	}
 	c := exec.Command(os.Args[0], "-test.run=TestHelperListens")
-	c.Env = append(os.Environ(), "WATCH_HELPER="+d)
+	c.Env = append(os.Environ(), "WATCH_HELPER="+d, "WATCH_HELPER_NAME="+ownName)
 	out, err := c.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -105,16 +117,20 @@ func TestSharesTheLimitWithItsOwnKind(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = c.Process.Kill(); _ = c.Wait() }()
-	b := make([]byte, 5)
-	if _, err := out.Read(b); err != nil {
+	var before int
+	if _, err := fmt.Fscanf(out, "ready %d\n", &before); err != nil {
 		t.Fatal(err)
 	}
-	name, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", c.Process.Pid))
-	old := ownName
-	ownName = strings.TrimSpace(string(name))
-	defer func() { ownName = old }()
-	if n := inUse().ours; n != 1 {
-		t.Errorf("counts %d folders of another run, not 1", n)
+	if u := inUse(); u.ours != 1 || u.before != 0 {
+		t.Errorf("counts %d folders of another run, not 1, and %d of an earlier one, not 0", u.ours, u.before)
+	}
+	// Two that began together do not both step back.
+	if before != 1 {
+		t.Errorf("the later one counts %d folders of the earlier one, not 1", before)
+	}
+	setLimits(t, 4, 128)
+	if allowed(4) != 1 || e.crowded() {
+		t.Error("the earlier one steps back for the later one")
 	}
 }
 
@@ -123,6 +139,7 @@ func TestHelperListens(t *testing.T) {
 	if d == "" {
 		t.Skip("for TestSharesTheLimitWithItsOwnKind")
 	}
+	ownName = os.Getenv("WATCH_HELPER_NAME")
 	e, err := newEars()
 	if err != nil {
 		t.Fatal(err)
@@ -130,7 +147,7 @@ func TestHelperListens(t *testing.T) {
 	if err := e.add(d); err != nil {
 		t.Fatal(err)
 	}
-	fmt.Println("ready")
+	fmt.Printf("ready %d\n", inUse().before)
 	time.Sleep(time.Minute)
 }
 

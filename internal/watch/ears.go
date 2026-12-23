@@ -14,7 +14,8 @@ type ears interface {
 	add(dir string) error
 	// drop lets go of a folder and of all below it that were added.
 	drop(dir string)
-	// crowded tells whether all runs of this program together hold more than they may.
+	// crowded tells whether this run has to step back, as all runs of this program together hold more
+	// than they may.
 	crowded() bool
 	// heard gives what changed, in the order it came.
 	heard() <-chan []sound

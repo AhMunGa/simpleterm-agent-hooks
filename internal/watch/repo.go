@@ -142,10 +142,13 @@ func ask(ctx context.Context, git, dir string, input []byte, args ...string) ([]
 	sys.Hidden(c)
 	began := time.Now()
 	out, err := c.Output()
-	gitWait.Add(int64(time.Since(began)))
-	if gitRuns.Add(1); c.ProcessState != nil {
-		gitTime.Add(int64(c.ProcessState.UserTime() + c.ProcessState.SystemTime()))
+	took := time.Since(began)
+	gitWait.Add(int64(took))
+	if gitRuns.Add(1); c.ProcessState != nil && !sys.Windows {
+		took = c.ProcessState.UserTime() + c.ProcessState.SystemTime()
 	}
+	// (On Windows git.exe is a small program that starts the real one, whose time nobody tells.)
+	gitTime.Add(int64(took))
 	var ended *exec.ExitError
 	switch {
 	case err == nil:

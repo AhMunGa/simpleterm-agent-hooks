@@ -1038,6 +1038,10 @@ answer:  {"v":1,"type":"ready","hears":"all"}              or "some", with "why"
 - **How.** inotify on Linux, [FSEvents](internal/fsevents/doc.go) on macOS (on a Mac with an Intel processor this part
   is built, but has not been run; a very busy Mac may tell of a change some seconds late), `ReadDirectoryChangesW` on
   Windows. Not on the BSDs: `end`, `system`.
+- **It is in nobody's way.** Windows lets nobody rename or move a folder while one below it is open, and a folder that is
+  listened to is. So the program asks Windows to be told of such a wish first (an opportunistic lock), lets go within a
+  few milliseconds, and listens again when the folder is still there; else it ends with `gone`. On a disk that has no
+  such locks (a network drive, FAT) it does not listen: `end`, `system`.
 - **Another repository in the work tree** is what the index says of it: a submodule when it is tracked as one, whether
   `.gitmodules` names it or not, an ordinary folder when files in it are tracked, and otherwise one untracked entry
   whose content is no news. That changes with `git add`, or when its `.git` goes.
@@ -1045,7 +1049,8 @@ answer:  {"v":1,"type":"ready","hears":"all"}              or "some", with "why"
   of every change, such as NFS, SMB, sshfs, WSL's `/mnt` or a folder shared into a container; only local ones known to
   tell count. `limit` (Linux): a watch is needed for each folder, and the user's limit
   (`fs.inotify.max_user_watches`) is there for their editors too. All runs of the program together take a quarter of it,
-  20,000 at most, and never more than half of what is free; over that, only the git folder is listened to. With more
+  20,000 at most, and never more than half of what is free; over that, only the git folder is listened to. When several
+  begin at once and are too many together, the ones that began last step back. With more
   than 100 submodules it is the same, on every system.
 - **A file that changes again and again**, such as a log that is not ignored, is already in the app's list: it is told of
   after 1, 2, 4 … 30 seconds while that goes on, and its last state when nothing was written for 1.5 seconds (longer

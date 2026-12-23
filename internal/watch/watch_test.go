@@ -196,14 +196,34 @@ func (a *app) silent(name string, do func()) {
 	}
 }
 
+// rests: nobody touches anything, so there is no line and no git. What learns anew again and again would
+// show here.
+func (a *app) rests() {
+	a.t.Helper()
+	for n := 1; ; n++ {
+		a.settle()
+		runs := gitRuns.Load()
+		l, told := a.next(3 * time.Second)
+		if runs = gitRuns.Load() - runs; !told && runs == 0 {
+			return
+		}
+		if n == 3 {
+			a.t.Errorf("does not come to rest: %+v, %d runs of git in 3 s", l, runs)
+			return
+		}
+	}
+}
+
 // settle: nothing more comes of what was done before.
 func (a *app) settle() {
-	for {
+	a.t.Helper()
+	for range 40 {
 		a.looks()
 		if _, ok := a.next(400 * time.Millisecond); !ok {
 			return
 		}
 	}
+	a.t.Fatal("it goes on telling though nobody does anything")
 }
 
 // step does something, and the app has to be told when it would show another thing then.
@@ -509,6 +529,60 @@ func TestRepositoriesInTheWorkTree(t *testing.T) {
 	}
 }
 
+// However repositories lie in one another, a watch comes to rest.
+func TestRests(t *testing.T) {
+	for _, s := range []struct {
+		name string
+		do   func(b *box, lib string)
+	}{
+		{"one repository", func(*box, string) {}},
+		{"a clone in it", func(b *box, lib string) { b.git("clone", "-q", lib, "one") }},
+		{"a tracked one .gitmodules does not name", func(b *box, lib string) {
+			b.git("clone", "-q", lib, "one")
+			b.git("add", "one")
+		}},
+		{"a tracked one in a tracked one", func(b *box, lib string) {
+			b.git("clone", "-q", lib, "one")
+			b.git("clone", "-q", lib, "one/two")
+			b.git("-C", b.path("one"), "add", "two")
+			b.git("-C", b.path("one"), "commit", "-qm", "two")
+			b.git("add", "one")
+		}},
+		{"three deep, the first a submodule", func(b *box, lib string) {
+			b.git("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib, "one")
+			b.git("clone", "-q", lib, "one/two")
+			b.git("clone", "-q", lib, "one/two/three")
+			b.git("-C", b.path("one/two"), "add", "three")
+			b.git("-C", b.path("one/two"), "commit", "-qm", "three")
+			b.git("-C", b.path("one"), "add", "two")
+		}},
+		{"an untracked one in an untracked one", func(b *box, lib string) {
+			b.git("clone", "-q", lib, "one")
+			b.git("clone", "-q", lib, "one/two")
+		}},
+		{"one around tracked files, and a broken one", func(b *box, _ string) {
+			b.git("init", "-q", "src")
+			b.must(os.Mkdir(b.path("src/deep/.git"), 0o755))
+		}},
+		{"a tracked one that is a link now", func(b *box, lib string) {
+			b.git("clone", "-q", lib, "one")
+			b.git("add", "one")
+			b.must(os.RemoveAll(b.path("one")))
+			_ = os.Symlink(lib, b.path("one"))
+		}},
+	} {
+		t.Run(s.name, func(t *testing.T) {
+			b := newBox(t)
+			s.do(b, b.clone())
+			a := watchBox(t, b.dir)
+			a.expect("ready")
+			a.rests()
+			a.step(b, "an edit after that", func() { b.write("a.txt", "changed") })
+			a.rests()
+		})
+	}
+}
+
 func TestAFolderWithRulesGivesWay(t *testing.T) {
 	b := newBox(t)
 	b.write("pkg/.gitignore", "*.tmp\n")
@@ -617,6 +691,19 @@ func TestSubmodules(t *testing.T) {
 	maxRepos = 1
 	if got := opened(); !slices.EqualFunc(got, []string{b.dir, "limit"}, samePath) {
 		t.Errorf("with more than it may, it listens to %q", got)
+	}
+	if l := watchBox(t, b.dir).expect("ready"); l.Hears != "some" || l.Why != "limit" {
+		t.Errorf("with more than it may, it says %+v", l)
+	}
+	maxRepos = 100
+
+	// Tracked as one, and on the disk a link to another repository.
+	b.must(os.RemoveAll(b.path("sub")))
+	if os.Symlink(out.dir, b.path("sub")) != nil {
+		return
+	}
+	if got := opened(); !slices.EqualFunc(got, []string{b.dir, ""}, samePath) {
+		t.Errorf("follows a link and listens to %q", got)
 	}
 }
 
@@ -952,5 +1039,8 @@ func randomOrder(t *testing.T, r *rand.Rand) {
 			a.looks()
 			seen = b.shown()
 		}
+	}
+	if a.rests(); t.Failed() {
+		t.Logf("the last things done: %q", done[max(0, len(done)-20):])
 	}
 }

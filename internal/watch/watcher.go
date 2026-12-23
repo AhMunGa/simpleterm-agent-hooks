@@ -41,7 +41,7 @@ type watcher struct {
 	repos  []*repo         // the one the app shows, then its submodules
 	places []place         // the innermost first
 	why    string          // what keeps it from hearing all of the work tree; "": nothing
-	nested map[string]bool // submodules met that .gitmodules may not name, by path
+	nested map[nested]bool // submodules met that .gitmodules may not name
 	said   string          // the last ready line's hears and why
 
 	armed       bool      // the app looked since the last changed line
@@ -60,6 +60,7 @@ type watcher struct {
 
 	next time.Time // not learned anew before
 	held time.Time // git is at work: looked at again then
+	many time.Time // whether there are too many runs is looked at once more then
 
 	old    map[string]*echo // paths the app was told of, and git was not at work since
 	repeat map[string]*echo // those that changed again
@@ -67,6 +68,10 @@ type watcher struct {
 	hinted bool             // the app knows that something was heard since
 	quiet  time.Time        // nothing is asked of git before, after it was asked for nothing
 }
+
+// nested is a folder with a repository of its own in the one whose work tree is top. What it is, is
+// that one's to say: another around both knows nothing of it.
+type nested struct{ top, dir string }
 
 // echo is a path that was told of and may change again and again.
 type echo struct {
@@ -125,7 +130,7 @@ const share = 10
 const maxAsks = 5000
 
 func begin(ctx context.Context, root string, t *teller) (*watcher, error) {
-	w := &watcher{ctx: ctx, git: findGit(), root: root, tell: t, armed: true, nested: map[string]bool{}}
+	w := &watcher{ctx: ctx, git: findGit(), root: root, tell: t, armed: true, nested: map[nested]bool{}}
 	if w.git == "" {
 		return nil, errNoGit
 	}
@@ -211,9 +216,9 @@ func (w *watcher) addSubmodules(top *repo) error {
 		for _, d := range r.named(w.ctx) {
 			met[d] = true
 		}
-		for path := range w.nested {
-			if d, in := under(path, r.top); in && d != "" {
-				met[d+"/"] = true
+		for n := range w.nested {
+			if n.top == r.top {
+				met[n.dir] = true
 			}
 		}
 		at := real(r.top)
@@ -230,7 +235,7 @@ func (w *watcher) addSubmodules(top *repo) error {
 			dir := filepath.Join(r.top, filepath.FromSlash(d))
 			if is[d] != opened {
 				// What else it is, is found out where it is come by: its top folder is listened to then.
-				delete(w.nested, dir)
+				delete(w.nested, nested{r.top, d})
 				continue
 			}
 			r.inner[d] = plain
@@ -255,11 +260,11 @@ func (w *watcher) addSubmodules(top *repo) error {
 // knew of is opened when the rest is learned anew.
 func (w *watcher) sort(r *repo, dirs []string) {
 	for d, n := range r.nests(w.ctx, dirs) {
-		if path := filepath.Join(r.top, filepath.FromSlash(d)); n == opened {
-			if w.nested[path] {
+		if n == opened {
+			if key := (nested{r.top, d}); w.nested[key] {
 				n = plain // it could not be
 			} else {
-				w.nested[path], w.anew = true, true
+				w.nested[key], w.anew = true, true
 				n = entry
 			}
 		}
@@ -270,13 +275,12 @@ func (w *watcher) sort(r *repo, dirs []string) {
 // sortAgain: what git tracks changed, and with it maybe what those folders are.
 func (w *watcher) sortAgain(r *repo) {
 	for d, n := range r.nests(w.ctx, slices.Sorted(maps.Keys(r.inner))) {
-		was := r.inner[d]
-		path := filepath.Join(r.top, filepath.FromSlash(d))
-		if n == was || n == opened && was == plain && w.nested[path] {
+		was, key := r.inner[d], nested{r.top, d}
+		if n == was || n == opened && was == plain && w.nested[key] {
 			continue
 		}
 		if n == opened {
-			w.nested[path] = true
+			w.nested[key] = true
 		}
 		w.anew = true
 	}
@@ -308,10 +312,18 @@ func (w *watcher) openEach() error {
 			return err
 		}
 	}
+	w.many = time.Now().Add(twice)
+	w.stepBack()
+	return nil
+}
+
+// twice: a run that began earlier than this one may still be on its way through its folders.
+const twice = 3 * time.Second
+
+func (w *watcher) stepBack() {
 	if w.why == "" && w.ears.crowded() {
 		w.leaveTrees("limit")
 	}
-	return nil
 }
 
 // hearGit listens to the folders in the git folders that hold what the app shows. One that is
@@ -774,6 +786,9 @@ func (w *watcher) due() time.Time {
 			}
 		}
 	}
+	if !w.many.IsZero() && w.many.Before(at) {
+		at = w.many
+	}
 	if w.anew {
 		learn := w.next
 		if s := w.settled(); s.After(learn) {
@@ -816,6 +831,11 @@ func (w *watcher) act(now time.Time) error {
 		}
 		w.maybe, w.fresh, w.index, w.regit, w.old = nil, nil, nil, false, nil
 		w.stir()
+	}
+	if !w.many.IsZero() && !now.Before(w.many) {
+		w.many = time.Time{}
+		w.stepBack()
+		w.announce()
 	}
 	if !w.armed {
 		return nil
