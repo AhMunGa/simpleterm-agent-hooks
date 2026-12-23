@@ -9932,17 +9932,19 @@ def t_v2_tab(s):
                 str(sorted(f.name for f in kept.glob("live.codex.*")))[:300])
         # Claude Code at a screen and for an editor, where a person talks; for an SDK and for one prompt, where nobody does.
         program = "claude --output-format stream-json --verbose --input-format stream-json"
-        for sid, args, entry, want in (
-                ("cl-rec-screen", "claude", "cli", True), ("cl-rec-editor", program, "claude-vscode", True),
-                ("cl-rec-sdk", program, "sdk-ts", False), ("cl-rec-print", "claude -p go", "sdk-cli", False)):
+        chat = "structured-agent-session-76e33f1b-c69a-4194-beff-19f716d85267:81280a2b-f802-435b-b7a0-4d67b76cae1e"
+        for sid, args, entry, orca, wants in (
+                ("cl-rec-screen", "claude", "cli", "", (True, True)), ("cl-rec-editor", program, "claude-vscode", "", (True, True)),
+                ("cl-rec-orca", program, "sdk-ts", chat, (True, True)),
+                ("cl-rec-sdk", program, "sdk-ts", "", (False, True)), ("cl-rec-print", "claude -p go", "sdk-cli", "", (False, False))):
             root = tab_bin(base / sid, procs={80: {"ppid": 1, "comm": "-zsh"}, 500: {"ppid": 501, "comm": "sh"},
                                               501: {"ppid": 80, "comm": "claude", "args": args}})
             s.run("claude", json.dumps({"session_id": sid, "hook_event_name": "UserPromptSubmit", "cwd": "/w/repo", "prompt": "go"}),
-                  dict(CLAUDE_CODE_ENTRYPOINT=entry, SIMPLETERM_HOOK_TEST="1", SIMPLETERM_HOOK_TEST_IDBIN=str(root), SIMPLETERM_HOOK_TEST_IDPPID="500"))
+                  dict(CLAUDE_CODE_ENTRYPOINT=entry, ORCA_PANE_KEY=orca, SIMPLETERM_HOOK_TEST="1", SIMPLETERM_HOOK_TEST_IDBIN=str(root), SIMPLETERM_HOOK_TEST_IDPPID="500"))
             rec = (s.home / ".simpleterm" / "sessions" / "claude-code" / (sid + ".json")).exists()
             lives = any(sid in f.read_text() for f in kept.glob("live.claude-code.*"))
-            s.check("tab %s: %s" % (sid, "a conversation, which lives and has a record" if want else "no conversation: it has no record and takes no place"),
-                    rec == lives == want, "record %s, lives %s" % (rec, lives))
+            s.check("tab %s: it has %s record and %s" % (sid, "a" if wants[0] else "no", "lives" if wants[1] else "is no conversation"),
+                    (rec, lives) == wants, "record %s, lives %s" % (rec, lives))
         # A record that is there is kept up whatever the processes are now, and keeps its multiplexer
         # when no TUI of the session can be looked at.
         two = daemon("cx-rec-sole-tmux", {510: tui({}), 511: tui({})})

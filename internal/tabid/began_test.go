@@ -40,7 +40,9 @@ func TestBegan(t *testing.T) {
 		{"a script's pty on Windows", table{p(90, 80, "claude", "claude", ""), p(80, 70, "cmd", "cmd.exe", ""), p(70, 1, "node", "node drive.js", "")}, Tab{St: "b"}, "", Nobody},
 		{"a program nobody knows", table{claude, zsh, p(70, 1, "flurb", "flurb", "")}, Tab{St: "b"}, "", Untold},
 		{"claude -p", table{p(90, 80, "claude", "claude -p x", own), zsh, p(70, 1, "sshd", "sshd: u@pts/3", "")}, Tab{St: "b"}, "", Nobody},
-		{"claude for an SDK", table{p(90, 80, "claude", "claude --output-format stream-json --input-format stream-json --verbose", own), zsh, p(70, 1, "login", "login", own)}, Tab{St: "b"}, "", Nobody},
+		{"claude for an SDK", table{p(90, 80, "claude", "claude --output-format stream-json --input-format stream-json --verbose", own), zsh, p(70, 1, "login", "login", own)}, Tab{St: "b"}, "terminal", Untold},
+		{"claude for an SDK, of a program in no terminal: an editor's, a script's", table{p(90, 80, "claude", "claude --output-format stream-json --input-format stream-json --verbose", ""),
+			p(80, 1, "node", "node bot.js", "")}, Tab{St: "b"}, "", Untold},
 		{"another agent's", table{claude, p(80, 70, "zsh", "zsh -c claude", own), p(70, 1, "codex", "codex", own)}, Tab{St: "b"}, "", Nobody},
 		{"the app's tab", table{claude, zsh, p(70, 1, "sshd", "sshd: u@pts/3", "")}, Tab{St: "a", Tm: mkA}, "", Nobody},
 		{"a tab the app cannot tell", table{claude, zsh, p(70, 1, "sshd", "sshd: u@pts/3", "")}, Tab{St: "c", Why: "refused"}, "", Untold},
@@ -59,24 +61,41 @@ func TestBegan(t *testing.T) {
 	}
 }
 
-// In a run of one prompt nobody talks, nor where a program writes the prompts; an editor starts its agent as
-// a program does, and a person is at it [measured: Claude Code's VS Code extension].
-func TestTalks(t *testing.T) {
+// Which runs take one prompt, and in which a program writes the prompts. Claude Code's VS Code extension
+// starts it as a program does [measured], and so does Orca for a conversation of its own [static, 1.4.316]:
+// a person is at both.
+func TestDriven(t *testing.T) {
 	const program = "claude --output-format stream-json --verbose --input-format stream-json"
+	const orcaChat = "structured-agent-session-76e33f1b-c69a-4194-beff-19f716d85267:1"
 	for _, c := range []struct {
-		args, entry string
-		want        bool
+		args, entry, orca string
+		headless, driven  bool
 	}{
-		{"claude", "cli", true}, {"claude -p x", "sdk-cli", false}, {"claude --print x", "", false}, {"claude -p x", "claude-vscode", false},
-		{program, "sdk-ts", false}, {program, "sdk-py", false}, {program, "", false}, {program, "claude-vscode", true},
-		{"claude --input-format=stream-json --output-format=stream-json", "sdk-ts", false}, {"claude --output-format stream-json", "cli", true},
-		{"codex", "", true}, {"codex exec x", "", false}, {"codex app-server", "", true}, {"opencode run x", "", false},
+		{args: "claude", entry: "cli"}, {args: "claude -p x", entry: "sdk-cli", headless: true}, {args: "claude --print x", headless: true},
+		{args: "claude -p x", entry: "claude-vscode", headless: true}, {args: "claude --output-format stream-json", entry: "cli"},
+		{args: program, entry: "sdk-ts", driven: true}, {args: program, entry: "sdk-py", driven: true}, {args: program, driven: true},
+		{args: "claude --input-format=stream-json --output-format=stream-json", entry: "sdk-ts", driven: true}, {args: program, entry: "claude-vscode"},
+		{args: program, entry: "sdk-ts", orca: orcaChat}, {args: program, entry: "orca", orca: orcaChat},
+		{args: program, entry: "sdk-ts", orca: "3:1", driven: true}, // a script in a terminal of Orca's
+		{args: "codex"}, {args: "codex exec x", headless: true}, {args: "codex app-server"}, {args: "opencode run x", headless: true},
 	} {
 		comm, _, _ := strings.Cut(c.args, " ")
 		procs := table{{sys.Proc{Pid: 100, Ppid: 90, Comm: "sh"}, "sh -c hook", "", nil}, {sys.Proc{Pid: 90, Ppid: 1, Comm: comm}, c.args, "", nil}}
-		l := &Look{detector{p: envSpy{procs, t}, start: 100, env: func(k string) string { return map[string]string{"CLAUDE_CODE_ENTRYPOINT": c.entry}[k] }}}
-		if got := l.Origin().Talks(); got != c.want {
-			t.Errorf("%s, started as %q: %v", c.args, c.entry, got)
+		l := &Look{detector{p: envSpy{procs, t}, start: 100, env: func(k string) string {
+			return map[string]string{"CLAUDE_CODE_ENTRYPOINT": c.entry, "ORCA_PANE_KEY": c.orca}[k]
+		}}}
+		if got := l.Origin(); got.Headless != c.headless || got.Driven != c.driven {
+			t.Errorf("%s, started as %q in Orca's %q: %+v", c.args, c.entry, c.orca, got)
+		}
+		// What that says of a prompt in Orca, where a person is.
+		want := Person
+		if c.driven {
+			want = Untold
+		} else if c.headless {
+			want = Nobody
+		}
+		if _, sign := l.Began(Tab{St: "c", Why: "mux", Mux: "orca", Pane: "x"}); sign != want {
+			t.Errorf("%s, started as %q in Orca's %q: %d, want %d", c.args, c.entry, c.orca, sign, want)
 		}
 	}
 }

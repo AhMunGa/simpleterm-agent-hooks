@@ -679,7 +679,7 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   (running, background, scheduled, idle, ended, a subagent starting or stopping) and `resolved`
   (how a request ended: applied, answered in the terminal, left to the agent's window, ...).
 - **Session records** (every session of your account here, wherever you began it and whether the app
-  is connected or not; no `claude -p` or `codex exec`, no sub-agent, no worker): `~/.simpleterm/sessions/<agent>/`
+  is connected or not; no `claude -p` or `codex exec`, none that a program runs through an SDK, no sub-agent, no worker): `~/.simpleterm/sessions/<agent>/`
   keeps one record per session (id, folder, title, last prompt, times, transcript path, permission
   mode, settings folder, state, the first 200 characters of the agent's last message), a `.beat` file whose time is the session's last hook event (touched
   at most every 30 seconds) and an `.ended` file after the session ended, for the app's "resume"
@@ -700,8 +700,8 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
     in another SSH login with an interactive shell, and in Orca. One of a run without a prompt of its
     own (`claude -p`, `codex exec`), of a terminal that a script opened, of another agent's session or
     of a session marked as a worker does not count, nor one in a tab of the app, which chooses those
-    itself. Where nothing says who gave it (Codex's shared server, OpenCode 2.x, a scheduled run of
-    Antigravity CLI, a tmux pane in front with no key in the last 5 s), it counts as one of an hour
+    itself. Where nothing says who gave it (Codex's shared server, OpenCode 2.x, Claude Code that a
+    program runs through its SDK, a scheduled run of Antigravity CLI, a tmux pane in front with no key in the last 5 s), it counts as one of an hour
     earlier.
   - **A place is taken only by a session known to live,** chosen in the app or not: its agent's process
     still runs that agent, and it is the session of that process heard last; or, where it has no
@@ -1325,9 +1325,10 @@ Windows: which tab looks at a tmux, herdr or Zellij pane, and the watch on the C
   sent; an agent that a program which is no agent started (a script, `make`, CI) is reported as
   usual, and so is one whose starting agent is more than 8 steps above it or cannot be read. An
   OpenCode 2.x `opencode run` runs in the background service, so it is told only with
-  `--standalone`. An IDE or SDK session of an agent (no terminal) is not a run of one prompt; one that
-  a program writes the prompts of (Claude Code with `--input-format stream-json`, but an editor's) has
-  no record and takes no place.
+  `--standalone`. An IDE or SDK session of an agent (no terminal) is not a run of one prompt. One that
+  a program writes the prompts of (Claude Code with `--input-format stream-json`; not its own editor
+  extension's nor a conversation of Orca's, which say so) has no record, as a script's many would push
+  the others out. It alerts as any other: it may be an editor's.
 - **The tab of an agent is not always known.** Inside screen, abduco and dtach the hook says only
   that it is inside a multiplexer; a tmux, herdr or Zellij client that runs inside another multiplexer is
   only counted; OpenCode 2.x is always `c` `daemon`; and after `su -`, `env -i` or in a shell the app's
