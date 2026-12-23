@@ -13,23 +13,23 @@ import (
 // its own, and its answer.
 type copilot struct{}
 
-func (copilot) asks(h *Hook) (by subAsker, ok bool) {
+func (copilot) asks(h *Hook) (may []subAsker) {
 	rec := h.copilotRecord()
 	if h.NType != "permission_prompt" || rec == "" || len(h.subIDs()) == 0 {
-		return by, false
+		return nil
 	}
 	told := h.askedIDs()
 	pid, _ := agentPid()
 	tellsSoon(func(last bool) bool {
 		s, size := lastOf(rec)
 		id, req, found := copilotOpen(s, h.Last, time.Now(), told, last)
-		if ok = found && wire.IsID(id); ok {
-			by = subAsker{id: id, kind: sys.Line(h.run(sidKey(id)+".subof"), 3),
-				w: Watch{Pid: pid, At: h.Start, File: rec, Off: size - int64(len(s)), Asked: req}}
+		if found && wire.IsID(id) {
+			may = []subAsker{{id: id, kind: sys.Line(h.run(sidKey(id)+".subof"), 3),
+				w: Watch{Pid: pid, At: h.Start, File: rec, Off: size - int64(len(s)), Asked: req}}}
 		}
 		return found
 	})
-	return by, ok
+	return may
 }
 
 func (copilot) watch(h *Hook) Watch {

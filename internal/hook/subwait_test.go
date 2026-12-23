@@ -33,6 +33,8 @@ type subWorld struct {
 	killed map[int]bool
 	shut   bool // the test is over: so is every process
 	up     map[string]bool
+	wrong  map[string]time.Time // until then another's window looks like this one's
+	may    []subAsker           // who may have asked
 }
 
 type subAsk struct {
@@ -44,9 +46,9 @@ type subAsk struct {
 // fakeAgent is the adapter of the world: the engine asks it as any other.
 type fakeAgent struct{ w *subWorld }
 
-func (fakeAgent) asks(*Hook) (by subAsker, ok bool) { return by, false }
-func (f fakeAgent) watch(h *Hook) Watch             { return Watch{Pid: f.w.agent, At: h.Start, Asked: h.SubID} }
-func (fakeAgent) handed(*Hook) string               { return "n" }
+func (f fakeAgent) asks(*Hook) []subAsker { return f.w.may }
+func (f fakeAgent) watch(h *Hook) Watch   { return Watch{Pid: f.w.agent, At: h.Start, Asked: h.SubID} }
+func (fakeAgent) handed(*Hook) string     { return "n" }
 func (fakeAgent) ends(h *Hook) ending {
 	return map[string]ending{"Tool": {what: endCall, out: "terminal"}, "Prompt": {what: endTurn, out: "terminal"},
 		"SubDone": {what: endTurn, out: "terminal"}}[h.Event]
@@ -54,25 +56,29 @@ func (fakeAgent) ends(h *Hook) ending {
 func (f fakeAgent) window(h *Hook, w *Watch) window {
 	return window{first: 2 * time.Second, misses: 2, lost: 3, kind: "agy_seen", match: "n",
 		every: func(time.Duration) time.Duration { return 4 * time.Millisecond },
-		over:  func() bool { return !f.w.stands(w.Asked) },
+		over:  func() bool { return !f.w.stands(w.Asked) && f.w.until(w.Asked).IsZero() },
 		look: func(bool) see {
-			if f.w.stands(w.Asked) {
+			switch until := f.w.until(w.Asked); {
+			case f.w.stands(w.Asked) || time.Now().Before(until):
 				return seeMine
+			case !until.IsZero():
+				return seeOther
 			}
 			return seeNone
 		}}
 }
 
 func newSubWorld(t *testing.T) *subWorld {
-	w := &subWorld{t: t, h: costRun(t), plain: t.TempDir(), next: 1 << 30, killed: map[int]bool{}, up: map[string]bool{}}
-	for k, v := range map[string]string{"PLAIN": w.plain, "SUB_GRACE": "0.25", "RID": "", "TMS": "", "TS": ""} {
+	w := &subWorld{t: t, h: costRun(t), plain: t.TempDir(), next: 1 << 30, killed: map[int]bool{}, up: map[string]bool{},
+		wrong: map[string]time.Time{}}
+	for k, v := range map[string]string{"PLAIN": w.plain, "SUB_GRACE": "0.25", "SUB_SURE": "0.02", "RID": "", "TMS": "", "TS": ""} {
 		t.Setenv("SIMPLETERM_HOOK_TEST_"+k, v)
 	}
 	costLink(t, w.h, idR, newFake(t).URL, false, false)
 	costSession(t, w.h, "needs-reply")
 	w.tun = costLink(t, w.h, idT, newFake(t).URL, false, true)
 	w.h.Agent, w.h.AwSid, w.h.AwWho = "fake", "s1", "m"
-	oldSpawn, oldPid, oldAlive, oldPause := spawnFed, selfPid, alive, pause
+	oldSpawn, oldPid, oldAlive, oldPause, oldBooted := spawnFed, selfPid, alive, pause, booted
 	agents["fake"] = fakeAgent{w}
 	spawnFed = func(_ string, _ *os.File, args ...string) error {
 		w.wg.Go(func() { RunJobs(args[1]) })
@@ -92,13 +98,18 @@ func newSubWorld(t *testing.T) *subWorld {
 		w.shut = true
 		w.mu.Unlock()
 		w.wg.Wait()
-		spawnFed, selfPid, alive, pause = oldSpawn, oldPid, oldAlive, oldPause
+		spawnFed, selfPid, alive, pause, booted = oldSpawn, oldPid, oldAlive, oldPause, oldBooted
 		delete(agents, "fake")
 	})
 	return w
 }
 
-func (w *subWorld) stands(id string) bool  { w.mu.Lock(); defer w.mu.Unlock(); return w.up[id] }
+func (w *subWorld) stands(id string) bool { w.mu.Lock(); defer w.mu.Unlock(); return w.up[id] }
+func (w *subWorld) until(id string) time.Time {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.wrong[id]
+}
 func (w *subWorld) set(id string, up bool) { w.mu.Lock(); defer w.mu.Unlock(); w.up[id] = up }
 func (w *subWorld) kill(pid int)           { w.mu.Lock(); defer w.mu.Unlock(); w.killed[pid] = true }
 
@@ -114,6 +125,27 @@ func (w *subWorld) standing() (n int) {
 // ask: a new sub-agent asks, its window comes up. No hook tells that it does (call), a hook tells it
 // (told), or the hook waits for the answer itself (held).
 func (w *subWorld) ask(kind string) *subAsk {
+	a := w.make(kind)
+	c := a.c
+	w.set(a.id, true)
+	switch kind {
+	case "call":
+		c.mayAsk("n", c.agent().watch(c))
+	case "told":
+		c.keepAlert(c.Rid, "n")
+		c.alert("question")
+	case "held":
+		c.hold("req-" + a.id)
+		c.deliver(&Job{Kind: "send", Ev: c.newEvent("question", c.Rid), Scope: "tunnel"})
+		a.r = &request{h: c, id: "req-" + a.id, w: &claudeWindow{h: c},
+			links: []*reqLink{{l: w.tun, took: true, ans: answer{code: 200, push: "sent"}, rid: c.Rid}}}
+	}
+	c.flush()
+	return a
+}
+
+// make is a new sub-agent, before it asks.
+func (w *subWorld) make(kind string) *subAsk {
 	if w.standing() == 0 {
 		w.runs++
 	}
@@ -123,20 +155,6 @@ func (w *subWorld) ask(kind string) *subAsk {
 	c.Common, c.AT = false, nil
 	c.prep(nil)
 	w.asks = append(w.asks, a)
-	w.set(a.id, true)
-	switch kind {
-	case "call":
-		c.mayAsk("", c.agent().watch(&c))
-	case "told":
-		c.keepAlert(c.Rid, "n")
-		c.alert("question")
-	case "held":
-		c.hold("req-" + a.id)
-		c.deliver(&Job{Kind: "send", Ev: c.newEvent("question", c.Rid), Scope: "tunnel"})
-		a.r = &request{h: &c, id: "req-" + a.id, w: &claudeWindow{h: &c},
-			links: []*reqLink{{l: w.tun, took: true, ans: answer{code: 200, push: "sent"}, rid: c.Rid}}}
-	}
-	c.flush()
 	return a
 }
 
@@ -347,7 +365,7 @@ func (w *subWorld) rest(did []string) {
 // stands, and its own waits are nobody else's.
 func TestSubWaitsAnyOrder(t *testing.T) {
 	seeds, _ := strconv.Atoi(os.Getenv("SUBWAIT_SEEDS"))
-	for seed := range max(seeds, 4) {
+	for seed := range max(seeds, 16) {
 		t.Run(strconv.Itoa(seed), func(t *testing.T) {
 			w := newSubWorld(t)
 			rnd := rand.New(rand.NewPCG(uint64(seed), 7))
@@ -438,6 +456,139 @@ func TestSubWaitsKilled(t *testing.T) {
 			w.rest([]string{"another " + kind + " asks", "its agent is killed"})
 		})
 	}
+}
+
+// In doubt a prompt is the session's own: a window that looks like the call's for a moment is told of
+// nobody, and one that several may have asked for rings as the session's.
+func TestSubWaitsDoubt(t *testing.T) {
+	w := newSubWorld(t)
+	t.Setenv("SIMPLETERM_HOOK_TEST_SUB_SURE", "0.05")
+	a := w.make("call")
+	w.runs--
+	w.wrong[a.id] = time.Now().Add(20 * time.Millisecond)
+	a.c.mayAsk("n", a.c.agent().watch(a.c))
+	a.c.flush()
+	time.Sleep(200 * time.Millisecond)
+	w.rest([]string{"another's window comes up beside its call"})
+	for name, c := range map[string]struct {
+		may  []subAsker
+		want string
+	}{
+		"nobody":                    {nil, ""},
+		"one sub-agent":             {[]subAsker{{id: "a"}}, "a"},
+		"the session":               {[]subAsker{{}}, ""},
+		"the session, a sub-agent":  {[]subAsker{{}, {id: "a"}}, ""},
+		"one of several sub-agents": {[]subAsker{{id: "a"}, {id: "b"}}, ""},
+	} {
+		h := *w.h
+		w.may = c.may
+		if h.whoAsks(); h.SubID != c.want {
+			t.Errorf("%s: the prompt is of %q", name, h.SubID)
+		}
+	}
+}
+
+// Windows that come up at the same moment are one wait of the session, and one that is ended by several
+// hooks at once is taken back once.
+func TestSubWaitsAtOnce(t *testing.T) {
+	together := func(n int, do func(k int)) {
+		var ready, done sync.WaitGroup
+		start := make(chan struct{})
+		for k := range n {
+			ready.Add(1)
+			done.Go(func() { ready.Done(); <-start; do(k) })
+		}
+		ready.Wait()
+		close(start)
+		done.Wait()
+	}
+	w := newSubWorld(t)
+	for range 6 {
+		var as []*subAsk
+		for range 6 {
+			a := w.make("told")
+			w.runs = max(w.runs-1, 0)
+			as = append(as, a)
+		}
+		w.runs++
+		for _, a := range as {
+			w.set(a.id, true)
+		}
+		together(len(as), func(k int) {
+			c := as[k].c
+			c.keepAlert(c.Rid, "n")
+			c.alert("question")
+			c.flush()
+		})
+		w.rest([]string{"six ask at once"})
+		for _, a := range as {
+			w.set(a.id, false)
+		}
+		together(3*len(as), func(k int) {
+			x := *as[k%len(as)].c
+			x.jobs, x.Watch, x.Event = nil, Watch{}, "SubDone"
+			x.waitEnds()
+			x.flush()
+		})
+		w.rest([]string{"six ask at once", "each is ended by three hooks"})
+	}
+}
+
+// The hook that told of a request was killed before it told the session's alert: right after the record, or
+// with the alert about to go. The session's next hook does.
+func TestSubWaitsCutShort(t *testing.T) {
+	for _, about := range []bool{false, true} {
+		w := newSubWorld(t)
+		a := w.ask("told")
+		w.rest([]string{"asks"})
+		w.hookEnds(a)
+		w.rest([]string{"asks", "ended"})
+		a = w.make("told")
+		w.set(a.id, true)
+		s := subWait{file: a.c.waitFile(a.c.Rid), key: "s1", id: "s1", sub: a.id, awSid: a.c.AwSid, awWho: a.c.AwWho, how: "left", w: a.c.agent().watch(a.c)}
+		if err := s.change(a.c.Rid + "\nn\nl " + a.c.Rid + " " + w.tun.File + "\n"); err != nil {
+			t.Fatal(err)
+		}
+		a.c.alert("question")
+		a.c.flush()
+		if about {
+			pid := selfPid()
+			w.kill(pid)
+			if err := os.WriteFile(w.h.run("sh.s1"), []byte(wire.RandHex(8)+"\ns1\n"+strconv.Itoa(pid)+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w.session("Tool")
+		w.rest([]string{"asks, and its hook is killed at once", "the session's next hook"})
+		if a.c.settle("s1", a.c.Rid); !about {
+			w.rest([]string{"another hook alerted for it before its own did"})
+		}
+		w.hookEnds(a)
+		w.rest([]string{"asks, and its hook is killed at once", "the session's next hook", "ended"})
+	}
+}
+
+// After a restart another process may have the number of the one that went with a request: the record is of the
+// time before, so nothing waits, and the next window alerts.
+func TestSubWaitsRestart(t *testing.T) {
+	w := newSubWorld(t)
+	a := w.ask("told")
+	w.rest([]string{"asks"})
+	w.set(a.id, false)
+	for _, s := range w.h.subWaits("s1") {
+		w.kill(s.pid)
+		time.Sleep(50 * time.Millisecond)
+		w.mu.Lock()
+		delete(w.killed, s.pid) // (another process has its number)
+		w.mu.Unlock()
+	}
+	started := time.Now().Add(time.Minute)
+	booted = func() time.Time { return started }
+	w.session("Tool")
+	w.rest([]string{"asks", "the machine starts again", "a hook"})
+	booted = func() time.Time { return time.Time{} }
+	w.ask("told")
+	w.rest([]string{"asks", "the machine starts again", "a hook", "another asks"})
 }
 
 // The sub-agent ended as its hook ran out of time: the request is not handed to a window any more.

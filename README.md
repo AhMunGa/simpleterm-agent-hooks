@@ -539,13 +539,13 @@ its own:
 | Claude Code | `agent_id` | its session file says that a prompt stands and since when, not whose: one that came up after the call is the call's. The sub-agent's transcript has the result of a call you refused |
 | Codex (0.177.4, 0.180.0) | `agent_id`; one older than 0.177.4 gives none: its request stays its session's | the hook holds it, then the prompt has it. The sub-agent's rollout says that you refused; a call you allowed there is not to be seen before it ends (after 10 s at most for one that goes on) |
 | OpenCode (2.6.7) | the child session | the hook holds it beside the prompt; the plugin tells of every answer |
-| Antigravity CLI | a conversation that another one started | the pane: a strip with the command above the input |
+| Antigravity CLI (1.6.3) | a conversation that another one started | the pane: a strip with the command above the input. It gives up on a sub-agent's call by itself after 60 s without an answer, and does not run it |
 | Grok Build (1.0.104) | the notification names the session alone; `events.jsonl` of the session and of each sub-agent has the prompt | the same file: `permission_resolved` |
-| Grok Build (2.0.25) | no such file: the sub-agent whose call began last, within 2 s before the notification, else the session | not to be seen before the call or its turn ends, as in Codex |
+| Grok Build (2.0.25) | no such file: the sub-agent with a call that began within 2 s before the notification, where it is the only one; else the session | not to be seen before the call or its turn ends, as in Codex |
 | Copilot CLI (1.0.118) | the notification names the session alone; the session's `events.jsonl` has the request, with the sub-agent's id | the same file: `permission.completed` |
 
-Where the record of Grok Build 1.x or Copilot CLI does not tell within 1.5 s, the prompt counts as the session's own: it
-alerts, with its command. Two sub-agents of Claude Code that ask at the same moment cannot be told apart by its session
+In doubt a prompt is the session's own, and alerts as one: where more than one may have asked, where the record of Grok
+Build 1.x or Copilot CLI does not tell within 1.5 s, and until a window stood for half a second. Two sub-agents of Claude Code that ask at the same moment cannot be told apart by its session
 file: a call that your rules allow just then shows in the app as asking until it has run.
 
 **The end of a Copilot CLI session.** Copilot CLI writes no OSC 7501 `clear` when it exits

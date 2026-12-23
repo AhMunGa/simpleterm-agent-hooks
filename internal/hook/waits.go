@@ -78,8 +78,23 @@ func (r *request) keep() {
 }
 
 func (h *Hook) writeWait(rid, id, match string, to []waitLink) {
-	var digests []fieldDigest
-	m := "n"
+	m, fields := h.matchLines(match)
+	var b strings.Builder
+	b.WriteString(cleanID(id) + "\n" + m + "\n")
+	for _, l := range to {
+		b.WriteString("l " + l.rid + " " + l.file + "\n")
+	}
+	b.WriteString(fields)
+	if h.SubID != "" {
+		h.stands(rid, b.String())
+		return
+	}
+	_ = sys.Write(h.waitFile(rid), b.String())
+}
+
+// matchLines are line 2 of a record and its field lines: how the end of the waiting call is known (toolEnds).
+func (h *Hook) matchLines(match string) (m, fields string) {
+	m = "n"
 	switch kind, v, _ := strings.Cut(match, " "); kind {
 	case "c", "r":
 		if v = cleanID(v); v != "" {
@@ -88,25 +103,14 @@ func (h *Hook) writeWait(rid, id, match string, to []waitLink) {
 	case "t":
 		// Without a whole input or a field to tell the call by, no tool end ends it: late,
 		// never early.
-		if digests = h.inputDigests(); len(digests) > 0 && cleanID(h.Tool) != "" {
+		if ds := h.inputDigests(); len(ds) > 0 && cleanID(h.Tool) != "" {
 			m = "t " + cleanID(h.Tool)
-		} else {
-			digests = nil
+			for _, d := range ds {
+				fields += "f " + d.field + " " + d.sum + "\n"
+			}
 		}
 	}
-	var b strings.Builder
-	b.WriteString(cleanID(id) + "\n" + m + "\n")
-	for _, l := range to {
-		b.WriteString("l " + l.rid + " " + l.file + "\n")
-	}
-	for _, d := range digests {
-		b.WriteString("f " + d.field + " " + d.sum + "\n")
-	}
-	if h.SubID != "" {
-		h.stands(rid, b.String())
-		return
-	}
-	_ = sys.Write(h.waitFile(rid), b.String())
+	return m, fields
 }
 
 type fieldDigest struct{ field, sum string }
@@ -303,22 +307,22 @@ func (h *Hook) results(rec, out string) (to []Addressed) {
 func (h *Hook) waitEnds() {
 	switch e := h.agent().ends(h); e.what {
 	case endCall:
-		_ = os.Remove(h.callFile(h.FP))
+		h.callsOver(h.AwSid+"."+h.AwWho+".", true)
 		h.endWaits(e.out, true, "")
 	case endTurn:
-		h.callsOver(h.AwSid + "." + h.AwWho + ".")
+		h.callsOver(h.AwSid+"."+h.AwWho+".", false)
 		h.endWaits(e.out, false, "")
 	case endRequest:
 		h.endWaits(e.out, false, e.req)
 	case endSession:
 		if h.SubID == "" {
-			h.callsOver(h.AwSid + ".")
+			h.callsOver(h.AwSid+".", false)
 			h.subsEnd()
 		}
 		h.endWaits(e.out, false, "")
 	}
-	// What went with a sub-agent's request may have been killed.
-	if key, _ := h.session(); key != "" && sys.IsFile(h.run("sh."+key)) {
+	// What went with a sub-agent's request, or was to tell of it, may have been killed.
+	if key, _ := h.session(); key != "" && (sys.IsFile(h.run("sh."+key)) || len(h.subWaits(key)) > 0) {
 		h.settle(key, "")
 	}
 }

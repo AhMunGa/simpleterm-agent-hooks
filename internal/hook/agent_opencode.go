@@ -3,7 +3,7 @@ package hook
 type openCode struct{}
 
 // A child session's request comes from that session (SubParSession).
-func (openCode) asks(*Hook) (by subAsker, ok bool) { return by, false }
+func (openCode) asks(*Hook) []subAsker { return nil }
 
 func (openCode) watch(h *Hook) Watch {
 	pid, _ := agentPid()

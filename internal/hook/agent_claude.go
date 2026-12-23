@@ -21,7 +21,7 @@ import (
 type claude struct{}
 
 // Every request names who asks.
-func (claude) asks(*Hook) (by subAsker, ok bool) { return by, false }
+func (claude) asks(*Hook) []subAsker { return nil }
 
 func (claude) ends(h *Hook) ending {
 	if h.titleReply() {
@@ -49,7 +49,7 @@ func (h *Hook) helperAsks() {
 		return
 	}
 	h.claudeAgent()
-	h.mayAsk(h.FP, w)
+	h.mayAsk("t", w)
 }
 
 // window looks at the session file, which says that a window stands and since when, not whose
@@ -61,7 +61,7 @@ func (claude) window(h *Hook, w *Watch) window {
 	done := h.claudeResult(w)
 	// Closely at first: the app hears of the wait from the terminal too, and must know within a second
 	// that a subagent asks.
-	soon, every := testSeconds("HW_EVERY", 0.2), testSeconds("HW_EVERY", 0.5)
+	soon, every := testSeconds("HW_EVERY", 0.1), testSeconds("HW_EVERY", 0.5)
 	behind := testSeconds("HW_BEHIND", 5)
 	key, _ := h.session()
 	start := time.Now()
