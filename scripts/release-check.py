@@ -293,6 +293,8 @@ def changelog_faults(text, version, since=CHANGELOG_RULE_FROM):
 # pull request that changes CHANGELOG.md alone runs no check but this one. A release's pin comes once its page is out:
 # python3 -I scripts/release-check.py --pin <version> prints the line.
 RELEASED = {
+    "0.19.0": ("2026-12-22", 24, "a8b107a4e3dec5e1fab114e23722220c937d3087f855480188e7cf5736c15bac"),
+    "0.19.1": ("2026-12-23", 16, "baff6fb203590b8a1b49e1e8eef1c208e8eaa6d0d0b5eb3a52571ee37ba922d8"),
     "0.18.0": ("2026-12-21", 2, "7687827537462bd691f06197a18d102d648686bc41ce15b9b3080ca83d2ab620"),
     "0.17.0": ("2026-12-20", 3, "8abebfc7e3981916f9cf3fa237a5efe1f4f128fcb9411478a8fed5459d26566b"),
     "0.16.0": ("2026-12-17", 2, "87c3cce88a163c890bb6f0bec52d8437c17221116bbd6c7e87970068dc852530"),

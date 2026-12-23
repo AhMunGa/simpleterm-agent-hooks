@@ -12,28 +12,26 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 
 ## Unreleased
 
-- **An agent in Orca is known by its own chat or terminal:** its approval or question opens there, with the buttons that answer it.
-- **Every failed turn says what kind of error it was,** the same for all six agents: usage limit, sign-in, billing, service, network, context or settings.
-- **Copilot CLI and Codex tell every error that ends a turn,** not only a refused sign-in; an error a retry fixes stays silent.
-- **Antigravity CLI's approval prompts reach your phone with the app closed,** in tmux, herdr and Zellij: the hook sees it open and close in its own pane.
-- **A usage limit says when it ends** where the agent tells it, so the app can name the time.
-- **A loop that keeps failing the same way tells your phone once,** until a turn ends well or you start one yourself.
-- **An agent stopped by an error reaches your phone at "needs reply" too:** it waits for you as one that asks does.
-- **An agent in Zellij is known by its own pane:** the app took it for the tab that started Zellij, where an approval could go into another pane.
-- **A Zellij or herdr pane in a container without an init names its tabs:** programs that had ended there still counted as clients or as a waiting agent.
-- **A turn after one you stopped with Esc shows as working:** its start was left out, as four agents never tell that Esc ended the one before.
-- **An agent started with `sudo` in tmux, screen or herdr is no longer taken for the tab's own:** `sudo` hides the pane, so the app answers it in the terminal only.
-- **A herdr pane names the tabs the app opened on it too:** chat, approvals and alerts find their tab, not only one where you typed `herdr`.
-- **The install commands name a release, not a branch:** an agent keeps the plugin you installed until you install another ([Install](README.md#the-plugins)).
-- **The app sees which release each agent's plugin came from:** `state` and `scan` give its `ref`, for OpenCode at any release ([Admin commands](README.md#admin-commands)).
-- **A plugin from your own fork or folder stays yours:** `scan` marks it `not_ours`, and the app neither updates nor removes it.
-- **A plugin turned off in Codex shows as off:** `scan` and `doctor` said it was on.
-- **Installing on Windows waits for the virus scanner:** it could fail now and then while the scanner still read the new program; it tries for 30 seconds.
-- **A hook that cannot go on lets the agent go after 5 seconds:** one with its input left open or a disk that hangs held it up to 2 minutes.
-- **An agent ends at once with your device asleep:** its last hook waited up to 6 seconds for the SSH connection's answer; now 2 at most.
-- **Two hooks at once no longer lose a report:** one that read a state file while the other rewrote it could find it empty or, on Windows, gone.
-- **A long command shows its beginning and its end:** an approval says how much is left out between them, and a push holds about 1,200 bytes of it.
 - **A push for an MCP tool says that it has arguments:** it named the tool alone, and now gives how many characters they are.
+
+## 0.19.1 - 2026-12-23
+
+- **Every failed turn says why,** for all six agents: usage limit, sign-in, billing, service, network, context or settings; a limit also when it ends, if known.
+- **Copilot CLI and Codex tell every error that ends a turn,** not only a refused sign-in; an error a retry fixes stays silent.
+- **An agent stopped by an error reaches your phone at "needs reply" too,** and one that keeps failing the same way tells you once.
+- **Antigravity CLI's approval prompts reach your phone with the app closed,** in tmux, herdr and Zellij.
+- **A long command shows its beginning and its end when you approve it,** and how many characters are left out between them.
+- **Approvals and questions of an agent in Orca open at its own chat or terminal,** with the buttons that answer them.
+- **An agent in Zellij opens at its own pane,** not at the tab you started Zellij in.
+- **Chat, approvals and alerts find a herdr tab the app opened,** not only one where you typed `herdr`; in a container they find herdr's and Zellij's too.
+- **An agent started with `sudo` in tmux, screen or herdr is answered in the terminal only,** as `sudo` hides which pane it runs in.
+- **After you stop a turn with Esc, the next one shows as working again.**
+- **An agent no longer waits long for a hook that is stuck:** 5 seconds at most instead of up to 2 minutes, and 2 at its end while your device sleeps.
+- **Nothing is lost when several agents report at the same moment;** before, one of the reports could be.
+- **Installing on Windows waits for the virus scanner,** which could make it fail now and then.
+- **An installed plugin stays at its release until you install another:** the commands name a release, not a branch ([Install](README.md#the-plugins)).
+- **A plugin from your own fork or folder is marked as yours,** so the app can leave it alone when it updates.
+- **`doctor` tells when the plugin is turned off in Codex;** it said that it was on.
 
 ## 0.19.0 - 2026-12-22
 
