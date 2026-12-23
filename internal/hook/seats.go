@@ -156,9 +156,6 @@ func (h *Hook) living() (out []seat) {
 		pid, _ := sys.Uint(w[1])
 		s := seat{seen: seen, pid: int(pid), agent: w[2], sid: w[3], marker: strings.Join(w[4:], " ")}
 		name := seatName(s.agent, s.sid)
-		if name == own {
-			s.seen = 1 << 62
-		}
 		s.at, s.sign = h.spoken(name)
 		all = append(all, s)
 	}
