@@ -11807,10 +11807,12 @@ def t_admin(s):
     rc, a, out = admin("state")
     s.check("admin: state before setup", rc == 0 and a["v"] == 1 and a["ok"] is True and a["dir"] is False and a["links"] == []
             and "state" in a["caps"] and "group" not in a and a["setup"] == {} and a["agents"] == [], out[:400])
+    rc, a, out = admin("setup", "--if-on", "--json")
+    s.check("admin: setup --if-on where nobody was asked makes no file and no folder", rc == 0 and a["ok"] is True and "on" not in a and not st.exists(), out[:400])
     rc, a, out = admin("setup", "--json")
     s.check("admin: setup makes the folder and session-alerts, and remembers that SimpleTerm is on here",
             rc == 0 and a == {"v": 1, "ok": True, "version": engine_version(), "on": True, "agents": []}
-            and sorted(f.name for f in st.iterdir()) == ["run", "session-alerts", "setup"] and (st / "session-alerts").read_text() == "v=1\n", out[:400])
+            and sorted(f.name for f in st.iterdir()) == ["run", "session-alerts", "setup.json"] and (st / "session-alerts").read_text() == "v=1\n", out[:400])
     if not IS_WIN:
         s.check("admin: setup's modes", (st.stat().st_mode & 0o777, (st / "session-alerts").stat().st_mode & 0o777) == (0o700, 0o600))
     rc, a, out = admin("link", "put", body={"v": 1, "linkId": LINK_A["id"], "conf": conf})
@@ -12121,7 +12123,7 @@ AGENT_DIRS = (".claude", ".codex", ".copilot", ".grok", ".gemini", ".config")
 def t_setup(s):
     """setup, status and remove: ours goes into the folder of each agent that is here and out again, with no file of the
     user's touched (internal/setup's tests have the rest, Codex among it: its own command puts ours there)."""
-    s.setup([])
+    s.setup([(LINK_A, {"push": "sent"})])
     for d in AGENT_DIRS:
         shutil.rmtree(s.home / d, ignore_errors=True)
     rc, out, err = s.cli("setup")
@@ -12146,13 +12148,24 @@ def t_setup(s):
     rc, out, err = s.cli("setup")
     s.check("setup: in words", rc == 0 and out.startswith("Connected with SimpleTerm: Claude Code, Antigravity CLI, Grok Build, OpenCode, Copilot CLI.\n"), out + err)
     (s.home / ".grok/hooks/simpleterm.json").unlink()
+    write(s.home / ".copilot/settings.json", '{"disableAllHooks":true}')
     rc, out, err = s.cli("doctor", "--json")
     c = {x["id"]: x for x in json.loads(out)["checks"]}
+    s.check("doctor: an agent whose user turned all hooks off is told, and is no failure", c["agent.copilot-cli"]["state"] == "warn" and c["agent.copilot-cli"]["why"] == "turned_off", str(c)[:600])
+    write(s.home / ".copilot/settings.json", mine[".copilot/settings.json"])
     s.check("doctor: an agent without ours fails, with what to do", c["agent.grok-build"]["state"] == "fail" and c["agent.grok-build"]["why"] == "missing"
             and c["agent.grok-build"]["fix"] == "simpleterm-hook setup" and c["agent.claude-code"]["state"] == "ok", str(c)[:600])
+    turn = lambda sid: s.run("claude", json.dumps({"session_id": sid, "hook_event_name": "UserPromptSubmit", "prompt": "x", "cwd": "/x"}))[1]
+    turn("open-1")
+    s.check("on: a hook tells the device", wait_for(s.records, 10))
+    s.settle("setup")
     rc, out, err = s.cli("remove", "--json")
     s.check("remove: only ours goes", rc == 0 and json.loads(out)["on"] is False and set(states(out).values()) == {"missing"} and files() == set(mine)
             and all((s.home / p).read_text() == t for p, t in mine.items()), str(files() ^ set(mine)) + out)
+    n = len(s.records())
+    out = turn("open-2")
+    s.settle("setup, off")
+    s.check("remove: a hook that a session still has does nothing", len(s.records()) == n and "simpleterm" not in out and "terminalSequence" not in out, out)
     rc, out, err = s.cli("setup", "--if-on", "--json")
     s.check("setup --if-on: off here, so nothing comes back", rc == 0 and json.loads(out)["on"] is False and files() == set(mine), out)
 

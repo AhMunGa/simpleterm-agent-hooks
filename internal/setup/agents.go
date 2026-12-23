@@ -21,28 +21,43 @@ import (
 // files in plugins/.
 type agent interface {
 	app() string // the app value of its events
+	// dir is its own folder, as this process's environment names it: what setup puts there is below it.
 	// found: the agent is on this host. bin is its command where its own installer puts it, "" none.
+	dir(h *host) string
 	found(h *host) bool
 	bin(h *host) string
 	// files are ours, the one that makes the agent read the others last. folder is the one that is
 	// ours alone, "" where they lie beside others' files; reads: a session that is open now needs
 	// that folder to be there.
-	files(h *host) []file
-	folder(h *host) string
-	reads(h *host) bool
-	// registers: files alone are not enough. registered, register and forget are the rest.
-	registers() bool
-	registered(h *host) (bool, error)
-	register(h *host) error
-	forget(h *host) error
+	files() []file
+	folder() string
+	reads(p *place) bool
+	// off: what its user turned off in the agent, with reads alone.
+	off(p *place) offness
+	// registered, register and forget are what files alone do not do: ok, it is all there; part, some of
+	// it is.
+	registered(p *place) (ok, part bool, err error)
+	register(p *place) error
+	forget(p *place) error
 	// more adds what the agent's own records say, with reads alone; ask starts its command to learn
 	// what only that tells.
-	more(h *host, a *Agent)
-	ask(h *host, a *Agent) error
-	// old are the arguments of its commands that take away the plugin of before (old.go).
+	more(p *place, a *Agent)
+	ask(p *place) error
+	// old are the arguments of its commands that take away the plugin of before, wasOurs tells a file of
+	// that plugin at one of our paths (old.go).
 	old(h *host) [][]string
+	wasOurs(rel, text string) bool
 	executable() string // its command, "" when it is not found
 }
+
+// offness is how much of ours is off in an agent.
+type offness int
+
+const (
+	notOff offness = iota
+	partOff
+	allOff
+)
 
 var agents = []agent{
 	claude{plain{"claude-code", "claude"}},
@@ -65,26 +80,27 @@ func byName(app string) agent {
 // plain is an agent that reads files at their place and needs nothing more.
 type plain struct{ name, cmd string }
 
-func (p plain) app() string                      { return p.name }
-func (p plain) bin(h *host) string               { return "" }
-func (p plain) folder(h *host) string            { return "" }
-func (p plain) reads(h *host) bool               { return false }
-func (p plain) registers() bool                  { return false }
-func (p plain) registered(h *host) (bool, error) { return true, nil }
-func (p plain) register(h *host) error           { return nil }
-func (p plain) forget(h *host) error             { return nil }
-func (p plain) more(h *host, a *Agent)           {}
-func (p plain) ask(h *host, a *Agent) error      { return nil }
-func (p plain) old(h *host) [][]string           { return nil }
+func (p plain) app() string                                { return p.name }
+func (p plain) bin(*host) string                           { return "" }
+func (p plain) folder() string                             { return "" }
+func (p plain) reads(*place) bool                          { return false }
+func (p plain) off(*place) offness                         { return notOff }
+func (p plain) registered(*place) (ok, part bool, e error) { return true, false, nil }
+func (p plain) register(*place) error                      { return nil }
+func (p plain) forget(*place) error                        { return nil }
+func (p plain) more(*place, *Agent)                        {}
+func (p plain) ask(*place) error                           { return nil }
+func (p plain) old(*host) [][]string                       { return nil }
+func (p plain) wasOurs(rel, text string) bool              { return false }
 
-// from are the files of plugins/<dir> put under the folder to, in the order named.
+// from are the files of plugins/<dir> as they go below the folder to, in the order named.
 func from(dir, to string, names ...string) (out []file) {
 	for _, n := range names {
 		b, err := plugins.Files.ReadFile(path.Join(dir, n))
 		if err != nil {
 			panic(err) // a name that is not built in: every test meets it
 		}
-		out = append(out, file{filepath.Join(to, filepath.FromSlash(n)), string(b)})
+		out = append(out, file{path.Join(to, n), string(b)})
 	}
 	return out
 }
@@ -108,14 +124,20 @@ func settings(p string, v any) {
 	_ = json.Unmarshal([]byte(uncomment(t)), v)
 }
 
-// run starts the agent's own command with args and waits for it. Our hooks in it are silent.
-func (h *host) run(a agent, args ...string) error {
+// run starts the agent's own command with args, in this process's environment and env, and waits for
+// it. Our hooks in it are silent.
+func (h *host) run(a agent, env []string, args ...string) error {
 	x := a.executable()
 	if x == "" {
 		return errNoCommand
 	}
+	c, err := hook.AgentCommand(x, args...)
+	if err != nil {
+		return errCommand
+	}
+	c.Env = append(c.Env, env...)
 	// (Its output may hold what is the user's: it is not shown.)
-	if _, err := hook.AgentOutput(60*time.Second, x, args...); err != nil {
+	if _, err := hook.CommandOutput(60*time.Second, c); err != nil {
 		return errCommand
 	}
 	return nil
@@ -129,7 +151,10 @@ func (p plain) executable() string {
 		return x
 	}
 	if !sys.Windows {
-		return fromShell(p.cmd)
+		if !widen() {
+			return ""
+		}
+		return find(p.cmd)
 	}
 	// npm puts a .cmd there.
 	for _, d := range filepath.SplitList(os.Getenv("PATH")) {
@@ -140,22 +165,41 @@ func (p plain) executable() string {
 	return ""
 }
 
-// fromShell asks the user's own shell, as a person at a prompt has it, where a command is: a
-// command over SSH has not the PATH that .zshrc or .bashrc makes (nvm, a folder of the user's).
-func fromShell(cmd string) string {
+// widened: widen has asked.
+var widened bool
+
+// widen adds to this process's PATH the folders that the user's own shell has at a prompt: a command
+// over SSH has not the PATH that .zshrc or .bashrc makes (nvm, a folder of the user's). The shell is
+// asked for that alone, once: an alias or a function of an agent's name says nothing of where it is.
+func widen() bool {
+	if widened {
+		return false
+	}
+	widened = true
 	shell := os.Getenv("SHELL")
 	if !filepath.IsAbs(shell) {
-		return ""
+		return false
 	}
-	out, _ := hook.AgentOutput(8*time.Second, shell, "-l", "-i", "-c", "command -v "+cmd)
-	// (What the shell's files print comes before it.)
-	for _, l := range slices.Backward(strings.Split(strings.TrimSpace(out), "\n")) {
-		l = strings.TrimSpace(l)
-		if st, err := os.Stat(l); filepath.IsAbs(l) && filepath.Base(l) == cmd && err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0 {
-			return l
+	// (Quoted so that every shell takes it alike; csh reads its files without more, and takes no -l here.)
+	args := []string{"-l", "-i", "-c", "/usr/bin/env sh -c 'echo; echo \"st-path=$PATH\"'"}
+	if b := filepath.Base(shell); b == "csh" || b == "tcsh" {
+		args = args[2:]
+	}
+	c, err := hook.AgentCommand(shell, args...)
+	if err != nil {
+		return false
+	}
+	// In a session of its own: with this one's terminal an interactive shell waits for its turn on it.
+	sys.Detach(c)
+	c.Env = sys.EnvWithout(c.Env, []string{"PATH"}, "PATH="+os.Getenv("PATH"))
+	out, _ := hook.CommandOutput(8*time.Second, c)
+	// (What the shell's files print comes before it, and may come after.)
+	for _, l := range slices.Backward(strings.Split(out, "\n")) {
+		if p, ok := strings.CutPrefix(l, "st-path="); ok {
+			return os.Setenv("PATH", os.Getenv("PATH")+string(filepath.ListSeparator)+strings.TrimSpace(p)) == nil
 		}
 	}
-	return ""
+	return false
 }
 
 var reNumber = regexp.MustCompile(`(\d+)\.(\d+)\.(\d+)`)
@@ -185,19 +229,18 @@ func (p plain) atLeast(want ...int) bool {
 
 type claude struct{ plain }
 
-func (c claude) folder(h *host) string {
-	return filepath.Join(h.accountDir("claude"), "skills", "simpleterm")
-}
+func (c claude) dir(h *host) string { return h.accountDir("claude") }
 func (c claude) bin(h *host) string { return exe(h.in(".local", "bin", "claude")) }
-func (c claude) found(h *host) bool { return sys.IsDir(h.accountDir("claude")) || c.bin(h) != "" }
-func (c claude) files(h *host) []file {
-	return from("claude", c.folder(h), "hooks/hooks.json", ".claude-plugin/plugin.json")
+func (c claude) found(h *host) bool { return sys.IsDir(c.dir(h)) || c.bin(h) != "" }
+func (c claude) folder() string     { return "skills/simpleterm" }
+func (c claude) files() []file {
+	return from("claude", c.folder(), "hooks/hooks.json", ".claude-plugin/plugin.json")
 }
 
 // reads: a Claude Code that is open shows an error at every hook once the folder is gone, and none
 // while it is there without its files (measured, 2.1.357). Its records name the process.
-func (c claude) reads(h *host) bool {
-	es, _ := os.ReadDir(filepath.Join(h.accountDir("claude"), "sessions"))
+func (c claude) reads(p *place) bool {
+	es, _ := os.ReadDir(p.at("sessions"))
 	for _, e := range es {
 		if pid, err := strconv.Atoi(strings.TrimSuffix(e.Name(), ".json")); err == nil && pid > 0 && sys.Alive(pid) {
 			return true
@@ -206,16 +249,23 @@ func (c claude) reads(h *host) bool {
 	return false
 }
 
-func (c claude) more(h *host, a *Agent) {
+func (c claude) off(p *place) offness {
 	var s struct {
 		Enabled map[string]any `json:"enabledPlugins"`
 		NoHooks bool           `json:"disableAllHooks"`
 	}
-	settings(filepath.Join(h.accountDir("claude"), "settings.json"), &s)
-	a.Off = s.NoHooks || s.Enabled["simpleterm@skills-dir"] == false
+	settings(p.at("settings.json"), &s)
+	return allIf(s.NoHooks || s.Enabled["simpleterm@skills-dir"] == false)
 }
 
-func (c claude) ask(h *host, a *Agent) error {
+func allIf(off bool) offness {
+	if off {
+		return allOff
+	}
+	return notOff
+}
+
+func (c claude) ask(*place) error {
 	if !c.atLeast(2, 1, 157) {
 		return errOldAgent
 	}
@@ -226,29 +276,80 @@ func (c claude) ask(h *host, a *Agent) error {
 
 type grok struct{ plain }
 
+func (g grok) dir(h *host) string { return h.accountDir("grok") }
 func (g grok) bin(h *host) string { return exe(h.in(".grok", "bin", "grok")) }
 func (g grok) found(h *host) bool {
 	// (A folder with user-settings.json alone is another program's, the community's grok-cli.)
-	return g.bin(h) != "" || sys.IsFile(filepath.Join(h.accountDir("grok"), "config.toml"))
+	return g.bin(h) != "" || sys.IsFile(filepath.Join(g.dir(h), "config.toml"))
 }
-func (g grok) files(h *host) []file {
-	return from("grok", filepath.Join(h.accountDir("grok"), "hooks"), "simpleterm.json")
+func (g grok) files() []file { return from("grok", "hooks", "simpleterm.json") }
+
+// off: /hooks turns off one hook at a time, a line each in disabled-hooks (measured, 2.0.25).
+func (g grok) off(p *place) offness {
+	t, _, _ := read(p.at("disabled-hooks"))
+	lines := strings.Split(strings.ReplaceAll(t, "\r", ""), "\n")
+	return offOf(hooksIn(g.files()[0].text), func(k hookAt) bool {
+		return slices.Contains(lines, "global/simpleterm:"+snake(k.event)+"["+strconv.Itoa(k.group)+"].hooks["+strconv.Itoa(k.n)+"]")
+	})
+}
+
+// hookAt is one hook of a file of ours.
+type hookAt struct {
+	event            string
+	group, n         int
+	command, windows string
+}
+
+// hooksIn are the hooks of a file in Claude Code's form, which Grok Build and Codex share.
+func hooksIn(text string) (out []hookAt) {
+	var f struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command string `json:"command"`
+				Windows string `json:"commandWindows"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	_ = json.Unmarshal([]byte(text), &f)
+	for ev, groups := range f.Hooks {
+		for g, group := range groups {
+			for n, x := range group.Hooks {
+				out = append(out, hookAt{ev, g, n, x.Command, x.Windows})
+			}
+		}
+	}
+	return out
+}
+
+func offOf(hooks []hookAt, off func(hookAt) bool) offness {
+	n := 0
+	for _, k := range hooks {
+		if off(k) {
+			n++
+		}
+	}
+	switch n {
+	case 0:
+		return notOff
+	case len(hooks):
+		return allOff
+	}
+	return partOff
 }
 
 // --- Copilot CLI: a file of the user's hooks folder, since 0.0.422.
 
 type copilot struct{ plain }
 
-func (c copilot) found(h *host) bool { return sys.IsDir(h.accountDir("copilot")) }
-func (c copilot) files(h *host) []file {
-	return from("copilot", filepath.Join(h.accountDir("copilot"), "hooks"), "simpleterm.json")
-}
-func (c copilot) more(h *host, a *Agent) {
+func (c copilot) dir(h *host) string { return h.accountDir("copilot") }
+func (c copilot) found(h *host) bool { return sys.IsDir(c.dir(h)) }
+func (c copilot) files() []file      { return from("copilot", "hooks", "simpleterm.json") }
+func (c copilot) off(p *place) offness {
 	var s struct {
 		NoHooks bool `json:"disableAllHooks"`
 	}
-	settings(filepath.Join(h.accountDir("copilot"), "settings.json"), &s)
-	a.Off = s.NoHooks
+	settings(p.at("settings.json"), &s)
+	return allIf(s.NoHooks)
 }
 
 // --- Antigravity CLI: a folder among its plugins, the same that agy plugin install copies to.
@@ -257,38 +358,65 @@ type agy struct{ plain }
 
 const agyName = "simpleterm-antigravity"
 
-func (g agy) folder(h *host) string { return h.in(".gemini", "config", "plugins", agyName) }
-func (g agy) bin(h *host) string    { return exe(h.in(".local", "bin", "agy")) }
+func (g agy) dir(h *host) string { return h.in(".gemini") }
+func (g agy) folder() string     { return "config/plugins/" + agyName }
+func (g agy) bin(h *host) string { return exe(h.in(".local", "bin", "agy")) }
 func (g agy) found(h *host) bool {
 	// (~/.gemini is also the Antigravity IDE's and Gemini CLI's.)
 	return g.bin(h) != "" || sys.IsDir(h.in(".gemini", "antigravity-cli"))
 }
-func (g agy) files(h *host) []file {
-	return from("antigravity", g.folder(h), "hooks.json", "plugin.json")
-}
-func (g agy) more(h *host, a *Agent) {
+func (g agy) files() []file { return from("antigravity", g.folder(), "hooks.json", "plugin.json") }
+func (g agy) off(p *place) offness {
 	var s struct {
 		Plugins map[string]struct {
 			Enabled *bool `json:"enabled"`
 		} `json:"plugins"`
 	}
-	settings(h.in(".gemini", "config", "config.json"), &s)
+	settings(p.at("config/config.json"), &s)
 	on := s.Plugins[agyName].Enabled
-	a.Off = on != nil && !*on
+	return allIf(on != nil && !*on)
 }
 
 // --- OpenCode 2.x: a package folder among its plugins.
 
 type openCode struct{ plain }
 
-func (o openCode) conf(h *host) string   { return h.in(".config", "opencode") }
-func (o openCode) folder(h *host) string { return filepath.Join(o.conf(h), "plugins", "simpleterm") }
-func (o openCode) bin(h *host) string    { return exe(h.in(".opencode", "bin", "opencode")) }
-func (o openCode) found(h *host) bool    { return o.bin(h) != "" || sys.IsDir(o.conf(h)) }
-func (o openCode) files(h *host) []file {
-	return from("opencode", o.folder(h), "index.js", "tui.js", "package.json")
+// openCodeID is the id that plugins/opencode/index.js gives itself.
+const openCodeID = "simpleterm"
+
+func (o openCode) dir(h *host) string {
+	if x := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(x) {
+		return filepath.Join(x, "opencode")
+	}
+	return h.in(".config", "opencode")
 }
-func (o openCode) ask(h *host, a *Agent) error {
+func (o openCode) folder() string     { return "plugins/simpleterm" }
+func (o openCode) bin(h *host) string { return exe(h.in(".opencode", "bin", "opencode")) }
+func (o openCode) found(h *host) bool { return o.bin(h) != "" || sys.IsDir(o.dir(h)) }
+func (o openCode) files() []file {
+	return from("opencode", o.folder(), "index.js", "tui.js", "package.json")
+}
+
+// off: "plugins" of its settings names what to load, in order; one with a - before it is not loaded.
+func (o openCode) off(p *place) offness {
+	off := false
+	for _, f := range [...]string{"opencode.json", "opencode.jsonc"} {
+		var s struct {
+			Plugins []any `json:"plugins"`
+		}
+		settings(p.at(f), &s)
+		for _, x := range s.Plugins {
+			name, _ := x.(string)
+			sel, not := strings.CutPrefix(name, "-")
+			if sel == "*" || sel == openCodeID {
+				off = not
+			}
+		}
+	}
+	return allIf(off)
+}
+
+func (o openCode) ask(*place) error {
 	if !o.atLeast(2, 0, 0) {
 		return errOldAgent
 	}

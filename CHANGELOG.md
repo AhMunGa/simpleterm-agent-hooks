@@ -14,6 +14,8 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 
 - **One command connects every coding agent:** `simpleterm-hook setup`, which the install script runs for you ([README](README.md#what-setup-does)).
 - **`simpleterm-hook status` says how each agent is connected,** and `remove` takes SimpleTerm out of all of them; only its own files go.
+- **What you turn off in an agent stays off:** its plugin, one hook or all hooks; setup and updates leave it so, and `status` says so.
+- **A hook, skill or marketplace of your own with SimpleTerm's name is never touched:** setup goes by a record of what it put there.
 - **Codex needs no separate step:** its approval of our hooks is part of setup, and an update asks for it no more.
 - **Grok Build has a file of its own:** no more error lines about Claude Code's events in its hook list.
 - **Copilot CLI and Codex tell a finished turn once:** with the plugin and a hooks file both there, it came twice.

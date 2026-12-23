@@ -31,13 +31,28 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	// Any other command: what the program was asked, for told.
+	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-") {
+		if f, err := os.OpenFile(filepath.Join(sys.Home(), "asked"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+			_, _ = fmt.Fprintln(f, strings.Join(os.Args[1:], " "))
+			_ = f.Close()
+		}
+		os.Exit(0)
+	}
 	os.Exit(m.Run())
+}
+
+// told are the commands that the programs here were run with, version apart.
+func told() string {
+	b, _ := os.ReadFile(filepath.Join(sys.Home(), "asked"))
+	_ = os.Remove(filepath.Join(sys.Home(), "asked"))
+	return strings.ReplaceAll(string(b), "\r", "")
 }
 
 func program(t *testing.T, v string) []byte {
 	t.Helper()
 	if !sys.Windows {
-		return []byte("#!/bin/sh\necho 'simpleterm-hook " + v + "'\n")
+		return []byte("#!/bin/sh\n[ \"$1\" = version ] || echo \"$@\" >>\"$HOME/asked\"\necho 'simpleterm-hook " + v + "'\n")
 	}
 	self, err := os.Executable()
 	if err != nil {
@@ -119,6 +134,10 @@ func TestUpdate(t *testing.T) {
 			t.Fatal(v, err)
 		}
 		inUse(t, dir, v)
+		// What the new program has for the agents goes in with it, where SimpleTerm is on.
+		if got := told(); got != "setup --if-on\n" {
+			t.Errorf("%s: asked %q", v, got)
+		}
 	}
 	// The one in use and the one before it stay.
 	if got := strings.Join(installed(dir), " "); got != "0.14.0 0.13.1" {

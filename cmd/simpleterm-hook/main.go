@@ -163,11 +163,15 @@ func setupCmd(a []string) int {
 	case "remove":
 		r = setup.Remove()
 	default:
-		if p := admin.Prepare(); !p.OK() {
-			r = setup.Refused(p.Err)
-		} else {
-			r = setup.Run(f["if-on"] != "")
+		// (Where nobody turned SimpleTerm on, --if-on leaves no file and no folder.)
+		ifOn, on := f["if-on"] != "", setup.Switch()
+		if p := (admin.Reply{}); !ifOn || on != nil && *on {
+			if p = admin.Prepare(); !p.OK() {
+				r = setup.Refused(p.Err)
+				break
+			}
 		}
+		r = setup.Run(ifOn)
 	}
 	if f["json"] != "" {
 		fmt.Println(usage.JSON(r))
@@ -348,6 +352,11 @@ func main() {
 			// <agent>@<version> for an agent it does not know (SimpleTerm if/hook-binary#hook-needs).
 			agent, need, named := strings.Cut(a[1], "@")
 			if named && !version.AtLeast(need) {
+				hook.Skip(agent, mode, os.Stdin)
+				return
+			}
+			// The same where SimpleTerm was turned off: a session that was open then still has the hooks.
+			if setup.Silent() {
 				hook.Skip(agent, mode, os.Stdin)
 				return
 			}

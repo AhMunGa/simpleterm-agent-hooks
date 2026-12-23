@@ -37,3 +37,6 @@ param([string]$Version = '')
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
   }
 } $Version
+# Where an agent could not be connected, setup says so and ends with 1, and so does this file. (Not when its
+# text was run in an open shell, which exit would close.)
+if ($PSCommandPath -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

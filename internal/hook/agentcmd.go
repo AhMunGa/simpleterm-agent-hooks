@@ -32,16 +32,21 @@ func AgentOutput(limit time.Duration, exe string, args ...string) (string, error
 	if err != nil {
 		return "", err
 	}
+	return CommandOutput(limit, c)
+}
+
+// CommandOutput runs a command of AgentCommand to its end, at most limit, and gives its standard output.
+func CommandOutput(limit time.Duration, c *exec.Cmd) (string, error) {
 	var b strings.Builder
 	c.Stdout = &b
 	c.WaitDelay = time.Second
-	if err = c.Start(); err != nil {
+	if err := c.Start(); err != nil {
 		return "", err
 	}
 	g := sys.GroupOf(c)
 	defer g.Close()
 	t := time.AfterFunc(limit, g.Kill)
-	err = c.Wait()
+	err := c.Wait()
 	t.Stop()
 	return b.String(), err
 }

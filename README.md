@@ -89,9 +89,16 @@ SimpleTerm's name, where the agent reads its user's hooks, and edits none of you
 | Grok Build | `~/.grok/hooks/simpleterm.json` | |
 | OpenCode | `~/.config/opencode/plugins/simpleterm/` | 2.0 |
 
-`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME` and `GROK_HOME` move the agent's folder. An agent that is open
+`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `GROK_HOME` and `XDG_CONFIG_HOME` (OpenCode) move the agent's folder;
+`status`, a later `setup` and `remove` find it again without the variable. An agent that is open
 takes them once you start it again (OpenCode, Antigravity and Grok Build at once). An agent you install later is
 connected by the next `setup`; the app and `self-update` run it.
+
+**What is yours stays.** `~/.simpleterm/setup.json` records each file that `setup` put somewhere, with its SHA-256.
+Only such a file, unchanged since, or one that is to the byte what the program has built in is replaced or removed.
+Anything else with SimpleTerm's name (a hook or a skill of your own, a link, a marketplace) is left as it is, and `setup`
+says that it is in the way. What you turn off in an agent (its plugin, one hook, all hooks) stays off: `setup` and updates
+leave it so, and `status` says so.
 
 **Codex's approval.** Codex runs a hook only after its user approved it, and that approval is part of what you
 turn on with `setup`. Codex records it itself, over its own interface (`codex app-server`), in `config.toml` as its
@@ -104,7 +111,7 @@ one names no version of the program, so an update asks for nothing.
 ```
 simpleterm-hook status     how each agent is connected
 simpleterm-hook setup      again: mends what is missing, writes nothing that is as it should be
-simpleterm-hook remove     takes SimpleTerm out of every agent; its files alone go
+simpleterm-hook remove     takes SimpleTerm out of every agent; its files alone go, and hooks still open do nothing
 ```
 
 **Without the program the hooks do nothing.** Every hook command ends with exit code 0, whether the
@@ -826,7 +833,7 @@ $ simpleterm-hook version --json
 |---|---|
 | `admin-v1` | the frame above |
 | `state` | `state [--json]` |
-| `setup` | `setup`, `status`, `remove`, each with `--json` |
+| `agents` | `setup`, `status`, `remove`, each with `--json`; `agents` and `setup` in `state` |
 | `link` | `link put`, `link set`, `link rm` |
 | `conf` | `conf set` |
 | `alerts` | `alerts set` |
@@ -834,9 +841,9 @@ $ simpleterm-hook version --json
 | Command | Standard input | Answer (besides `v`, `ok`) |
 |---|---|---|
 | `state` | none | `version`, `caps`, `os`; `binary`: the version `~/.simpleterm/bin/simpleterm-hook` runs (`""`: none); `dir`, `private`: `~/.simpleterm` is there, the user's alone; `setup`: `{"on":true}`, or `false` after `remove`, no `on` when nobody was asked here; `agents` (below), by reads alone; `conf`, `alerts`: a file each (below); `values`: each key of `agent-hook.conf` that has a line, the value as read (`""`: an empty value; a byte that is not UTF-8 comes as U+FFFD, `conf` has the bytes); `settings`: `agent-hook.conf` as the hooks take it; `links`: `[{"id","state":"ok\|revoked\|invalid","why","kind":"relay\|tunnel","tunnelRouting","alerts","relay","symlink","private"}]` (`alerts`: its device's level, absent without the line) |
-| `setup` | none | `version`, `on`, `agents` (below). Makes `~/.simpleterm` (700, an existing one too) and `session-alerts` (`v=1` alone) when there is none, remembers in `~/.simpleterm/setup` that SimpleTerm is on here, and puts our files into each agent. `--if-on`: changes nothing unless it is on already |
+| `setup` | none | `version`, `on`, `agents` (below). Makes `~/.simpleterm` (700, an existing one too) and `session-alerts` (`v=1` alone) when there is none, remembers in `~/.simpleterm/setup.json` that SimpleTerm is on here and what it put where, and puts our files into each agent. `--if-on`: unless it is on already, it changes nothing and makes no file or folder |
 | `status` | none | the same, changing nothing; it starts Codex's, Claude Code's and OpenCode's commands |
-| `remove` | none | the same, after taking our files out of every agent and remembering that SimpleTerm is off here. `~/.simpleterm`, the program and the links stay |
+| `remove` | none | the same, after taking our files out of every agent and remembering that SimpleTerm is off here: a hook that an agent still runs does nothing from then on. `~/.simpleterm`, the program and the links stay |
 | `link put` | `{"linkId":"<32 hex>","conf":"<the file's text>"}` | `linkId`. Writes `links/<linkId>.conf` (600; `links` 700, made with `~/.simpleterm` when needed) and reads it back. The text must be a link file the hooks read, for that `linkId`: LF line ends and a final one, UTF-8, at most 4096 bytes and 512 per line |
 | `link set` | `{"linkId","alerts":"<level>","tunnelRouting":true\|false}`, `alerts` or `tunnelRouting` or both | `linkId`, `changed`. The two lines the app changes after writing a link: its device's level for the sessions that have none of their own (`all`, `needs-reply`, `none`), and whether the device takes the tunnel's route. Each goes wherever it was and comes last, `alerts=<level>` before `tunnel_routing=1` (none for `false`); one not named stays. The file is 600 |
 | `link rm` | `{"linkId"}` or `{"linkIds":[...]}` (64 at most) | `removed`, `absent`: ids. Every id is checked before one file goes |
@@ -866,13 +873,15 @@ CRLF, comments in another code page, keys it does not know, a missing final line
 move another key's line, or a reset of `done_delay` (no default to write) that would, is refused (`window`), and so is a file over 65536 bytes, before or after (`too-large`); a change of nothing
 writes nothing (`changed`: `false`).
 
-**`agents`.** One item for each agent of this host: `{"agent","state","why","off","daemon_off","bin"}`. `agent`: `claude-code`,
+**`agents`.** One item for each agent of this host: `{"agent","state","why","daemon_off","bin"}`. `agent`: `claude-code`,
 `codex`, `antigravity`, `grok-build`, `opencode` or `copilot-cli`. `state`: `on` (all of ours is there as this program has
-it, and Codex runs it), `half` (some of it, or another form of it: `setup` mends that), `missing` or `unknown` (its files
-could not be read). `why` is what keeps it from `on`: `incomplete`, `not-approved` (Codex does not run our hooks),
+it, and Codex runs it), `half` (some of it, or another form of it: `setup` mends that), `missing`, `off` (the user turned
+our hooks, or all hooks, off in the agent: `setup` writes nothing there and asks the agent nothing, and it is no failure) or
+`unknown` (its files could not be read). With `on`, `why` is absent or `partly-off` (some of our hooks are turned off in
+Codex or Grok Build). With the others it is what keeps the agent from `on`: `incomplete`, `not-approved` (Codex does not run our hooks),
 `no-command` (its command was not found, also not by the user's own shell), `command-failed`, `agent-too-old`,
-`not-ours` (a file at our path is not ours: it is left alone), `old-plugin`, a word of **Errors** (`permission`, `no-space`,
-`read-only`, `symlink`, `not-a-file`, `not-own`). `off`: the user turned our hooks off in the agent, which `setup` leaves so.
+`not-ours` (something of the user's is at our path or has our name: it is left alone), `old-plugin`, a word of **Errors** (`permission`, `no-space`,
+`read-only`, `symlink`, `not-a-file`, `not-own`). An agent with more than one folder on record is `on` when it is in each.
 `setup` and `remove` do every agent they can and exit 1 when one is left; a run that broke off is mended by the next,
 and of two at once the second waits. New files are written before old ones go.
 
