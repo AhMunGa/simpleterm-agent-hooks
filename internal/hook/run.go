@@ -343,6 +343,7 @@ func (h *Hook) interrupted() {
 	h.noteTurn()
 	h.printState("idle", "")
 	h.sendState("idle", h.turnParams("interrupt", "", false))
+	h.onceOver()
 	h.turnClose()
 	h.sessTurn("idle", "")
 }
@@ -537,6 +538,7 @@ func (h *Hook) sessionEnd() {
 	h.modelHandOut()
 	// The record first: Codex gives this hook 3 seconds at most.
 	h.sessEnd()
+	h.onceOver()
 	if h.Agent == "codex" {
 		h.planMoved("gone")
 	}

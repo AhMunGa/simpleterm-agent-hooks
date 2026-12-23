@@ -437,6 +437,9 @@ func (h *Hook) send(ev, rid, scope, file, text string) {
 	var hold holds
 	if scope != "tunnel" {
 		hold = h.holdRelays(ev, rid)
+		if endsWork(ev) {
+			h.onceOver()
+		}
 	}
 	h.later(Job{Kind: "send", Ev: h.newEvent(ev, rid), Scope: scope, Hold: hold, File: file, Text: text})
 }
@@ -621,6 +624,9 @@ func (h *Hook) sendAgain(ev, scope string) {
 	var hold holds
 	if scope != "tunnel" {
 		hold = h.holdRelays(ev, h.Rid)
+		if endsWork(ev) {
+			h.onceOver()
+		}
 	}
 	h.deliver(&Job{Ev: h.newEvent(ev, h.Rid), Scope: scope, Hold: hold})
 }

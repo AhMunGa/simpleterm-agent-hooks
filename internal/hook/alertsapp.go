@@ -13,11 +13,17 @@ import (
 // simpleterm-hook alerts set: the agent lines it adds and the level the user chose for a session.
 // The hooks' own moves are alertRun.
 
-// AlertSet is the level the user chose for one session.
+// AlertSet is what the user chose for one session: a level, or with "default" that it has none of
+// its own (its lines go), or with Once too that the end of the work under way is told of, once
+// (if/session-alerts-file#once).
 type AlertSet struct {
 	Agent, Sid, Marker, Level string
+	Once                      bool
 	At                        int64 // the line's time, seconds
 }
+
+// forgets tells whether the edit leaves the session without a line.
+func (s *AlertSet) forgets() bool { return s.Level == levelDefault && !s.Once }
 
 // AlertEdit is one write of the app's: agent lines to add where they are missing, and a session's
 // level.
@@ -32,7 +38,7 @@ var (
 	ErrAlertsAgent   = errors.New("invalid-agent")  // not an agent value ([a-z0-9-]{1,32}, not "agent"), or over 32 of them
 	ErrAlertsSession = errors.New("invalid-sid")    // neither a session id nor -, or - without a marker (or for opencode)
 	ErrAlertsMarker  = errors.New("invalid-marker") // empty, over 300 bytes, a TAB, CR or LF
-	ErrAlertsLevel   = errors.New("invalid-level")  // not all, needs-reply or none
+	ErrAlertsLevel   = errors.New("invalid-level")  // not all, needs-reply, none or default, or once with a level
 )
 
 // WriteLock is the lock that the hooks' rewrites of session-alerts and the app's writes through
@@ -65,7 +71,7 @@ func (e AlertEdit) Check() error {
 		return ErrAlertsSession
 	case s.Marker == "" || len(s.Marker) > 300 || strings.ContainsAny(s.Marker, "\t\r\n"):
 		return ErrAlertsMarker
-	case !links.IsLevel(s.Level):
+	case s.Level != levelDefault && (s.Once || !links.IsLevel(s.Level)):
 		return ErrAlertsLevel
 	}
 	return nil
@@ -77,8 +83,9 @@ func (e AlertEdit) Check() error {
 //     other line would go.
 //  2. Of the session lines that are read, those with the agent and the marker go (whatever their
 //     sid; for opencode only those with sid -), and with a known sid those with the agent and sid.
-//  3. The session's line comes last, with the level and the time; a missing agent line of its
-//     agent, and of each agent in e.Agents, is added before it.
+//  3. The session's line comes last, with the level and the time, and once after them where it was
+//     asked; a missing agent line of its agent, and of each agent in e.Agents, is added before it.
+//     Level default without once writes none: the session is at each device's level again.
 //  4. The caps (#caps): lines that are not read go first, then the session lines seen longest
 //     ago, never the line written or an agent line.
 //
@@ -110,7 +117,7 @@ func EditAlerts(text string, e AlertEdit) (out string, changed bool, err error) 
 		}
 	}
 	want := append([]string(nil), e.Agents...)
-	if s := e.Set; s != nil {
+	if s := e.Set; s != nil && !s.forgets() {
 		want = append(want, s.Agent)
 	}
 	var add []*alertLine
@@ -147,11 +154,18 @@ func EditAlerts(text string, e AlertEdit) (out string, changed bool, err error) 
 				drop = append(drop, l)
 			}
 		}
-		if found == nil || found.level != s.Level || len(drop) != 1 || drop[0] != found {
+		same := found != nil && found.level == s.Level && found.once == s.Once && len(drop) == 1 && drop[0] == found
+		if !same {
 			for _, l := range drop {
-				l.gone = true
+				l.gone, changed = true, true
 			}
-			kept = readAlertLine(strings.Join([]string{s.Agent, s.Sid, s.Marker, s.Level, itoa(s.At)}, "\t"))
+		}
+		if !same && !s.forgets() {
+			line := strings.Join([]string{s.Agent, s.Sid, s.Marker, s.Level, itoa(s.At)}, "\t")
+			if s.Once {
+				line += "\tonce"
+			}
+			kept = readAlertLine(line)
 			add = append(add, kept)
 		}
 	}

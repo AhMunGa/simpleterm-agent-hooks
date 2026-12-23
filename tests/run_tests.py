@@ -8358,6 +8358,14 @@ def t_v2_sessions(s):
     s.run("claude", ev("Stop", last_assistant_message="done", stop_hook_active=False), env)
     j = json.loads(rec.read_text())
     s.check("session: idle at the turn's end, first prompt kept as title", j.get("state") == "idle" and j.get("title") == "Run the tests" and j.get("last_prompt") == "again", str(j))
+    s.check("session: the turn's last words", j.get("last_words") == "done", str(j))
+    s.run("claude", ev("UserPromptSubmit", prompt="and now?"), env)
+    s.check("session: a prompt after the last words takes their place", "last_words" not in json.loads(rec.read_text()), rec.read_text())
+    s.run("claude", ev("Stop", last_assistant_message="**가" * 400 + "\nend", stop_hook_active=False), env)
+    j = json.loads(rec.read_text())
+    s.check("session: long last words are cut, the record stays within 4096 bytes",
+            0 < len(j.get("last_words", "")) <= 200 and len(j["last_words"].encode()) <= 800 and "\n" not in j["last_words"]
+            and len(rec.read_bytes()) <= 4096, str(j)[:400])
     s.run("claude", ev("SessionEnd", reason="exit"), env)
     s.check("session: .ended at SessionEnd", (sd / (sid + ".ended")).exists())
     s.run("claude", ev("UserPromptSubmit", prompt="resumed"), env)
@@ -11208,6 +11216,55 @@ def t_alerts_file(s):
             al_path(s).read_text() + str(list(sd.iterdir())))
 
 
+def t_alerts_once(s):
+    """SimpleTerm if/session-alerts-file#once: a line at default with once has no level of its own; the next done of its session
+    goes to a relay link at needs-reply, and the line goes with it; with an error, an interrupt and the session's end it goes
+    too, and it moves with the session as any line does."""
+    st = s.home / ".simpleterm"
+    run = lambda inp, now=200, mk="-": s.run("claude", inp, dict(NEEDS_REPLY, SIMPLETERM="1", SIMPLETERM_HOOK_TEST="1",
+                                                                 SIMPLETERM_HOOK_TEST_NOW=str(now), SIMPLETERM_HOOK_TEST_ALMK=mk))
+    done = lambda sid, now=200: run(cc_event(sid, "Stop", stop_hook_active=False, last_assistant_message="All tests pass.",
+                                             background_tasks=[], session_crons=[]), now)
+    relay = lambda sid: [r["body"]["ev"] for r in s.records() if r["path"] == "/v1/ingest" and (r.get("plain_json") or {}).get("sid") == sid]
+    head = "v=1\n" + AL_AGENTS
+    once = lambda sid, mk="-": head + "claude-code\t%s\t%s\tdefault\t100\tonce\n" % (sid, mk)
+
+    def setup(text):
+        s.setup([(LINK_A, {})], conf={"usage_ask": "off"})
+        al_put(s, text)
+
+    setup(once("so1"))
+    s.check("alerts once: no level of its own", al_lookup(s, "claude-code", "so1", "-")[0] == "-", str(al_lookup(s, "claude-code", "so1", "-")))
+    done("so1")
+    wait_for(lambda: "done" in relay("so1"), 15)
+    s.check("alerts once: the done goes to a link at needs-reply, and the line goes", relay("so1") == ["done"] and al_path(s).read_text() == head,
+            str((relay("so1"), al_path(s).read_text())))
+    done("so1", 5000)
+    s.settle("once")
+    s.check("alerts once: the next done does not", relay("so1") == ["done"], str(relay("so1")))
+    # Another session's line stays, and its own work is not told of by this one's end.
+    setup(once("so2"))
+    done("so3")
+    s.settle("another session")
+    s.check("alerts once: for its session alone", relay("so3") == [] and al_path(s).read_text() == once("so2"), al_path(s).read_text())
+    for name, ev in (("an error", cc_event("so2", "StopFailure", error="server_error", last_assistant_message="x")),
+                     ("the session's end", cc_event("so2", "SessionEnd", reason="other"))):
+        setup(once("so2"))
+        run(ev)
+        s.settle(name)
+        s.check("alerts once: gone with %s" % name, al_path(s).read_text() == head, al_path(s).read_text())
+    # A level the user gave meanwhile stays.
+    setup(head + "claude-code\tso2\t-\tnone\t100\n")
+    done("so2")
+    s.settle("a level")
+    s.check("alerts once: a level is not taken away", al_path(s).read_text() == head + "claude-code\tso2\t-\tnone\t100\n", al_path(s).read_text())
+    # Set for a pane before its session was known: the session's next event makes the line its own.
+    setup(once("-", "tmux %3"))
+    run(cc_event("so4", "UserPromptSubmit", prompt="go on"), 200, "tmux %3")
+    s.check("alerts once: moves with its session", al_path(s).read_text() == head + "claude-code\tso4\ttmux %3\tdefault\t200\tonce\n", al_path(s).read_text())
+    s.check("alerts once: mode 600", IS_WIN or (st / "session-alerts").stat().st_mode & 0o777 == 0o600)
+
+
 def t_alerts_relay(s):
     """SimpleTerm if/session-alerts-hook#levels and if/event-v2-turn#alerts-skipped, #state-alerts: the vectors S1-S8 and W13
     (tests/fixtures/session-alerts/vectors.txt) with a tunnel and a relay link. The level holds back relay sends only: the
@@ -11930,6 +11987,11 @@ def t_admin(s):
                 rc == 1 and a["error"] == code and (st / "agent-hook.conf").read_bytes() == raw, out[:300])
     rc, a, out = admin("alerts", "set", body={"agents": ["codex"], "set": {"agent": "codex", "sid": "s1", "marker": "tab 3", "level": "none", "at": 1793232000}})
     s.check("admin: alerts set", rc == 0 and (st / "session-alerts").read_text() == "v=1\nagent\tcodex\tv=1\ncodex\ts1\ttab 3\tnone\t1793232000\n", out[:300])
+    rc, a, out = admin("alerts", "set", body={"set": {"agent": "codex", "sid": "s1", "marker": "tab 3", "level": "default", "once": True, "at": 1793232001}})
+    s.check("admin: alerts set once", rc == 0 and (st / "session-alerts").read_text() == "v=1\nagent\tcodex\tv=1\ncodex\ts1\ttab 3\tdefault\t1793232001\tonce\n", out[:300])
+    rc, a, out = admin("alerts", "set", body={"set": {"agent": "codex", "sid": "s1", "marker": "tab 3", "level": "default"}})
+    s.check("admin: alerts set default takes the session's line away", rc == 0 and a["changed"] is True
+            and (st / "session-alerts").read_text() == "v=1\nagent\tcodex\tv=1\n", out[:300])
     rc, a, out = admin("alerts", "set", body={"default": "none"})
     s.check("admin: alerts set takes no default: a device's level is in its link file", rc == 1 and a["error"] == "bad-request", out[:300])
     (st / "reinstall").write_text("v=1\nagent=opencode\nnote=x\n")
@@ -13504,7 +13566,7 @@ TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
          t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_agy_window, t_plan_approved, t_v2_link_waits, t_v2_window, t_v2_not_sent,
          t_v2_state, t_v2_state_turns, t_sub_sessions, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
-         t_v2_versions, t_v2_claude_question_once, t_alerts_vectors, t_alerts_file, t_alerts_relay, t_relay_cost,
+         t_v2_versions, t_v2_claude_question_once, t_alerts_vectors, t_alerts_file, t_alerts_once, t_alerts_relay, t_relay_cost,
          t_ask_remote, t_ask_devices, t_ask_choices, t_ask_timeout, t_ask_signal, t_ask_unreachable, t_ask_args, t_ask_tty,
          t_notify_strict, t_notify_stdin, t_ask_option, t_opencode_interrupt,
          t_replay_reconnect, t_daemon_tabid, t_tunnel_routing, t_tunnel_first_waits, t_watchdog]

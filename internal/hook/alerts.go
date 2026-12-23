@@ -33,12 +33,17 @@ type alertState struct {
 	Found  string // the level of its line, "-": none
 	// The file is in use and has the agent's own line (if/session-alerts-file#presence).
 	Applies bool
+	Once    bool // its line asks to be told once, when the work under way ends
 }
+
+// levelDefault stands in a line that says nothing about the session's level: one with once.
+const levelDefault = "default"
 
 type alertLine struct {
 	text                  string
 	session               bool
 	agent, sid, mk, level string // agent is "agent" for an agent line
+	once                  bool   // the line asks for the end of the work alone (if/session-alerts-file#once)
 	named                 string // an agent line that is read: its agent
 	at                    int64
 	atText, rest          string
@@ -58,16 +63,17 @@ func readAlertLine(t string) *alertLine {
 		l.agent = "agent"
 		return l
 	}
+	once := len(f) > 5 && f[3] == levelDefault && f[5] == "once"
 	if len(f) < 5 || len(t) > 511 || !isAgentName(f[0]) || !wire.IsID(f[1]) ||
 		f[2] == "" || len(f[2]) > 300 || strings.Contains(f[2], "\r") || (f[1] == "-" && f[2] == "-") ||
-		!links.IsLevel(f[3]) {
+		(!once && !links.IsLevel(f[3])) {
 		return l
 	}
 	at, ok := sys.Uint(f[4])
 	if !ok {
 		return l
 	}
-	l.session, l.agent, l.sid, l.mk, l.level, l.at, l.atText = true, f[0], f[1], f[2], f[3], at, f[4]
+	l.session, l.agent, l.sid, l.mk, l.level, l.at, l.atText, l.once = true, f[0], f[1], f[2], f[3], at, f[4], once
 	if len(f) > 5 {
 		l.rest = "\t" + strings.Join(f[5:], "\t")
 	}
@@ -95,6 +101,7 @@ type alertIn struct {
 	bg                   bool
 	now                  int64
 	move, clean, refresh bool
+	over                 bool               // the work ended: a line with once goes
 	norec                map[[2]string]bool // old lines without a session record
 }
 
@@ -102,6 +109,7 @@ type alertOut struct {
 	use     string // yes, no, later (a newer format)
 	has     bool   // the agent's own line is there
 	level   string // of the session's line, "-": none
+	once    bool   // the session's line asks to be told once
 	changed bool
 	olds    [][2]string
 	text    string
@@ -156,13 +164,19 @@ func alertRun(in alertIn) alertOut {
 			}
 		}
 	}
-	switch {
-	case next >= 0:
-		out.level = ls[next].level
-	case s >= 0:
-		out.level = ls[s].level
-	case pane >= 0:
-		out.level = ls[pane].level
+	own := pane
+	if next >= 0 {
+		own = next
+	} else if s >= 0 {
+		own = s
+	}
+	if own >= 0 {
+		if out.once = ls[own].once; !out.once {
+			out.level = ls[own].level
+		}
+	}
+	if in.over && out.once {
+		ls[own].gone, out.once, out.changed = true, false, true
 	}
 	var kept *alertLine // the session's line after a change: no cap takes it
 	again := func(i int) int {
@@ -182,6 +196,9 @@ func alertRun(in alertIn) alertOut {
 		case s >= 0 && ls[s].mk != in.mk:
 			ls[s].mk = in.mk
 			if next >= 0 {
+				if ls[s].once || ls[next].once {
+					ls[s].rest, ls[s].once = ls[next].rest, ls[next].once
+				}
 				ls[s].level = ls[next].level
 				ls[next].gone = true
 			}
@@ -327,8 +344,23 @@ const alertLockWait = 300 * time.Millisecond
 // alertLevel reads the file for this session and, with move, clean or refresh,
 // writes what changed.
 func (h *Hook) alertLevel(move, clean, refresh bool) {
+	h.alertWork(alertIn{move: move, clean: clean, refresh: refresh})
+}
+
+// onceOver takes the session's line with once away (if/session-alerts-file#once): the work it was
+// asked in ended, whichever way.
+func (h *Hook) onceOver() {
+	h.common()
+	h.alertWork(alertIn{over: true})
+}
+
+// endsWork tells whether event ev ends the work a line with once waits for.
+func endsWork(ev string) bool { return ev == "done" || ev == "error" || ev == "auth" }
+
+// alertWork reads the file for this session and makes the change that do asks for.
+func (h *Hook) alertWork(do alertIn) {
 	f := h.alertFile()
-	if !h.alertPass(f, move, clean, refresh, false) {
+	if !h.alertPass(f, do, false) {
 		return
 	}
 	// A change: once more under the lock that the app's writes take too (alerts set), from the
@@ -341,13 +373,13 @@ func (h *Hook) alertLevel(move, clean, refresh bool) {
 		return
 	}
 	defer unlock()
-	h.alertPass(f, move, clean, refresh, true)
+	h.alertPass(f, do, true)
 }
 
 // alertPass reads the file for this session and sets the level. It tells whether a change is
 // due, and with write makes it.
-func (h *Hook) alertPass(f string, move, clean, refresh, write bool) bool {
-	h.Al.Found, h.Al.Applies = "-", false
+func (h *Hook) alertPass(f string, in alertIn, write bool) bool {
+	h.Al.Found, h.Al.Applies, h.Al.Once = "-", false, false
 	size := sys.Size(f)
 	if size < 0 {
 		return false
@@ -360,13 +392,14 @@ func (h *Hook) alertPass(f string, move, clean, refresh, write bool) bool {
 	// Written only when it is a plain file within the limit
 	// (if/session-alerts-hook#writing).
 	if st, err := sys.Lstat(f); err != nil || !st.Mode().IsRegular() || size > alertsMax {
-		move, clean, refresh = false, false, false
+		in.move, in.clean, in.refresh, in.over = false, false, false, false
 	}
-	in := alertIn{text: text, cut: size > alertsMax && !strings.HasSuffix(text, "\n"), agent: h.App, sid: h.Al.Sid,
-		mk: h.Al.Mk, bg: h.Al.Bg, now: h.Now, move: move, clean: clean, refresh: refresh}
+	in.text, in.cut = text, size > alertsMax && !strings.HasSuffix(text, "\n")
+	in.agent, in.sid, in.mk, in.bg, in.now = h.App, h.Al.Sid, h.Al.Mk, h.Al.Bg, h.Now
 	out := alertRun(in)
 	h.Al.Found, h.Al.Applies = out.level, out.use == "yes" && out.has
-	if !out.changed && !clean {
+	h.Al.Once = h.Al.Applies && out.once
+	if !out.changed && !in.clean {
 		return false
 	}
 	// Old lines go only without a session record: once more with those.
@@ -571,14 +604,17 @@ func (h *Hook) holdRelays(ev, rid string) holds {
 	h.alertLevel(false, false, false)
 	wants := ev == "permission" || ev == "question" || ev == "auth" ||
 		(ev == "done" && h.Spec != nil && h.Spec.Has("turn.asks", "true"))
+	// The end of the work the user asked to be told of goes to every device that is told of
+	// anything, whatever went before it.
+	asked := ev == "done" && h.Al.Once
 	// A loop that fails the same way again was told of once.
 	again := h.Spec != nil && h.Spec.Has("turn.err.again", "true")
-	cool, kept, loudest := again || (!wants && h.cooling(ev)), 0, "none"
+	cool, kept, loudest := again || (!wants && !asked && h.cooling(ev)), 0, "none"
 	for _, l := range relays {
 		lvl := h.linkLevel(l)
 		// An agent stopped by an error waits for its person as one that asks does
 		// (if/session-alerts-hook#levels).
-		if lvl == "none" || (lvl == "needs-reply" && !wants && ev != "error") {
+		if lvl == "none" || (lvl == "needs-reply" && !wants && !asked && ev != "error") {
 			kept++
 			out[l.ID] = true
 			if lvl != "none" {

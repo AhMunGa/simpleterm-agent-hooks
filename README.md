@@ -717,7 +717,7 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   (how a request ended: applied, answered in the terminal, left to the agent's window, ...).
 - **Session records** (SimpleTerm sessions only, `SIMPLETERM=1`): `~/.simpleterm/sessions/<agent>/`
   keeps one record per session (id, folder, title, last prompt, times, transcript path, permission
-  mode, settings folder, state), a `.beat` file whose time is the session's last hook event (touched
+  mode, settings folder, state, the first 200 characters of the agent's last message), a `.beat` file whose time is the session's last hook event (touched
   at most every 30 seconds) and an `.ended` file after the session ended, for the app's "resume"
   list. 30 days, 200 records at most. For OpenCode only a session that a SimpleTerm tab shows.
 - **Alert levels per session** (SimpleTerm `if/session-alerts-hook`, `if/session-alerts-file`, issue
@@ -727,7 +727,8 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   `done` whose last message asks you something and an `error`, which stops the agent as well;
   **none** sends nothing to the relay. SSH tunnels and
   terminal signals always get everything, and `resolved` always reaches the relay links that got the
-  request. The level you give a session is for every device. A session without a level of its own
+  request. The level you give a session is for every device. A line that says `once` in place of a level sends the session's next
+  `done` as **all** does, and is gone after it (an error, an interrupt or the session's end takes it away too). A session without a level of its own
   (no file, no line of its agent such as an app that has not written it yet, or no line of the
   session) is, for each relay link, at the level its device says in its own link file:
   `alerts=all`, `alerts=needs-reply` or `alerts=none` (0.19.0), the device's default level, which the app
@@ -893,6 +894,8 @@ $ simpleterm-hook version --json
 | `link` | `link put`, `link set`, `link rm` |
 | `conf` | `conf set` |
 | `alerts` | `alerts set` |
+| `alerts-default` | `alerts set` takes the level `default` |
+| `alerts-once` | `alerts set` takes `once` |
 | `reinstall` | `reinstall set` |
 
 | Command | Standard input | Answer (besides `v`, `ok`) |
@@ -904,7 +907,7 @@ $ simpleterm-hook version --json
 | `link rm` | `{"linkId"}` or `{"linkIds":[...]}` (64 at most) | `removed`, `absent`: ids. Every id is checked before one file goes |
 | `conf set` | `{"set":{"<key>":"<value>",...}}`: a value as the app writes it, `null` or `""` for the default | `changed`, `file`, `values`, `settings`. Changes keys of `agent-hook.conf` (below) |
 | `reinstall set` | `{"add":["<agent>",...],"remove":["<agent>",...]}`, either or both, never one agent in both: `claude-code`, `codex`, `antigravity`, `grok-build`, `opencode` or `copilot-cli` | `changed`, `agents` (as `reinstallAgents`), `file`. Edits `reinstall` (below) |
-| `alerts set` | `{"agents":["<agent>",...],"set":{"agent","sid","marker","level","at"}}`, one of them or both (32 agents at most) | `changed`, `file`. The app's write of `session-alerts` (SimpleTerm `if/session-alerts-file#writing-app`): the agent lines that are missing, and the level of one session with its pane's and sid's other lines removed (`at` defaults to now) |
+| `alerts set` | `{"agents":["<agent>",...],"set":{"agent","sid","marker","level","once","at"}}`, one of them or both (32 agents at most) | `changed`, `file`. The app's write of `session-alerts` (SimpleTerm `if/session-alerts-file#writing-app`): the agent lines that are missing, and the level of one session with its pane's and sid's other lines removed (`at` defaults to now). The level `default` removes the session's lines, so each device's own level applies again; with `"once":true` the line asks for the end of the work under way alone |
 
 A file in an answer is `{"exists","symlink","error","size","mode","data","cut"}`: its bytes in base64 (at most the
 file's limit; `cut`: it is longer), so a comment in another code page (CP949, say) and Windows line ends come back as

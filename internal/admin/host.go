@@ -32,7 +32,7 @@ import (
 // Caps are what this program offers the app besides its hooks (version --json), so that the app
 // asks by capability, never by comparing versions: admin-v1 is the frame above, the others name
 // their commands (link: link put, set and rm).
-var Caps = []string{"admin-v1", "state", "link", "conf", "alerts", "reinstall", "setup"}
+var Caps = []string{"admin-v1", "state", "link", "conf", "alerts", "alerts-default", "alerts-once", "reinstall", "setup"}
 
 // VersionJSON is the answer of version --json.
 func VersionJSON() string {
@@ -867,7 +867,7 @@ func ReinstallSet(in io.Reader) Reply {
 // --- session-alerts ---------------------------------------------------------------------------
 
 // AlertsSet makes the app's write of session-alerts (if/session-alerts-file#writing-app):
-// {"agents": [...], "set": {"agent", "sid", "marker", "level", "at"}}, at least one of them. It
+// {"agents": [...], "set": {"agent", "sid", "marker", "level", "once", "at"}}, at least one of them. It
 // edits the file as it is under the lock the hooks' rewrites take too, so neither loses the
 // other's change; at is the line's time (default: now). A symbolic link is followed and stays; the
 // file is mode 600 (as the hooks write it), a new one has the header first.
@@ -879,6 +879,7 @@ func AlertsSet(in io.Reader) Reply {
 			Sid    string `json:"sid"`
 			Marker string `json:"marker"`
 			Level  string `json:"level"`
+			Once   bool   `json:"once"`
 			At     *int64 `json:"at"`
 		} `json:"set"`
 	}
@@ -894,7 +895,7 @@ func AlertsSet(in io.Reader) Reply {
 			}
 			at = *s.At
 		}
-		e.Set = &hook.AlertSet{Agent: s.Agent, Sid: s.Sid, Marker: s.Marker, Level: s.Level, At: at}
+		e.Set = &hook.AlertSet{Agent: s.Agent, Sid: s.Sid, Marker: s.Marker, Level: s.Level, Once: s.Once, At: at}
 	}
 	if len(e.Agents) == 0 && e.Set == nil {
 		return refuse("bad-request", "field", "set")
