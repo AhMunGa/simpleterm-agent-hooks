@@ -1489,31 +1489,24 @@ is the level of a relay link whose file says none (`needs-reply`; the suite runs
 gets, byte for byte. After a deliberate change, `python3 -I tests/run_tests.py --regen-v2` rewrites
 `expected.json`: read the diff before committing it.
 
-**Releasing.** Work lands on `main`. `gh workflow run release.yml -f version=<version>` starts a release of its newest
-commit: `release.yml` checks that the commit can go out (the version, its notes, CI passed on it), waits for the
-owner's approval, which GitHub's app asks for on the phone, and pushes the tag `v<version>`. That is the version of
-`internal/version/version.go`, with a section for it in `CHANGELOG.md`. On the tag `release-binaries.yml` tests, builds and
+**Releasing.** Work lands on `main`. A release is the tag `v<version>` pushed there, with the version of
+`internal/version/version.go` and a section for it in `CHANGELOG.md`: `release-binaries.yml` tests, builds and
 publishes the program for every system with `SHA256SUMS`, and the section becomes the release's notes
 (`scripts/release-notes.py`: links to README.md point at the tag, "Full history" at `CHANGELOG.md` on `main`).
 It first runs `scripts/release-check.py` on the tag: a tag that does not name the version of `version.go`, a
 manifest ahead of it, plugins that changed under their old version, or no notes for it in `CHANGELOG.md` fail there,
-before anything is built, and no release goes out. `python3 -I scripts/release-check.py v<version>` tells the same here, before
-the release is started: a pushed tag stays, as the repository's rules let no `v*` tag move or go. After a failed one, fix `main`, raise the version to the next patch number everywhere
+before anything is built, and no release goes out. Run `python3 -I scripts/release-check.py v<version>` before pushing the tag: a pushed tag stays, as the repository's
+rules let no `v*` tag move or go. After a failed one, fix `main`, raise the version to the next patch number everywhere
 the failed one stands (`version.go`, the `CHANGELOG.md` heading and, in a release of the plugins, the manifests and the
-commands of this README) and release that; the number without a release is skipped. The tag has to be on `main`. A release
+commands of this README) and tag that; the number without a release is skipped. The tag has to be on `main`. A release
 is one of two kinds:
 
 - **The program alone**, when only the program changed and the hooks the plugins register stay as they are: raise
-  `version.go`, write the `CHANGELOG.md` section, start the release. The manifests keep their version and this README its
+  `version.go`, write the `CHANGELOG.md` section, push the tag. The manifests keep their version and this README its
   tag, so no agent's plugin is updated for it and Codex asks for no new trust; `self-update`, the install command and
   the SimpleTerm app (once it pins the release) bring the new program.
 - **The plugins**, when what they register or ship changed: raise `version.go`, `version` in every manifest and the
-  tag in the commands of this README to the same version, write the `CHANGELOG.md` section, start the release.
-
-Nobody makes a tag by hand, and no token on a developer's machine can release. Three settings of the repository hold
-that: a ruleset lets only deploy keys create tags, **all** of them (`install.sh` takes the newest release, whatever its
-tag is called); the one deploy key is the secret `RELEASE_DEPLOY_KEY` of the environment `release`; and that environment
-opens to `main` alone, after the owner's approval, for administrators too.
+  tag in the commands of this README to the same version, write the `CHANGELOG.md` section, push the tag.
 
 **The `CHANGELOG.md` section** is the release's notes, so it is written for the people who use the hooks: one bullet
 per feature or fix, on one line, that alone tells what was added or fixed. Lead with the change in bold and say
