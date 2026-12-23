@@ -19,6 +19,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 - **A session you began at your computer alerts too while one of the three is free,** but not a script's or one another agent started.
 - **An alert says which folder its agent is in and where it was started,** as you may have no tab of it.
 - **The app shows what each agent said last as soon as it opens,** from the session's record on your own host.
+- **A request says since when it waits, also after the app was closed,** so the one that waited longest is on top.
 
 ## 0.19.1 - 2026-12-23
 

@@ -693,8 +693,8 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   tunnel link file with a new id. A hook that waits on the tunnels (Claude Code, Codex, OpenCode and
   Antigravity CLI, not its plan reviews or a wait on the relay alone; and `simpleterm ask`) sends
   the request there at once: the same `rid` and
-  `req.id`, `"replay":true` (after the other v2 fields, before `cut` and `ts`), the time it is
-  now and a nonce of that link's own. It waits on that tunnel as on the others, checks its decision
+  `req.id`, `"replay":true` and `"waited":<seconds>`, how long it has waited already (after the
+  other v2 fields, before `cut` and `ts`), the time it is now and a nonce of that link's own. It waits on that tunnel as on the others, checks its decision
   the same way, and that tunnel hears how the request ended (`resolved`) like every other link that
   got it, so no card stays. Each link id gets it once (a link file written again gets nothing more;
   a relay link that appears gets nothing; a tunnel that takes no connection yet is tried twice
@@ -710,7 +710,7 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   on it (a connection that opens later still gets the request as a replay, above). An older app's
   `"held":true` is not read: that answer is a `suppressed` like any other.
 - **How long a request waits** (`wait_sec`, 0.19.0): every copy a device can decide (one with a
-  `nonce`) has `"wait_sec":<seconds>` at the top level, after `replay` and before `cut` and `ts`:
+  `nonce`) has `"wait_sec":<seconds>` at the top level, after `replay` and `waited`, before `cut` and `ts`:
   the seconds from its `ts` until the hook stops waiting for a decision there, that is its
   `<agent>_wait` (or `simpleterm ask --timeout`) less the time it has waited already, 1 at least (a
   replay's is what is left). The app ends the request's buttons then, without reading

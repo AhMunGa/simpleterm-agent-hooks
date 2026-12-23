@@ -30,6 +30,8 @@ type Event struct {
 	// Replay: a request sent again, under its rid, to a connection that opened while it
 	// waits ("replay":true after the other v2 fields, before cut; AhMunGa/simple-term#1410).
 	Replay bool
+	// Waited: on a replay, the seconds its hook has waited on it already ("waited" right after replay).
+	Waited int64
 	// WaitSec: on a copy with a nonce, the seconds from its ts until its hook stops waiting for a
 	// decision ("wait_sec" after replay, before cut; never cut, so a decidable copy always tells
 	// the app how long its buttons count).
@@ -314,6 +316,9 @@ func (b *builder) plain() string {
 	}
 	if e.Replay {
 		s.WriteString(",\"replay\":true")
+		if e.Waited > 0 {
+			s.WriteString(",\"waited\":" + strconv.FormatInt(e.Waited, 10))
+		}
 	}
 	if e.Decide && e.Nonce != "" && e.WaitSec > 0 {
 		s.WriteString(",\"wait_sec\":" + strconv.FormatInt(e.WaitSec, 10))

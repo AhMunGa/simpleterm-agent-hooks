@@ -13710,7 +13710,8 @@ def t_replay_reconnect(s):
                 len(rep) == 1 and pj.get("replay") is True and rep[0]["body"]["rid"] == first.get("body", {}).get("rid")
                 and (pj.get("req") or {}).get("id") == (fj.get("req") or {}).get("id") and pj.get("nonce") and pj.get("nonce") != fj.get("nonce")
                 and rep[0].get("nh_ok") is True and rep[0].get("mac_ok") is True and pj.get("ts", 0) >= int(wrote) - 1
-                and "replay" not in fj and list(pj)[-3:] == ["replay", "wait_sec", "ts"]
+                and "replay" not in fj and "waited" not in fj and list(pj)[-4:] == ["replay", "waited", "wait_sec", "ts"]
+                and 1 <= pj.get("waited", 0) <= max(pj.get("ts", 0) - fj.get("ts", 0) + 2, 1)
                 and 1 <= pj.get("wait_sec", 0) <= fj.get("wait_sec", 0) - (pj.get("ts", 0) - fj.get("ts", 0)),
                 "%s | %s" % (str(rep)[:600], str(fj)[:200]))
         s.check("replay: within a moment of the link file (a stat every 250 ms), no 3 seconds",

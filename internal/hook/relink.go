@@ -177,7 +177,8 @@ func (r *request) foundLinks() <-chan *links.Link {
 
 // replay sends the request to a tunnel that opened while it waits: its rid and req.id, a
 // nonce of that link's own, the time it is now (a tunnel takes no event more than 5 minutes
-// off), marked replay so the app shows it though it may have seen the rid. The tunnel's answer
+// off), marked replay so the app shows it though it may have seen the rid, with the seconds it has
+// waited already: an app that was closed says since when it waits. The tunnel's answer
 // comes back to the loop (replayDone), which then waits on it as on the others. Not more than
 // links.Max tunnels a request, as many as it may have had at its start.
 func (r *request) replay(l *links.Link) {
@@ -197,6 +198,7 @@ func (r *request) replay(l *links.Link) {
 	h.respec()
 	e := h.newEvent(r.ev, h.Rid)
 	e.WaitOv, e.Replay, e.Nonce, e.WaitSec = "", true, newNonce(), r.waitSec()
+	e.Waited = max(h.Now-h.Start, 1)
 	k := &reqLink{l: l, rid: h.Rid, inflight: true}
 	r.links = append(r.links, k)
 	// The guard of simpleterm ask hears of it before it goes.
