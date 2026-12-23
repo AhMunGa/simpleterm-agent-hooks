@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -220,6 +221,20 @@ func (w *subWorld) hand(a *subAsk) {
 		a.r = nil
 		a.c.flush()
 	}
+}
+
+// gone are the records of the requests that were handed over, once the process that goes with each has put its
+// number in: that is the last write, so a time set after it stays.
+func (w *subWorld) gone() []subWait {
+	w.t.Helper()
+	for end := time.Now().Add(8 * time.Second); time.Now().Before(end); time.Sleep(2 * time.Millisecond) {
+		ws := w.h.subWaits("s1")
+		if len(ws) > 0 && !slices.ContainsFunc(ws, func(s subWait) bool { return s.how != "left" || s.pid == 0 }) {
+			return ws
+		}
+	}
+	w.t.Fatal("no process goes with what was handed over")
+	return nil
 }
 
 // killOne kills the process that goes with a request. The window stands on: any hook of the session
@@ -672,8 +687,7 @@ func TestSubWaitsOldEnds(t *testing.T) {
 	a.c.Watch.Blind = true
 	w.hand(a)
 	w.rest([]string{"handed over"})
-	time.Sleep(50 * time.Millisecond) // (its process wrote the record)
-	for _, s := range w.h.subWaits("s1") {
+	for _, s := range w.gone() {
 		old := time.Now().Add(-2 * subBlind)
 		if err := os.Chtimes(s.file, old, old); err != nil {
 			t.Fatal(err)
@@ -751,8 +765,7 @@ func TestSubWaitsBlind(t *testing.T) {
 	a.c.Watch.Blind = true
 	w.hand(a)
 	w.rest([]string{"handed over"})
-	time.Sleep(50 * time.Millisecond) // (its process wrote the record)
-	for _, s := range w.h.subWaits("s1") {
+	for _, s := range w.gone() {
 		old := time.Now().Add(-2 * subBlind)
 		if err := os.Chtimes(s.file, old, old); err != nil {
 			t.Fatal(err)
