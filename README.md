@@ -645,8 +645,9 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   the event says what was cut (`cut`). What a tool approval approves (a command, a path, a URL, MCP
   arguments, a change) is cut in its middle, `npm test && … 230 characters … && git push`, so its end
   is always there; a relay carries some 1200 bytes of a command, for which the event's `msg` keeps
-  only its start, and fewer where the scopes or the other requests need the room (400 at least). Limits are in bytes, and a Hangul syllable or a CJK
-  character takes 3 (0.15.0): a relay keeps 360 bytes of a question (120 of them, the 120 columns
+  only its start, and fewer where the scopes or the other requests need the room (400 at least). MCP
+  arguments go to the SSH tunnel alone; the relay gets `… 52 characters …` in their place. Limits are in
+  bytes, and a Hangul syllable or a CJK character takes 3 (0.15.0): a relay keeps 360 bytes of a question (120 of them, the 120 columns
   a quick question may have), 128 of an option or a scope (42) and 64 of a question's header
   (the SSH tunnel 600, 300 and 96). Before a question would be left out, which would take its
   choice buttons with it, the event's `msg` (the v1 copy of the question) is cut to 100 characters

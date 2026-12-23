@@ -10,6 +10,10 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
   the section becomes the release's notes (scripts/release-notes.py), and release-binaries.yml refuses a tag without it.
 -->
 
+## Unreleased
+
+- **A push for an MCP tool says that it has arguments:** it named the tool alone, and now gives how many characters they are.
+
 ## 0.19.1 - 2026-12-23
 
 - **Every failed turn says why,** for all six agents: usage limit, sign-in, billing, service, network, context or settings; a limit also when it ends, if known.

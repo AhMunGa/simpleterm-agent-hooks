@@ -248,6 +248,51 @@ func TestApprovedText(t *testing.T) {
 	}
 }
 
+// A relay carries no arguments of an MCP tool: the event says that there are some, and how many
+// characters. A tunnel carries them.
+func TestMCPArguments(t *testing.T) {
+	spec := func(args, scopes string) Spec {
+		return MakeSpec(jsonx.Facts(`{"tool_name":"mcp__github__create_issue","tool_input":`+args+`,"permission_suggestions":[`+scopes+`]}`),
+			[]Param{{K: "rkind", V: "claude_perm"}, {K: "rid", V: "0123456789abcdef"}, {K: "pv", V: "0.20.0"}, {K: "av", V: "2.1.353"},
+				{K: "sid", V: "872e63d5-f55f-46fa-93db-a0062d1259fb"}, {K: "mux", V: "herdr"}, {K: "pane", V: "w1:p3"}, {K: "msess", V: "work"}})
+	}
+	for _, c := range []struct {
+		args, relay string
+		bytes       any
+	}{
+		{`{"title":"x"}`, "… 13 characters …", 17.0},
+		{`{"title":"이슈 \"둘\""}`, "… 20 characters …", 34.0},
+		{`{"body":"` + strings.Repeat("x", 9000) + `"}`, "… 9011 characters …", 9015.0},
+		{`{}`, "", nil},
+		{`{ }`, "", nil},
+	} {
+		for _, tunnel := range []bool{false, true} {
+			_, j := build(t, spec(c.args, ""), "permission", "approve mcp__github__create_issue: ", tunnel)
+			got, _ := j["req"].(map[string]any)["ask"].(map[string]any)["args"].(string)
+			cut, _ := j["cut"].(map[string]any)
+			if !tunnel && (got != c.relay || cut["req.ask.args"] != c.bytes) {
+				t.Errorf("%.30s: a relay gets %.60q, cut %v", c.args, got, cut)
+			}
+			if tunnel && len(c.args) < 4096 && (got != c.args || cut != nil) {
+				t.Errorf("%.30s: a tunnel gets %.60q, cut %v", c.args, got, cut)
+			}
+		}
+	}
+	// It costs a full event no scope and no button.
+	rule := `{"type":"addRules","rules":[{"toolName":"mcp__github__create_issue","ruleContent":"` + strings.Repeat("설", 90) + `"}],"behavior":"allow","destination":"localSettings"}`
+	var with, without []any
+	for args, to := range map[string]*[]any{`{}`: &without, `{"description":"` + strings.Repeat("설명", 200) + `"}`: &with} {
+		p, j := build(t, spec(args, strings.Join([]string{rule, rule, rule, rule}, ",")), "permission", strings.Repeat("설", 200), false)
+		req := j["req"].(map[string]any)
+		if *to = append(*to, req["can"], req["scopes"], j["msess"]); len(p) > RelayMax {
+			t.Errorf("an event of %d bytes", len(p))
+		}
+	}
+	if fmt.Sprint(with) != fmt.Sprint(without) {
+		t.Errorf("with arguments %v\nwithout %v", with, without)
+	}
+}
+
 // tree is a spec with everything a request and a turn's end can carry, each far over its limits.
 func worstSpec(text string) Spec {
 	var ls []jsonx.Line
