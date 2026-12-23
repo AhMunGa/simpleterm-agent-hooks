@@ -28,10 +28,16 @@ func FindAgent(name string) string {
 		ext = ".exe"
 	}
 	home := sys.Home()
-	for _, d := range [...]string{
+	dirs := []string{
 		filepath.Join(home, ".local", "bin"), filepath.Join(home, ".gemini", "antigravity-cli", "bin"), filepath.Join(home, ".grok", "bin"),
-		filepath.Join(home, ".opencode", "bin"), "/opt/homebrew/bin", "/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin",
-	} {
+		filepath.Join(home, ".opencode", "bin"),
+	}
+	// (A test build looks in no folder of the whole host where its suite says so: the agents there are the
+	// developer's. A released program never reads it.)
+	if !sys.Testing || os.Getenv("SIMPLETERM_HOOK_TEST_ALONE") != "1" {
+		dirs = append(dirs, "/opt/homebrew/bin", "/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin")
+	}
+	for _, d := range dirs {
 		if p := filepath.Join(d, name+ext); filepath.IsAbs(p) && sys.IsFile(p) {
 			return p
 		}

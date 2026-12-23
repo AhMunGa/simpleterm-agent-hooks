@@ -46,7 +46,8 @@ type Agent struct {
 type Report struct {
 	V       int     `json:"v"`
 	OK      bool    `json:"ok"`
-	Error   string  `json:"error,omitempty"` // the run itself could not be done: no-home, busy or a code of why
+	Error   string  `json:"error,omitempty"`  // the run itself could not be done, as every admin command says it: no-home, busy, io, …
+	Detail  string  `json:"detail,omitempty"` // of io: no-space, read-only, permission, …
 	Version string  `json:"version"`
 	On      *bool   `json:"on,omitempty"` // as Switch
 	Agents  []Agent `json:"agents"`
@@ -99,12 +100,19 @@ var words = []struct {
 
 // why is the word for what kept an agent from on.
 func why(err error) string {
+	if w := wordOf(err); w != "" {
+		return w
+	}
+	return sys.Why(err)
+}
+
+func wordOf(err error) string {
 	for _, w := range words {
 		if errors.Is(err, w.err) {
 			return w.word
 		}
 	}
-	return sys.Why(err)
+	return ""
 }
 
 // read is a file's text, "" and false when there is none.
@@ -181,7 +189,7 @@ func (h *host) agents() []Agent {
 func Status() Report {
 	h, ok := here()
 	if !ok {
-		return Refused("no-home")
+		return Refused("no-home", "")
 	}
 	r := h.report()
 	var heard []placed
@@ -230,8 +238,15 @@ func (h *host) remember(heard []placed) {
 }
 
 // Refused is the answer of a run that could not be done.
-func Refused(code string) Report {
-	return Report{V: 1, Error: code, Version: version.Version, Agents: []Agent{}}
+func Refused(code, detail string) Report {
+	return Report{V: 1, Error: code, Detail: detail, Version: version.Version, Agents: []Agent{}}
+}
+
+func refusedBy(err error) Report {
+	if w := wordOf(err); w != "" {
+		return Refused(w, "")
+	}
+	return Refused("io", sys.Why(err))
 }
 
 func (h *host) report() Report {
@@ -245,7 +260,7 @@ func (h *host) report() Report {
 func Run(ifOn bool) Report {
 	h, ok := here()
 	if !ok {
-		return Refused("no-home")
+		return Refused("no-home", "")
 	}
 	if ifOn && !h.isOn() {
 		return h.report()
@@ -262,7 +277,8 @@ func Run(ifOn bool) Report {
 		h.rec.Places = slices.DeleteFunc(h.rec.Places, func(r *placed) bool { return !sys.IsDir(r.Dir) })
 		bad := map[string]error{}
 		for _, a := range agents {
-			for _, p := range h.places(a, false) {
+			// (One that was installed and never started has no folder yet.)
+			for _, p := range h.places(a, !a.found(h) && a.hasCommand()) {
 				if err := p.put(); err != nil && bad[a.app()] == nil {
 					bad[a.app()] = err
 				}
@@ -279,7 +295,7 @@ func Run(ifOn bool) Report {
 func Remove() Report {
 	h, ok := here()
 	if !ok {
-		return Refused("no-home")
+		return Refused("no-home", "")
 	}
 	return h.change(func() (map[string]error, error) {
 		if err := h.turn(false); err != nil {
@@ -302,17 +318,17 @@ func Remove() Report {
 // change runs one of the two alone on this host and tells how the agents are then.
 func (h *host) change(do func() (map[string]error, error)) Report {
 	if err := sys.MkPrivate(h.st, filepath.Join(h.st, "run")); err != nil {
-		return Refused(why(err))
+		return refusedBy(err)
 	}
 	unlock, err := hold(h.lockPath(), 90*time.Second)
 	if err != nil {
-		return Refused(why(err))
+		return refusedBy(err)
 	}
 	defer unlock()
 	h.rec = h.load()
 	bad, err := do()
 	if err != nil {
-		return Refused(why(err))
+		return refusedBy(err)
 	}
 	r := h.report()
 	for k := range r.Agents {

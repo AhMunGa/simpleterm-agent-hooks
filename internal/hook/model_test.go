@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // mdl and eff of each agent (SimpleTerm if/hook-events-identification#model): from the hook
@@ -170,6 +171,24 @@ func TestModelInfo(t *testing.T) {
 		`{"info":{"id":"33333333","cwd":"/w"},"num_messages":0,"current_model_id":"grok-4.6","reasoning_effort":"high"}`)
 	m, e = run("grok", "", `{"hook_event_name":"SessionStart","sessionId":"33333333","cwd":"/w","source":"new"}`)
 	check("grok start", m, e, "grok-4.6", "high")
+	// 2.x has a file of its own for them, and goes on there with a session that 1.x began (2.0.25).
+	own := filepath.Join(d, "grok", "agent-host", "sessions", "33333333")
+	for text, want := range map[string][2]string{"other\nhigh": {"other", "high"}, "grok-5\n": {"grok-5", ""}, "grok-5\n\"x": {"grok-5", ""}, "": {"grok-4.6", "high"}} {
+		write(filepath.Join(own, "grok-session-effort"), text)
+		m, e = run("grok", "", `{"hook_event_name":"UserPromptSubmit","sessionId":"33333333","cwd":"/w"}`)
+		check("grok 2.x", m, e, want[0], want[1])
+	}
+	// 1.x goes on with it, and 2.x again: each writes its own file anew.
+	write(filepath.Join(own, "grok-session-effort"), "grok-5\nhigh")
+	old := filepath.Join(d, "grok", "sessions", "%2Fw", "33333333", "summary.json")
+	for k, want := range []string{"grok-4.6", "grok-5"} {
+		at := time.Now().Add(time.Duration(k+1) * time.Minute)
+		if err := os.Chtimes([]string{old, filepath.Join(own, "grok-session-effort")}[k], at, at); err != nil {
+			t.Fatal(err)
+		}
+		m, e = run("grok", "", `{"hook_event_name":"UserPromptSubmit","sessionId":"33333333","cwd":"/w"}`)
+		check("grok, the version that went on with it last", m, e, want, "high")
+	}
 
 	// Antigravity CLI: the first prompt's settings change, then a reply's id.
 	set := `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"\u003cUSER_REQUEST\u003e\nhi\n\u003c/USER_REQUEST\u003e\n\u003cUSER_SETTINGS_CHANGE\u003e\nThe user changed setting ` + "`Model Selection`" + ` from None to Gemini 4 Neon (High). No need to comment on this change.\n\u003c/USER_SETTINGS_CHANGE\u003e"}`
@@ -222,4 +241,40 @@ func TestSessModelOf(t *testing.T) {
 			t.Errorf("%+v: %q %q", c, m, e)
 		}
 	}
+}
+
+// The title Grok made for a session: 1.x beside its record, 2.x in a folder of its own, also of a session that
+// 1.x began (2.0.25).
+func TestGrokTitle(t *testing.T) {
+	d := askHome(t)
+	home := filepath.Join(d, "grok")
+	t.Setenv("GROK_HOME", home)
+	write := func(s string, at ...string) {
+		t.Helper()
+		f := filepath.Join(append([]string{home}, at...)...)
+		if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := New("grok", "")
+	h.input = `{"hook_event_name":"Stop","sessionId":"33333333","cwd":"/w"}`
+	h.parse()
+	h.TPath = strings.ReplaceAll(filepath.Join(home, "sessions", "w", "33333333", "updates.jsonl"), "\\", "\\\\")
+	is := func(want string) {
+		t.Helper()
+		if got := h.agent().title(h); got != want {
+			t.Errorf("title %q, want %q", got, want)
+		}
+	}
+	is("")
+	write("", "sessions", "w", "33333333", "updates.jsonl")
+	write(`{"generated_title":"By 1.x"}`, "sessions", "w", "33333333", "summary.json")
+	is("By 1.x")
+	write(`{"sessionId":"33333333","createdAtMs":1}`, "agent-host", "sessions", "33333333", "meta.json")
+	is("By 1.x")
+	write(`{"sessionId":"33333333","title":"By \"2.x\"","isArchived":false}`, "agent-host", "sessions", "33333333", "meta.json")
+	is(`By \"2.x\"`)
 }
