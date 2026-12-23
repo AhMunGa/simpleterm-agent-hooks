@@ -156,9 +156,9 @@ func (h *Hook) keepModel(m, e string) {
 	f := h.run(h.Sid + ".mdl")
 	from := sys.Line(f, 3)
 	switch {
-	case h.Event == "SessionStart" && h.Src != "compact":
+	case h.Ev == evStart && h.Src != "compact":
 		from = itoa(max(sys.Size(inputFile(h.TPath)), 0))
-	case h.Event != "PostModelSwitch" || m == "":
+	case h.Ev != evSwitch || m == "":
 		return
 	}
 	_ = sys.Write(f, m+"\n"+e+"\n"+from+"\n")
@@ -167,7 +167,7 @@ func (h *Hook) keepModel(m, e string) {
 // claudeRecord is the end of the transcript, parted where this process began.
 func (h *Hook) claudeRecord() (before, since string) {
 	s := h.recTail()
-	if h.Event == "SessionStart" && h.Src != "compact" {
+	if h.Ev == evStart && h.Src != "compact" {
 		return s, ""
 	}
 	from, ok := sys.Uint(sys.Line(h.run(h.Sid+".mdl"), 3))
@@ -184,7 +184,7 @@ func (h *Hook) claudeRecord() (before, since string) {
 // model and effort under a new id, and its SessionStart names none [measured 2.1.354].
 func (h *Hook) toldModel() (model, eff string) {
 	f := h.run(h.Sid + ".mdl")
-	if h.Event == "SessionStart" && h.Src == "clear" {
+	if h.Ev == evStart && h.Src == "clear" {
 		// Named by the folder and taken within two minutes, as bgHandOut's.
 		f = h.run("mdl." + wire.Key(h.Cwd))
 		defer sys.Remove(f)

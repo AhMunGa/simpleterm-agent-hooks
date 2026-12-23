@@ -46,7 +46,7 @@ func (h *Hook) sessFile() string {
 		if hasRecord(f) {
 			return f
 		}
-		if h.Event != "SessionStart" && h.Event != "UserPromptSubmit" {
+		if h.Ev != evStart && h.Ev != evPrompt {
 			return ""
 		}
 		t := h.tab()
@@ -62,7 +62,7 @@ func (h *Hook) sessFile() string {
 	case "opencode":
 		// The service's SIMPLETERM is not the session's: a new record is made at a
 		// prompt when a TUI with SIMPLETERM=1 names the session.
-		if hasRecord(f) || (h.Event == "UserPromptSubmit" && h.OC.St) {
+		if hasRecord(f) || (h.Ev == evPrompt && h.OC.St) {
 			return f
 		}
 		return ""

@@ -1,6 +1,8 @@
 package hook
 
 import (
+	"io"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -19,6 +21,8 @@ import (
 // session waits for a permission, to be answered in that window.
 type claude struct{}
 
+func (claude) app() string { return "claude-code" }
+
 // Every request names who asks.
 func (claude) asks(*Hook) []subAsker { return nil }
 
@@ -30,7 +34,7 @@ func (claude) ends(h *Hook) ending {
 }
 
 func (claude) handed(h *Hook) string {
-	if h.Event == "PermissionRequest" {
+	if h.Ev == evAsk {
 		return "t"
 	}
 	return "n"
@@ -199,10 +203,194 @@ func (h *Hook) ownWindow(s claudeStatus) bool {
 
 // ownWindowOver: a window of the session that outlived its hook is over with its call or its turn.
 func (h *Hook) ownWindowOver() {
-	switch h.Event {
-	case "PostToolUse", "PostToolUseFailure", "Stop", "StopFailure", "UserPromptSubmit":
+	switch h.Ev {
+	case evToolEnd, evToolFail, evStop, evFail, evPrompt:
 		if h.AgentID == "" {
 			_ = sys.Remove(h.run(h.Sid + ".ownwin"))
 		}
+	}
+}
+
+// --- its events ---------------------------------------------------------------------------------
+
+// claudeFields are what an event in Claude Code's format has; OpenCode's plugin writes it too.
+const claudeFields = "hook_event_name notification_type tool_name tool_input.command tool_input.file_path tool_input.url " +
+	"tool_input.description tool_input.questions.0.question session_id cwd message last_assistant_message " +
+	"error error_details error_code error_status error_reset transcript_path context_tokens model " +
+	"to_model effort prompt source stop_hook_active is_interrupt agent_id tool_use_id prompt_id " +
+	"permission_mode agent_type agent_name agent_background parent_agent_id reason request_id " +
+	"parent_session_id message_id title"
+
+func (claude) reads() []string { return strings.Fields(claudeFields) }
+
+func (claude) event(h *Hook) event { return usualEvents[h.Event] }
+
+func (claude) unread(*Hook) bool                        { return true }
+func (claude) input(_ []string, stdin io.Reader) string { return readInput(stdin) }
+
+// runBy: Grok Build runs Claude Code plugins' hooks: it sets GROK_HOOK_EVENT. GitHub Copilot CLI loads a
+// Claude Code plugin given to it (--plugin-dir): it sets COPILOT_CLI=1, and then this is Copilot, never a
+// Claude Code wait.
+func (claude) runBy(mode string) (agent, as string) {
+	if os.Getenv("COPILOT_CLI") == "1" {
+		return "copilot", ""
+	}
+	if os.Getenv("GROK_HOOK_EVENT") != "" {
+		return "grok", mode
+	}
+	return "", mode
+}
+
+func (claude) prompts(h *Hook) prompting {
+	if h.Ev == evAsk || h.Ev == evNotice || (h.Ev == evToolStart && h.Tool == "AskUserQuestion") {
+		return isPrompt
+	}
+	return noPrompt
+}
+
+func (claude) early(*Hook) reach { return reachAll }
+
+func (claude) enter(h *Hook) bool {
+	h.takeTasks(h.facts())
+	if h.Ev == evSubStart || h.Ev == evSubStop {
+		h.claudeAgent()
+	}
+	return true
+}
+
+// claudeAgent names a Claude Code subagent: the description its call gave, which Claude
+// Code keeps beside the transcript, and whether that call put it in the background.
+func (h *Hook) claudeAgent() {
+	f := inputFile(h.TPath)
+	dir, ok := strings.CutSuffix(f, ".jsonl")
+	if !ok || h.SubID == "" {
+		return
+	}
+	s, _ := sys.Head(filepath.Join(dir, "subagents", "agent-"+h.SubID+".meta.json"), 65536)
+	g := jsonx.GetMap(s, "description", "toolUseId")
+	first(&h.SubName, g["description"])
+	call := g["toolUseId"]
+	if !wire.IsID(call) {
+		return
+	}
+	s, cut, _ := sys.Tail(f, tailMax)
+	if cut {
+		_, s, _ = strings.Cut(s, "\n")
+	}
+	sys.Lines(s, func(l string) {
+		if k := strings.Index(l, "\"id\":\""+call+"\""); k >= 0 && strings.Contains(l, "\"type\":\"tool_use\"") {
+			h.SubBg = strconv.FormatBool(strings.Contains(l[k:], "\"run_in_background\":true"))
+		}
+	})
+}
+
+func (claude) on(h *Hook) {
+	in := &h.In
+	h.ownWindowOver()
+	switch h.Ev {
+	case evAsk:
+		if h.AgentID == "" || h.Mode == "signal" {
+			h.permission("claude_perm", "shared")
+			return
+		}
+		h.MsgF = "approve " + h.Tool + ": " + in.Detail
+		if h.Tool == "AskUserQuestion" {
+			h.MsgF = in.Question
+		}
+		h.helperAsks()
+	case evEnd:
+		h.sessionEnd()
+	case evToolStart:
+		if h.Tool != "AskUserQuestion" || h.AgentID != "" {
+			return
+		}
+		h.MsgF = in.Question
+		h.printState("waiting", "")
+		// PermissionRequest reports the same question, decidable: it goes first. This one is
+		// the safety net for a question without one.
+		h.ask("claude_askpre")
+		if len(h.Links) > 0 {
+			h.later(Job{Kind: "askpre", N: h.confSecs("ask_delay")})
+		}
+	case evNotice:
+		// permission_prompt is ignored: PermissionRequest already reported that wait.
+		switch h.NType {
+		case "idle_prompt":
+			if h.turnOpen() {
+				h.idleAlert()
+			}
+		case "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input":
+			// agent_needs_input: another session of the user's needs input, not this one.
+			other := h.NType == "agent_needs_input"
+			if !other {
+				h.printState("waiting", "")
+			}
+			h.MsgF = h.Last
+			h.ask("claude_notif", wire.Param{K: "ntype", V: h.NType})
+			if !other {
+				h.keepAlert(h.Rid, "n")
+			}
+			h.alert("question")
+		}
+	case evPrompt:
+		h.turnBegins()
+		h.usageReport()
+		h.printState("running", "")
+		h.turnGoes(h.Prompt)
+	case evToolEnd, evToolFail:
+		// Esc during a tool call: the turn is over. Not when a subagent's tool was
+		// interrupted: the main session's wait goes on.
+		if h.Ev == evToolFail && in.Interrupt && h.AgentID == "" {
+			h.interrupted()
+			return
+		}
+		h.noteTool()
+		// Context grows with each tool call; look again every 20 seconds at most.
+		ut := h.run(h.Sid + ".ut")
+		if t, ok := sys.Uint(sys.Line(ut, 1)); !ok || h.Now-t >= 20 || t > h.Now {
+			_ = sys.Write(ut, itoa(h.Now)+"\n")
+			h.usageReport()
+		}
+		h.printRunning()
+	case evStart, evCompact, evSwitch:
+		told := h.usageReport()
+		h.printUsage()
+		switch h.Ev {
+		case evStart:
+			h.bgHandIn()
+			h.ensureCLI()
+			h.sessBegins()
+			h.sessModel()
+		case evSwitch:
+			// The new model is told with the context, or alone.
+			if !told {
+				h.usageSend("", "", "", "")
+			}
+			h.sessModel()
+		}
+	case evStop:
+		// A subagent's own Stop (agent_id) ends no turn of the session: its SubagentStop tells
+		// of it. No done, state or record.
+		if h.AgentID != "" {
+			return
+		}
+		// A title's Stop writes nothing: a pause still on the screen keeps its mark.
+		h.noteTurn()
+		if h.titleReply() {
+			return
+		}
+		h.stopFlow()
+		h.sessTurn("idle", "")
+	case evFail:
+		// As its Stop.
+		if h.AgentID != "" {
+			return
+		}
+		h.noteTurn()
+		h.failed(h.told(), h.Last)
+		h.usageReport()
+		h.printState("error", "")
+		h.turnClose()
+		h.sessTurn("idle", "")
 	}
 }

@@ -391,7 +391,7 @@ func (h *Hook) alertPass(f string, move, clean, refresh, write bool) bool {
 	return true
 }
 
-func (h *Hook) starts() bool { return h.Event == "SessionStart" || h.Event == "sessionStart" }
+func (h *Hook) starts() bool { return h.Ev == evStart }
 
 // alertSync, once a run and before a level is read: the moves of
 // if/session-alerts-hook#continuity, the refresh, and at a session start the cleanup.
@@ -402,11 +402,11 @@ func (h *Hook) alertSync() {
 	h.Al.Synced = true
 	h.Al.Mk = h.alertMarker()
 	move, refresh, clean := h.App != "opencode" && !h.Al.Bg && h.Al.Sid != "", true, false
-	switch h.Event {
-	case "SessionStart", "sessionStart":
+	switch h.Ev {
+	case evStart:
 		clean = true
-	case "UserPromptSubmit", "userPromptSubmitted": // a resume: its .ended goes
-	case "SessionEnd", "sessionEnd":
+	case evPrompt: // a resume: its .ended goes
+	case evEnd:
 		move, refresh = false, false
 	default:
 		if h.Al.Sid != "" && sys.IsFile(filepath.Join(h.StDir, "sessions", h.App, recName(h.Al.Sid)+".ended")) {

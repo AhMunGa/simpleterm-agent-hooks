@@ -1,13 +1,102 @@
 package hook
 
-import "time"
+import (
+	"io"
+	"time"
+)
 
 // agent is all that one coding agent's file answers (agent_*.go). The engine asks, and knows no agent by
 // name: a new one is a file and a line in agents, and what it leaves out does not compile.
-// (Requests are the first part of it: AhMunGa/simple-term#2122.)
 type agent interface {
+	app() string // its name in what is sent
+	events
 	requests
 }
+
+// events: what its hooks tell, and what the engine does then.
+type events interface {
+	// runBy is the agent whose hook this is in truth, and its mode; "": this one's.
+	runBy(mode string) (agent, as string)
+	// unread is what the event's name on the command line tells before the event is read; false: nothing is
+	// to be done.
+	unread(h *Hook) bool
+	// input is the event's text.
+	input(args []string, stdin io.Reader) string
+	// reads are the fields of it that are used. Agents name the same things differently (parse).
+	reads() []string
+	// event is what it tells of.
+	event(h *Hook) event
+	// prompts tells whether it asks the person at the agent's prompt (a permission, a question, a form, a
+	// plan to review, the agent waiting for input) or keeps what a later one asks.
+	prompts(h *Hook) prompting
+	// early tells how far the event goes, before anything of it is kept.
+	early(h *Hook) reach
+	// enter comes when the waits it ends are over: a sub-agent's hook goes on as its session's. false: the
+	// hook ends here.
+	enter(h *Hook) bool
+	// on is what follows from it. (A sub-agent's start and end the engine tells itself.)
+	on(h *Hook)
+}
+
+// event is what a hook tells of, whatever its agent calls it.
+type event int
+
+const (
+	evOther      event = iota // nothing that the engine has a name for
+	evStart                   // a session started, or goes on
+	evPrompt                  // a turn starts
+	evModelStart              // the model is called
+	evModelEnd                // the model's call is over
+	evAsk                     // a request that the hook may answer
+	evForm                    // a question
+	evAnswered                // a request, or a question, is over
+	evNotice                  // the agent notifies the person
+	evToolStart
+	evToolEnd
+	evToolFail
+	evSubStart // a sub-agent's
+	evSubStop
+	evStop   // the turn's end
+	evFail   // its end on an error
+	evCancel // its end by the person
+	evError  // an error, whatever it ends
+	evCompact
+	evSwitch // to another model
+	evView   // a screen shows the session now
+	evEnd    // the session's
+)
+
+// usualEvents are the names that most agents have from Claude Code, and those of ours (OpenCode's plugin).
+var usualEvents = map[string]event{"SessionStart": evStart, "UserPromptSubmit": evPrompt, "PreInvocation": evModelStart,
+	"PostModelRequest": evModelEnd, "PermissionRequest": evAsk, "Form": evForm, "FormEnd": evAnswered, "ReqEnd": evAnswered,
+	"Notification": evNotice, "PreToolUse": evToolStart, "PostToolUse": evToolEnd, "PostToolUseFailure": evToolFail,
+	"SubagentStart": evSubStart, "SubagentStop": evSubStop, "Stop": evStop, "StopFailure": evFail, "StopCancelled": evCancel,
+	"PostCompact": evCompact, "PostModelSwitch": evSwitch, "View": evView, "SessionEnd": evEnd}
+
+// prompting is whether an event asks the person.
+type prompting int
+
+const (
+	noPrompt  prompting = iota
+	mayPrompt           // the agent's own policy tells later
+	isPrompt
+)
+
+func promptIf(is bool) prompting {
+	if is {
+		return isPrompt
+	}
+	return noPrompt
+}
+
+// reach is how far an event goes.
+type reach int
+
+const (
+	reachAll   reach = iota
+	reachWaits       // it ends waits, no more
+	reachNone
+)
 
 // requests: whose a request is, where its window is seen, and what ends it.
 type requests interface {
@@ -27,6 +116,7 @@ type requests interface {
 
 var agents = map[string]agent{
 	"claude": claude{}, "codex": codex{}, "opencode": openCode{}, "agy": agy{}, "grok": grok{}, "copilot": copilot{},
+	"codex-notify": codexNotify{},
 	// A script's request (simpleterm ask) has no agent.
 	"ask": script{}, "notify": script{},
 }
@@ -98,21 +188,21 @@ const (
 // waiting call's end, a turn's end, the next prompt, a sub-agent's end, the session's. Never a
 // notification, a tool's start, a view event, or a hook of another session.
 func endsUsual(h *Hook) ending {
-	switch h.Event {
-	case "PostToolUse", "PostToolUseFailure", "postToolUse":
+	switch h.Ev {
+	case evToolEnd, evToolFail:
 		return ending{what: endCall, out: "terminal"}
-	case "UserPromptSubmit", "userPromptSubmitted", "Stop", "StopFailure", "agentStop":
+	case evPrompt, evStop, evFail:
 		return ending{what: endTurn, out: "terminal"}
-	case "StopCancelled":
+	case evCancel:
 		// A report that came after the next prompt ends nothing of the new turn.
 		if !h.turnOther() {
 			return ending{what: endTurn, out: "terminal"}
 		}
-	case "SubagentStop", "subagentStop":
+	case evSubStop:
 		if h.AgentID != "" {
 			return ending{what: endTurn, out: "terminal"}
 		}
-	case "SessionEnd", "sessionEnd":
+	case evEnd:
 		return ending{what: endSession, out: "gone"}
 	}
 	return ending{}
@@ -152,3 +242,15 @@ func (script) watch(*Hook) Watch           { return Watch{} }
 func (script) window(*Hook, *Watch) window { return noWindow() }
 func (script) ends(*Hook) ending           { return ending{} }
 func (script) handed(*Hook) string         { return "n" }
+
+func (script) app() string { return "script" }
+
+func (script) runBy(mode string) (agent, as string)     { return "", mode }
+func (script) unread(*Hook) bool                        { return true }
+func (script) input(_ []string, stdin io.Reader) string { return readInput(stdin) }
+func (script) reads() []string                          { return nil }
+func (script) event(*Hook) event                        { return evOther }
+func (script) prompts(*Hook) prompting                  { return noPrompt }
+func (script) early(*Hook) reach                        { return reachAll }
+func (script) enter(*Hook) bool                         { return true }
+func (script) on(*Hook)                                 {}

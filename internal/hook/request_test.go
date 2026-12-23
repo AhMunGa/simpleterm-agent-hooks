@@ -17,7 +17,7 @@ func TestLoopTerminalFirst(t *testing.T) {
 	t.Setenv("USERPROFILE", d)
 	for _, moved := range []bool{false, true} {
 		h := New("claude", "")
-		h.Sid, h.Event = "race", "PermissionRequest"
+		h.Sid, h.Ev = "race", evAsk
 		if err := sys.MkPrivate(h.StDir, h.runDir()); err != nil {
 			t.Fatal(err)
 		}

@@ -513,7 +513,7 @@ func (r *request) judge(k *reqLink, v verdict) (choice, string) {
 	// OpenCode settles the session's other open permission requests with always and
 	// reject: these decisions are judged by the requests open now. A question's reject
 	// settles only the question.
-	if h.Agent == "opencode" && h.Event == "PermissionRequest" {
+	if h.Agent == "opencode" && h.Ev == evAsk {
 		aff = []string{"allow_scope", "deny", "deny_reason"}
 	}
 	switch {

@@ -1,12 +1,16 @@
 package hook
 
 import (
+	"io"
 	"strings"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
 type codex struct{}
+
+func (codex) app() string { return "codex" }
 
 // Every request names who asks.
 func (codex) asks(*Hook) []subAsker { return nil }
@@ -35,3 +39,127 @@ func (codex) ends(h *Hook) ending {
 }
 
 func (codex) handed(*Hook) string { return "t" }
+
+// --- its events ---------------------------------------------------------------------------------
+
+func (codex) reads() []string {
+	return strings.Fields("hook_event_name tool_name tool_input.command tool_input.file_path tool_input.description session_id cwd " +
+		"last_assistant_message transcript_path stop_hook_active turn_id permission_mode prompt source status tool_use_id agent_id agent_type model")
+}
+
+func (codex) event(h *Hook) event { return usualEvents[h.Event] }
+
+func (codex) unread(*Hook) bool                        { return true }
+func (codex) input(_ []string, stdin io.Reader) string { return readInput(stdin) }
+
+func (codex) runBy(mode string) (agent, as string) { return "", mode }
+
+func (codex) prompts(h *Hook) prompting { return promptIf(h.Ev == evAsk) }
+
+// early: a model call that went well is nothing to tell.
+func (codex) early(h *Hook) reach {
+	if h.Ev == evModelEnd && h.In.Status != "failed" {
+		return reachNone
+	}
+	return reachAll
+}
+
+// enter: a later hook of a session ends its open plan question: the session went on. Not the Stop of its
+// title generation, and not a subagent's hook.
+func (codex) enter(h *Hook) bool {
+	if h.AgentID == "" && !h.titleReply() && h.Ev != evEnd {
+		h.planMoved("terminal")
+		if h.Ev == evPrompt {
+			h.planApproved()
+		}
+	}
+	return true
+}
+
+func (codex) on(h *Hook) {
+	rollout := inputFile(h.TPath)
+	switch h.Ev {
+	case evAsk:
+		// Codex hides its prompt while the hook waits, a subagent's too.
+		h.permission("codex_perm", "hidden")
+	case evEnd:
+		// It keeps the children of a hook that ended in time (measured), so the watch of its last turn
+		// reads on, and nothing need be sent before this one ends.
+		h.sessionOver()
+		h.planMoved("gone")
+		h.sendState("ended", nil)
+	case evStart, evCompact:
+		h.usageReport()
+		if h.Ev == evStart {
+			h.sessStart()
+			h.sessModel()
+		}
+	case evPrompt:
+		// The turn before ended on a failure still watched, with no hook: the state
+		// comparison starts over, so this turn's running goes.
+		if f := strings.Fields(sys.Line(h.run(h.Sid+".aw"), 1)); len(f) > 1 && f[1] != h.Tid {
+			h.turnEnded()
+		}
+		h.newTurn(h.Prompt)
+	case evModelEnd:
+		if rollout != "" && wire.IsID(h.Tid) {
+			h.failWatch("cx", rollout, h.Tid)
+		}
+	case evStop:
+		h.noteTurn()
+		if h.titleReply() {
+			return
+		}
+		if plan := h.codexPlan(rollout); plan != "" {
+			// The turn ended on "Implement this plan?": a question, not a done; answered in
+			// Codex's window.
+			h.MsgF = plan
+			h.ask("codex_plan", wire.Param{K: "plan", V: plan})
+			h.alert("question")
+			h.planOpen(plan)
+			h.turnEnded()
+			h.usageReport()
+			h.turnCleanup()
+		} else if rollout != "" && goalActive(rollout) {
+			h.usageReport()
+			h.TGoal = "active"
+			h.sendState("background", h.turnParams("background", "", false))
+			h.TGoal = ""
+			h.goalLater(rollout)
+			h.turnCleanup()
+		} else {
+			h.stopFlow()
+		}
+		h.sessTurn("idle", "")
+	}
+}
+
+// codexNotify is the notify program of an older Codex: one event, its words in an argument.
+type codexNotify struct{ script }
+
+func (codexNotify) app() string { return codex{}.app() }
+
+func (codexNotify) reads() []string {
+	return strings.Fields("type cwd last-assistant-message input-messages.0")
+}
+
+func (codexNotify) event(h *Hook) event {
+	h.Event = "notify"
+	return evOther
+}
+
+// input: Codex may leave standard input open.
+func (codexNotify) input(args []string, _ io.Reader) string {
+	if len(args) > 0 && len(args[len(args)-1]) <= maxInput {
+		return args[len(args)-1]
+	}
+	return ""
+}
+
+func (codexNotify) on(h *Hook) {
+	if h.In.Kind == "agent-turn-complete" && !hasAny(h.In.FirstInput, "Generate a concise, single-line task title") {
+		h.MsgF = h.Last
+		h.prep(nil)
+		h.alert("done")
+	}
+}

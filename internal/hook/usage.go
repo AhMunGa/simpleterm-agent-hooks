@@ -153,12 +153,12 @@ func (h *Hook) claudeUsage() *usageLine {
 	} else {
 		return nil
 	}
-	u.Reached = h.Event == "StopFailure" && in.Err == "rate_limit"
+	u.Reached = h.Ev == evFail && in.Err == "rate_limit"
 	f := h.run(h.Sid + ".win")
 	line := sys.Line(f, 1)
 	was := line
 	// They name the model in use: what was known before no longer holds.
-	if h.Event == "SessionStart" || h.Event == "PostModelSwitch" {
+	if h.Ev == evStart || h.Ev == evSwitch {
 		was = ""
 	}
 	ok := u.claudeWin(model, was)

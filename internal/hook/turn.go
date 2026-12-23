@@ -739,7 +739,7 @@ func (h *Hook) stopFlow() {
 // Claude Code there is no evidence that one comes, but its Stop is checked too.
 func (h *Hook) titleReply() bool {
 	r := strings.TrimLeft(h.Last, " ")
-	return h.Event == "Stop" && (h.Agent == "codex" || h.Agent == "claude") && (strings.HasPrefix(r, "{\\\"title\\\":") || strings.HasPrefix(r, "{\"title\":"))
+	return h.Ev == evStop && (h.Agent == "codex" || h.Agent == "claude") && (strings.HasPrefix(r, "{\\\"title\\\":") || strings.HasPrefix(r, "{\"title\":"))
 }
 
 // turnOther is true when the event names a turn other than the one the mark has: the

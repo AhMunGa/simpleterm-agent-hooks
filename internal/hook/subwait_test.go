@@ -46,7 +46,10 @@ type subAsk struct {
 }
 
 // fakeAgent is the adapter of the world: the engine asks it as any other.
-type fakeAgent struct{ w *subWorld }
+type fakeAgent struct {
+	script
+	w *subWorld
+}
 
 func (f fakeAgent) asks(*Hook) []subAsker { return f.w.may }
 func (f fakeAgent) watch(h *Hook) Watch   { return Watch{Pid: f.w.agent, At: h.Start, Asked: h.SubID} }
@@ -85,7 +88,7 @@ func newSubWorld(t *testing.T) *subWorld {
 	w.tun = costLink(t, w.h, idT, newFake(t).URL, false, true)
 	w.h.Agent, w.h.AwSid, w.h.AwWho = "fake", "s1", "m"
 	oldSpawn, oldPid, oldAlive, oldPause, oldBooted := spawnFed, selfPid, alive, pause, booted
-	agents["fake"] = fakeAgent{w}
+	agents["fake"] = fakeAgent{w: w}
 	spawnFed = func(_ string, _ *os.File, args ...string) error {
 		w.wg.Go(func() { RunJobs(args[1]) })
 		return nil
@@ -769,14 +772,17 @@ func TestFilesThroughSys(t *testing.T) {
 	}
 }
 
-// The engine of requests knows no agent by name: what one does differently is in its file.
+// The engine knows no agent by name: what one does differently is in its file.
 func TestEngineNamesNoAgent(t *testing.T) {
-	for _, f := range []string{"subwait.go", "waits.go"} {
+	for _, f := range []string{"subwait.go", "waits.go", "hook.go", "run.go", "input.go"} {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for name := range agents {
+		for name, a := range agents {
+			if _, ok := a.(script); ok {
+				continue
+			}
 			if strings.Contains(string(b), strconv.Quote(name)) {
 				t.Errorf("%s names %q", f, name)
 			}

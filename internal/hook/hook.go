@@ -24,7 +24,8 @@ import (
 // Hook is one run. Its exported fields go to a background child with the job
 // (job.go); strings named ...F are JSON-escaped and whole.
 type Hook struct {
-	Agent, App, Mode, Event string
+	Agent, App, Mode, Event string // Event: as the agent calls it
+	Ev                      event
 	StDir                   string
 	T0                      time.Time // when the run began
 	Start, Now, TS          int64     // seconds: the run's, this step's, the event's

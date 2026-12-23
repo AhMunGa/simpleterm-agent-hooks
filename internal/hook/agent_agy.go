@@ -1,10 +1,15 @@
 package hook
 
 import (
+	"io"
+	"os"
+	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/fault"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
@@ -21,14 +26,16 @@ import (
 // its turn beside it. The screen is only tested; it is never stored, logged or sent.
 type agy struct{}
 
+func (agy) app() string { return "antigravity" }
+
 // Every call comes under its own conversation.
 func (agy) asks(*Hook) []subAsker { return nil }
 
 func (agy) ends(h *Hook) ending {
-	switch h.Event {
-	case "PreToolUse", "PreInvocation":
+	switch h.Ev {
+	case evToolStart, evModelStart:
 		return ending{what: endTurn, out: "terminal"}
-	case "PostToolUse":
+	case evToolEnd:
 		return ending{}
 	}
 	return endsUsual(h)
@@ -155,4 +162,251 @@ func (agy) window(h *Hook, w *Watch) window {
 			}
 			return seeMine
 		}}
+}
+
+// --- its events ---------------------------------------------------------------------------------
+
+func (agy) reads() []string {
+	w := strings.Fields("conversationId toolCall.name toolCall.args.CommandLine toolCall.args.questions.0.question toolCall.args.Path " +
+		"toolCall.args.ServerName toolCall.args.ToolName toolCall.args.ArtifactMetadata.RequestFeedback terminationReason error fullyIdle " +
+		"executionNum transcriptPath lastUserInput invocationNum initialNumSteps modelName rootConversationId")
+	for k := range 8 {
+		w = append(w, "workspacePaths."+strconv.Itoa(k))
+	}
+	return w
+}
+
+// event: its hooks name their event on the command line.
+func (agy) event(h *Hook) event {
+	h.Event = h.Mode
+	return usualEvents[h.Event]
+}
+
+func (agy) unread(*Hook) bool                        { return true }
+func (agy) input(_ []string, stdin io.Reader) string { return readInput(stdin) }
+
+func (agy) runBy(mode string) (agent, as string) { return "", mode }
+
+// prompts: every call may ask, for the hook comes before its permission policy.
+func (agy) prompts(h *Hook) prompting {
+	switch {
+	case h.Ev != evToolStart && h.Ev != evToolEnd:
+		return noPrompt
+	case h.Tool == "ask_question":
+		return isPrompt
+	}
+	return mayPrompt
+}
+
+// early: PreInvocation runs before every model call; only the first of a turn is its start. A later one
+// still ends the session's kept waits (the answer to ask_question) and heals the usage entry (usageAsk).
+func (agy) early(h *Hook) reach {
+	if h.Ev != evModelStart || h.In.Invocation == "" || h.In.Invocation == "0" {
+		return reachAll
+	}
+	h.callsOver(h.AwSid+"."+h.AwWho+".", false)
+	h.usageAsk()
+	if !hasWaits(h.runDir(), "agy."+h.AwSid) {
+		return reachNone
+	}
+	return reachWaits
+}
+
+// enter: a sub-agent's hooks come under its own id (measured on 1.5.16).
+func (agy) enter(h *Hook) bool {
+	switch h.Ev {
+	case evModelStart, evStop:
+		if p := h.agyUp(); p != "" {
+			if h.Ev == evStop && h.agyLift(p) {
+				h.sendState("sub_stop", nil)
+			}
+			return false
+		}
+		// A sub-agent's first model call may come before its record has a line: no steps and
+		// no input (a person's first call has 1 and the prompt).
+		return h.Ev != evModelStart || h.In.Steps != "0" || h.In.LastInput != ""
+	case evToolStart, evToolEnd:
+		// A sub-agent's conversation (invoke_subagent) asks on its session's screen: a call of it
+		// that agy may ask about is its session's (agyCall). Nothing else of it is kept.
+		if p := h.agyUp(); p != "" {
+			return h.Ev == evToolStart && h.Tool != "write_file" && h.agyLift(p)
+		}
+	}
+	return true
+}
+
+// agyUp is the session that a sub-agent's conversation of Antigravity CLI belongs to, "" for a
+// session's own: 1.6.3 names it in every hook, an older one in the sub-agent's record.
+func (h *Hook) agyUp() string {
+	p := h.In.Root
+	if !wire.IsID(p) {
+		p = agyParent(inputFile(h.TPath))
+	}
+	if p == h.RawSid {
+		return ""
+	}
+	return p
+}
+
+// agyLift makes the hook its session's, the sub-agent named as the session's own record has it.
+func (h *Hook) agyLift(parent string) bool {
+	id := h.RawSid
+	if !h.liftTo(parent) {
+		return false
+	}
+	h.SubType = "subagent"
+	if t, ok := readAgyTurn(inputFile(strings.ReplaceAll(h.TPath, id, parent))); ok && t.agents[id] != nil {
+		h.SubName = t.agents[id].role
+		first(&t.agents[id].kind, h.SubType)
+		h.SubType = t.agents[id].kind
+	}
+	return true
+}
+
+// inWorkspace tells whether a path is inside one of Antigravity's workspace folders. One
+// with a .. part, or none given, counts as outside.
+func (h *Hook) inWorkspace(esc string) bool {
+	p := jsonx.Path(esc)
+	if p == "" || has(strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == filepath.Separator }), "..") {
+		return false
+	}
+	// (Windows: \x and C:x are not absolute, and not below the folder agy runs in either.)
+	if !filepath.IsAbs(p) && !os.IsPathSeparator(p[0]) && filepath.VolumeName(p) == "" {
+		return true
+	}
+	for _, w := range h.In.Workspaces {
+		d := jsonx.Path(w)
+		if r, err := filepath.Rel(d, p); d != "" && err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (agy) on(h *Hook) {
+	in := &h.In
+	switch h.Ev {
+	case evToolStart, evToolEnd:
+		if h.Tool == "write_file" && in.Feedback == "true" {
+			// A plan for review (RequestFeedback): the Stop that ends this turn is its review.
+			h.keepFacts("plan.", "agyplan", "toolCall.", "stepIdx")
+			return
+		}
+		if h.Ev != evToolStart {
+			return
+		}
+		switch h.Tool {
+		case "ask_question":
+			if h.SubID != "" {
+				return
+			}
+			h.MsgF = in.Question
+			h.ask("agy_ask")
+			h.keepAlert(h.Rid, "n")
+			h.alert("question")
+		case "run_command", "write_file", "edit_file", "read_file", "call_mcp_tool":
+			// This hook runs before every call, before agy's permission policy: only with
+			// agy_wait > 0 (opt-in), and then only when no tunnel answers (an app that is
+			// connected sees agy's own prompt), does a request go out and wait. Else the pane is
+			// looked at for the window (agyCall). agy asks before a read only outside the
+			// workspace.
+			if len(h.Links) == 0 || (h.Tool == "read_file" && h.inWorkspace(in.Path)) {
+				return
+			}
+			d := in.Detail
+			first(&d, in.Path)
+			if h.Tool == "call_mcp_tool" {
+				d = in.Server + "/" + in.MTool
+			}
+			h.MsgF = "approve " + h.Tool + ": " + d
+			if h.SubID != "" || h.waitCap("agy") <= 0 {
+				h.agyCall()
+				return
+			}
+			if h.tunnelProbe() {
+				h.log("permission tunnel-answered: no request")
+				h.agyCall()
+				return
+			}
+			h.ask("agy_tool")
+			h.wait("permission", "relay")
+		}
+	case evModelStart:
+		// Antigravity has no prompt hook, and this one comes for a person's prompt, a
+		// background task's report and a scheduled run alike.
+		h.noteTurn()
+		if in.Invocation == "0" { // the turn's first model call
+			h.turnRuns()
+		} else {
+			h.sendState("running", nil)
+		}
+		h.sessTurn("running", in.LastInput)
+		h.usageAsk()
+	case evStop:
+		h.agyStop()
+	}
+}
+
+func (h *Hook) agyStop() {
+	in := &h.In
+	_ = sys.Remove(h.run(h.Sid + ".pend"))
+	h.noteTurn()
+	if in.Err == "null" {
+		in.Err = ""
+	}
+	if f := h.run(h.Sid + ".agyplan"); sys.IsFile(f) && in.FullyIdle != "false" && in.Err == "" {
+		// The turn ended on a plan for review: a question, decidable only on a v2 relay while
+		// no tunnel answers (if/hook-events#request-source).
+		h.addFacts(h.keptFacts("agyplan", time.Hour))
+		_ = sys.Remove(f)
+		h.MsgF = "approve plan"
+		h.ask("agy_plan")
+		if len(h.Links) > 0 {
+			h.wait("question", "agyplan")
+		}
+		h.turnEnded()
+		h.turnCleanup()
+		h.sessTurn("idle", "")
+		return
+	}
+	h.Last = ""
+	if in.Err != "" {
+		// The text is Google's API error, and no field tells the kind.
+		t, _ := readAgyTurn(inputFile(h.TPath))
+		h.TurnBy = t.by
+		h.failed(fault.Told{Text: jsonx.Decode(in.Err)}, in.Err)
+	} else if in.FullyIdle == "true" || in.FullyIdle == "false" {
+		// A turn a schedule woke rests while a schedule is left, and its last one is the quiet
+		// done of if/hook-events-scheduled#scheduled-end; any other turn with only schedules left is done.
+		t, _ := readAgyTurn(inputFile(h.TPath))
+		h.TurnBy = t.by
+		h.addFacts(append(t.crons, t.subs...))
+		h.takeTasks(append(t.crons, t.subs...))
+		h.Crons.Next = t.next
+		only := t.cmds == 0 && t.nsubs == 0 && t.sched > 0
+		switch {
+		case in.FullyIdle == "true" || (only && h.TurnBy != "schedule"):
+			h.MsgF = ""
+			h.prep(h.turnParams("done", "", false))
+			scope := "all"
+			if h.TurnBy == "schedule" {
+				scope = "tunnel"
+			}
+			h.send("done", h.Rid, scope, "", "")
+			h.turnEnded()
+		case only:
+			h.bgPause(false)
+		default:
+			// Commands that still run, or work the record does not name. A sub-agent reports
+			// back when it ends, so with one no done comes after bg_done_after; without, the
+			// wait is bounded as for a dev server.
+			for range max(t.cmds, 1-t.nsubs) {
+				h.BG = append(h.BG, bgTask{K: -1})
+			}
+			h.bgPause(false)
+		}
+	}
+	h.usageReport()
+	h.turnCleanup()
+	h.sessTurn("idle", in.LastInput)
 }
