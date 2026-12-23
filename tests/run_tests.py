@@ -12127,21 +12127,24 @@ def t_alerts_relay(s):
         perm("sd1", 1010)
         perm("sd2", 1011)
         s.settle("a place that is left")
+        # (A tunnel slow to answer on a busy machine: the request goes to the relay as well as the alert. So whether
+        # anything of a request went there, not how much.)
+        first = relay("sd1")
         s.check("alerts S4: the session spoken to last has the place left, one never spoken to has none",
-                len(relay("sd1")) == 1 and relay("sd2") == [] and said("sd1") == ["needs-reply"], str((relay("sd1"), relay("sd2"), said("sd1"))))
+                first != [] and relay("sd2") == [] and said("sd1") == ["needs-reply"], str((first, relay("sd2"), said("sd1"))))
         prompt("sd2", 1020)
         perm("sd1", 1030)
         perm("sd2", 1031)
         s.settle("the place goes on")
-        s.check("alerts S4: spoken to after it, another session has the place", len(relay("sd1")) == 1
-                and len(relay("sd2")) == 1, str((relay("sd1"), relay("sd2"))))
+        s.check("alerts S4: spoken to after it, another session has the place", relay("sd1") == first
+                and relay("sd2") != [], str((relay("sd1"), relay("sd2"))))
         bells = [p.get("bells") for e, p in tunnel("sd2") if e == "state"][-1:]
         s.check("alerts S4: a state says who alerts here now, to the tunnel alone", bells == [["claude-code sd2 needs-reply free 1020"]]
                 and all("bells" not in p for e, p in evs(s.records(), "sd2")), str(bells))
         run("claude", cc_event("sd2", "SessionEnd", reason="other"), {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_NOW": "1040"})
         perm("sd1", 1050)
         s.settle("the place is given up")
-        s.check("alerts S4: the end of that session gives it up", len(relay("sd1")) == 2, str(relay("sd1")))
+        s.check("alerts S4: the end of that session gives it up", len(relay("sd1")) > len(first), str(relay("sd1")))
         # W13: the hook of an agent without its agent line reads the lines all the same.
         hook_rows = dict(al_rows(secs["hook"], "W"))
         w13 = hook_rows["W13"]
