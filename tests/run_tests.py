@@ -7542,12 +7542,12 @@ def t_v2_window(s):
         done, out = finished(sub_agent, 20)
         s.settle("the look for a window that never comes")
         s.check("subagent: with no window its request is not sent, its hook ends at once and writes no mark",
-                done and out.strip() == "" and not perms() and not polls() and not list(run.glob("perm.win-1.%d" % sub_hook)),
+                done and out.strip() == "" and not asks() and not polls() and not list(run.glob("perm.win-1.%d" % sub_hook)),
                 "%r %d %s %s" % (out, len(perms()), sorted(p.name for p in run.glob("perm.*")), s.log_text()[-300:]))
         now = lambda: int(time.time() * 1000)
         def sub_seen():
             return [(p.get("sid"), (p.get("sub") or {}).get("id"), p["req"]["wait"], p["req"].get("can"), p["req"]["ask"].get("cmd"))
-                    for p in ((r.get("plain_json") or {}) for r in perms())]
+                    for p in ((r.get("plain_json") or {}) for r in asks())]
         shown = ("win-1", sub["agent_id"], "none", None)
         # The window comes up a moment after the hook ended, and is answered there.
         setup(["sent"])
@@ -7555,7 +7555,8 @@ def t_v2_window(s):
         done, out = finished(agent, 20)
         state(agent.pid, at=now())
         s.check("subagent: its request goes out as its window stands, with who asks, answered there alone",
-                done and out.strip() == "" and wait_for(perms, 20) and [x[:4] for x in sub_seen()] == [shown] and sub_seen()[0][4],
+                done and out.strip() == "" and wait_for(asks, 20) and [x[:4] for x in sub_seen()] == [shown] and sub_seen()[0][4]
+                and not perms(),
                 "%s %s" % (sub_seen(), s.log_text()[-300:]))
         state(agent.pid, status="busy", waiting_for=None, at=now())
         s.check("subagent: its end once the window closed", wait_for(lambda: [x["out"] for x in results()] == ["terminal"], 20), str(results()))
@@ -7568,7 +7569,7 @@ def t_v2_window(s):
                 req = json.loads(v2_perm(session="win-1", **sub))
                 s.run("claude", json.dumps({k: v for k, v in dict(req, hook_event_name="PostToolUse", tool_response={"stdout": ""}).items()
                                             if k != "permission_suggestions"}))
-            s.settle("the look at another request's window") if ran else wait_for(perms, 20)
+            s.settle("the look at another request's window") if ran else wait_for(asks, 20)
             s.check("subagent: behind another window its request is told%s" % (" not once its call ran" if ran else ""),
                     [x[:4] for x in sub_seen()] == ([] if ran else [shown]), "%s %s" % (sub_seen(), s.log_text()[-300:]))
             state(agent.pid, status="busy", waiting_for=None, at=now())

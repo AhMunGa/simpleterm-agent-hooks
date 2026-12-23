@@ -111,7 +111,7 @@ func (h *Hook) agyWatch() {
 			miss, fail = 0, 0
 			if !told {
 				told = true
-				h.tellWindow("agy_seen", "question", "n")
+				h.tellWindow("agy_seen", "n")
 			}
 		default:
 			fail = 0

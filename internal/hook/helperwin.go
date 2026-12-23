@@ -83,7 +83,7 @@ func (h *Hook) helperWatch(pid int) {
 			miss, fail = 0, 0
 			if !told && (s.at >= (h.Start-1)*1000 || time.Since(start) >= behind) {
 				told = true
-				h.helperTell()
+				h.tellWindow("claude_seen", "t")
 			}
 		case told:
 			fail = 0
@@ -97,18 +97,10 @@ func (h *Hook) helperWatch(pid int) {
 	}
 }
 
-// helperTell sends the request whose window stands now.
-func (h *Hook) helperTell() {
-	ev := "permission"
-	if h.Tool == "AskUserQuestion" {
-		ev = "question"
-	}
-	h.tellWindow("claude_seen", ev, "t")
-}
-
 // tellWindow sends the request of a window that is open now, and keeps it as a wait that match
-// ends (keepAlert).
-func (h *Hook) tellWindow(kind, ev, match string) {
+// ends (keepAlert). A question, as every request whose hook waits for no answer: a permission is
+// one that takes it (if/event-v2-request).
+func (h *Hook) tellWindow(kind, match string) {
 	h.Now = time.Now().Unix()
 	h.TS, h.Rid = h.Now, wire.RandHex(8)
 	// The links as they are now: the app may have connected since the call.
@@ -117,5 +109,5 @@ func (h *Hook) tellWindow(kind, ev, match string) {
 	h.flush()
 	h.log(kind+" rid="+h.Rid, "open")
 	h.keepAlert(h.Rid, match)
-	h.deliver(&Job{Ev: h.newEvent(ev, h.Rid), Scope: "all", Hold: h.holdRelays(ev, h.Rid)})
+	h.deliver(&Job{Ev: h.newEvent("question", h.Rid), Scope: "all", Hold: h.holdRelays("question", h.Rid)})
 }
