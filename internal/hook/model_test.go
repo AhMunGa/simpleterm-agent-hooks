@@ -258,6 +258,7 @@ func TestGrokTitle(t *testing.T) {
 		}
 	}
 	is("")
+	write("", "sessions", "w", "33333333", "updates.jsonl")
 	write(`{"generated_title":"By 1.x"}`, "sessions", "w", "33333333", "summary.json")
 	is("By 1.x")
 	write(`{"sessionId":"33333333","createdAtMs":1}`, "agent-host", "sessions", "33333333", "meta.json")
