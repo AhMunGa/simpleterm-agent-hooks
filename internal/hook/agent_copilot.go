@@ -129,10 +129,10 @@ func (copilot) event(h *Hook) event {
 	return usualEvents[h.Event]
 }
 
-// unread: Copilot runs postToolUse after every tool call, for nothing but ending a kept wait. And its
+// begins: Copilot runs postToolUse after every tool call, for nothing but ending a kept wait. And its
 // session's end clears the tab before anything else, but not for a Copilot CLI that another agent's session
 // ran (ours).
-func (copilot) unread(h *Hook) bool {
+func (copilot) begins(h *Hook) bool {
 	if h.Mode == "postToolUse" && !hasWaits(h.runDir(), "copilot") {
 		return false
 	}
@@ -289,27 +289,26 @@ func (copilot) on(h *Hook) {
 
 // --- its answers --------------------------------------------------------------------------------
 
-func (copilot) waitKey() string                                { return "claude_wait" }
-func (copilot) undecided(*Hook) string                         { return "" }
-func (copilot) sequences() bool                                { return false }
-func (copilot) questions() askFields                           { return usualQuestions }
-func (copilot) settles(*Hook) []string                         { return nil }
-func (copilot) others(*Hook, string) (ids []string, told bool) { return nil, false }
-func (copilot) cut() string                                    { return "gone" }
-func (copilot) stands(*Hook, int, string) standing             { return untold{} }
-func (copilot) give(*Hook, choice) string                      { return "" }
+func (copilot) waitKey() string                             { return "claude_wait" }
+func (copilot) undecided(*Hook) string                      { return "" }
+func (copilot) sequences() bool                             { return false }
+func (copilot) questions() askFields                        { return usualQuestions }
+func (copilot) others(*Hook, string) (ids, settle []string) { return nil, nil }
+func (copilot) cut() string                                 { return "gone" }
+func (copilot) shown(*Hook, int, string) standing           { return untold{} }
+func (copilot) give(*Hook, choice) string                   { return "" }
 
 // --- what is known of its sessions ---------------------------------------------------------------
 
-func (copilot) version(*Hook) (v, src string)                                    { return os.Getenv("COPILOT_CLI_BINARY_VERSION"), "env" }
-func (copilot) config() (name, usual string)                                     { return "COPILOT_HOME", "" }
-func (copilot) mode(h *Hook) string                                              { return h.PMode }
-func (copilot) since() func(h *Hook, dir, sid, file string) (*usageLine, string) { return nil }
-func (copilot) joins(_, _ string) bool                                           { return false }
-func (copilot) speaks() bool                                                     { return true }
-func (copilot) titles() bool                                                     { return false }
-func (copilot) lists() (tasks, schedules string)                                 { return "background_tasks", "session_crons" }
-func (copilot) doneWait() int64                                                  { return 0 }
+func (copilot) version(*Hook) (v, src string)                                     { return os.Getenv("COPILOT_CLI_BINARY_VERSION"), "env" }
+func (copilot) config() (name, usual string)                                      { return "COPILOT_HOME", "" }
+func (copilot) mode(h *Hook) string                                               { return h.PMode }
+func (copilot) usedIn() func(h *Hook, dir, sid, file string) (*usageLine, string) { return nil }
+func (copilot) joins(_, _ string) bool                                            { return false }
+func (copilot) speaks() bool                                                      { return true }
+func (copilot) titles() bool                                                      { return false }
+func (copilot) lists() (tasks, schedules string)                                  { return "background_tasks", "session_crons" }
+func (copilot) doneWait() int64                                                   { return 0 }
 func (copilot) verdict(l, turn string, at, cut int64) turnVerdict {
 	return copilotLine(l, turn, at, cut)
 }
@@ -388,7 +387,7 @@ func (copilot) endedBy(h *Hook) {
 	}
 }
 
-func (copilot) starts(l string) (turn string, is bool) {
+func (copilot) opens(l string) (turn string, is bool) {
 	if !strings.Contains(l, "\"type\":\"user.message\"") {
 		return "", false
 	}
@@ -524,3 +523,6 @@ var (
 	}
 	reCopStatus = regexp.MustCompile("\"statusCode\":([0-9]{3})[^0-9]")
 )
+
+func (copilot) signals(*Hook) bool { return false }
+func (copilot) work(*Hook, *Job)   {}

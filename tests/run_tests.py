@@ -9382,10 +9382,13 @@ def sub_claude_windows(a, w, check):
     a.request(B, "rm -rf cache")
     time.sleep(4)
     check("a request behind another's window is not told yet", ("rm -rf cache", B) not in w.app()[n:])
-    a.extra["SIMPLETERM_HOOK_TEST_HW_STUCK"] = "1"  # (60 s, for the request that comes now)
+    # Only its own wait counts, not how long the first has stood by now: a call that your rules allow would be said to ask.
+    a.extra["SIMPLETERM_HOOK_TEST_HW_STUCK"] = "4"  # (60 s, for the request that comes now)
     a.request(B, "rm -rf build")
-    wait_for(lambda: ("rm -rf build", B) in w.app()[n:], 8)
-    check("but one is when that one goes on and on", ("rm -rf build", B) in w.app()[n:])
+    time.sleep(2.5)
+    check("nor one that has just come, however long that one stands", ("rm -rf build", B) not in w.app()[n:])
+    wait_for(lambda: ("rm -rf build", B) in w.app()[n:], 10)
+    check("but it is when it has waited a minute itself", ("rm -rf build", B) in w.app()[n:])
     del a.extra["SIMPLETERM_HOOK_TEST_HW_STUCK"]
     a.state("busy")
     wait_for(lambda: w.stand() == 0, 8)

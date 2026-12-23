@@ -382,6 +382,8 @@ func TestAskScript(t *testing.T) {
 		{"python3", []string{"python3", "job.py"}, ""},
 		{"powershell", []string{"powershell", "-NoProfile", "-File", "C:\\ops\\Deploy.ps1"}, "Deploy.ps1"},
 		{"pwsh", []string{"pwsh", "-Command", "x.ps1"}, ""},
+		{"cmd", []string{"C:\\Windows\\system32\\cmd.exe", "/d", "/s", "/c", "simpleterm ask x"}, ""},
+		{"cmd", []string{"cmd", "/q", "/k", "ops\\deploy.bat"}, ""},
 	} {
 		d := filepath.Join(proc, pp)
 		if err := os.MkdirAll(d, 0o700); err != nil {

@@ -95,7 +95,7 @@ func (claude) window(h *Hook, w *Watch) window {
 				return seeNone
 			case told:
 				return seeMine
-			case h.ownWindow(s) || (stood && h.othersWait(key)):
+			case h.ownWindow(s) || (stood && !w.long() && len(h.subWaits(key)) > 0):
 				free = time.Time{}
 				return seeOther
 			case !stood:
@@ -111,17 +111,10 @@ func (claude) window(h *Hook, w *Watch) window {
 		}}
 }
 
-// othersWait tells whether the window that stands may be of another sub-agent's request that is known.
-// Not for good: nothing shows that a call was allowed, and one that runs on (a server) would hide who
-// asks behind it. A request too many is better then than one nobody hears of.
-func (h *Hook) othersWait(key string) bool {
-	for _, w := range h.subWaits(key) {
-		if w.age < testSeconds("HW_STUCK", 60) {
-			return true
-		}
-	}
-	return false
-}
+// long tells whether the request waits longer than a call may be hidden behind another's window. Nothing
+// shows that the other was allowed, and one that runs on (a server) would hide for good who asks behind it:
+// a request too many is better then than one nobody hears of.
+func (w *Watch) long() bool { return time.Since(time.Unix(w.At, 0)) >= testSeconds("HW_STUCK", 60) }
 
 // claudeResult tells when the call that asks has its result, one that was refused too, which no hook
 // tells. The request does not name its call: the subagent's transcript has it, with the same input.
@@ -227,7 +220,7 @@ func (claude) reads() []string { return strings.Fields(claudeFields) }
 
 func (claude) event(h *Hook) event { return usualEvents[h.Event] }
 
-func (claude) unread(*Hook) bool                        { return true }
+func (claude) begins(*Hook) bool                        { return true }
 func (claude) input(_ []string, stdin io.Reader) string { return readInput(stdin) }
 
 // runBy: Grok Build runs Claude Code plugins' hooks: it sets GROK_HOOK_EVENT. GitHub Copilot CLI loads a
@@ -401,19 +394,18 @@ func (claude) on(h *Hook) {
 
 // --- its answers --------------------------------------------------------------------------------
 
-func (claude) waitKey() string                                { return "claude_wait" }
-func (claude) undecided(*Hook) string                         { return "" }
-func (claude) sequences() bool                                { return true }
-func (claude) settles(*Hook) []string                         { return nil }
-func (claude) others(*Hook, string) (ids []string, told bool) { return nil, false }
-func (claude) cut() string                                    { return "gone" }
+func (claude) waitKey() string                             { return "claude_wait" }
+func (claude) undecided(*Hook) string                      { return "" }
+func (claude) sequences() bool                             { return true }
+func (claude) others(*Hook, string) (ids, settle []string) { return nil, nil }
+func (claude) cut() string                                 { return "gone" }
 
 func (claude) questions() askFields {
 	return askFields{path: "tool_input.questions", q: "question", label: "label", free: true, object: true}
 }
 
-// stands: its session file tells of the window (claudeWindow).
-func (claude) stands(h *Hook, pid int, _ string) standing {
+// shown: its session file tells of the window (claudeWindow).
+func (claude) shown(h *Hook, pid int, _ string) standing {
 	w := &claudeWindow{h: h, pid: pid}
 	w.setMark()
 	return w
@@ -462,7 +454,7 @@ func (claude) speaks() bool                                     { return true }
 func (claude) titles() bool                                     { return true }
 func (claude) lists() (tasks, schedules string)                 { return "background_tasks", "session_crons" }
 func (claude) doneWait() int64                                  { return 3 }
-func (claude) starts(string) (turn string, is bool)             { return "", false }
+func (claude) opens(string) (turn string, is bool)              { return "", false }
 func (claude) verdict(string, string, int64, int64) turnVerdict { return turnVerdict{} }
 func (claude) records(*Hook, string) bool                       { return inTerminal() }
 func (claude) served() bool                                     { return false }
@@ -503,7 +495,7 @@ func (claude) title(h *Hook) string {
 	return lastNamed(inputFile(h.TPath), "\"type\":\"ai-title\"", "aiTitle")
 }
 
-func (claude) since() func(h *Hook, dir, sid, file string) (*usageLine, string) {
+func (claude) usedIn() func(h *Hook, dir, sid, file string) (*usageLine, string) {
 	return func(h *Hook, _, sid, file string) (*usageLine, string) {
 		n, model, ok := usage.Claude(file)
 		if !ok {
@@ -540,3 +532,52 @@ func (claude) probe() *probe {
 		read: func(h *Hook, t *talk, ended bool) (usage.Report, string) { return t.line(h, ended, usage.ClaudeAnswer) },
 	}
 }
+
+// speaks7501: Claude Code 2.1.295+ reports itself through OSC 7501, and SimpleTerm then
+// follows that. It drops a hook's OSC 7501, so the hook writes a pause as one more OSC 9
+// value after the state (if/terminal-signals-bg). A guess from the environment and the
+// transcript's version.
+func (h *Hook) speaks7501() bool {
+	if os.Getenv("TMUX") != "" || os.Getenv("STY") != "" {
+		return false
+	}
+	switch strings.ToLower(os.Getenv("CLAUDE_CODE_DISABLE_TERMINAL_TITLE")) {
+	case "", "0", "false":
+	default:
+		return false
+	}
+	f := inputFile(h.TPath)
+	if f == "" {
+		return false
+	}
+	s, cut, _ := sys.Tail(f, 65536)
+	v := strings.Split(lastVersion(s, cut), ".")
+	if len(v) < 3 {
+		return false
+	}
+	var n [3]int
+	for k := range n {
+		var err error
+		if n[k], err = strconv.Atoi(v[k]); err != nil {
+			return false
+		}
+	}
+	return n[0] > 2 || (n[0] == 2 && (n[1] > 1 || (n[1] == 1 && n[2] >= 295)))
+}
+
+func (h *Hook) askLater(j *Job) {
+	time.Sleep(time.Duration(j.N) * time.Second)
+	if !h.askOnce() {
+		return
+	}
+	h.keepAlert(h.Rid, "c "+h.ToolUseID)
+	h.deliver(&Job{Ev: h.newEvent("question", h.Rid), Scope: "all", Hold: h.holdRelays("question", h.Rid)})
+}
+
+func (claude) work(h *Hook, j *Job) {
+	if j.Kind == "askpre" {
+		h.askLater(j)
+	}
+}
+
+func (claude) signals(h *Hook) bool { return h.speaks7501() }

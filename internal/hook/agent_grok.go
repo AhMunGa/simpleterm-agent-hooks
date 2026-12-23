@@ -127,7 +127,7 @@ func (grok) event(h *Hook) event {
 	return usualEvents[h.Event]
 }
 
-func (grok) unread(*Hook) bool                        { return true }
+func (grok) begins(*Hook) bool                        { return true }
 func (grok) input(_ []string, stdin io.Reader) string { return readInput(stdin) }
 
 func (grok) runBy(mode string) (agent, as string) { return "", mode }
@@ -294,15 +294,14 @@ func (grok) on(h *Hook) {
 
 // --- its answers --------------------------------------------------------------------------------
 
-func (grok) waitKey() string                                { return "claude_wait" }
-func (grok) undecided(*Hook) string                         { return "" }
-func (grok) sequences() bool                                { return false }
-func (grok) questions() askFields                           { return usualQuestions }
-func (grok) settles(*Hook) []string                         { return nil }
-func (grok) others(*Hook, string) (ids []string, told bool) { return nil, false }
-func (grok) cut() string                                    { return "gone" }
-func (grok) stands(*Hook, int, string) standing             { return untold{} }
-func (grok) give(*Hook, choice) string                      { return "" }
+func (grok) waitKey() string                             { return "claude_wait" }
+func (grok) undecided(*Hook) string                      { return "" }
+func (grok) sequences() bool                             { return false }
+func (grok) questions() askFields                        { return usualQuestions }
+func (grok) others(*Hook, string) (ids, settle []string) { return nil, nil }
+func (grok) cut() string                                 { return "gone" }
+func (grok) shown(*Hook, int, string) standing           { return untold{} }
+func (grok) give(*Hook, choice) string                   { return "" }
 
 // --- what is known of its sessions ---------------------------------------------------------------
 
@@ -315,7 +314,7 @@ func (grok) speaks() bool                                     { return true }
 func (grok) titles() bool                                     { return false }
 func (grok) lists() (tasks, schedules string)                 { return "backgroundTasks", "sessionCrons" }
 func (grok) doneWait() int64                                  { return 3 }
-func (grok) starts(string) (turn string, is bool)             { return "", false }
+func (grok) opens(string) (turn string, is bool)              { return "", false }
 func (grok) verdict(string, string, int64, int64) turnVerdict { return turnVerdict{} }
 func (grok) probe() *probe                                    { return nil }
 func (grok) records(*Hook, string) bool                       { return inTerminal() }
@@ -350,7 +349,7 @@ func (grok) used(h *Hook) (u *usageLine, cost string) {
 	return nil, cost
 }
 
-func (grok) since() func(h *Hook, dir, sid, file string) (*usageLine, string) {
+func (grok) usedIn() func(h *Hook, dir, sid, file string) (*usageLine, string) {
 	return func(_ *Hook, dir, sid, _ string) (*usageLine, string) { return nil, usage.GrokCost(dir, sid) }
 }
 
@@ -397,3 +396,6 @@ func grokModel(s string) (model string) {
 	})
 	return model
 }
+
+func (grok) signals(*Hook) bool { return false }
+func (grok) work(*Hook, *Job)   {}

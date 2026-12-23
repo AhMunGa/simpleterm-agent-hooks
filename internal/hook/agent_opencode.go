@@ -53,7 +53,7 @@ func (openCode) reads() []string {
 
 func (openCode) event(h *Hook) event { return usualEvents[h.Event] }
 
-func (openCode) unread(*Hook) bool                        { return true }
+func (openCode) begins(*Hook) bool                        { return true }
 func (openCode) input(_ []string, stdin io.Reader) string { return readInput(stdin) }
 
 func (openCode) runBy(mode string) (agent, as string) { return "", mode }
@@ -139,31 +139,23 @@ func (openCode) undecided(*Hook) string { return "" }
 func (openCode) sequences() bool        { return false }
 func (openCode) questions() askFields   { return usualQuestions }
 
-// settles: always and reject settle the session's other open permission requests: these decisions are judged
-// by the requests open now. A question's reject settles only the question.
-func (openCode) settles(h *Hook) []string {
-	if h.Ev == evAsk {
-		return []string{"allow_scope", "deny", "deny_reason"}
-	}
-	return nil
-}
-
-// others: the plugin's bridge keeps them in run/oc.<session>.pending.
-func (openCode) others(h *Hook, id string) (ids []string, told bool) {
+// others: the plugin's bridge keeps them in run/oc.<session>.pending. Always and reject settle them too: these
+// decisions are judged by the requests open now.
+func (openCode) others(h *Hook, id string) (ids, settle []string) {
 	s, _ := sys.Head(h.run("oc."+h.Sid+".pending"), 16384)
 	sys.Lines(s, func(l string) {
 		if wire.IsID(l) && l != id {
 			ids = append(ids, l)
 		}
 	})
-	return ids, true
+	return ids, []string{"allow_scope", "deny", "deny_reason"}
 }
 
 // cut: the bridge ends the hook when its prompt was answered.
 func (openCode) cut() string { return "terminal" }
 
-// stands: Windows has no signal for the bridge to send. The request is open while the bridge keeps it.
-func (openCode) stands(h *Hook, _ int, id string) standing {
+// shown: Windows has no signal for the bridge to send. The request is open while the bridge keeps it.
+func (openCode) shown(h *Hook, _ int, id string) standing {
 	if sys.Windows && has(h.others(""), id) {
 		return ocPending{h, id}
 	}
@@ -203,23 +195,23 @@ func (openCode) give(_ *Hook, c choice) string {
 
 // --- what is known of its sessions ---------------------------------------------------------------
 
-func (openCode) version(h *Hook) (v, src string)                                  { return h.cachedVersion(h.Agent), "cache" }
-func (openCode) config() (name, usual string)                                     { return "", "" }
-func (openCode) mode(h *Hook) string                                              { return h.PMode }
-func (openCode) model(*Hook) (model, effort string)                               { return "", "" }
-func (openCode) title(h *Hook) string                                             { return h.OCTitle }
-func (openCode) used(*Hook) (u *usageLine, cost string)                           { return nil, "" }
-func (openCode) since() func(h *Hook, dir, sid, file string) (*usageLine, string) { return nil }
-func (openCode) startedBy(h *Hook) (report string)                                { return h.startedUsual() }
-func (openCode) joins(_, _ string) bool                                           { return false }
-func (openCode) endedBy(*Hook)                                                    {}
-func (openCode) titles() bool                                                     { return false }
-func (openCode) lists() (tasks, schedules string)                                 { return "background_tasks", "session_crons" }
-func (openCode) doneWait() int64                                                  { return 0 }
-func (openCode) starts(string) (turn string, is bool)                             { return "", false }
-func (openCode) verdict(string, string, int64, int64) turnVerdict                 { return turnVerdict{} }
-func (openCode) probe() *probe                                                    { return nil }
-func (openCode) served() bool                                                     { return true }
+func (openCode) version(h *Hook) (v, src string)                                   { return h.cachedVersion(h.Agent), "cache" }
+func (openCode) config() (name, usual string)                                      { return "", "" }
+func (openCode) mode(h *Hook) string                                               { return h.PMode }
+func (openCode) model(*Hook) (model, effort string)                                { return "", "" }
+func (openCode) title(h *Hook) string                                              { return h.OCTitle }
+func (openCode) used(*Hook) (u *usageLine, cost string)                            { return nil, "" }
+func (openCode) usedIn() func(h *Hook, dir, sid, file string) (*usageLine, string) { return nil }
+func (openCode) startedBy(h *Hook) (report string)                                 { return h.startedUsual() }
+func (openCode) joins(_, _ string) bool                                            { return false }
+func (openCode) endedBy(*Hook)                                                     {}
+func (openCode) titles() bool                                                      { return false }
+func (openCode) lists() (tasks, schedules string)                                  { return "background_tasks", "session_crons" }
+func (openCode) doneWait() int64                                                   { return 0 }
+func (openCode) opens(string) (turn string, is bool)                               { return "", false }
+func (openCode) verdict(string, string, int64, int64) turnVerdict                  { return turnVerdict{} }
+func (openCode) probe() *probe                                                     { return nil }
+func (openCode) served() bool                                                      { return true }
 
 // speaks: the plugin gives the session's title in the place of its last words.
 func (openCode) speaks() bool { return false }
@@ -230,3 +222,6 @@ func (openCode) speaks() bool { return false }
 func (openCode) records(h *Hook, f string) bool {
 	return h.OC.Claims != "" && h.SubParSession == "" && (hasRecord(f) || (h.Ev == evPrompt && h.OC.St))
 }
+
+func (openCode) signals(*Hook) bool { return false }
+func (openCode) work(*Hook, *Job)   {}

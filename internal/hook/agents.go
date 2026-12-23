@@ -19,10 +19,9 @@ type agent interface {
 type events interface {
 	// runBy is the agent whose hook this is in truth, and its mode; "": this one's.
 	runBy(mode string) (agent, as string)
-	// unread is what the event's name on the command line tells before the event is read; false: nothing is
-	// to be done.
-	unread(h *Hook) bool
-	// input is the event's text.
+	// begins does what cannot wait until the event is read; false: it need not be read, nothing is to be done.
+	begins(h *Hook) bool
+	// input is the event's text (alone too, where nothing is done with it: Skip).
 	input(args []string, stdin io.Reader) string
 	// reads are the fields of it that are used. Agents name the same things differently (parse).
 	reads() []string
@@ -31,13 +30,15 @@ type events interface {
 	// prompts tells whether it asks the person at the agent's prompt (a permission, a question, a form, a
 	// plan to review, the agent waiting for input) or keeps what a later one asks.
 	prompts(h *Hook) prompting
-	// early tells how far the event goes, before anything of it is kept.
+	// early does what comes before anything of the event is kept, and tells how far it goes.
 	early(h *Hook) reach
 	// enter comes when the waits it ends are over: a sub-agent's hook goes on as its session's. false: the
 	// hook ends here.
 	enter(h *Hook) bool
 	// on is what follows from it. (A sub-agent's start and end the engine tells itself.)
 	on(h *Hook)
+	// work is what on left for later (Job) in a kind of its own.
+	work(h *Hook, j *Job)
 }
 
 // event is what a hook tells of, whatever its agent calls it.
@@ -120,23 +121,23 @@ type requests interface {
 type answers interface {
 	// waitKey is the setting that tells how long a hook of it may wait for a device.
 	waitKey() string
-	// stands follows the agent's own window of request id while the hook waits; pid: the agent, 0 not known.
-	stands(h *Hook, pid int, id string) standing
+	// shown follows the agent's own window of request id while the hook waits; pid: the agent, 0 not known.
+	shown(h *Hook, pid int, id string) standing
 	// questions are the names its questions have in its event.
 	questions() askFields
-	// settles are the decisions that settle the session's other open requests too; nil: as the request says
-	// (wire.Meta.Aff).
-	settles(h *Hook) []string
-	// others are the session's requests that are open now but id; told: the agent tells of them.
-	others(h *Hook, id string) (ids []string, told bool)
+	// others are the session's requests that are open now but id, and the decisions that settle them too; nil:
+	// the agent does not tell of them.
+	others(h *Hook, id string) (ids, settle []string)
 	// cut is what became of a request whose hook the agent ended: "terminal" (answered there) or "gone".
 	cut() string
 	// give is the text that gives it a decision, "" when it has none for it.
 	give(h *Hook, c choice) string
 	// undecided is what it is told by a run that decides nothing, "": nothing.
 	undecided(h *Hook) string
-	// sequences: it passes the terminal sequences of a hook's answer on.
+	// sequences: it passes the terminal sequences of a hook's answer on. signals: it tells the terminal its state
+	// itself (OSC 7501), and a pause has to be said beside that.
 	sequences() bool
+	signals(h *Hook) bool
 }
 
 // sessions: what is known of the agent's sessions and their turns, from its events and its own records.
@@ -155,8 +156,8 @@ type sessions interface {
 	mode(h *Hook) string
 	// used is the session's context with the limits its files name, or its cost.
 	used(h *Hook) (u *usageLine, cost string)
-	// since reads the same of any session from its files, nil: they do not tell (openSessions).
-	since() func(h *Hook, dir, sid, file string) (*usageLine, string)
+	// usedIn reads the same of any session from its files, nil: they do not tell (openSessions).
+	usedIn() func(h *Hook, dir, sid, file string) (*usageLine, string)
 	// probe is how it is asked for its limits, nil: it cannot be.
 	probe() *probe
 
@@ -174,8 +175,8 @@ type sessions interface {
 	lists() (tasks, schedules string)
 	// doneWait is for how many seconds another event may still take a done back.
 	doneWait() int64
-	// starts tells whether a line of its record starts a turn, and verdict what one says of a turn (failWatch).
-	starts(line string) (turn string, is bool)
+	// opens tells whether a line of its record starts a turn, and verdict what one says of a turn (failWatch).
+	opens(line string) (turn string, is bool)
 	verdict(line, turn string, at, cut int64) turnVerdict
 }
 
@@ -337,7 +338,7 @@ func (script) handed(*Hook) string         { return "n" }
 func (script) app() string { return "script" }
 
 func (script) runBy(mode string) (agent, as string)     { return "", mode }
-func (script) unread(*Hook) bool                        { return true }
+func (script) begins(*Hook) bool                        { return true }
 func (script) input(_ []string, stdin io.Reader) string { return readInput(stdin) }
 func (script) reads() []string                          { return nil }
 func (script) event(*Hook) event                        { return evOther }
@@ -346,32 +347,34 @@ func (script) early(*Hook) reach                        { return reachAll }
 func (script) enter(*Hook) bool                         { return true }
 func (script) on(*Hook)                                 {}
 
-func (script) waitKey() string                                { return "claude_wait" }
-func (script) undecided(*Hook) string                         { return "" }
-func (script) sequences() bool                                { return false }
-func (script) questions() askFields                           { return usualQuestions }
-func (script) settles(*Hook) []string                         { return nil }
-func (script) others(*Hook, string) (ids []string, told bool) { return nil, false }
-func (script) cut() string                                    { return "gone" }
-func (script) stands(*Hook, int, string) standing             { return untold{} }
-func (script) give(*Hook, choice) string                      { return "" }
+func (script) waitKey() string                             { return "claude_wait" }
+func (script) undecided(*Hook) string                      { return "" }
+func (script) sequences() bool                             { return false }
+func (script) questions() askFields                        { return usualQuestions }
+func (script) others(*Hook, string) (ids, settle []string) { return nil, nil }
+func (script) cut() string                                 { return "gone" }
+func (script) shown(*Hook, int, string) standing           { return untold{} }
+func (script) give(*Hook, choice) string                   { return "" }
 
-func (script) version(*Hook) (v, src string)                                    { return "", "" }
-func (script) config() (name, usual string)                                     { return "", "" }
-func (script) mode(h *Hook) string                                              { return h.PMode }
-func (script) model(*Hook) (model, effort string)                               { return "", "" }
-func (script) title(*Hook) string                                               { return "" }
-func (script) used(*Hook) (u *usageLine, cost string)                           { return nil, "" }
-func (script) since() func(h *Hook, dir, sid, file string) (*usageLine, string) { return nil }
-func (script) startedBy(h *Hook) (report string)                                { return h.startedUsual() }
-func (script) joins(_, _ string) bool                                           { return false }
-func (script) endedBy(*Hook)                                                    {}
-func (script) speaks() bool                                                     { return true }
-func (script) titles() bool                                                     { return false }
-func (script) lists() (tasks, schedules string)                                 { return "background_tasks", "session_crons" }
-func (script) doneWait() int64                                                  { return 3 }
-func (script) starts(string) (turn string, is bool)                             { return "", false }
-func (script) verdict(string, string, int64, int64) turnVerdict                 { return turnVerdict{} }
-func (script) probe() *probe                                                    { return nil }
-func (script) records(*Hook, string) bool                                       { return false }
-func (script) served() bool                                                     { return false }
+func (script) version(*Hook) (v, src string)                                     { return "", "" }
+func (script) config() (name, usual string)                                      { return "", "" }
+func (script) mode(h *Hook) string                                               { return h.PMode }
+func (script) model(*Hook) (model, effort string)                                { return "", "" }
+func (script) title(*Hook) string                                                { return "" }
+func (script) used(*Hook) (u *usageLine, cost string)                            { return nil, "" }
+func (script) usedIn() func(h *Hook, dir, sid, file string) (*usageLine, string) { return nil }
+func (script) startedBy(h *Hook) (report string)                                 { return h.startedUsual() }
+func (script) joins(_, _ string) bool                                            { return false }
+func (script) endedBy(*Hook)                                                     {}
+func (script) speaks() bool                                                      { return true }
+func (script) titles() bool                                                      { return false }
+func (script) lists() (tasks, schedules string)                                  { return "background_tasks", "session_crons" }
+func (script) doneWait() int64                                                   { return 3 }
+func (script) opens(string) (turn string, is bool)                               { return "", false }
+func (script) verdict(string, string, int64, int64) turnVerdict                  { return turnVerdict{} }
+func (script) probe() *probe                                                     { return nil }
+func (script) records(*Hook, string) bool                                        { return false }
+func (script) served() bool                                                      { return false }
+
+func (script) signals(*Hook) bool { return false }
+func (script) work(*Hook, *Job)   {}

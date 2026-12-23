@@ -55,7 +55,7 @@ func Run(agent, mode string, args []string, stdin io.Reader) {
 	}
 	h.guard()
 	defer h.finish()
-	if !h.agent().unread(h) {
+	if !h.agent().begins(h) {
 		_, _ = io.Copy(io.Discard, stdin)
 		return
 	}
@@ -180,15 +180,6 @@ func (h *Hook) askOnce() bool {
 	q := h.In.Question
 	first(&q, h.In.Desc)
 	return h.once("q." + wire.Key(h.Sid+"|"+q))
-}
-
-func (h *Hook) askLater(j *Job) {
-	time.Sleep(time.Duration(j.N) * time.Second)
-	if !h.askOnce() {
-		return
-	}
-	h.keepAlert(h.Rid, "c "+h.ToolUseID)
-	h.deliver(&Job{Ev: h.newEvent("question", h.Rid), Scope: "all", Hold: h.holdRelays("question", h.Rid)})
 }
 
 // keepFacts saves this event's values that a later event of the session needs.
@@ -377,8 +368,6 @@ func (h *Hook) sessionOver() {
 	for _, e := range [...]string{".ownwin", ".cerr", ".fault", ".schedtasks", ".cronids", ".aw.sent"} {
 		_ = sys.Remove(h.run(h.Sid + e))
 	}
-	h.bgHandOut()
-	h.modelHandOut()
 	h.sessEnd()
 }
 

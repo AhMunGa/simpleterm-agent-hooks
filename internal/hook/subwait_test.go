@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -775,6 +776,17 @@ func TestFilesThroughSys(t *testing.T) {
 // The engine knows no agent by name: what one does differently is in its file.
 func TestEngineNamesNoAgent(t *testing.T) {
 	files, _ := filepath.Glob("*.go")
+	// Nor does it call what is in one agent's file, but for the answers that every agent has.
+	var own []string
+	for _, f := range files {
+		if strings.HasPrefix(f, "agent_") && !strings.HasSuffix(f, "_test.go") {
+			b, _ := os.ReadFile(f)
+			for _, m := range regexp.MustCompile("(?m)^func (?:\\(h \\*Hook\\) )?([A-Za-z0-9]+)\\(").FindAllSubmatch(b, -1) {
+				own = append(own, string(m[1]))
+			}
+		}
+	}
+	calls := regexp.MustCompile("(?:\\bh\\.|[^.A-Za-z0-9_ ]\\s*|\\n\\s+|[=,&|!(] )(" + strings.Join(own, "|") + ")\\(")
 	for _, f := range files {
 		if f == "agents.go" || strings.HasPrefix(f, "agent_") || strings.HasSuffix(f, "_test.go") {
 			continue
@@ -782,6 +794,9 @@ func TestEngineNamesNoAgent(t *testing.T) {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
+		}
+		for _, m := range calls.FindAllStringSubmatch(regexp.MustCompile("(?m)//.*$").ReplaceAllString(string(b), ""), -1) {
+			t.Errorf("%s calls %s, which is one agent's", f, m[1])
 		}
 		for name, a := range agents {
 			if _, ok := a.(script); ok {

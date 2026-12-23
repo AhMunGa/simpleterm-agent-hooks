@@ -229,14 +229,15 @@ func askScript() string {
 	if !tabid.IsShell(p.Comm) {
 		return ""
 	}
-	args := strings.Fields(t.Args(pp))
+	args, cmd := strings.Fields(t.Args(pp)), strings.EqualFold(sys.Base(p.Comm), "cmd")
 	for k := 1; k < len(args); k++ {
 		w := args[k]
 		switch strings.ToLower(w) {
-		case "-c", "-command", "-encodedcommand", "-ec", "/c":
+		case "-c", "-command", "-encodedcommand", "-ec", "/c", "/k":
 			return ""
 		}
-		if strings.HasPrefix(w, "-") || !strings.ContainsAny(w, "/\\.") {
+		// (cmd's switches begin with a slash.)
+		if strings.HasPrefix(w, "-") || (cmd && strings.HasPrefix(w, "/")) || !strings.ContainsAny(w, "/\\.") {
 			continue
 		}
 		n := askLine(filepath.Base(strings.ReplaceAll(w, "\\", "/")))

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"strconv"
+	"time"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
@@ -103,4 +105,11 @@ func TestMode(mode, agent string, a []string) {
 	default:
 		_, _ = os.Stderr.WriteString("unknown test mode\n")
 	}
+}
+
+func testSeconds(name string, def float64) time.Duration {
+	if v, err := strconv.ParseFloat(sys.TestEnv(name), 64); err == nil && v > 0 {
+		def = v
+	}
+	return time.Duration(def * float64(time.Second))
 }

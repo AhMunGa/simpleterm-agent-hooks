@@ -185,7 +185,7 @@ func (agy) event(h *Hook) event {
 	return usualEvents[h.Event]
 }
 
-func (agy) unread(*Hook) bool                        { return true }
+func (agy) begins(*Hook) bool                        { return true }
 func (agy) input(_ []string, stdin io.Reader) string { return readInput(stdin) }
 
 func (agy) runBy(mode string) (agent, as string) { return "", mode }
@@ -416,13 +416,12 @@ func (h *Hook) agyStop() {
 
 // --- its answers --------------------------------------------------------------------------------
 
-func (agy) waitKey() string                                { return "agy_wait" }
-func (agy) sequences() bool                                { return false }
-func (agy) questions() askFields                           { return usualQuestions }
-func (agy) settles(*Hook) []string                         { return nil }
-func (agy) others(*Hook, string) (ids []string, told bool) { return nil, false }
-func (agy) cut() string                                    { return "gone" }
-func (agy) stands(*Hook, int, string) standing             { return untold{} }
+func (agy) waitKey() string                             { return "agy_wait" }
+func (agy) sequences() bool                             { return false }
+func (agy) questions() askFields                        { return usualQuestions }
+func (agy) others(*Hook, string) (ids, settle []string) { return nil, nil }
+func (agy) cut() string                                 { return "gone" }
+func (agy) shown(*Hook, int, string) standing           { return untold{} }
 
 // undecided: it gets an explicit answer from every run. PreToolUse: allow, which leaves the call to its
 // permission policy; others {} (go on).
@@ -453,23 +452,23 @@ func (agy) give(_ *Hook, c choice) string {
 
 // --- what is known of its sessions ---------------------------------------------------------------
 
-func (agy) version(h *Hook) (v, src string)                                  { return h.cachedVersion(h.Agent), "cache" }
-func (agy) config() (name, usual string)                                     { return "", "" }
-func (agy) mode(h *Hook) string                                              { return h.PMode }
-func (agy) title(*Hook) string                                               { return "" }
-func (agy) used(*Hook) (u *usageLine, cost string)                           { return nil, "" }
-func (agy) since() func(h *Hook, dir, sid, file string) (*usageLine, string) { return nil }
-func (agy) startedBy(h *Hook) (report string)                                { return h.startedUsual() }
-func (agy) joins(_, _ string) bool                                           { return false }
-func (agy) endedBy(*Hook)                                                    {}
-func (agy) speaks() bool                                                     { return true }
-func (agy) titles() bool                                                     { return false }
-func (agy) lists() (tasks, schedules string)                                 { return "background_tasks", "session_crons" }
-func (agy) doneWait() int64                                                  { return 0 }
-func (agy) starts(string) (turn string, is bool)                             { return "", false }
-func (agy) verdict(string, string, int64, int64) turnVerdict                 { return turnVerdict{} }
-func (agy) records(*Hook, string) bool                                       { return inTerminal() }
-func (agy) served() bool                                                     { return false }
+func (agy) version(h *Hook) (v, src string)                                   { return h.cachedVersion(h.Agent), "cache" }
+func (agy) config() (name, usual string)                                      { return "", "" }
+func (agy) mode(h *Hook) string                                               { return h.PMode }
+func (agy) title(*Hook) string                                                { return "" }
+func (agy) used(*Hook) (u *usageLine, cost string)                            { return nil, "" }
+func (agy) usedIn() func(h *Hook, dir, sid, file string) (*usageLine, string) { return nil }
+func (agy) startedBy(h *Hook) (report string)                                 { return h.startedUsual() }
+func (agy) joins(_, _ string) bool                                            { return false }
+func (agy) endedBy(*Hook)                                                     {}
+func (agy) speaks() bool                                                      { return true }
+func (agy) titles() bool                                                      { return false }
+func (agy) lists() (tasks, schedules string)                                  { return "background_tasks", "session_crons" }
+func (agy) doneWait() int64                                                   { return 0 }
+func (agy) opens(string) (turn string, is bool)                               { return "", false }
+func (agy) verdict(string, string, int64, int64) turnVerdict                  { return turnVerdict{} }
+func (agy) records(*Hook, string) bool                                        { return inTerminal() }
+func (agy) served() bool                                                      { return false }
 
 func (agy) model(h *Hook) (m, e string) {
 	// Every hook's input names it (1.6.1); before that only the record.
@@ -624,3 +623,6 @@ func (h *Hook) agyEnv(c *exec.Cmd) error {
 	c.Env = sys.EnvWithout(c.Env, drop, add...)
 	return nil
 }
+
+func (agy) signals(*Hook) bool { return false }
+func (agy) work(*Hook, *Job)   {}

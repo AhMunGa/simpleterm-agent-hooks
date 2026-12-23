@@ -1,7 +1,6 @@
 package hook
 
 import (
-	"bytes"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -364,38 +363,6 @@ func (h *Hook) bgSummary() string {
 	return jsonx.Trim(s, 80, 320)
 }
 
-// speaks7501: Claude Code 2.1.295+ reports itself through OSC 7501, and SimpleTerm then
-// follows that. It drops a hook's OSC 7501, so the hook writes a pause as one more OSC 9
-// value after the state (if/terminal-signals-bg). A guess from the environment and the
-// transcript's version.
-func (h *Hook) speaks7501() bool {
-	if os.Getenv("TMUX") != "" || os.Getenv("STY") != "" {
-		return false
-	}
-	switch strings.ToLower(os.Getenv("CLAUDE_CODE_DISABLE_TERMINAL_TITLE")) {
-	case "", "0", "false":
-	default:
-		return false
-	}
-	f := inputFile(h.TPath)
-	if f == "" {
-		return false
-	}
-	s, cut, _ := sys.Tail(f, 65536)
-	v := strings.Split(lastVersion(s, cut), ".")
-	if len(v) < 3 {
-		return false
-	}
-	var n [3]int
-	for k := range n {
-		var err error
-		if n[k], err = strconv.Atoi(v[k]); err != nil {
-			return false
-		}
-	}
-	return n[0] > 2 || (n[0] == 2 && (n[1] > 1 || (n[1] == 1 && n[2] >= 295)))
-}
-
 // bgPause: the turn ended and the agent waits for background work or a schedule. Not
 // done: the state says background (or scheduled), unless the last message asks the user
 // something: then the user is told, as question. <session>.bg holds meanwhile: line 1
@@ -407,7 +374,7 @@ func (h *Hook) bgPause(ask bool) {
 	if ask {
 		msg, mark = jsonx.Trim(h.Last, 80, 320), "ask"
 	}
-	if h.inTab() && h.speaks7501() {
+	if h.inTab() && h.agent().signals(h) {
 		flag, h.BgVal = "screen", "bg_working"
 		if ask {
 			h.BgVal = "bg_question"
@@ -480,61 +447,24 @@ func (h *Hook) doneLater() {
 	h.later(Job{Kind: "done", N: w, A: []string{h.Rid}})
 }
 
-// lateDone is the child's side of doneLater, bgLater and goalLater: the event is made
-// then (a link refuses events more than 5 minutes old).
+// lateDone is the child's side of doneLater and bgLater: the event is made then (a link refuses events more
+// than 5 minutes old).
 func (h *Hook) lateDone(j *Job) {
 	f, line := h.run(h.Sid+".pend"), 1
-	switch j.Kind {
-	case "bgdone":
+	if j.Kind == "bgdone" {
 		f, line = h.run(h.Sid+".bg"), 3
-	case "goal":
-		f = h.run(h.Sid + ".goal")
 	}
+	h.doneUnless(j, f, line, func() bool { return false })
+}
+
+// doneUnless sends the done of job j when its time is over, unless its mark (line of file f) went before or
+// the agent went on.
+func (h *Hook) doneUnless(j *Job, f string, line int, on func() bool) {
 	mine := func() bool { return sys.Line(f, line) == j.A[0] }
 	// A wait of minutes ends early when it is over.
-	if !sys.Sleep(time.Duration(j.N)*time.Second, 15*time.Second, mine) {
-		return
-	}
-	if j.Kind == "goal" {
-		// Codex started the goal's next turn.
-		off, _ := sys.Uint(j.A[2])
-		if s, _ := sys.From(j.A[1], off, 16<<20); strings.Contains(s, "\"type\":\"task_started\"") {
-			return
-		}
-	}
-	if sys.Remove(f) == nil {
+	if sys.Sleep(time.Duration(j.N)*time.Second, 15*time.Second, mine) && !on() && sys.Remove(f) == nil {
 		h.sendAgain("done", "all")
 	}
-}
-
-// goalActive: while a Codex /goal is active Codex starts the next turn itself, and each
-// turn ends with a Stop; the turns between are not done (measured with 0.165.0).
-func goalActive(rollout string) bool {
-	active, called := false, false
-	sys.EachLine(rollout, func(l []byte) {
-		if bytes.Contains(l, []byte("\"type\":\"thread_goal_updated\"")) {
-			active, called = bytes.Contains(l, []byte("\"status\":\"active\"")), false
-		} else if bytes.Contains(l, []byte("\"name\":\"update_goal\"")) {
-			called = true
-		}
-	})
-	return active && !called
-}
-
-// goalLater: a goal can also end without a trace in the rollout, and then no next turn
-// starts. Codex starts one within milliseconds [measured]: if none started
-// codex_goal_check seconds after this Stop, the turn was the last and done goes then.
-func (h *Hook) goalLater(rollout string) {
-	off := sys.Size(rollout)
-	if len(h.Links) == 0 || off < 0 {
-		return
-	}
-	c := h.fork()
-	c.MsgF, c.TGoal = c.Last, ""
-	c.prep(c.turnParams("done", "", false))
-	_ = sys.Write(h.run(h.Sid+".goal"), h.Rid+"\n")
-	c.later(Job{Kind: "goal", N: h.confSecs("codex_goal_check"), A: []string{h.Rid, rollout, itoa(off)}})
-	h.adopt(c)
 }
 
 // stopDone is the done of the turn that just ended (what: what still runs, if anything).

@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"os"
@@ -58,7 +59,7 @@ func (codex) reads() []string {
 
 func (codex) event(h *Hook) event { return usualEvents[h.Event] }
 
-func (codex) unread(*Hook) bool                        { return true }
+func (codex) begins(*Hook) bool                        { return true }
 func (codex) input(_ []string, stdin io.Reader) string { return readInput(stdin) }
 
 func (codex) runBy(mode string) (agent, as string) { return "", mode }
@@ -175,14 +176,13 @@ func (codexNotify) on(h *Hook) {
 
 // --- its answers --------------------------------------------------------------------------------
 
-func (codex) waitKey() string                                { return "codex_wait" }
-func (codex) undecided(*Hook) string                         { return "" }
-func (codex) sequences() bool                                { return false }
-func (codex) questions() askFields                           { return usualQuestions }
-func (codex) settles(*Hook) []string                         { return nil }
-func (codex) others(*Hook, string) (ids []string, told bool) { return nil, false }
-func (codex) cut() string                                    { return "gone" }
-func (codex) stands(*Hook, int, string) standing             { return untold{} }
+func (codex) waitKey() string                             { return "codex_wait" }
+func (codex) undecided(*Hook) string                      { return "" }
+func (codex) sequences() bool                             { return false }
+func (codex) questions() askFields                        { return usualQuestions }
+func (codex) others(*Hook, string) (ids, settle []string) { return nil, nil }
+func (codex) cut() string                                 { return "gone" }
+func (codex) shown(*Hook, int, string) standing           { return untold{} }
 
 func (codex) give(h *Hook, c choice) string {
 	switch c.act {
@@ -207,7 +207,7 @@ func (codex) speaks() bool                                   { return true }
 func (codex) titles() bool                                   { return true }
 func (codex) lists() (tasks, schedules string)               { return "background_tasks", "session_crons" }
 func (codex) doneWait() int64                                { return 0 }
-func (codex) starts(string) (turn string, is bool)           { return "", false }
+func (codex) opens(string) (turn string, is bool)            { return "", false }
 func (codex) verdict(l, turn string, _, _ int64) turnVerdict { return codexLine(l, turn) }
 func (codex) served() bool                                   { return false }
 
@@ -248,7 +248,7 @@ func (codex) used(h *Hook) (u *usageLine, cost string) {
 	return nil, ""
 }
 
-func (codex) since() func(h *Hook, dir, sid, file string) (*usageLine, string) {
+func (codex) usedIn() func(h *Hook, dir, sid, file string) (*usageLine, string) {
 	return func(_ *Hook, _, _, file string) (*usageLine, string) {
 		if c, _, ok, _ := usage.Codex(file); ok {
 			return &usageLine{ctx: c.Used, win: c.Win, src: "rollout", baseline: 12000}, ""
@@ -412,3 +412,49 @@ var (
 	reApproval   = regexp.MustCompile("\"approval_policy\":\"([A-Za-z0-9._-]*)\"")
 	reSandbox    = regexp.MustCompile("\"sandbox_policy\":[{]\"type\":\"([A-Za-z0-9._-]*)\"")
 )
+
+// goalActive: while a Codex /goal is active Codex starts the next turn itself, and each
+// turn ends with a Stop; the turns between are not done (measured with 0.165.0).
+func goalActive(rollout string) bool {
+	active, called := false, false
+	sys.EachLine(rollout, func(l []byte) {
+		if bytes.Contains(l, []byte("\"type\":\"thread_goal_updated\"")) {
+			active, called = bytes.Contains(l, []byte("\"status\":\"active\"")), false
+		} else if bytes.Contains(l, []byte("\"name\":\"update_goal\"")) {
+			called = true
+		}
+	})
+	return active && !called
+}
+
+// goalLater: a goal can also end without a trace in the rollout, and then no next turn
+// starts. Codex starts one within milliseconds [measured]: if none started
+// codex_goal_check seconds after this Stop, the turn was the last and done goes then.
+func (h *Hook) goalLater(rollout string) {
+	off := sys.Size(rollout)
+	if len(h.Links) == 0 || off < 0 {
+		return
+	}
+	c := h.fork()
+	c.MsgF, c.TGoal = c.Last, ""
+	c.prep(c.turnParams("done", "", false))
+	_ = sys.Write(h.run(h.Sid+".goal"), h.Rid+"\n")
+	c.later(Job{Kind: "goal", N: h.confSecs("codex_goal_check"), A: []string{h.Rid, rollout, itoa(off)}})
+	h.adopt(c)
+}
+
+func (codex) work(h *Hook, j *Job) {
+	switch j.Kind {
+	case "plan":
+		h.planWatch(j.A[0])
+	case "goal":
+		h.doneUnless(j, h.run(h.Sid+".goal"), 1, func() bool {
+			// It started the goal's next turn.
+			off, _ := sys.Uint(j.A[2])
+			s, _ := sys.From(j.A[1], off, 16<<20)
+			return strings.Contains(s, "\"type\":\"task_started\"")
+		})
+	}
+}
+
+func (codex) signals(*Hook) bool { return false }

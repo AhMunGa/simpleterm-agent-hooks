@@ -139,7 +139,7 @@ func (h *Hook) wait(ev, mode string) {
 		parent: os.Getppid()}
 	r.pid, r.shells = agentPid()
 	h.RidUsed = true
-	r.w = h.agent().stands(h, r.pid, r.id)
+	r.w = h.agent().shown(h, r.pid, r.id)
 	// The agent may end the wait (Claude Code when a turn is interrupted, the OpenCode
 	// bridge when its prompt was answered): print nothing, leave the decision to it.
 	stop := sys.OnEnd(cancel)
@@ -510,7 +510,7 @@ func (r *request) judge(k *reqLink, v verdict) (choice, string) {
 		id = r.id
 	}
 	aff := m.Aff
-	if now := h.agent().settles(h); now != nil {
+	if _, now := h.agent().others(h, id); now != nil {
 		aff = now
 	}
 	switch {
@@ -721,7 +721,7 @@ func (r *request) reject(k *reqLink, why string) {
 		return
 	}
 	k.rejects++
-	if others, told := h.agent().others(h, r.id); told {
+	if others, settle := h.agent().others(h, r.id); settle != nil {
 		// The other open requests as they are now.
 		var f []jsonx.Line
 		for _, l := range h.Facts {

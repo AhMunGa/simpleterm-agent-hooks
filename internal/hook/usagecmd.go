@@ -77,14 +77,14 @@ func UsageRead(agent string, asJSON bool) int {
 // context of Claude Code and Codex, the cost of Grok Build. The session records name the files.
 func (h *Hook) openSessions(agent string) []usage.Session {
 	type rec struct {
-		since       func(h *Hook, dir, sid, file string) (*usageLine, string)
+		used        func(h *Hook, dir, sid, file string) (*usageLine, string)
 		agent, file string
 		at          time.Time
 	}
 	var all []rec
 	for n, a := range agents {
-		since := a.since()
-		if since == nil || (agent != "all" && agent != n) {
+		used := a.usedIn()
+		if used == nil || (agent != "all" && agent != n) {
 			continue
 		}
 		dir := filepath.Join(h.StDir, "sessions", a.app())
@@ -94,7 +94,7 @@ func (h *Hook) openSessions(agent string) []usage.Session {
 			if !ok {
 				continue
 			}
-			r := rec{since: since, agent: n, file: filepath.Join(dir, b)}
+			r := rec{used: used, agent: n, file: filepath.Join(dir, b)}
 			for _, x := range [...]string{".json", ".beat"} {
 				if st, err := sys.Stat(r.file + x); err == nil && st.ModTime().After(r.at) {
 					r.at = st.ModTime()
@@ -118,7 +118,7 @@ func (h *Hook) openSessions(agent string) []usage.Session {
 			a.Dir, a.Var = filepath.Clean(p), g["cfg.var"]
 		}
 		e := usage.NewSession(a, g["sid"])
-		u, cost := r.since(h, a.Dir, g["sid"], inputFile(g["tpath"]))
+		u, cost := r.used(h, a.Dir, g["sid"], inputFile(g["tpath"]))
 		if cost != "" {
 			e.Cost = []byte(strings.TrimPrefix(cost, ",\"cost\":"))
 		}

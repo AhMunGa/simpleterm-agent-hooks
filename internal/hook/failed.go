@@ -113,7 +113,7 @@ type turnVerdict struct {
 }
 
 // recordStart is where a watch of a record reads from: its last MiB, after the last
-// line there that starts a turn (starts).
+// line there that starts a turn (opens).
 func (h *Hook) recordStart(file string, size int64) (off int64, turn string, ok bool) {
 	base := max(size-recordMax, 0)
 	s, err := sys.From(file, base, size-base)
@@ -133,7 +133,7 @@ func (h *Hook) recordStart(file string, size int64) (off int64, turn string, ok 
 			skip = false
 			return true
 		}
-		if t, is := h.agent().starts(l); is {
+		if t, is := h.agent().opens(l); is {
 			off, turn = int64(at+len(l)+1), t
 		}
 		return true
@@ -168,7 +168,7 @@ func (h *Hook) recordScan(file string, off int64, turn string, cut int64, last b
 	return r, off + int64(n), true
 }
 
-// failWatch starts the watch of a record; turn: "" where the record alone names it (starts).
+// failWatch starts the watch of a record; turn: "" where the record alone names it (opens).
 func (h *Hook) failWatch(file, turn string) {
 	size := sys.Size(file)
 	if len(h.Links) == 0 || size < 0 {
