@@ -9916,7 +9916,7 @@ def t_v2_tab(s):
             ("cx-rec-exec-tmux", dict(cx_tm, SIMPLETERM="1"), on_screen("codex exec x y"), False, None),
             # Another app's app-server (an IDE's): a conversation as any other.
             ("cx-rec-appserver", stale, {80: {"ppid": 1, "comm": "-zsh"}, 500: {"ppid": 501, "comm": "sh"},
-                                         501: {"ppid": 80, "comm": "codex", "args": "codex app-server --analytics-default-enabled"}}, True, None),
+                                         501: {"ppid": 80, "comm": "codex", "args": "codex app-server --analytics-default-enabled"}}, True, "unknown"),
             # Codex's daemon without --managed-daemon (a binary that predates it): its SIMPLETERM, as before.
             ("cx-rec-daemon-noflag", stale, {80: {"ppid": 1, "comm": "-zsh"}, 500: {"ppid": 501, "comm": "sh"},
                                              501: {"ppid": 1, "comm": "codex", "args": "codex app-server --listen unix://"}}, True, "tmux"),
@@ -10521,18 +10521,13 @@ def t_opencode_tab_events(s):
                 sv == ["running", "running"] and not tunnel("done", "ses_v"), str(sv))
         s.check("opencode records: View leaves the record as the prompt made it", (record("ses_v") or {}).get("state") == "running",
                 str(record("ses_v")))
-        # No link and no SimpleTerm (the plugin only): the hook leaves before ~/.simpleterm/run as 0.9.0 did; a session
-        # that a SimpleTerm TUI names (oc_tab st) is recorded all the same.
+        # No link: a session is recorded all the same, whether a TUI names it or not.
         s.setup([])
-        run_dir = s.home / ".simpleterm" / "run"
-        shutil.rmtree(run_dir, ignore_errors=True)
         base = {"hook_event_name": "UserPromptSubmit", "cwd": d, "oc": "2", "prompt": "hi"}
         s.run("opencode", json.dumps(dict(base, session_id="ses_n1", oc_tab={"bind": "none"}), separators=(",", ":")))
-        s.check("opencode: no link, no SimpleTerm, no SimpleTerm TUI: the hook leaves before its run folder",
-                not run_dir.exists() and record("ses_n1") is None, str(list(run_dir.glob("*")) if run_dir.exists() else ""))
-        s.run("opencode", json.dumps(dict(base, session_id="ses_n2", oc_tab={"bind": "many", "n": 2, "cl": [], "st": True}),
-                                     separators=(",", ":")))
-        s.check("opencode records: no link, a session a SimpleTerm TUI names: recorded", record("ses_n2") is not None,
+        s.run("opencode", json.dumps(dict(base, session_id="ses_n2", oc_tab={"bind": "many", "n": 2, "cl": []}), separators=(",", ":")))
+        s.check("opencode records: no link, a session that no TUI names, or two do: recorded, its multiplexer unknown",
+                [(record(x) or {}).get("mux") for x in ("ses_n1", "ses_n2")] == ["unknown"] * 2,
                 str(list(rec.glob("*")) if rec.exists() else ""))
     finally:
         tun.terminate()
