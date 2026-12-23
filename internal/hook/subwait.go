@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -248,11 +249,25 @@ func (h *Hook) letGo() {
 	}
 	key, _ := h.session()
 	unlock := h.subLock(key)
-	err := sys.Remove(h.waitFile(h.Rid))
+	err := h.putAway(h.waitFile(h.Rid), "")
 	unlock()
 	if err == nil {
 		h.settle(key, "")
 	}
+}
+
+// putAway moves or, to "", removes a record. The error of one that is there no more is another hook's doing;
+// any other is told to the log: the record stays, and its end goes to nobody.
+func (h *Hook) putAway(f, to string) (err error) {
+	if to == "" {
+		err = sys.Remove(f)
+	} else {
+		err = sys.Rename(f, to)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		h.log("record stays "+filepath.Base(f), "err="+cleanID(err.Error()))
+	}
+	return err
 }
 
 // sweep looks after the requests of session key whose process was killed: another goes with them, or
@@ -302,7 +317,18 @@ func (h *Hook) takeOver(s subWait) bool {
 
 // settle brings the alert of session key in line with its sub-agents' requests: one while there is
 // any, none a moment after the last. Every change of a record calls it, with the rid of a fresh one.
-func (h *Hook) settle(key, fresh string) {
+func (h *Hook) settle(key, fresh string) { h.settleAfter(key, fresh, subJust) }
+
+// subGone is what the last requests to go were: one that waited just now, or only such as may have been
+// allowed long ago (Watch.Blind).
+type subGone int
+
+const (
+	subJust subGone = iota
+	subOld
+)
+
+func (h *Hook) settleAfter(key, fresh string, gone subGone) {
 	h.sweep(key)
 	f := h.run("sh." + key)
 	unlock := h.subLock(key)
@@ -324,8 +350,11 @@ func (h *Hook) settle(key, fresh string) {
 		// that may have been allowed in the terminal long ago.
 		known = known || (w.rid != fresh && (w.how == "held" || !w.w.Blind || w.age < subBlind))
 	}
-	ring := false
+	ring, old := false, false
 	switch {
+	case n == 0 && alert != "" && gone == subOld:
+		// Nothing the user knew of waited for a while: what comes next is news at once.
+		_, old = sys.Remove(f), true
 	case n == 0 && alert != "" && (!ending || age > subLost):
 		_ = sys.Write(f, alert+"\n"+id+"\n0\n")
 		h.later(Job{Kind: "subover", A: []string{key, alert}})
@@ -344,12 +373,16 @@ func (h *Hook) settle(key, fresh string) {
 		_ = sys.Write(f, sent+strconv.Itoa(selfPid())+"\n")
 	}
 	unlock()
-	if !ring {
+	if !ring && !old {
 		return
 	}
 	c := h.asSession(id)
 	if alert != "" {
 		c.over([]string{c.waitFile(alert)}, "terminal")
+	}
+	if old {
+		h.jobs = append(h.jobs, c.jobs...)
+		return
 	}
 	c.Rid = mine
 	c.prep(nil)
@@ -446,6 +479,7 @@ func (h *Hook) follow(f follow) {
 	start := time.Now()
 	from := start        // when its own window may have come up
 	var stands time.Time // since when it seems to stand, before it is told
+	var said time.Time   // when near was written
 	none, lost := 0, 0
 	end := func(out string) {
 		if f.rid != "" {
@@ -485,8 +519,15 @@ func (h *Hook) follow(f follow) {
 		if saw != seeLost {
 			lost = 0
 		}
-		if saw != seeMine && !stands.IsZero() {
+		if saw != seeMine {
 			stands = time.Time{}
+		}
+		// (Said again while it lasts: a mark counts for subNear.)
+		if near := f.rid == "" && (saw == seeMine || saw == seeMaybe); near && time.Since(said) > time.Second {
+			said = time.Now()
+			_ = sys.Write(f.near, "")
+		} else if !near && !said.IsZero() {
+			said = time.Time{}
 			_ = sys.Remove(f.near)
 		}
 		switch {
@@ -497,11 +538,10 @@ func (h *Hook) follow(f follow) {
 			}
 			if stands.IsZero() {
 				stands = at
-				_ = sys.Write(f.near, "")
 			}
 			if at.Sub(stands) >= sure {
 				h.tellWindow(f.kind, f.match)
-				f.rid, stands = h.Rid, time.Time{}
+				f.rid, stands, said = h.Rid, time.Time{}, time.Time{}
 				_ = sys.Remove(f.near)
 			}
 		case saw == seeLost:
@@ -514,7 +554,7 @@ func (h *Hook) follow(f follow) {
 				end("terminal")
 				return
 			}
-		case saw == seeOther:
+		case saw == seeOther || saw == seeMaybe:
 			from = time.Now()
 		case time.Since(from) >= f.first:
 			return

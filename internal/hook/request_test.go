@@ -17,7 +17,7 @@ func TestLoopTerminalFirst(t *testing.T) {
 	t.Setenv("USERPROFILE", d)
 	for _, moved := range []bool{false, true} {
 		h := New("claude", "")
-		h.Sid, h.Event = "race", "PermissionRequest"
+		h.Sid, h.Ev = "race", evAsk
 		if err := sys.MkPrivate(h.StDir, h.runDir()); err != nil {
 			t.Fatal(err)
 		}
@@ -28,7 +28,7 @@ func TestLoopTerminalFirst(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		k := &reqLink{l: &links.Link{ID: "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"}, waiting: true}
 		k.meta.Can = []string{"allow", "deny"}
-		r := &request{h: h, base: h.resNotes(), ctx: ctx, got: make(chan gotVerdict, 1), w: &claudeWindow{h: h}, links: []*reqLink{k},
+		r := &request{h: h, base: h.resNotes(), ctx: ctx, got: make(chan gotVerdict, 1), w: untold{}, links: []*reqLink{k},
 			deadline: time.Now().Add(20 * time.Second)}
 		r.got <- gotVerdict{k, verdict{r: "allow", x: "none"}}
 		if moved {

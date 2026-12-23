@@ -656,8 +656,6 @@ class Suite:
             ]
             if opts.get("kind"):
                 lines.append("kind=" + opts["kind"])
-            if opts.get("alerts"):
-                lines.append("alerts=" + opts["alerts"])
             if opts.get("tunnel_routing"):
                 lines.append("tunnel_routing=" + str(opts["tunnel_routing"]))
             text = "\n".join(lines + [""])
@@ -705,9 +703,8 @@ class Suite:
             # The tab identity (SimpleTerm if/hook-tab-identity) reads no other process and no tmux
             # server here: on the machine running the suite they are the user's. t_v2_tab hands it stand-ins.
             "SIMPLETERM_HOOK_TEST_IDBIN": "none",
-            # Where no session-alerts line applies a relay link whose file says no level is at needs-reply
-            # (if/session-alerts-file#default), which keeps a done or an error from it. The suite runs at all, so that a case's relay sees every
-            # event; a case of the levels themselves passes SIMPLETERM_HOOK_TEST_RELAY_LEVEL="" (NEEDS_REPLY).
+            # A session without a session-alerts line is silent but in a place left over (if/session-alerts-hook#places). The suite runs
+            # at all, so that a case's relay sees every event; a case of the levels themselves passes NEEDS_REPLY or OWN_RULE.
             "SIMPLETERM_HOOK_TEST_RELAY_LEVEL": "all",
             # One long poll is 25 s (poll_wait is no key since 0.19.0); the mock relays answer a poll the hook gave up only
             # when it is over, and every case waits for them at its end, so the suite polls 2 s at a time (a test build only).
@@ -1225,7 +1222,7 @@ def t_simpleterm_gating(s):
     _, out5, _, el = s.run("claude", stop, {"SIMPLETERM": "1"})
     s.check("gating: no links + SIMPLETERM=1 still signals", "state=done" in out5, out5)
     _, out6, _, el6 = s.run("claude", stop)
-    s.check("gating: no links + no SIMPLETERM is a quick no-op", out6 == "" and el6 < 1.5, "%.2fs" % el6)
+    s.check("gating: no links + no SIMPLETERM prints nothing, and is quick", out6 == "" and el6 < 1.5, "%.2fs" % el6)
 
 
 def t_hook_needs(s):
@@ -2863,6 +2860,18 @@ def write(path, text):
     return path
 
 
+def replace_q(tmp, path):
+    """os.replace, again for 2 seconds on Windows while a hook has the file open to read it."""
+    until = time.time() + 2
+    while True:
+        try:
+            return os.replace(tmp, path)
+        except PermissionError:
+            if os.name != "nt" or time.time() > until:
+                raise
+            time.sleep(0.02)
+
+
 def unlink_q(path):
     """Path.unlink(missing_ok=True) of Python 3.8+."""
     try:
@@ -4498,7 +4507,8 @@ V2_PIN = {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_RID": V2_RID, "SIMP
           "SIMPLETERM_HOOK_TEST_TS": V_TS, "SIMPLETERM_HOOK_TEST_TMS": V_TS + "123", "SIMPLETERM_HOOK_TEST_IV": V_IV}
 V2_LINK_NAMES = {LINK_A["id"][:8]: "relay1", LINK_B["id"][:8]: "relay2", LINK_T["id"][:8]: "tunnel"}
 # The relay level of the program where no session-alerts line applies (s.env runs the suite at all).
-NEEDS_REPLY = {"SIMPLETERM_HOOK_TEST_RELAY_LEVEL": ""}
+# A session without a line alerts at needs-reply (as one with a place left), or by the program's own rule.
+NEEDS_REPLY, OWN_RULE = {"SIMPLETERM_HOOK_TEST_RELAY_LEVEL": "needs-reply"}, {"SIMPLETERM_HOOK_TEST_RELAY_LEVEL": ""}
 
 
 def v2_links(s, names, tunnel_opts=None, relay1_opts=None, relay2_opts=None):
@@ -4575,6 +4585,8 @@ def v2_run_case(s, case, conf=None, want_n=0):
             link, ev, rid = f.name.split(".")[:3]
             if rid in (V2_RID, V2_URID):
                 text = f.read_bytes().decode("utf-8", "replace").replace(pv, '"pv":"@PV@"')
+                # A place left over says when its session got its prompt: this run's clock.
+                text = re.sub(r' free \d+ ', ' free @NOW@ ', text)
                 got.append("%s %s %s" % (V2_LINK_NAMES.get(link, link), ev, text))
         return sorted(got), outs
     finally:
@@ -7409,7 +7421,7 @@ def t_v2_window(s):
             tmp.write_text(json.dumps({"pid": pid, "sessionId": session, "cwd": "/home/u/api", "status": status,
                                        "waitingFor": waiting_for, "statusUpdatedAt": at, "updatedAt": at},
                                       ensure_ascii=not raw), encoding="utf-8")
-            os.replace(tmp, f)
+            replace_q(tmp, f)
 
         def start(session="win-1", env=None, proc=None, file_session=None, perm=None, **st):
             """The stand-in agent (its pid names the session file) and the hook under it. Claude Code
@@ -8402,10 +8414,11 @@ def t_v2_sessions(s):
     j = json.loads((sd / (ms + ".json")).read_text()) if (sd / (ms + ".json")).exists() else {}
     s.check("session: SessionStart's model and the settings' effort before any prompt",
             j.get("mdl") == "claude-opus-5-5" and j.get("eff") == "xhigh" and j.get("state") == "idle", str(j))
+    (sd / (ms + ".json")).write_text(json.dumps(dict(j, last_at=1793232000), separators=(",", ":")) + "\n")
     s.run("claude", mev("PostModelSwitch", from_model="claude-opus-5-5", to_model="claude-fable-5-2"), menv)
     j = json.loads((sd / (ms + ".json")).read_text())
-    s.check("session: PostModelSwitch rewrites mdl and eff, the state stays",
-            j.get("mdl") == "claude-fable-5-2" and j.get("eff") == "high" and j.get("state") == "idle", str(j))
+    s.check("session: PostModelSwitch rewrites mdl and eff, the state and the time of the last turn stay",
+            j.get("mdl") == "claude-fable-5-2" and j.get("eff") == "high" and j.get("state") == "idle" and j.get("last_at") == 1793232000, str(j))
     s.run("claude", mev("UserPromptSubmit", prompt="go"), menv)
     j = json.loads((sd / (ms + ".json")).read_text())
     s.check("session: a prompt keeps the model it cannot read again", j.get("mdl") == "claude-fable-5-2" and j.get("state") == "running", str(j))
@@ -8431,7 +8444,13 @@ def t_v2_sessions(s):
     name = hashlib.sha256(b"s:1").hexdigest()[:32]
     s.check("session: an id with ':' -> sha256 name", (sd / (name + ".json")).exists() and json.loads((sd / (name + ".json")).read_text()).get("sid") == "s:1")
     s.run("claude", json.dumps({"session_id": "no-st", "cwd": "/w", "hook_event_name": "UserPromptSubmit", "prompt": "x"}))
-    s.check("session: none without SIMPLETERM=1", not (sd / "no-st.json").exists())
+    s.check("session: one begun outside SimpleTerm is recorded alike", (sd / "no-st.json").exists())
+    shutil.rmtree(s.home / ".simpleterm" / "links", ignore_errors=True)
+    s.run("claude", json.dumps({"session_id": "no-link", "cwd": "/w", "hook_event_name": "UserPromptSubmit", "prompt": "x"}))
+    s.run("claude", json.dumps({"session_id": "no-link", "cwd": "/w", "hook_event_name": "Stop", "last_assistant_message": "All done."}))
+    rec = json.loads((sd / "no-link.json").read_text()) if (sd / "no-link.json").exists() else {}
+    s.check("session: and while no app is linked: its last words are there as one connects",
+            rec.get("last_words") == "All done." and rec.get("state") == "idle", str(rec))
     if not IS_WIN:
         s.run("opencode", json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "ses_oc2", "cwd": "/w", "oc": "2"}), env)
         s.check("session: none for OpenCode 2.x (D14)", not (s.home / ".simpleterm" / "sessions" / "opencode").exists())
@@ -8763,7 +8782,7 @@ class SubClaude(SubAgent):
         t = self.files / ("%d.tmp" % self.p.pid)
         t.write_text(json.dumps({"pid": self.p.pid, "sessionId": "win-1", "cwd": "/w", "status": status,
                                  "waitingFor": waits if status == "waiting" else None, "statusUpdatedAt": at}))
-        os.replace(t, self.files / ("%d.json" % self.p.pid))
+        replace_q(t, self.files / ("%d.json" % self.p.pid))
         return at
 
     def shown(self):
@@ -9370,6 +9389,39 @@ def sub_claude_windows(a, w, check):
     check("once that is answered, the request is", ("rm -rf dist", A) in w.app()[n:] and SUB_HELD in w.app()[n:])
     a.state("busy")
     wait_for(lambda: w.stand() == 0, 8)
+    # A window follows the one before with no word in the session file, and the call allowed there runs on (npm run dev).
+    n = len(w.app())
+    a.request(A, "npm run dev")
+    a.state("waiting")
+    wait_for(lambda: ("npm run dev", A) in w.app()[n:], 8)
+    time.sleep(2.2)  # (two that ask in the same second cannot be told apart)
+    a.request(B, "rm -rf cache")
+    time.sleep(4)
+    check("a request behind another's window is not told yet", ("rm -rf cache", B) not in w.app()[n:])
+    # Only its own wait counts, not how long the first has stood by now: a call that your rules allow would be said to ask.
+    a.extra["SIMPLETERM_HOOK_TEST_HW_STUCK"] = "4"  # (60 s, for the request that comes now)
+    a.request(B, "rm -rf build")
+    time.sleep(2.5)
+    check("nor one that has just come, however long that one stands", ("rm -rf build", B) not in w.app()[n:])
+    wait_for(lambda: ("rm -rf build", B) in w.app()[n:], 10)
+    check("but it is when it has waited a minute itself", ("rm -rf build", B) in w.app()[n:])
+    a.state("busy")
+    wait_for(lambda: w.stand() == 0, 8)
+    # The same behind the session's own window, whose call may have been allowed and run on.
+    n = len(w.app())
+    a.state("waiting")
+    a.hook(v2_perm("git push", session="win-1", **a.who(None)), wait=False)
+    time.sleep(2.2)
+    a.request(B, "rm -rf tmp")
+    time.sleep(2.5)
+    check("a request behind the session's own window is not told yet", ("rm -rf tmp", B) not in w.app()[n:])
+    wait_for(lambda: ("rm -rf tmp", B) in w.app()[n:], 10)
+    check("but it is when it has waited a minute there", ("rm -rf tmp", B) in w.app()[n:])
+    del a.extra["SIMPLETERM_HOOK_TEST_HW_STUCK"]
+    a.cmd[None] = "git push"
+    a.state("busy")
+    a.ran(None)
+    wait_for(lambda: w.stand() == 0, 8)
     # One tool of two calls, told apart by what they are given alone.
     n = len(w.app())
     for k in (1, 2):
@@ -9871,9 +9923,8 @@ def t_v2_tab(s):
         s.check("tab tb-cx-exec-ask: codex exec's permission request sends nothing and does not wait",
                 "tb-cx-exec-ask" not in plains(tctl("/_ctl/records")["records"]) and "tb-cx-exec-ask" not in plains(s.records()) and took < 4,
                 "%.1f s %s" % (took, s.log_text()[-300:]))
-        # The session record of a Codex hook (if/session-record#scope): in the daemon only for a TUI whose
-        # own environment has the marker (the one tied by its arguments, else the only TUI); SIMPLETERM of
-        # the daemon says nothing. Made at a prompt or a session's start only; one that is there is kept up.
+        # The session record of a Codex hook (if/session-record#scope): of every session, wherever it was
+        # begun, but for codex exec. Made at a prompt or a session's start only; one that is there is kept up.
         sd = s.home / ".simpleterm" / "sessions" / "codex"
         builtin = {80: {"ppid": 1, "comm": "-zsh"}, 500: {"ppid": 510, "comm": "sh"}, 510: tui({}, "codex --no-daemon")}
         marked = {"LC_SIMPLETERM_TAB": MK_A}
@@ -9887,16 +9938,16 @@ def t_v2_tab(s):
             ("cx-rec-sole", {}, daemon("cx-rec-sole", {510: tui(marked)}), True, None),
             ("cx-rec-sole-tmux", {}, daemon("cx-rec-sole-tmux", merged(in_tmux, {510: tui(marked, ppid=86)})), True, "tmux"),
             ("cx-rec-exact", {}, daemon("cx-rec-exact", {510: tui({}), 511: resumed("cx-rec-exact", marked)}), True, None),
-            ("cx-rec-nomark", stale, daemon("cx-rec-nomark", {510: tui({})}), False, None),
-            ("cx-rec-unbound", stale, daemon("cx-rec-unbound", {510: tui(marked), 511: tui({"LC_SIMPLETERM_TAB": MK_B})}), False, None),
-            ("cx-rec-noenv", stale, daemon("cx-rec-noenv", {510: {"ppid": 80, "comm": "codex", "args": "codex"}}), False, None),
+            ("cx-rec-nomark", stale, daemon("cx-rec-nomark", {510: tui({})}), True, None),
+            ("cx-rec-unbound", stale, daemon("cx-rec-unbound", {510: tui(marked), 511: tui({"LC_SIMPLETERM_TAB": MK_B})}), True, "unknown"),
+            ("cx-rec-noenv", stale, daemon("cx-rec-noenv", {510: {"ppid": 80, "comm": "codex", "args": "codex"}}), True, None),
             ("cx-rec-builtin", {"SIMPLETERM": "1"}, builtin, True, None),
-            ("cx-rec-builtin-other", {}, builtin, False, None),
+            ("cx-rec-builtin-other", {}, builtin, True, None),
             ("cx-rec-screen-tmux", dict(cx_tm, SIMPLETERM="1"), on_screen("codex --no-daemon"), True, "tmux"),
-            ("cx-rec-exec-tmux", dict(cx_tm, SIMPLETERM="1"), on_screen("codex exec x y"), True, "tmux"),
-            # Another app's app-server (an IDE's): its SIMPLETERM is that of a tab that started the app (AhMunGa/simple-term#1603).
+            ("cx-rec-exec-tmux", dict(cx_tm, SIMPLETERM="1"), on_screen("codex exec x y"), False, None),
+            # Another app's app-server (an IDE's): a conversation as any other.
             ("cx-rec-appserver", stale, {80: {"ppid": 1, "comm": "-zsh"}, 500: {"ppid": 501, "comm": "sh"},
-                                         501: {"ppid": 80, "comm": "codex", "args": "codex app-server --analytics-default-enabled"}}, False, None),
+                                         501: {"ppid": 80, "comm": "codex", "args": "codex app-server --analytics-default-enabled"}}, True, "unknown"),
             # Codex's daemon without --managed-daemon (a binary that predates it): its SIMPLETERM, as before.
             ("cx-rec-daemon-noflag", stale, {80: {"ppid": 1, "comm": "-zsh"}, 500: {"ppid": 501, "comm": "sh"},
                                              501: {"ppid": 1, "comm": "codex", "args": "codex app-server --listen unix://"}}, True, "tmux"),
@@ -9908,6 +9959,26 @@ def t_v2_tab(s):
         # Not at an event that is neither a prompt nor a session's start.
         r = rec_run("cx-rec-late", {}, daemon("cx-rec-late", {510: tui(marked)}), "PermissionRequest")
         s.check("tab cx-rec-late: no record is made at a permission request", r is None and not (sd / "cx-rec-late.beat").exists(), str(r)[:300])
+        # An editor's server runs many conversations: what is kept of one is not written over by the next.
+        kept = s.home / ".simpleterm" / "run"
+        s.check("tab cx-rec-appserver: each conversation of an editor's server is kept apart",
+                (kept / "live.codex.cx-rec-appserver").exists() and not (kept / "live.codex.+501").exists(),
+                str(sorted(f.name for f in kept.glob("live.codex.*")))[:300])
+        # Claude Code at a screen and for an editor, where a person talks; for an SDK and for one prompt, where nobody does.
+        program = "claude --output-format stream-json --verbose --input-format stream-json"
+        chat = "structured-agent-session-76e33f1b-c69a-4194-beff-19f716d85267:81280a2b-f802-435b-b7a0-4d67b76cae1e"
+        for sid, args, entry, orca, wants in (
+                ("cl-rec-screen", "claude", "cli", "", (True, True)), ("cl-rec-editor", program, "claude-vscode", "", (True, True)),
+                ("cl-rec-orca", program, "sdk-ts", chat, (True, True)),
+                ("cl-rec-sdk", program, "sdk-ts", "", (False, True)), ("cl-rec-print", "claude -p go", "sdk-cli", "", (False, False))):
+            root = tab_bin(base / sid, procs={80: {"ppid": 1, "comm": "-zsh"}, 500: {"ppid": 501, "comm": "sh"},
+                                              501: {"ppid": 80, "comm": "claude", "args": args}})
+            s.run("claude", json.dumps({"session_id": sid, "hook_event_name": "UserPromptSubmit", "cwd": "/w/repo", "prompt": "go"}),
+                  dict(CLAUDE_CODE_ENTRYPOINT=entry, ORCA_PANE_KEY=orca, SIMPLETERM_HOOK_TEST="1", SIMPLETERM_HOOK_TEST_IDBIN=str(root), SIMPLETERM_HOOK_TEST_IDPPID="500"))
+            rec = (s.home / ".simpleterm" / "sessions" / "claude-code" / (sid + ".json")).exists()
+            lives = any(sid in f.read_text() for f in kept.glob("live.claude-code.*"))
+            s.check("tab %s: it has %s record and %s" % (sid, "a" if wants[0] else "no", "lives" if wants[1] else "is no conversation"),
+                    (rec, lives) == wants, "record %s, lives %s" % (rec, lives))
         # A record that is there is kept up whatever the processes are now, and keeps its multiplexer
         # when no TUI of the session can be looked at.
         two = daemon("cx-rec-sole-tmux", {510: tui({}), 511: tui({})})
@@ -10199,7 +10270,7 @@ def t_opencode_tui(s):
         return
     env = {"LC_SIMPLETERM_TAB": MK_A, "SIMPLETERM": "1", "TMUX": "/tmp/tmux-501/default,77,0", "TMUX_PANE": "%3",
            "HERDR_TAB_ID": "w1:t1", "OPENCODE_OTHER": "x", "HERDR_SOCKET_PATH": "/x" * 600, "ZELLIJ": "0", "ZELLIJ_PANE_ID": "3",
-           "ZELLIJ_SESSION_ID": "bbfe833db359"}
+           "ZELLIJ_SESSION_ID": "bbfe833db359", "ORCA_PANE_KEY": "tab:5e80e60a"}
 
     def run(steps, **kw):
         sc = dict({"env": env, "route": {"type": "session", "sessionID": "ses_A"}, "tabs": ["ses_A", "ses_B"],
@@ -10227,7 +10298,7 @@ def t_opencode_tui(s):
     s.check("opencode tui: the claim's fields (the tab's values only, a long one left out) at this TUI's location",
             first.get("v") == 1 and isinstance(first.get("pid"), int) and first["pid"] > 1 and isinstance(first.get("t"), int)
             and first.get("tab") == MK_A and first.get("st") is True
-            and first.get("env") == {k: env[k] for k in ("TMUX", "TMUX_PANE", "ZELLIJ", "ZELLIJ_PANE_ID", "ZELLIJ_SESSION_ID")}
+            and first.get("env") == {k: env[k] for k in ("TMUX", "TMUX_PANE", "ZELLIJ", "ZELLIJ_PANE_ID", "ZELLIJ_SESSION_ID", "ORCA_PANE_KEY")}
             and cl[0].get("rpc") == "simpleterm-tab" and cl[0].get("opts") == {"location": {"directory": "/w/proj"}}, str(cl[:1]))
     q, c2 = at(calls, "quiet"), at(calls, "connected")
     s.check("opencode tui: no claim while nothing changes; server.connected sends it again",
@@ -10330,10 +10401,10 @@ def t_opencode_tabs(s):
     def of(rows, sid, event="PermissionRequest"):
         return [r for r in rows if r[1].get("session_id") == sid and r[1].get("hook_event_name") == event]
 
-    def one(rows, sid, bg, st=True):
+    def one(rows, sid, bg):
         r = of(rows, sid)
         t = r[0][1].get("oc_tab", {}) if r else {}
-        return len(r) == 1 and t.get("bind") == "one" and isinstance(t.get("pid"), int) and t.get("bg") == bg and t.get("st") is st
+        return len(r) == 1 and t.get("bind") == "one" and isinstance(t.get("pid"), int) and t.get("bg") == bg
 
     tm = {"TMUX": "/tmp/tmux-501/default,77,0", "TMUX_PANE": "%3", "ZELLIJ": "0", "ZELLIJ_PANE_ID": "3"}
     A = claim("$p0", "ses_1", ["ses_2", "ses_4"], env_=tm)
@@ -10344,12 +10415,12 @@ def t_opencode_tabs(s):
             one(rows, "ses_1", 0) and r1[0][0] == dict(tm, LC_SIMPLETERM_TAB=MK_A, SIMPLETERM="1"), str(rows)[:600])
     s.check("opencode tabs: a session only one TUI has as a tab: bound to it with bg 1", one(rows, "ses_4", 1), str(of(rows, "ses_4")))
     r2 = of(rows, "ses_2")
-    s.check("opencode tabs: a tab of two TUIs: many with n, their markers and st; the service's values taken out",
-            len(r2) == 1 and r2[0][1].get("oc_tab") == {"bind": "many", "n": 2, "cl": [MK_A, MK_B], "st": True} and r2[0][0] == {},
+    s.check("opencode tabs: a tab of two TUIs: many with n and their markers; the service's values taken out",
+            len(r2) == 1 and r2[0][1].get("oc_tab") == {"bind": "many", "n": 2, "cl": [MK_A, MK_B]} and r2[0][0] == {},
             str(r2))
     r3 = of(rows, "ses_3")
-    s.check("opencode tabs: a TUI outside SimpleTerm's tab: its marker, no SIMPLETERM, st false",
-            one(rows, "ses_3", 0, st=False) and r3[0][0] == {"LC_SIMPLETERM_TAB": MK_B}, str(r3))
+    s.check("opencode tabs: a TUI outside SimpleTerm's tab: its marker, no SIMPLETERM",
+            one(rows, "ses_3", 0) and r3[0][0] == {"LC_SIMPLETERM_TAB": MK_B}, str(r3))
     s.check("opencode tabs: a subagent's request is its root session's", one(rows, "ses_1c", 0), str(of(rows, "ses_1c")))
     r9 = of(rows, "ses_9")
     s.check("opencode tabs: a session no TUI names: none, nothing of the service's",
@@ -10473,9 +10544,9 @@ def t_opencode_tab_events(s):
         s.check("opencode events: none: c daemon without n, mux unknown", t9 and t9[0].get("tab") == {"st": "c", "why": "daemon"}
                 and t9[0].get("mux") == "unknown", str(t9)[:300])
         r1, r2, r3, r9 = record("ses_1"), record("ses_2"), record("ses_3"), record("ses_9")
-        s.check("opencode records: made for the sessions a SimpleTerm TUI names, with the bound TUI's multiplexer",
+        s.check("opencode records: made for every session, with the bound TUI's multiplexer",
                 r1 and r1.get("mux") == "tmux" and r1.get("dir") == d and r1.get("state") == "idle"
-                and r2 and r2.get("mux") == "unknown" and record("ses_4") and r3 is None, str((r1, r2, r3)))
+                and r2 and r2.get("mux") == "unknown" and record("ses_4") and r3 and "mux" not in r3, str((r1, r2, r3)))
         s.check("opencode records: a record from before is kept up though no TUI names its session",
                 r9 and r9.get("state") == "idle" and r9.get("last_at", 0) > 1 and r9.get("mux") == "tmux", str(r9))
         # The mux of a record: not changed by an event bound to many or with bg, changed by one bound to one TUI.
@@ -10501,18 +10572,13 @@ def t_opencode_tab_events(s):
                 sv == ["running", "running"] and not tunnel("done", "ses_v"), str(sv))
         s.check("opencode records: View leaves the record as the prompt made it", (record("ses_v") or {}).get("state") == "running",
                 str(record("ses_v")))
-        # No link and no SimpleTerm (the plugin only): the hook leaves before ~/.simpleterm/run as 0.9.0 did; a session
-        # that a SimpleTerm TUI names (oc_tab st) is recorded all the same.
+        # No link: a session is recorded all the same, whether a TUI names it or not.
         s.setup([])
-        run_dir = s.home / ".simpleterm" / "run"
-        shutil.rmtree(run_dir, ignore_errors=True)
         base = {"hook_event_name": "UserPromptSubmit", "cwd": d, "oc": "2", "prompt": "hi"}
         s.run("opencode", json.dumps(dict(base, session_id="ses_n1", oc_tab={"bind": "none"}), separators=(",", ":")))
-        s.check("opencode: no link, no SimpleTerm, no SimpleTerm TUI: the hook leaves before its run folder",
-                not run_dir.exists() and record("ses_n1") is None, str(list(run_dir.glob("*")) if run_dir.exists() else ""))
-        s.run("opencode", json.dumps(dict(base, session_id="ses_n2", oc_tab={"bind": "many", "n": 2, "cl": [], "st": True}),
-                                     separators=(",", ":")))
-        s.check("opencode records: no link, a session a SimpleTerm TUI names: recorded", record("ses_n2") is not None,
+        s.run("opencode", json.dumps(dict(base, session_id="ses_n2", oc_tab={"bind": "many", "n": 2, "cl": []}), separators=(",", ":")))
+        s.check("opencode records: no link, a session that no TUI names, or two do: recorded, its multiplexer unknown",
+                [(record(x) or {}).get("mux") for x in ("ses_n1", "ses_n2")] == ["unknown"] * 2,
                 str(list(rec.glob("*")) if rec.exists() else ""))
     finally:
         tun.terminate()
@@ -11760,8 +11826,8 @@ HOOK_APP = {"claude": "claude-code", "codex": "codex", "codex-notify": "codex", 
 
 def al_all(s, *sessions):
     """A session-alerts file in which each session (app, sid) is at all, with those agents' lines: for a case about a done
-    or an error on a relay link, which is at needs-reply where the levels do not apply
-    (if/session-alerts-file#default). Write it after s.setup, which removes ~/.simpleterm."""
+    or an error on a relay link, which a session without a line does not send
+    (if/session-alerts-hook#places). Write it after s.setup, which removes ~/.simpleterm."""
     apps = []
     for a, _ in sessions:
         if a not in apps:
@@ -11875,9 +11941,6 @@ def t_alerts_vectors(s):
         if nl:
             g = al_lookup(s, agent, nl.group(1), marker)
             s.check("alerts %s: then %s has no line" % (vid, nl.group(1)), g[0] == "-", str(g))
-        if "that of #default" in after_l:
-            g = al_lookup(s, agent, sid, marker, "1" if bg else "")
-            s.check("alerts %s: then %s has the #default level (needs-reply)" % (vid, sid), g == ("-", "needs-reply"), str(g))
 
 
 def t_alerts_file(s):
@@ -11933,8 +11996,8 @@ def t_alerts_file(s):
                        ("v=1 with CR", "v=1\r\n" + AL_AGENTS + "claude-code\ts1\ttmux %3\tnone\t5\n")):
         al_put(s, text)
         al_run(s, "claude-code", "run", "s2", tmux3, now)
-        s.check("alerts file: %s: not written, level all" % name, al_path(s).read_bytes().decode("latin-1") == text
-                and al_lookup(s, "claude-code", "s2", tmux3)[1] == "all", repr(al_path(s).read_bytes()[:80]))
+        s.check("alerts file: %s: not written, no line read" % name, al_path(s).read_bytes().decode("latin-1") == text
+                and al_lookup(s, "claude-code", "s2", tmux3)[0] == "-", repr(al_path(s).read_bytes()[:80]))
     # Refresh: a step-1 line more than a day old gets at=now in place; a day old exactly stays.
     rows = "claude-code\ts1\ttmux %3\tnone\t{}\ncodex\tc1\t-\tall\t{}\n"
     al_put(s, "v=1\n" + AL_AGENTS + rows.format(now - day - 1, now - day - 1))
@@ -12019,9 +12082,9 @@ def t_alerts_relay(s):
     st = s.home / ".simpleterm"
     skip = st / "relay-skip"
     ask = "Should I use A or B?"
-    # The levels at the program's own default where none applies (needs-reply), not the suite's all.
-    run = lambda agent, inp, env=None, **kw: s.run(agent, inp, dict(NEEDS_REPLY, **(env or {})), **kw)
-    start = lambda agent, inp, env=None: s.start(agent, inp, dict(NEEDS_REPLY, **(env or {})))
+    # A session without a line at the program's own rule, not the suite's all.
+    run = lambda agent, inp, env=None, **kw: s.run(agent, inp, dict(OWN_RULE, **(env or {})), **kw)
+    start = lambda agent, inp, env=None: s.start(agent, inp, dict(OWN_RULE, **(env or {})))
 
     def setup(tunnel=True, relay=True, decide=None, conf=None, more=(), a=None):
         links = ([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url})] if tunnel else []) + ([(LINK_A, a or {})] if relay else []) + list(more)
@@ -12085,7 +12148,7 @@ def t_alerts_relay(s):
         raw = [r.get("plain") for r in tctl("/_ctl/records")["records"] if r["path"] == "/v1/ingest" and r["body"]["ev"] == "state"
                and (r.get("plain_json") or {}).get("sid") == "sa1"]
         s.check("alerts: a state carries alerts and alerts_skipped after st", bool(raw) and
-                '"st":"running","alerts":"needs-reply","alerts_skipped":{"done":3,"error":0,"info":1}' in raw[-1], str(raw)[:400])
+                re.search(r'"st":"running","alerts":"needs-reply","bells":\["claude-code sa1 needs-reply hand \d+ 1"\],"alerts_skipped":\{"done":3,"error":0,"info":1\}', raw[-1]), str(raw)[:400])
         s.check("alerts: the relay gets no state", "state" not in relay("sa1"), str(relay("sa1")))
         # sub_start and sub_stop carry alerts too.
         sub = lambda name: json.dumps({"session_id": "sa1", "cwd": "/w", "hook_event_name": name, "agent_id": "ag1", "agent_type": "explore"})
@@ -12115,70 +12178,60 @@ def t_alerts_relay(s):
         s.settle("error")
         s.check("alerts: an error kept back counts as error", counts("sa1") == "3 1 1\n" and "error" not in relay("sa1"),
                 str((counts("sa1"), relay("sa1"))))
-        # S4: a file not in use, or without the hook's own agent line: the session has no level of its own. A relay link
-        # whose file says no level is then at needs-reply: the done is kept from it, counted and logged. The state says
-        # default, with the counts.
-        for name, text in (("not in use", "v=2\n" + AL_AGENTS + "claude-code\tsa1\t-\tnone\t100\n"),
-                           ("no own agent line", "v=1\nagent\tcodex\tv=1\nclaude-code\tsa1\t-\tnone\t100\n")):
-            setup()
-            level(text)
-            (skip / "claude-code").mkdir(parents=True)
-            (skip / "claude-code" / "sa1").write_text("3 1 1\n")
-            stop("sa1")
-            wait_for(lambda: any(e == "done" for e, _ in tunnel("sa1")), 15)
-            run("claude", cc_event("sa1", "UserPromptSubmit", prompt="go on"), {"SIMPLETERM_HOOK_TEST": "1"})
-            wait_for(lambda: any(e == "state" for e, _ in tunnel("sa1")), 15)
-            s.settle("S4")
-            sts = [p for e, p in tunnel("sa1") if e == "state"]
-            ok = ("done" not in relay("sa1") and log_lines() == ["relay-skip 200 claude-code done needs-reply"]
-                  and counts("sa1") == "4 1 1\n" and bool(sts) and sts[-1].get("alerts_skipped") == {"done": 4, "error": 1, "info": 1})
-            s.check("alerts S4 (%s): the done kept from the relay link, counted and logged; state alerts default" % name,
-                    ok and sts[-1].get("alerts") == "default", str((relay("sa1"), log_lines(), counts("sa1"), sts[-1:] if sts else None)))
-        # W13: the hook of an agent without its agent line: no level of its own, so the relay link is at needs-reply (the
-        # done is kept from it) and the state says default.
+        # S4: a session without a line alerts where a place is left for it: it was spoken to here (its prompt) and no other
+        # took the last place since. The state says at which level.
+        prompt = lambda sid, now: run("claude", cc_event(sid, "UserPromptSubmit", prompt="go on"), {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_NOW": str(now)})
+        perm = lambda sid, now: run("claude", v2_perm(session=sid), {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_NOW": str(now)})
+
+        def said(sid):
+            return [p.get("alerts") for e, p in tunnel(sid) if e == "state"][-1:]
+        setup()
+        level("v=1\n" + AL_AGENTS + "places\t1\tv=1\n")
+        prompt("sd1", 1000)
+        perm("sd1", 1010)
+        perm("sd2", 1011)
+        s.settle("a place that is left")
+        # (A tunnel slow to answer on a busy machine: the request goes to the relay as well as the alert. So whether
+        # anything of a request went there, not how much.)
+        first = relay("sd1")
+        s.check("alerts S4: the session spoken to last has the place left, one never spoken to has none",
+                first != [] and relay("sd2") == [] and said("sd1") == ["needs-reply"], str((first, relay("sd2"), said("sd1"))))
+        prompt("sd2", 1020)
+        perm("sd1", 1030)
+        perm("sd2", 1031)
+        s.settle("the place goes on")
+        s.check("alerts S4: spoken to after it, another session has the place", relay("sd1") == first
+                and relay("sd2") != [], str((relay("sd1"), relay("sd2"))))
+        bells = [p.get("bells") for e, p in tunnel("sd2") if e == "state"][-1:]
+        s.check("alerts S4: a state says who alerts here now, to the tunnel alone", bells == [["claude-code sd2 needs-reply free 1020 1"]]
+                and all("bells" not in p for e, p in evs(s.records(), "sd2")), str(bells))
+        # (No process is known of these sessions: one lives for an hour after its last event, here at 1031.)
+        run("claude", cc_event("sd2", "PostToolUse", tool_name="Read", tool_input={}), {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_NOW": "4600"})
+        perm("sd1", 4700)
+        s.settle("any event of a session keeps its place")
+        s.check("alerts S4: one that told something within the hour keeps its place", relay("sd1") == first, str(relay("sd1")))
+        run("claude", cc_event("sd2", "SessionEnd", reason="other"), {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_NOW": "4710"})
+        perm("sd1", 4720)
+        s.settle("the place is given up")
+        s.check("alerts S4: the end of that session gives it up", len(relay("sd1")) > len(first), str(relay("sd1")))
+        prompt("sd3", 4730)
+        had = relay("sd1")
+        perm("sd1", 4740)
+        s.settle("a third one has it")
+        s.check("alerts S4: a third one took the place", relay("sd1") == had, str(relay("sd1")))
+        perm("sd1", 4730 + 3601)
+        s.settle("nothing was heard of it for an hour")
+        s.check("alerts S4: one that is not known to live holds no place", len(relay("sd1")) > len(had), str(relay("sd1")))
+        # W13: the hook of an agent without its agent line reads the lines all the same.
         hook_rows = dict(al_rows(secs["hook"], "W"))
         w13 = hook_rows["W13"]
         setup()
         level(al_file(re.search(r'"(.*)"', w13[1]).group(1), w13[1]))
-        run("codex", json.dumps({"session_id": "c1", "cwd": "/w/repo", "hook_event_name": "Stop", "turn_id": "t1",
-                                   "last_assistant_message": "Done.", "stop_hook_active": False}), {"SIMPLETERM_HOOK_TEST": "1"})
-        wait_for(lambda: any(e == "done" for e, _ in tunnel("c1")), 15)
         run("codex", json.dumps({"session_id": "c1", "cwd": "/w/repo", "hook_event_name": "UserPromptSubmit", "prompt": "go", "turn_id": "t2"}),
               {"SIMPLETERM_HOOK_TEST": "1"})
         wait_for(lambda: any(e == "state" for e, _ in tunnel("c1")), 15)
         s.settle("W13")
-        sts = [p.get("alerts") for e, p in tunnel("c1") if e == "state"]
-        s.check("alerts W13: the hook of an agent without its agent line keeps a done from the relay link; state default",
-                "done" not in [e for e, _ in evs(s.records(), "c1")] and sts[-1:] == ["default"], str((evs(s.records(), "c1"), sts)))
-        # Two devices, each at its own level (alerts= of its link file, if/link-files#alerts), for a session without a level
-        # of its own: a phone at none keeps nothing from a tablet. A level the user gave the session is for both.
-        def relay_of(link, sid):
-            return [r["body"]["ev"] for r in s.records() if r["path"] == "/v1/ingest" and r["link"] == link["id"]
-                    and (r.get("plain_json") or {}).get("sid") == sid]
-        for name, text, a_done, b_done, lvl in (
-                ("no session line", "v=1\n" + AL_AGENTS, False, True, "default"),
-                ("no file line at all", "v=1\n", False, True, "default"),
-                ("the session's line all", "v=1\n" + AL_AGENTS + "claude-code\tsd1\t-\tall\t100\n", True, True, "all"),
-                ("the session's line none", "v=1\n" + AL_AGENTS + "claude-code\tsd1\t-\tnone\t100\n", False, False, "none")):
-            setup(more=[(LINK_B, {"alerts": "all"})], a={"alerts": "none"})
-            level(text)
-            stop("sd1")
-            wait_for(lambda: any(e == "done" for e, _ in tunnel("sd1")), 15)
-            run("claude", cc_event("sd1", "UserPromptSubmit", prompt="go on"), {"SIMPLETERM_HOOK_TEST": "1"})
-            wait_for(lambda: any(e == "state" for e, _ in tunnel("sd1")), 15)
-            s.settle("two devices: " + name)
-            sts = [p.get("alerts") for e, p in tunnel("sd1") if e == "state"]
-            got = "done" in relay_of(LINK_A, "sd1"), "done" in relay_of(LINK_B, "sd1")
-            s.check("alerts two devices (%s): a done to the one at none %s, to the one at all %s; state alerts %s" % (name, a_done, b_done, lvl),
-                    got == (a_done, b_done) and sts[-1:] == [lvl] and any(e == "done" for e, _ in tunnel("sd1")), str((got, sts)))
-        # A permission with no app connected: only the device whose level lets it through gets it, decides it and hears its end.
-        setup(tunnel=False, more=[(LINK_B, {"decision": "allow", "after": 1})], a={"alerts": "none"})
-        level("v=1\n")
-        rc, out, err, el = run("claude", v2_perm(session="sd2"), {"SIMPLETERM_HOOK_TEST": "1"})
-        s.settle("two devices: a permission")
-        s.check("alerts two devices: a permission goes to the device not at none alone, and is decided there", relay_of(LINK_A, "sd2") == []
-                and "permission" in relay_of(LINK_B, "sd2") and behavior(out).get("behavior") == "allow",
-                str((relay_of(LINK_A, "sd2"), relay_of(LINK_B, "sd2"), out[-200:])))
+        s.check("alerts W13: %s" % w13[1], said("c1") == ["none"], str(said("c1")))
         # S5: no relay link: nothing kept back.
         setup(relay=False)
         level(line("sa5", "none"))
@@ -12251,11 +12304,12 @@ def t_alerts_relay(s):
                 wait_for(lambda: "question" in relay(sid), 10)
             s.settle("alert-only wait (%s)" % lvl)
             kept = aw_recs(rid)
+            lines = kept[0].read_text().splitlines() if kept else []
             if ans:
-                s.check("alerts: an alert-only wait kept from the relay by its rid's answer keeps no wait (file says all)",
-                        "question" not in relay(sid) and kept == [], str((relay(sid), [p.name for p in kept])))
+                # (It is kept all the same: an app that connects later asks what waits.)
+                s.check("alerts: an alert-only wait kept from the relay by its rid's answer names no link (file says all)",
+                        "question" not in relay(sid) and len(kept) == 1 and not any(x.startswith("l ") for x in lines), str((relay(sid), lines)))
             else:
-                lines = kept[0].read_text().splitlines() if kept else []
                 s.check("alerts: an alert-only wait sent by its rid's answer keeps its relay wait (file says none)",
                         "question" in relay(sid) and any(x.startswith("l %s " % rid) for x in lines), str((relay(sid), lines)))
         # A plan question kept from every relay link (none): its record says norelay, and its end goes to the tunnel only.
@@ -12600,10 +12654,10 @@ def t_release_build(s):
     p = s.proc_run([str(rel), "hook", "claude"], input=cc_event("rel", "Stop", stop_hook_active=False, last_assistant_message="x", background_tasks=[], session_crons=[]).encode(),
                    env=env, cwd=str(s.tmp), timeout=60)
     skip = s.home / ".simpleterm" / "relay-skip" / "log"
-    wait_for(lambda: skip.exists() and "done needs-reply" in skip.read_text(), 20)
+    wait_for(lambda: skip.exists() and "done none" in skip.read_text(), 20)
     s.settle("the release build's background send")
-    s.check("release build: no test relay level, a done at needs-reply stays off the relay",
-            p.returncode == 0 and not ingests(s) and skip.exists() and "claude-code done needs-reply" in skip.read_text(),
+    s.check("release build: no test relay level, a session nobody chose or spoke to is silent",
+            p.returncode == 0 and not ingests(s) and skip.exists() and "claude-code done none" in skip.read_text(),
             "%s %s" % (ingests(s), skip.read_text() if skip.exists() else "no skip log"))
     p = s.proc_run([str(rel), "__test", "home", "claude"], env=env, cwd=str(s.tmp), timeout=60, stdin=subprocess.DEVNULL)
     s.check("release build: no test mode", p.returncode == 2 and p.stdout == b"", "%s %r" % (p.returncode, p.stdout))
@@ -12643,7 +12697,7 @@ def t_cli(s):
     s.check("cli version", s.cli("version")[:2] == (0, "simpleterm-hook %s\n" % v), str(s.cli("version")))
     s.check("cli version --json: the version and the caps of the admin commands",
             json.loads(s.cli("version", "--json")[1]) == {"v": 1, "version": v,
-                                                           "caps": ["admin-v1", "state", "agents", "link", "conf", "alerts", "alerts-default"]})
+                                                           "caps": ["admin-v1", "state", "agents", "link", "conf", "alerts"]})
     s.check("cli help", s.cli("help")[0] == 0 and "usage vendor" in s.cli("help")[1])
     for a in ((), ("bogus",), ("usage",), ("usage", "ask"), ("usage", "ask", "--agent", "copilot"), ("usage", "read", "--agent", "x"),
               ("status", "--x"), ("remove", "now"), ("setup", "--x"), ("scan",), ("self-update", "--check", "--rollback"), ("image",), ("image", "bogus"), ("image", "preview", "--max", "x"),
@@ -12713,11 +12767,6 @@ def t_admin(s):
     s.check("admin: link put of no JSON", rc == 1 and a["error"] == "bad-json", out[:200])
     rc, a, out = admin("link", "set", body={"linkId": LINK_A["id"], "tunnelRouting": True})
     s.check("admin: link set adds tunnel_routing=1", rc == 0 and a["changed"] is True and p.read_text() == conf + "tunnel_routing=1\n", out[:300])
-    rc, a, out = admin("link", "set", body={"linkId": LINK_A["id"], "alerts": "none"})
-    s.check("admin: link set gives the device's level a line of its own and keeps the rest", rc == 0 and a["changed"] is True
-            and p.read_text() == conf + "alerts=none\ntunnel_routing=1\n", out[:300])
-    rc, a, out = admin("link", "set", body={"linkId": LINK_A["id"], "alerts": "loud"})
-    s.check("admin: link set alerts of another name: refused", rc == 1 and a["error"] == "invalid-level", out[:300])
     (st / "agent-hook.conf").write_bytes(b"claude_wait = 30 # half\r\n# \xc7\xd1\xb1\xdb \xbc\xb3\xc1\xa4\r\nfoo=bar\r\nusage=0\r\n")
     rc, a, out = admin("conf", "set", body={"v": 1, "set": {"claude_wait": "60", "usage": None, "usage_ask": "off"}})
     raw = b"# half\r\nclaude_wait=60\n# \xc7\xd1\xb1\xdb \xbc\xb3\xc1\xa4\r\nfoo=bar\r\nusage_ask=off\n"
@@ -12731,18 +12780,24 @@ def t_admin(s):
         rc, a, out = admin("conf", "set", body=body)
         s.check("admin: conf set: %s: refused, nothing written" % name,
                 rc == 1 and a["error"] == code and (st / "agent-hook.conf").read_bytes() == raw, out[:300])
-    rc, a, out = admin("alerts", "set", body={"agents": ["codex"], "set": {"agent": "codex", "sid": "s1", "marker": "tab 3", "level": "none", "at": 1793232000}})
+    rc, a, out = admin("alerts", "set", body={"agents": ["codex"], "set": [{"agent": "codex", "sid": "s1", "marker": "tab 3", "level": "none", "at": 1793232000}]})
     s.check("admin: alerts set", rc == 0 and (st / "session-alerts").read_text() == "v=1\nagent\tcodex\tv=1\ncodex\ts1\ttab 3\tnone\t1793232000\n", out[:300])
-    rc, a, out = admin("alerts", "set", body={"set": {"agent": "codex", "sid": "s1", "marker": "tab 3", "level": "default"}})
+    rc, a, out = admin("alerts", "set", body={"places": 2, "set": [{"agent": "codex", "sid": "s2", "marker": "tab 4", "level": "all", "at": 1793232001, "by": "hand", "byAt": 1793231000}]})
+    s.check("admin: alerts set with places and why", rc == 0 and (st / "session-alerts").read_text() == "v=1\nagent\tcodex\tv=1\ncodex\ts1\ttab 3\tnone\t1793232000\n"
+            "places\t2\tv=1\ncodex\ts2\ttab 4\tall\t1793232001\thand\t1793231000\n", out[:300])
+    rc, a, out = admin("alerts", "set", body={"places": 4})
+    s.check("admin: alerts set with more places than there are: refused", rc == 1 and a["error"] == "invalid-places", out[:300])
+    (st / "session-alerts").write_text("v=1\nagent\tcodex\tv=1\ncodex\ts1\ttab 3\tnone\t1793232000\n")
+    rc, a, out = admin("alerts", "set", body={"set": [{"agent": "codex", "sid": "s1", "marker": "tab 3", "level": "default"}]})
     s.check("admin: alerts set default takes the session's line away", rc == 0 and a["changed"] is True
             and (st / "session-alerts").read_text() == "v=1\nagent\tcodex\tv=1\n", out[:300])
     rc, a, out = admin("alerts", "set", body={"default": "none"})
-    s.check("admin: alerts set takes no default: a device's level is in its link file", rc == 1 and a["error"] == "bad-request", out[:300])
+    s.check("admin: alerts set takes no default: no device has a level", rc == 1 and a["error"] == "bad-request", out[:300])
     rc, a, out = admin("state", "--json")
     ls = {x["id"]: x for x in (a or {}).get("links", [])}
     s.check("admin: state reads it all back, no secret, no label",
             rc == 0 and secretless(out) and ls.get(LINK_A["id"], {}).get("state") == "ok" and "fmt" not in ls[LINK_A["id"]]
-            and ls[LINK_A["id"]].get("tunnelRouting") is True and ls[LINK_A["id"]].get("alerts") == "none" and base64.b64decode(a["conf"]["data"]) == raw
+            and ls[LINK_A["id"]].get("tunnelRouting") is True and "alerts" not in ls[LINK_A["id"]] and base64.b64decode(a["conf"]["data"]) == raw
             and a["values"] == {"claude_wait": "60", "usage_ask": "off"}
             and "sha256" not in a["conf"] and a["alerts"]["exists"] is True and "alertsDefault" not in a
             and a["setup"] == {"on": True} and "poll_wait" not in a["settings"], out[:600])
@@ -13793,7 +13848,8 @@ def t_replay_reconnect(s):
                 len(rep) == 1 and pj.get("replay") is True and rep[0]["body"]["rid"] == first.get("body", {}).get("rid")
                 and (pj.get("req") or {}).get("id") == (fj.get("req") or {}).get("id") and pj.get("nonce") and pj.get("nonce") != fj.get("nonce")
                 and rep[0].get("nh_ok") is True and rep[0].get("mac_ok") is True and pj.get("ts", 0) >= int(wrote) - 1
-                and "replay" not in fj and list(pj)[-3:] == ["replay", "wait_sec", "ts"]
+                and "replay" not in fj and "waited" not in fj and list(pj)[-4:] == ["replay", "waited", "wait_sec", "ts"]
+                and 1 <= pj.get("waited", 0) <= max(pj.get("ts", 0) - fj.get("ts", 0) + 2, 1)
                 and 1 <= pj.get("wait_sec", 0) <= fj.get("wait_sec", 0) - (pj.get("ts", 0) - fj.get("ts", 0)),
                 "%s | %s" % (str(rep)[:600], str(fj)[:200]))
         s.check("replay: within a moment of the link file (a stat every 250 ms), no 3 seconds",
