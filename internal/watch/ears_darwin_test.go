@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A Korean word, and the same as the Finder writes it: each letter by itself.
@@ -80,7 +81,10 @@ func TestLearnsAnewWithoutLeavingFilesOpen(t *testing.T) {
 	for range 20 {
 		b.must(w.open())
 	}
-	if now := files(); now > before+3 {
-		t.Errorf("%d files are open, %d were", now, before)
+	// The system closes its own a little later.
+	for ended := time.Now(); files() > before+3; time.Sleep(20 * time.Millisecond) {
+		if time.Since(ended) > patient {
+			t.Fatalf("%d files are open, %d were", files(), before)
+		}
 	}
 }

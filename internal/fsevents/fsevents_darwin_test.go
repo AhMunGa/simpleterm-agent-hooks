@@ -159,8 +159,13 @@ func TestClosesInAStorm(t *testing.T) {
 		s.Close()
 	}
 	all.Wait()
-	if now := files(); now > before+3 {
-		t.Errorf("%d files are open, %d were", now, before)
+	// The system closes what it opened for a stream's folder and those above it a little later.
+	ended := time.Now()
+	for files() > before+3 {
+		if time.Since(ended) > 20*time.Second {
+			t.Fatalf("%d files are open, %d were", files(), before)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	if events.Load() == 0 {
 		t.Error("nothing was heard")
