@@ -73,7 +73,7 @@ func (h *Hook) bells() (out []Chosen) {
 		return cmp.Or(cmp.Compare(b.sign, a.sign), cmp.Compare(b.at, a.at), strings.Compare(a.sid, b.sid))
 	})
 	for _, s := range all[:min(len(all), max(int(left), 0))] {
-		out = append(out, Chosen{s.agent, s.sid, "needs-reply"})
+		out = append(out, Chosen{Agent: s.agent, Sid: s.sid, Level: "needs-reply", By: "free", ByAt: s.at})
 	}
 	return out
 }
@@ -88,10 +88,15 @@ func Bells() []string {
 	return bellTexts(h.bells())
 }
 
-// bellTexts are they as the app reads them: <agent> <sid> <level>.
+// bellTexts are they as the app reads them: <agent> <sid> <level> <why> <when>, and the marker of a
+// line whose session is not known yet.
 func bellTexts(bs []Chosen) (w []string) {
 	for _, b := range bs {
-		w = append(w, b.Agent+" "+b.Sid+" "+b.Level)
+		s := strings.Join([]string{b.Agent, b.Sid, b.Level, b.By, itoa(b.ByAt)}, " ")
+		if b.Sid == "-" {
+			s += " " + b.Marker
+		}
+		w = append(w, s)
 	}
 	return w
 }

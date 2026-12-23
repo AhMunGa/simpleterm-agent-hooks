@@ -266,7 +266,7 @@ type State struct {
 	Values          map[string]string `json:"values"`   // agent-hook.conf's keys that have a line, the value as read
 	Settings        map[string]any    `json:"settings"` // agent-hook.conf as the hooks take it
 	Alerts          File              `json:"alerts"`
-	Bells           []string          `json:"bells"` // the sessions that alert now, "<agent> <sid> <level>"
+	Bells           []string          `json:"bells"` // the sessions that alert now, "<agent> <sid> <level> <why> <when>"
 	Links           []LinkState       `json:"links"`
 }
 
@@ -934,5 +934,5 @@ func AlertsSet(in io.Reader) Reply {
 	if changed && string(b) != text {
 		return refuse("verify-failed", "path", tilde(p))
 	}
-	return done(map[string]any{"changed": changed, "file": f})
+	return done(map[string]any{"changed": changed, "file": f, "bells": append([]string{}, hook.Bells()...)})
 }

@@ -12054,7 +12054,7 @@ def t_alerts_relay(s):
         raw = [r.get("plain") for r in tctl("/_ctl/records")["records"] if r["path"] == "/v1/ingest" and r["body"]["ev"] == "state"
                and (r.get("plain_json") or {}).get("sid") == "sa1"]
         s.check("alerts: a state carries alerts and alerts_skipped after st", bool(raw) and
-                '"st":"running","alerts":"needs-reply","bells":["claude-code sa1 needs-reply"],"alerts_skipped":{"done":3,"error":0,"info":1}' in raw[-1], str(raw)[:400])
+                '"st":"running","alerts":"needs-reply","bells":["claude-code sa1 needs-reply hand 100"],"alerts_skipped":{"done":3,"error":0,"info":1}' in raw[-1], str(raw)[:400])
         s.check("alerts: the relay gets no state", "state" not in relay("sa1"), str(relay("sa1")))
         # sub_start and sub_stop carry alerts too.
         sub = lambda name: json.dumps({"session_id": "sa1", "cwd": "/w", "hook_event_name": name, "agent_id": "ag1", "agent_type": "explore"})
@@ -12106,7 +12106,7 @@ def t_alerts_relay(s):
         s.check("alerts S4: spoken to after it, another session has the place", len(relay("sd1")) == 1
                 and len(relay("sd2")) == 1, str((relay("sd1"), relay("sd2"))))
         bells = [p.get("bells") for e, p in tunnel("sd2") if e == "state"][-1:]
-        s.check("alerts S4: a state says who alerts here now, to the tunnel alone", bells == [["claude-code sd2 needs-reply"]]
+        s.check("alerts S4: a state says who alerts here now, to the tunnel alone", bells == [["claude-code sd2 needs-reply free 1020"]]
                 and all("bells" not in p for e, p in evs(s.records(), "sd2")), str(bells))
         run("claude", cc_event("sd2", "SessionEnd", reason="other"), {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_NOW": "1040"})
         perm("sd1", 1050)

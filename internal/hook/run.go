@@ -156,13 +156,13 @@ func subordinate() bool {
 	return os.Getenv("SIMPLETERM_SUBAGENT") == "1" || os.Getenv("SIMPLETERM_TEAM") != ""
 }
 
-// belled tells whether the user switched this session's bell on by hand: it has a line of its own
-// that lets something through (if/session-alerts-file).
+// belled tells whether the user switched this session's bell on by hand: it has such a line that
+// lets something through (if/session-alerts-file). One written to in the app alone stays silent.
 func (h *Hook) belled() bool {
 	h.alertSession()
 	h.Al.Mk = h.alertMarker()
 	h.alertLevel(false, false, false)
-	return h.Al.Found != "-" && h.Al.Found != "none"
+	return h.Al.By == "hand" && h.Al.Found != "none"
 }
 
 // asks tells whether the event asks the person at the agent's prompt (a permission, a question,

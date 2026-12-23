@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -165,6 +166,26 @@ func TestLevels(t *testing.T) {
 				t.Errorf("state alerts %+v, want %s", ps, f.alerts)
 			}
 		})
+	}
+}
+
+// Each ring says why it was chosen, for the app; one written to in the app does not wake a session
+// marked as another's worker.
+func TestBells(t *testing.T) {
+	h := costRun(t)
+	h.App = "claude-code"
+	costAlerts(t, h, "v=1\nplaces\t3\tv=1\nclaude-code\ts1\t-\tall\t7\thand\t5\ncodex\t-\ttab x\tneeds-reply\t8\ncodex\toff\t-\tnone\t9\n")
+	_ = sys.Write(h.run("spoke.codex.s7"), itoa(h.Now)+" 1 codex s7\n")
+	h.alertLevel(false, false, false)
+	want := []string{"claude-code s1 all hand 5", "codex - needs-reply hand 8 tab x", "codex s7 needs-reply free " + itoa(h.Now)}
+	if got := bellTexts(h.bells()); !slices.Equal(got, want) {
+		t.Errorf("%q", got)
+	}
+	for why, want := range map[string]bool{"hand": true, "written": false} {
+		costAlerts(t, h, "v=1\nclaude-code\ts1\t-\tneeds-reply\t7\t"+why+"\t5\n")
+		if got := h.belled(); got != want {
+			t.Errorf("%s: %v", why, got)
+		}
 	}
 }
 
