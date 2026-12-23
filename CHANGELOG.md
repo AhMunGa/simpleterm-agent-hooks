@@ -13,6 +13,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 ## Unreleased
 
 - **One command connects every coding agent:** `simpleterm-hook setup`, which the install script runs for you ([README](README.md#what-setup-does)).
+- **An agent you installed and have not started yet is connected too:** setup finds it by its command.
 - **`simpleterm-hook status` says how each agent is connected,** and `remove` takes SimpleTerm out of all of them; only its own files go.
 - **What you turn off in an agent stays off:** its plugin, one hook or all hooks; setup and updates leave it so, and `status` says so.
 - **A hook, skill or marketplace of your own with SimpleTerm's name is never touched:** setup goes by a record of what it put there.

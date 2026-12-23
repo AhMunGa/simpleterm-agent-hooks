@@ -124,7 +124,7 @@ func (p *place) keep() {
 // there or all says so, and the ones where the record has something, as long as they are there.
 func (h *host) places(a agent, all bool) (out []*place) {
 	now := h.place(a, a.dir(h))
-	if all || a.found(h) {
+	if all || a.found(h) || slices.Contains(h.rec.Places, now.rec) && sys.IsDir(now.dir) {
 		out = append(out, now)
 	}
 	for _, r := range h.rec.Places {
@@ -363,8 +363,14 @@ func (p *place) put() error {
 			}
 		}
 	}
+	if !sys.IsDir(p.dir) && !slices.Contains(p.rec.Made, ".") {
+		p.rec.Made = append(p.rec.Made, ".")
+	}
 	p.keep()
 	if err := p.h.save(); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(p.dir, 0o700); err != nil {
 		return err
 	}
 	for _, f := range write {
@@ -427,6 +433,7 @@ func (p *place) drop(f file) error {
 // that setup made, once they are empty. What could not be taken away stays in the record.
 func (p *place) take() error {
 	sweep(p.dir, p.all())
+	p.adopt() // (~/.simpleterm was deleted by hand, and the record with it)
 	err := p.forget(p)
 	for _, f := range slices.Backward(p.all()) {
 		err = errors.Join(err, p.drop(f))

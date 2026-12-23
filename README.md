@@ -91,11 +91,13 @@ SimpleTerm's name, where the agent reads its user's hooks, and edits none of you
 
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `GROK_HOME` and `XDG_CONFIG_HOME` (OpenCode) move the agent's folder;
 `status`, a later `setup` and `remove` find it again without the variable. An agent that is open
-takes them once you start it again (OpenCode, Antigravity and Grok Build at once). An agent you install later is
-connected by the next `setup`; the app and `self-update` run it.
+takes them once you start it again (OpenCode, Antigravity and Grok Build at once). One you installed and never started
+is found by its command and gets its folder made. An agent you install later is connected by the next `setup`; the app
+and `self-update` run it.
 
 **What is yours stays.** `~/.simpleterm/setup.json` records each file that `setup` put somewhere, with its SHA-256 (folders below your home as `~/…`).
-Only such a file, unchanged since, or one that is to the byte what the program has built in is replaced or removed.
+Only such a file, unchanged since, or one that is to the byte what the program has built in is replaced or removed: one
+of ours that you changed, by a space even, is yours from then on, and that agent counts as not connected.
 Anything else with SimpleTerm's name (a hook or a skill of your own, a link, a marketplace) is left as it is, and `setup`
 says that it is in the way. What you turn off in an agent (its plugin, one hook, all hooks) stays off: `setup` and updates
 leave it so, and `status` says so.
@@ -858,9 +860,9 @@ $ simpleterm-hook version --json
 | Command | Standard input | Answer (besides `v`, `ok`) |
 |---|---|---|
 | `state` | none | `version`, `caps`, `os`; `binary`: the version `~/.simpleterm/bin/simpleterm-hook` runs (`""`: none); `dir`, `private`: `~/.simpleterm` is there, the user's alone; `setup`: `{"on":true}`, or `false` after `remove`, no `on` when nobody was asked here; `agents` (below), by reads alone; `conf`, `alerts`: a file each (below); `values`: each key of `agent-hook.conf` that has a line, the value as read (`""`: an empty value; a byte that is not UTF-8 comes as U+FFFD, `conf` has the bytes); `settings`: `agent-hook.conf` as the hooks take it; `links`: `[{"id","state":"ok\|revoked\|invalid","why","kind":"relay\|tunnel","tunnelRouting","alerts","relay","symlink","private"}]` (`alerts`: its device's level, absent without the line) |
-| `setup` | none | `version`, `on`, `agents` (below). Makes `~/.simpleterm` (700, an existing one too) and `session-alerts` (`v=1` alone) when there is none, remembers in `~/.simpleterm/setup.json` that SimpleTerm is on here and what it put where, and puts our files into each agent. `--if-on`: unless it is on already, it changes nothing and makes no file or folder |
+| `setup` | none | `version`, `on`, `agents` (below). Makes `~/.simpleterm` (700, an existing one too) and `session-alerts` (`v=1` alone) when there is none, remembers in `~/.simpleterm/setup.json` that SimpleTerm is on here and what it put where, and puts our files into each agent. An agent it could not connect is in `agents` with its `why`, and the exit status is 1; `ok` is `true`, for the run was done. `--if-on`: unless it is on already, it changes nothing and makes no file or folder |
 | `status` | none | the same, changing nothing; it starts Codex's, Claude Code's and OpenCode's commands |
-| `remove` | none | the same, after taking our files out of every agent and remembering that SimpleTerm is off here: a hook that an agent still runs does nothing from then on. `~/.simpleterm`, the program and the links stay |
+| `remove` | none | the same, after taking our files out of every agent and remembering that SimpleTerm is off here: a hook that an agent still runs does nothing from then on. `~/.simpleterm`, the program and the links stay, and in Codex's `config.toml` its own record of the approvals |
 | `link put` | `{"linkId":"<32 hex>","conf":"<the file's text>"}` | `linkId`. Writes `links/<linkId>.conf` (600; `links` 700, made with `~/.simpleterm` when needed) and reads it back. The text must be a link file the hooks read, for that `linkId`: LF line ends and a final one, UTF-8, at most 4096 bytes and 512 per line |
 | `link set` | `{"linkId","alerts":"<level>","tunnelRouting":true\|false}`, `alerts` or `tunnelRouting` or both | `linkId`, `changed`. The two lines the app changes after writing a link: its device's level for the sessions that have none of their own (`all`, `needs-reply`, `none`), and whether the device takes the tunnel's route. Each goes wherever it was and comes last, `alerts=<level>` before `tunnel_routing=1` (none for `false`); one not named stays. The file is 600 |
 | `link rm` | `{"linkId"}` or `{"linkIds":[...]}` (64 at most) | `removed`, `absent`: ids. Every id is checked before one file goes |

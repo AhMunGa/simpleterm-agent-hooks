@@ -26,6 +26,7 @@ var says = map[string]string{
 	"no-space":       "the disk is full",
 	"read-only":      "the disk is read-only",
 	"busy":           "another setup is running",
+	"failed":         "a file could not be read or written",
 	"no-home":        "there is no home folder",
 }
 
@@ -53,7 +54,11 @@ func (r Report) Done(command string) bool {
 // Print writes the report for people.
 func (r Report) Print(w io.Writer, command string) {
 	if !r.OK {
-		_, _ = fmt.Fprintln(w, "Nothing was changed: "+say(r.Error)+".")
+		code := r.Error
+		if r.Detail != "" {
+			code = r.Detail
+		}
+		_, _ = fmt.Fprintln(w, "Nothing was changed: "+say(code)+".")
 		return
 	}
 	var on []string

@@ -24,7 +24,10 @@ type agent interface {
 	// dir is its own folder, as this process's environment names it: what setup puts there is below it.
 	// found: the agent is on this host. bin is its command where its own installer puts it, "" none.
 	dir(h *host) string
+	// hasCommand: it was installed, whether or not it was ever started. Only setup asks: it may
+	// start the user's shell (widen), or a command whose name another program has too.
 	found(h *host) bool
+	hasCommand() bool
 	bin(h *host) string
 	// files are ours, the one that makes the agent read the others last. folder is the one that is
 	// ours alone, "" where they lie beside others' files; reads: a session that is open now needs
@@ -82,6 +85,7 @@ type plain struct{ name, cmd string }
 
 func (p plain) app() string                                { return p.name }
 func (p plain) bin(*host) string                           { return "" }
+func (p plain) hasCommand() bool                           { return p.executable() != "" }
 func (p plain) folder() string                             { return "" }
 func (p plain) reads(*place) bool                          { return false }
 func (p plain) off(*place) offness                         { return notOff }
@@ -282,7 +286,8 @@ func (g grok) found(h *host) bool {
 	// (A folder with user-settings.json alone is another program's, the community's grok-cli.)
 	return g.bin(h) != "" || sys.IsFile(filepath.Join(g.dir(h), "config.toml"))
 }
-func (g grok) files() []file { return from("grok", "hooks", "simpleterm.json") }
+func (g grok) hasCommand() bool { return false } // (bin tells: the community's command is a grok too)
+func (g grok) files() []file    { return from("grok", "hooks", "simpleterm.json") }
 
 // off: /hooks turns off one hook at a time, a line each in disabled-hooks (measured, 2.0.25).
 func (g grok) off(p *place) offness {
@@ -344,6 +349,16 @@ type copilot struct{ plain }
 func (c copilot) dir(h *host) string { return h.accountDir("copilot") }
 func (c copilot) found(h *host) bool { return sys.IsDir(c.dir(h)) }
 func (c copilot) files() []file      { return from("copilot", "hooks", "simpleterm.json") }
+
+// (AWS has a copilot of its own.)
+func (c copilot) hasCommand() bool {
+	x := c.executable()
+	if x == "" {
+		return false
+	}
+	out, _ := hook.AgentOutput(15*time.Second, x, "--version")
+	return strings.Contains(out, "GitHub")
+}
 func (c copilot) off(p *place) offness {
 	var s struct {
 		NoHooks bool `json:"disableAllHooks"`
