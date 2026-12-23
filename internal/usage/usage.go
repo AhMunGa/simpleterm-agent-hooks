@@ -447,6 +447,12 @@ func GrokModel(home, sid string) (model, effort string) {
 	return g["current_model_id"], g["reasoning_effort"]
 }
 
+// GrokTitle is the title that Grok 2.x gave a session, JSON-escaped as read: in its meta.json since its
+// first answer, "" before [measured 2.0.25].
+func GrokTitle(home, sid string) string {
+	return jsonx.GetMap(grokFile(home, sid, "meta.json"), "title")["title"]
+}
+
 // (A model's id is the user's own word for one in config.toml. No byte that JSON escapes.)
 var reGrokModel = regexp.MustCompile(`^[^\x00-\x1f"\\]{1,200}$`)
 

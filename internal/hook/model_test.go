@@ -230,3 +230,38 @@ func TestSessModelOf(t *testing.T) {
 		}
 	}
 }
+
+// The title Grok made for a session: 1.x beside its record, 2.x in a folder of its own, also of a session that
+// 1.x began (2.0.25).
+func TestGrokTitle(t *testing.T) {
+	d := askHome(t)
+	home := filepath.Join(d, "grok")
+	t.Setenv("GROK_HOME", home)
+	write := func(s string, at ...string) {
+		t.Helper()
+		f := filepath.Join(append([]string{home}, at...)...)
+		if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := New("grok", "")
+	h.input = `{"hook_event_name":"Stop","sessionId":"33333333","cwd":"/w"}`
+	h.parse()
+	h.TPath = strings.ReplaceAll(filepath.Join(home, "sessions", "w", "33333333", "updates.jsonl"), "\\", "\\\\")
+	is := func(want string) {
+		t.Helper()
+		if got := h.agent().title(h); got != want {
+			t.Errorf("title %q, want %q", got, want)
+		}
+	}
+	is("")
+	write(`{"generated_title":"By 1.x"}`, "sessions", "w", "33333333", "summary.json")
+	is("By 1.x")
+	write(`{"sessionId":"33333333","createdAtMs":1}`, "agent-host", "sessions", "33333333", "meta.json")
+	is("By 1.x")
+	write(`{"sessionId":"33333333","title":"By \"2.x\"","isArchived":false}`, "agent-host", "sessions", "33333333", "meta.json")
+	is(`By \"2.x\"`)
+}
