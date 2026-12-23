@@ -8775,6 +8775,21 @@ def t_sub_asks(s):
         s.settle("codex: the sub-agent's end")
         s.check("sub asks: codex, both are taken back at its end", over(1, 2), both())
 
+        # Handed to its window, which Esc closes: Codex runs no hook for that, but writes that the turn was given up.
+        s.setup([(LINK_A, {"push": "sent"})], conf={"codex_wait": 60})
+        tctl("/_ctl/reset", {})
+        roll = write(s.tmp / "rollout-cxsub.jsonl", json.dumps({"type": "event_msg", "payload": {"type": "task_complete"}}, separators=(",", ":")) + "\n")
+        s.run("codex", json.dumps(dict(base, hook_event_name="PermissionRequest", tool_name="Bash", tool_input={"command": "make deploy"},
+                                       **dict(who, transcript_path=str(roll)))), dict(quick, SIMPLETERM_HOOK_TEST_PW_EVERY="0.2"))
+        wait_for(asked, 10)
+        time.sleep(1.5)
+        s.check("sub asks: codex, in its window: its session's alert stands", asked() == [HELD] and not ends(), both())
+        with roll.open("a") as f:
+            f.write(json.dumps({"type": "event_msg", "payload": {"type": "turn_aborted", "reason": "interrupted"}}, separators=(",", ":")) + "\n")
+        wait_for(ends, 10)
+        s.settle("codex: the window was refused")
+        s.check("sub asks: codex, refused with Esc: the alert is taken back", ends() == ["terminal"], both())
+
         # --- Antigravity CLI: every call is followed, and the pane shows whose window stands.
         chain = {100: {"ppid": 90, "comm": "sh"}, 90: {"ppid": 80, "comm": "agy", "args": "agy"}, 80: {"ppid": 70, "comm": "-zsh"},
                  70: {"ppid": 1, "comm": "tmux", "args": "tmux new -s w"}}

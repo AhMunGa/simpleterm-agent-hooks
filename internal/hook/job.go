@@ -170,6 +170,9 @@ func (j *Job) do() {
 		h.helperWatch(int(j.N))
 	case "copwatch":
 		h.copilotWatch(j.A[0], j.A[1], int(j.N))
+	case "cxwatch":
+		pid, _ := sys.Uint(j.A[1])
+		h.codexWatch(j.A[0], j.N, int(pid))
 	case "subgone":
 		h.subsGone(j.A[0], j.A[1])
 	case "done", "bgdone", "goal":

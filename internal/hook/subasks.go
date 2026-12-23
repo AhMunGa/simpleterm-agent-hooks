@@ -211,6 +211,31 @@ func copilotDone(s, asked string) (done bool) {
 	return done
 }
 
+// codexWatch ends a sub-agent's request that went to its window once its turn is over: Esc there
+// ends that turn, and Codex runs no hook for it (0.177.4, measured). from is how long its
+// rollout was as the window came up. A call that was allowed ends it with its own hook.
+func (h *Hook) codexWatch(rollout string, from int64, pid int) {
+	every, life := testSeconds("PW_EVERY", 1), testSeconds("PW_LIFE", 3600)
+	for start := time.Now(); time.Since(start) < life; {
+		time.Sleep(every)
+		if fs, _ := filepath.Glob(h.run("aw.codex." + h.AwSid + "." + h.AwWho + ".*")); len(fs) == 0 {
+			return
+		}
+		st, err := sys.Stat(rollout)
+		if err == nil && st.Size() > from {
+			s, _, _ := sys.Tail(rollout, min(st.Size()-from, tailMax))
+			if strings.Contains(s, "\"type\":\"turn_aborted\"") || strings.Contains(s, "\"type\":\"task_complete\"") {
+				break
+			}
+		}
+		if pid > 0 && !sys.Alive(pid) {
+			h.endWaits("gone", false, "")
+			return
+		}
+	}
+	h.endWaits("terminal", false, "")
+}
+
 // hasSubs tells whether a sub-agent of this session was started and has not ended.
 func (h *Hook) hasSubs() bool {
 	fs, _ := filepath.Glob(h.run("*.subof"))

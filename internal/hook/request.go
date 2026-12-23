@@ -658,6 +658,11 @@ func (r *request) finish(out string, from *reqLink, act string) {
 	// next ending hook (if/relay-wait-ends#window).
 	if out == "window" {
 		r.keep()
+		if rec := inputFile(r.h.TPath); rec != "" && r.h.Agent == "codex" && r.h.SubID != "" {
+			if st, err := sys.Stat(rec); err == nil {
+				r.h.later(Job{Kind: "cxwatch", A: []string{rec, itoa(int64(r.w.pid))}, N: st.Size()})
+			}
+		}
 	}
 	if to := r.ends(out, from, act); len(to) > 0 {
 		r.h.later(Job{Kind: "results", To: to})
