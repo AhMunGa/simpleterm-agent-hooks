@@ -56,10 +56,10 @@ func (h *Hook) planEnd(sid, rid, out string) bool {
 	rec, err := sys.Head(f, 65536)
 	age, _ := sys.Age(f)
 	mine := f + ".x" + strconv.Itoa(os.Getpid())
-	if err != nil || os.Rename(f, mine) != nil {
+	if err != nil || sys.Rename(f, mine) != nil {
 		return false
 	}
-	_ = os.Remove(mine)
+	_ = sys.Remove(mine)
 	// One the relay no longer keeps (1 hour) ends without a send.
 	if age > time.Hour || len(h.Links) == 0 {
 		return true
@@ -220,7 +220,7 @@ func (h *Hook) planWatch(rid string) {
 	mine := func() bool { return sys.Line(mark, 1) == me }
 	defer func() {
 		if mine() {
-			_ = os.Remove(mark)
+			_ = sys.Remove(mark)
 		}
 	}()
 	say := func(what string) { h.log("plan-watch rid="+rid, what) }

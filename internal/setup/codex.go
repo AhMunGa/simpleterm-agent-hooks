@@ -51,24 +51,34 @@ func (c codex) config(p *place) (map[string]string, error) {
 	return toml(t), err
 }
 
-// entries: what Codex's settings have of ours, the marketplace and the plugin; errNotOurs when the
-// marketplace of that name is another's.
-func (c codex) entries(p *place) (market, plugin bool, err error) {
+// source is where Codex has the marketplace of that name from, "" when it has none.
+func (c codex) source(p *place) (string, error) {
 	m, err := c.config(p)
+	return tomlStr(m["marketplaces"+sep+"simpleterm"+sep+"source"]), err
+}
+
+// entries: what Codex's settings have of ours, the marketplace and the plugin; errNotOurs when the
+// marketplace of that name is another's. (Ours can be from another place: a home that was moved, or
+// has two names.)
+func (c codex) entries(p *place) (market, plugin bool, err error) {
+	src, err := c.source(p)
 	if err != nil {
 		return false, false, err
 	}
-	src := m["marketplaces"+sep+"simpleterm"+sep+"source"]
-	if src != "" && !samePath(tomlStr(src), c.market(p.h)) {
+	if src != "" && !samePath(src, c.market(p.h)) && !strings.HasSuffix(strings.ReplaceAll(src, "\\", "/"), "/.simpleterm/codex") {
 		return false, false, errNotOurs
 	}
-	return src != "", m["plugins"+sep+codexID+sep+"enabled"] != "", nil
+	m, err := c.config(p)
+	return src != "", m["plugins"+sep+codexID+sep+"enabled"] != "", err
 }
 
 // installed: Codex has the plugin, its copy is to the byte what is built in, and so is the marketplace.
 func (c codex) installed(p *place) (bool, error) {
 	market, plugin, err := c.entries(p)
 	if err != nil || !market || !plugin {
+		return false, err
+	}
+	if src, err := c.source(p); err != nil || !samePath(src, c.market(p.h)) {
 		return false, err
 	}
 	var v struct {
@@ -139,6 +149,7 @@ func (c codex) register(p *place) error {
 	if ok, err := c.installed(p); err != nil {
 		return err
 	} else if !ok {
+		sweep(c.market(p.h), marketFiles())
 		for _, f := range marketFiles() {
 			at := filepath.Join(c.market(p.h), filepath.FromSlash(f.path))
 			if t, _, _ := read(at); t == f.text {
@@ -207,6 +218,7 @@ func (c codex) forget(p *place) error {
 			}
 		}
 	}
+	sweep(c.market(p.h), marketFiles())
 	for _, f := range marketFiles() {
 		_ = sys.Remove(filepath.Join(c.market(p.h), filepath.FromSlash(f.path)))
 	}

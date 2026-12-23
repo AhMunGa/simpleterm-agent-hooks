@@ -31,11 +31,14 @@ type record struct {
 // placed is what is ours in one folder of an agent's.
 type placed struct {
 	Agent string `json:"agent"`
-	Dir   string `json:"dir"` // the agent's own folder
+	// Dir is the agent's own folder: in the file ~/… when it is below the home, so that the record of a
+	// home that was moved or copied speaks of that one and not of the other.
+	Dir string `json:"dir"`
 	// Files: a path below Dir and the SHA-256 of what was put there. While a run changes a file it has
 	// the sum before too, so that a run that broke off leaves nothing that is taken for another's.
 	Files map[string][]string `json:"files,omitempty"`
-	Made  []string            `json:"made,omitempty"` // folders below Dir that setup made
+	// Made: the folders below Dir that setup made, as long as they are there.
+	Made []string `json:"made,omitempty"`
 	// Approved: the hooks that Codex said last it runs (codex.digest).
 	Approved string `json:"approved,omitempty"`
 }
@@ -50,18 +53,31 @@ func (h *host) load() record {
 		r = record{}
 	}
 	r.V = 1
-	r.Places = slices.DeleteFunc(r.Places, func(p *placed) bool { return p == nil || byName(p.Agent) == nil || !filepath.IsAbs(p.Dir) })
+	r.Places = slices.DeleteFunc(r.Places, func(p *placed) bool { return p == nil || byName(p.Agent) == nil })
 	// (A damaged record names nothing outside the agent's folder.)
 	for _, p := range r.Places {
+		if rel, ok := strings.CutPrefix(p.Dir, "~/"); ok {
+			p.Dir = h.in(filepath.FromSlash(rel))
+		}
 		maps.DeleteFunc(p.Files, func(rel string, _ []string) bool { return !filepath.IsLocal(filepath.FromSlash(rel)) })
 		p.Made = slices.DeleteFunc(p.Made, func(rel string) bool { return !filepath.IsLocal(filepath.FromSlash(rel)) })
 	}
+	r.Places = slices.DeleteFunc(r.Places, func(p *placed) bool { return !filepath.IsAbs(p.Dir) })
 	return r
 }
 
 // save writes the record when it says something else than what is there.
 func (h *host) save() error {
-	b, err := json.MarshalIndent(h.rec, "", "  ")
+	r := h.rec
+	r.Places = nil
+	for _, p := range h.rec.Places {
+		w := *p
+		if rel, err := filepath.Rel(h.home, p.Dir); err == nil && filepath.IsLocal(rel) {
+			w.Dir = "~/" + filepath.ToSlash(rel)
+		}
+		r.Places = append(r.Places, &w)
+	}
+	b, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -172,23 +188,75 @@ func (p *place) all() []file {
 	return out
 }
 
+// holds tells what is in the folder with our name: files of ours, and others. Empty folders say nothing,
+// nor does what a run that was killed left, nor macOS's own file.
+func (p *place) holds() (ours, others bool) {
+	root := p.folder()
+	files := p.all()
+	_ = fs.WalkDir(os.DirFS(p.at(root)), ".", func(rel string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() || e.Name() == ".DS_Store" {
+			return nil
+		}
+		at := root + "/" + rel
+		k := slices.IndexFunc(files, func(f file) bool { return f.path == at || leftOf(f.path, at) })
+		if k >= 0 && files[k].path == at {
+			if what, _, _ := p.see(files[k]); what == same || what == mine {
+				ours = true
+				return nil
+			}
+		}
+		others = others || k < 0 || files[k].path == at
+		return nil
+	})
+	return ours, others
+}
+
 // foreign: the folder with our name is its user's own (a skill called simpleterm, a link of theirs):
 // it was not made by setup, and holds something, and nothing of ours.
 func (p *place) foreign() bool {
-	root := p.folder()
-	if root == "" || slices.Contains(p.rec.Made, root) {
+	if p.folder() == "" || slices.Contains(p.rec.Made, p.folder()) {
 		return false
 	}
-	es, err := os.ReadDir(p.at(root))
-	if err != nil || len(es) == 0 {
-		return false
+	ours, others := p.holds()
+	return others && !ours
+}
+
+// adopt has the folder with our name count as made by setup where the record was lost, or came without
+// the agent's folder: it holds our files, and no other.
+func (p *place) adopt() {
+	root := p.folder()
+	if st, err := os.Lstat(p.at(root)); root == "" || err != nil || !st.IsDir() || slices.Contains(p.rec.Made, root) {
+		return
+	}
+	if ours, others := p.holds(); !ours || others {
+		return
 	}
 	for _, f := range p.files() {
-		if what, _, _ := p.see(f); what == same || what == mine {
-			return false
+		for d := parent(f.path); len(d) >= len(root); d = parent(d) {
+			if sys.IsDir(p.at(d)) && !slices.Contains(p.rec.Made, d) {
+				p.rec.Made = append(p.rec.Made, d)
+			}
 		}
 	}
-	return true
+}
+
+// leftOf: the file at rel is the new one that a run was to put in the place of path when it was killed
+// (sys.Save names it so).
+func leftOf(path, rel string) bool {
+	return parent(path) == parent(rel) && strings.HasPrefix(rel[strings.LastIndexByte(rel, '/')+1:], "."+path[strings.LastIndexByte(path, '/')+1:]+".tmp")
+}
+
+// sweep removes those. One run at a time writes there (hold), so none of them is still to be used.
+func sweep(dir string, files []file) {
+	for _, f := range files {
+		in := filepath.Join(dir, filepath.FromSlash(parent(f.path)))
+		es, _ := os.ReadDir(in)
+		for _, e := range es {
+			if leftOf(f.path, strings.TrimPrefix(parent(f.path)+"/"+e.Name(), "./")) && !e.IsDir() {
+				_ = os.Remove(filepath.Join(in, e.Name()))
+			}
+		}
+	}
 }
 
 // standing is how one place is.
@@ -268,9 +336,11 @@ func (p *place) put() error {
 	if p.off(p) == allOff {
 		return nil
 	}
+	sweep(p.dir, p.all())
 	if p.foreign() {
 		return errNotOurs
 	}
+	p.adopt()
 	var write []file
 	for _, f := range p.files() {
 		what, link, err := p.see(f)
@@ -301,7 +371,7 @@ func (p *place) put() error {
 		if err := os.MkdirAll(filepath.Dir(p.at(f.path)), 0o700); err != nil {
 			return err
 		}
-		if _, err := sys.Save(p.at(f.path), []byte(f.text), sys.SaveOpts{Mode: 0o600}); err != nil {
+		if _, err := saveFile(p.at(f.path), []byte(f.text), sys.SaveOpts{Mode: 0o600}); err != nil {
 			return err
 		}
 		p.rec.Files[f.path] = []string{wire.Sha256(f.text)}
@@ -321,6 +391,9 @@ func (p *place) put() error {
 	}
 	return p.h.save()
 }
+
+// saveFile writes a file of ours. A variable: a test looks what the record says by then.
+var saveFile = sys.Save
 
 // note has the record know what is to be at f's path, and what of ours is there now.
 func (p *place) note(f file, what whose) {
@@ -353,11 +426,13 @@ func (p *place) drop(f file) error {
 // take has the agent forget ours and removes the files, never one that is not ours, and the folders
 // that setup made, once they are empty. What could not be taken away stays in the record.
 func (p *place) take() error {
+	sweep(p.dir, p.all())
 	err := p.forget(p)
 	for _, f := range slices.Backward(p.all()) {
 		err = errors.Join(err, p.drop(f))
 	}
-	// The deepest first; one that holds anything else stays, and is its user's from now on.
+	// The deepest first. One that holds anything else stays, and on record: it is still not one that its
+	// user made, and the next setup goes there.
 	slices.SortFunc(p.rec.Made, func(x, y string) int { return len(y) - len(x) })
 	open := p.reads(p)
 	p.rec.Made = slices.DeleteFunc(p.rec.Made, func(d string) bool {
@@ -365,7 +440,8 @@ func (p *place) take() error {
 			return false
 		}
 		_ = os.Remove(p.at(d))
-		return true
+		_, err := os.Lstat(p.at(d))
+		return errors.Is(err, fs.ErrNotExist)
 	})
 	if err == nil && len(p.rec.Files) == 0 && len(p.rec.Made) == 0 {
 		p.h.rec.Places = slices.DeleteFunc(p.h.rec.Places, func(r *placed) bool { return r == p.rec })

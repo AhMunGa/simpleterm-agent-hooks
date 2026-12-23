@@ -117,7 +117,7 @@ func (h *Hook) askStop(agent, ver string) {
 func (h *Hook) askCount(agent, ver string, failed bool) {
 	f := h.run("ask." + agent + ".fail")
 	if !failed {
-		_ = os.Remove(f)
+		_ = sys.Remove(f)
 		return
 	}
 	n := h.askFails(agent, ver) + 1
@@ -192,7 +192,7 @@ func (h *Hook) askReady(agent, exe string, measure func(exe string)) (p askPlan,
 		if !again {
 			return p, "signed_out"
 		}
-		_ = os.Remove(mark)
+		_ = sys.Remove(mark)
 	}
 	if h.askRecent(p.slot) {
 		return p, "recent"

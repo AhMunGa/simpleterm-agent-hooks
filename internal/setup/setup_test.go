@@ -66,7 +66,7 @@ func standIn(a []string) int {
 				keep = append(keep, l)
 			}
 		}
-		text = strings.Join(keep, "\n")
+		text = strings.TrimRight(strings.Join(keep, "\n"), "\n") + "\n"
 		return add("")
 	}
 	cache := filepath.Join(dir, "plugins", "cache", "simpleterm", "simpleterm")
@@ -100,9 +100,12 @@ func standIn(a []string) int {
 		c := exec.Command(os.Args[0], "sit")
 		c.Stdout = os.Stdout
 		c.Dir = os.TempDir()
-		sys.Detach(c)
-		_ = c.Start()
-		for k := 0; k < 100 && !sys.IsFile(sitting); k++ {
+		sys.OwnGroup(c) // (Detach leaves the job of its parent, which GitHub's Windows machine refuses.)
+		if err := c.Start(); err != nil {
+			_ = os.WriteFile(sitting+".err", []byte(err.Error()), 0o600)
+			return 3
+		}
+		for k := 0; k < 300 && !sys.IsFile(sitting); k++ {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
@@ -189,6 +192,8 @@ func everyone(t *testing.T) *host {
 		"PATH": os.Getenv("PATH")} {
 		t.Setenv(k, v)
 	}
+	// (With go test -race each stand-in of Codex would wait a second at its end.)
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	widened = false
 	h, _ := here()
 	for p, s := range map[string]string{
@@ -465,6 +470,12 @@ func TestNotOurs(t *testing.T) {
 		}
 		theirs["opencode"] = Missing + " not-ours"
 	}
+	// One that setup put there and its user changed since.
+	changed := h.in(".gemini", "config", "plugins", agyName, "hooks.json")
+	want(t, Run(false), theirs)
+	mine[changed] = "{\"hooks\":{\"mine\":\"too\"}}"
+	put(t, changed, mine[changed])
+	theirs["antigravity"] = Half + " not-ours"
 	was, _, _ := read(h.in(".codex", "config.toml"))
 	want(t, Run(false), theirs)
 	want(t, Status(), theirs)
@@ -486,6 +497,7 @@ func TestNotOurs(t *testing.T) {
 		t.Fatal(err)
 	}
 	delete(theirs, "opencode")
+	theirs["antigravity"] = Missing + " not-ours"
 	want(t, Run(false), theirs)
 	_ = Remove()
 	if st, err := os.Lstat(link); err != nil || st.Mode()&os.ModeSymlink == 0 {
@@ -546,6 +558,112 @@ func TestMovedFolder(t *testing.T) {
 	if !sys.IsFile(filepath.Join(x, "opencode", "plugins", "simpleterm", "index.js")) || sys.IsDir(h.in(".config", "opencode", "plugins", "simpleterm")) {
 		t.Error("not where OpenCode looks")
 	}
+}
+
+// Off and on again: whatever stayed in our folder, it is not taken for the user's own.
+func TestOnAgain(t *testing.T) {
+	folder := []string{".claude", "skills", "simpleterm"}
+	for name, before := range map[string]func(t *testing.T, h *host){
+		"a run that was killed left its new files": func(t *testing.T, h *host) {
+			want(t, Run(false), nil)
+			put(t, h.in(append(folder, ".claude-plugin", ".plugin.json.tmp123")...), "{")
+			put(t, h.in(".config", "opencode", "plugins", "simpleterm", ".package.json.tmp9"), "{")
+			put(t, h.in(".grok", "hooks", ".simpleterm.json.tmp9"), "{")
+		},
+		"~/.simpleterm was deleted": func(t *testing.T, h *host) {
+			want(t, Run(false), nil)
+			if err := os.RemoveAll(h.st); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"the agent's folder came from another server": func(t *testing.T, h *host) {
+			for _, f := range byName("claude-code").files() {
+				put(t, h.in(append([]string{".claude"}, strings.Split(f.path, "/")...)...), f.text)
+			}
+		},
+		"macOS wrote its file there": func(t *testing.T, h *host) {
+			want(t, Run(false), nil)
+			put(t, h.in(".config", "opencode", "plugins", "simpleterm", ".DS_Store"), "x")
+		},
+		"its user put a file there": func(t *testing.T, h *host) {
+			want(t, Run(false), nil)
+			put(t, h.in(append(folder, "NOTES.md")...), "mine")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := everyone(t)
+			before(t, h)
+			want(t, Run(false), nil)
+			if r := Remove(); !r.Done("remove") {
+				t.Errorf("%+v", r)
+			}
+			left := map[string]bool{"its user put a file there": true, "macOS wrote its file there": true}[name]
+			for _, a := range agents {
+				if p := h.place(a, a.dir(h)); a.folder() != "" && !left && sys.IsDir(p.at(a.folder())) {
+					t.Errorf("left the folder %s", p.at(a.folder()))
+				}
+			}
+			if es, _ := filepath.Glob(h.in(".grok", "hooks", ".simpleterm*")); len(es) > 0 {
+				t.Errorf("left %v", es)
+			}
+			want(t, Run(false), nil)
+			if s, there, _ := read(h.in(append(folder, "NOTES.md")...)); there && s != "mine" {
+				t.Errorf("%q", s)
+			}
+		})
+	}
+}
+
+// A home that was copied or moved, the record with it: remove there takes nothing out of the first one, and
+// Codex, whose settings name the marketplace by its whole path, is ours to mend.
+func TestAnotherHome(t *testing.T) {
+	h := everyone(t)
+	want(t, Run(false), nil)
+	was := tree(t, h)
+	other := filepath.Join(t.TempDir(), "home")
+	for _, d := range []string{".claude", ".codex", ".gemini", ".grok", ".copilot", ".config", ".simpleterm"} {
+		if err := os.CopyFS(filepath.Join(other, d), os.DirFS(h.in(d))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for k, v := range map[string]string{"HOME": other, "USERPROFILE": other, "CODEX_HOME": filepath.Join(other, ".codex")} {
+		t.Setenv(k, v)
+	}
+	want(t, Run(true), nil)
+	if r := Remove(); !r.Done("remove") {
+		t.Errorf("%+v", r)
+	}
+	if s, _, _ := read(filepath.Join(other, ".codex", "config.toml")); strings.Contains(s, "marketplaces") {
+		t.Errorf("Codex there: %s", s)
+	}
+	for p, s := range tree(t, h) {
+		if was[p] != s {
+			t.Errorf("changed %s in the first home", p)
+		}
+		delete(was, p)
+	}
+	if len(was) > 0 {
+		t.Errorf("gone from the first home: %v", was)
+	}
+}
+
+// The record names a file before it is written: a run that breaks off in between leaves nothing that is
+// taken for another's.
+func TestRecordComesFirst(t *testing.T) {
+	everyone(t)
+	was := saveFile
+	t.Cleanup(func() { saveFile = was })
+	saveFile = func(path string, b []byte, o sys.SaveOpts) (string, error) {
+		h, _ := here()
+		if !slices.ContainsFunc(h.rec.Places, func(p *placed) bool {
+			rel, err := filepath.Rel(p.Dir, path)
+			return err == nil && slices.Contains(p.Files[filepath.ToSlash(rel)], wire.Sha256(string(b)))
+		}) {
+			t.Errorf("%s was written before it was on record", path)
+		}
+		return was(path, b, o)
+	}
+	want(t, Run(false), nil)
 }
 
 // One agent whose folder cannot be written, or whose own files are broken, holds up no other.
@@ -816,10 +934,11 @@ func TestServerThatLeavesAChild(t *testing.T) {
 	sitting := os.Getenv("SETUP_TEST_LOG") + ".sit"
 	want(t, Run(false), nil)
 	if !sys.IsFile(sitting) {
-		t.Error("waited until the child ended, or it never ran")
+		why, _, _ := read(sitting + ".err")
+		t.Error("waited until the child ended, or it never ran", why)
 	}
 	put(t, sitting+".stop", "")
-	for k := 0; k < 100 && sys.IsFile(sitting); k++ {
+	for k := 0; k < 300 && sys.IsFile(sitting); k++ {
 		time.Sleep(50 * time.Millisecond)
 	}
 	if sys.Windows {

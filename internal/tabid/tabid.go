@@ -372,9 +372,9 @@ func (t Tab) ToldCmd() ([]string, time.Duration) {
 }
 
 // Blocked tells from Zellij's list of panes (0.46.1, measured) whether app says in this pane that
-// it waits for the user; ok is false for a list without the pane. The record of an agent that was
-// killed stays: it counts only for one that runs.
-func (t Tab) Blocked(out, app string) (blocked, ok bool) {
+// it waits for the user, and with which words; ok is false for a list without the pane. The record
+// of an agent that was killed stays: it counts only for one that runs.
+func (t Tab) Blocked(out, app string) (blocked bool, msg string, ok bool) {
 	var panes []struct {
 		ID     int64 `json:"id"`
 		Plugin bool  `json:"is_plugin"`
@@ -382,10 +382,11 @@ func (t Tab) Blocked(out, app string) (blocked, ok bool) {
 			App   string  `json:"app"`
 			ID    *string `json:"id"`
 			State string  `json:"state"`
+			Msg   string  `json:"msg"`
 		} `json:"program_status"`
 	}
 	if json.Unmarshal([]byte(out), &panes) != nil {
-		return false, false
+		return false, "", false
 	}
 	for _, p := range panes {
 		if p.Plugin || "terminal_"+strconv.FormatInt(p.ID, 10) != t.Pane {
@@ -394,12 +395,12 @@ func (t Tab) Blocked(out, app string) (blocked, ok bool) {
 		for _, s := range p.Status {
 			// One with an id is a part of the program's own (a sub-agent).
 			if s.App == app && s.ID == nil {
-				return strings.EqualFold(s.State, "blocked"), true
+				return strings.EqualFold(s.State, "blocked"), s.Msg, true
 			}
 		}
-		return false, true
+		return false, "", true
 	}
-	return false, false
+	return false, "", false
 }
 
 // InPane tells by the variables alone, with no look at other processes, whether this run may be

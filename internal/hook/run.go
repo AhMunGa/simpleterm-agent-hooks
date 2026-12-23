@@ -123,20 +123,19 @@ func Run(agent, mode string, args []string, stdin io.Reader) {
 // agent's session started (a command it ran, its MCP server) has that session's environment and
 // terminal, and nobody at a prompt of its own: nothing of it is sent, recorded or waited for. So
 // for a session started as another's worker in a pane or tab of its own (subordinate), where the
-// process table shows no agent above it. A run of one prompt (claude -p, codex exec, ...) is
+// process table shows no agent above it, but for one whose bell the user switched on (belled). A run of one prompt (claude -p, codex exec, ...) is
 // reported, but asks nobody: no one answers at its prompt, and a wait would only hold it up. A
-// sub-agent of a session (agent_id) runs in the session's own process and is the session's, but
-// asks nobody either (subAsks). What the process table cannot tell is reported.
+// sub-agent of a session (agent_id) runs in the session's own process and is the session's; so is
+// what it asks, for its window stands on the session's screen (if/event-v2-turn#sub). What the
+// process table cannot tell is reported.
 func (h *Hook) ours() bool {
 	why := ""
-	if subordinate() {
+	if subordinate() && !h.belled() {
 		why = "subordinate"
 	} else if o := h.look().Origin(); o.Under != "" {
 		why = "nested under=" + o.Under
 	} else if o.Headless && h.asks() {
 		why = "headless"
-	} else if h.subAsks() {
-		why = "subagent"
 	} else {
 		return true
 	}
@@ -154,28 +153,13 @@ func subordinate() bool {
 	return os.Getenv("SIMPLETERM_SUBAGENT") == "1" || os.Getenv("SIMPLETERM_TEAM") != ""
 }
 
-// ofSubAgent tells whether the hook is a sub-agent's (if/hook-events-turn#sub-agents): agent_id
-// in its input, OpenCode's child session (parent_session_id), Grok's own hooks by subagentType
-// alone, Copilot CLI's by the id kept at its start (its request comes under its own sessionId
-// without agentId). Codex's hooks name no sub-agent: its request is its session's.
-func (h *Hook) ofSubAgent() bool {
-	switch {
-	case h.AgentID != "" || h.SubID != "" || h.SubParSession != "":
-		return true
-	case h.Agent == "grok":
-		return h.SubType != ""
-	case h.Agent == "copilot":
-		return wire.IsID(sys.Line(h.run(h.Sid+".subof"), 1))
-	}
-	return false
-}
-
-// subAsks tells whether a sub-agent asks (if/event-v2-turn#sub): nobody sits at a sub-agent's
-// prompt, and its window opens on its session's screen, whose own report says that the session
-// waits. Nothing of the request is sent, recorded or waited for; its start and stop are told as
-// before (sub_start, sub_stop). The window's screen signal (signal) is the session's and stays.
-func (h *Hook) subAsks() bool {
-	return h.Mode != "signal" && h.asks() && h.ofSubAgent()
+// belled tells whether the user switched this session's bell on by hand: it has a line of its own
+// that lets something through (if/session-alerts-file).
+func (h *Hook) belled() bool {
+	h.alertSession()
+	h.Al.Mk = h.alertMarker()
+	h.alertLevel(false, false, false)
+	return h.ownLevel() != "" && h.ownLevel() != "none"
 }
 
 // asks tells whether the event asks the person at the agent's prompt (a permission, a question,
@@ -393,16 +377,13 @@ func (h *Hook) handle() {
 	key := h.Agent + ":" + h.Event
 	late := false
 	switch key {
-	case "agy:PreToolUse":
-		// Any call: the one before it is over, answered or allowed.
-		h.agyCallOver()
 	case "agy:PreInvocation":
 		// It runs before every model call; only the first of a turn is its start. A later one
 		// still ends the session's kept waits (the answer to ask_question) and heals the usage
 		// entry (usageAsk).
 		late = h.In.Invocation != "" && h.In.Invocation != "0"
-		h.agyCallOver()
 		if late {
+			h.callsOver(h.AwSid+"."+h.AwWho+".", false)
 			h.usageAsk()
 			if !hasWaits(h.runDir(), "agy."+h.AwSid) {
 				return
@@ -418,6 +399,7 @@ func (h *Hook) handle() {
 		}
 	}
 	// Before the sub-agent branches: a sub-agent's waits are kept under its own id.
+	h.FP = wire.Key(h.Tool + "\t" + jsonx.Trim(h.In.Detail, 200, 800))
 	h.waitEnds()
 	if late || key == "opencode:FormEnd" || key == "opencode:ReqEnd" || (key == "copilot:postToolUse" && h.Mode == "postToolUse") {
 		return
@@ -428,19 +410,18 @@ func (h *Hook) handle() {
 	if !h.subAgent() {
 		return
 	}
-	h.FP = wire.Key(h.Tool + "\t" + jsonx.Trim(h.In.Detail, 200, 800))
 	// A done waits done_delay seconds in case another Stop hook keeps the agent going; any
 	// later event of the main thread ends that wait. Not the events that send a done
 	// themselves, a subagent's, or a screen change.
 	switch h.Event {
 	case "Stop", "agentStop":
 		if h.Agent == "agy" {
-			_ = os.Remove(h.run(h.Sid + ".pend"))
+			_ = sys.Remove(h.run(h.Sid + ".pend"))
 		}
 	case "SessionEnd", "sessionEnd", "View":
 	default:
-		if h.AgentID == "" {
-			_ = os.Remove(h.run(h.Sid + ".pend"))
+		if h.AgentID == "" && h.SubID == "" {
+			_ = sys.Remove(h.run(h.Sid + ".pend"))
 		}
 	}
 	// A later hook of a Codex session ends its open plan question: the session went on. Not
@@ -493,10 +474,21 @@ func (h *Hook) handle() {
 func (h *Hook) permission() {
 	in := &h.In
 	if h.Mode == "signal" {
-		h.printState("waiting", "approve "+h.Tool+": "+in.Detail)
+		// A subagent's may yet be settled with no window, and it raises no alert.
+		if h.AgentID == "" {
+			h.printState("waiting", "approve "+h.Tool+": "+in.Detail)
+		}
 		return
 	}
 	kind := map[string]string{"claude": "claude_perm", "codex": "codex_perm", "opencode": "oc_perm"}[h.Agent]
+	if h.Agent == "claude" && h.AgentID != "" {
+		h.MsgF = "approve " + h.Tool + ": " + in.Detail
+		if h.Tool == "AskUserQuestion" {
+			h.MsgF = in.Question
+		}
+		h.helperAsks()
+		return
+	}
 	if h.Tool == "AskUserQuestion" {
 		// The question's decidable report (if/hook-events#can): this one, not the PreToolUse
 		// before it, which waits ask_delay seconds for it.
@@ -519,8 +511,7 @@ func (h *Hook) permission() {
 	first(&d, in.Desc)
 	h.MsgF = "approve " + h.Tool + ": " + d
 	h.ask(kind)
-	// Codex hides its prompt while the hook waits. (A subagent's request never comes here:
-	// subAsks.)
+	// Codex hides its prompt while the hook waits, a subagent's too.
 	mode := "shared"
 	if h.Agent == "codex" {
 		mode = "hidden"
@@ -537,13 +528,13 @@ func (h *Hook) sessionEnd() {
 			h.failed(t, say)
 		}
 	}
-	for _, e := range [...]string{".cerr", ".fault", ".schedtasks", ".cronids", ".aw.sent"} {
-		_ = os.Remove(h.run(h.Sid + e))
+	for _, e := range [...]string{".ownwin", ".cerr", ".fault", ".schedtasks", ".cronids", ".aw.sent"} {
+		_ = sys.Remove(h.run(h.Sid + e))
 	}
 	// A watch for a failed turn ends with a Copilot session. Codex keeps the children of
 	// a hook that ended in time (measured), so the watch of its last turn reads on.
 	if h.Agent != "codex" {
-		_ = os.Remove(h.run(h.Sid + ".aw"))
+		_ = sys.Remove(h.run(h.Sid + ".aw"))
 	}
 	h.bgHandOut()
 	h.modelHandOut()
@@ -581,9 +572,10 @@ func (h *Hook) turnRuns() {
 
 func (h *Hook) claude() {
 	in := &h.In
+	h.ownWindowOver()
 	switch h.Event {
 	case "PreToolUse":
-		if h.Tool != "AskUserQuestion" {
+		if h.Tool != "AskUserQuestion" || h.AgentID != "" {
 			return
 		}
 		h.MsgF = in.Question
@@ -661,6 +653,10 @@ func (h *Hook) claude() {
 		h.stopFlow()
 		h.sessTurn("idle", "")
 	case "StopFailure":
+		// As its Stop.
+		if h.AgentID != "" {
+			return
+		}
 		h.noteTurn()
 		h.failed(h.told(), h.Last)
 		h.usageReport()
@@ -787,6 +783,9 @@ func (h *Hook) agy() {
 		}
 		switch h.Tool {
 		case "ask_question":
+			if h.SubID != "" {
+				return
+			}
 			h.MsgF = in.Question
 			h.ask("agy_ask")
 			h.keepAlert(h.Rid, "n")
@@ -806,7 +805,7 @@ func (h *Hook) agy() {
 				d = in.Server + "/" + in.MTool
 			}
 			h.MsgF = "approve " + h.Tool + ": " + d
-			if h.waitCap("agy") <= 0 {
+			if h.SubID != "" || h.waitCap("agy") <= 0 {
 				h.agyCall()
 				return
 			}
@@ -837,7 +836,6 @@ func (h *Hook) agy() {
 func (h *Hook) agyStop() {
 	in := &h.In
 	h.noteTurn()
-	h.agyCallOver()
 	if in.Err == "null" {
 		in.Err = ""
 	}
@@ -845,7 +843,7 @@ func (h *Hook) agyStop() {
 		// The turn ended on a plan for review: a question, decidable only on a v2 relay while
 		// no tunnel answers (if/hook-events#request-source).
 		h.addFacts(h.keptFacts("agyplan", time.Hour))
-		_ = os.Remove(f)
+		_ = sys.Remove(f)
 		h.MsgF = "approve plan"
 		h.ask("agy_plan")
 		if len(h.Links) > 0 {
@@ -907,16 +905,16 @@ func (h *Hook) grok() {
 		h.newTurn(h.Prompt)
 	case "PreToolUse":
 		// Which tool asks next: the Notification of a permission prompt names none.
-		h.keepFacts("pre.", "grokpre", "toolName", "toolUseId", "toolInput")
+		// And whose it is: a sub-agent's prompt comes as its session's.
+		h.keepFacts("pre.", grokPre(h.SubID), "toolName", "toolUseId", "toolInput")
 		// The asking tool's call id, per tool: a parallel call's start must not replace it.
 		if h.Tool == "exit_plan_mode" || h.Tool == "ask_user_question" {
 			_ = sys.Write(h.run(h.Sid+".grokcall."+h.Tool), h.ToolUseID)
 		}
 	case "PostToolUse":
-		for _, l := range h.keptFacts("grokpre", 24*time.Hour) {
-			if l.P == "pre.toolUseId" && l.V == h.ToolUseID && l.V != "" {
-				_ = os.Remove(h.run(h.Sid + ".grokpre"))
-			}
+		// The call that was kept ran, so it asks no more.
+		if jsonx.Map(h.keptFacts(grokPre(h.SubID), 24*time.Hour))["pre.toolUseId"].V == h.ToolUseID {
+			_ = sys.Remove(h.run(h.Sid + "." + grokPre(h.SubID)))
 		}
 	case "Notification":
 		// Grok asks in its own prompt and takes no answer from a hook: alerts only.
@@ -943,11 +941,17 @@ func (h *Hook) grok() {
 			return
 		}
 		h.MsgF = h.Last
-		h.addFacts(h.keptFacts("grokpre", 10*time.Minute))
-		h.ask("grok_notif", wire.Param{K: "ntype", V: nt})
 		// The plan's review and the question end with their tool's call; a permission prompt
 		// names no call.
 		match := "n"
+		if nt == "permission_prompt" {
+			h.whoAsks()
+			h.addFacts(h.keptFacts(grokPre(h.SubID), 10*time.Minute))
+			match = h.agent().handed(h)
+		} else {
+			h.addFacts(h.keptFacts("grokpre", 10*time.Minute))
+		}
+		h.ask("grok_notif", wire.Param{K: "ntype", V: nt})
 		if call != "" {
 			match = h.keptCall("grokcall." + call)
 		}
@@ -1008,6 +1012,7 @@ func (h *Hook) copilot() {
 		default:
 			return
 		}
+		h.whoAsks()
 		h.MsgF = h.Last
 		h.ask("cop_notif")
 		h.keepAlert(h.Rid, match)
@@ -1017,8 +1022,8 @@ func (h *Hook) copilot() {
 		if sys.IsFile(h.run(h.Sid + ".aw")) {
 			h.turnEnded()
 		}
-		_ = os.Remove(h.run(h.Sid + ".aw"))
-		_ = os.Remove(h.run(h.Sid + ".aw.sent"))
+		_ = sys.Remove(h.run(h.Sid + ".aw"))
+		_ = sys.Remove(h.run(h.Sid + ".aw.sent"))
 		h.newTurn(h.Prompt)
 	case "sessionStart":
 		h.sessStart()
@@ -1175,5 +1180,5 @@ func (h *Hook) ensureCLI() {
 	if err == nil && sys.Rename(tmp, cli) == nil {
 		h.log("cli installed")
 	}
-	_ = os.Remove(tmp)
+	_ = sys.Remove(tmp)
 }
