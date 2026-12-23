@@ -13,6 +13,9 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 ## Unreleased
 
 - **A push for an MCP tool says that it has arguments:** it named the tool alone, and now gives how many characters they are.
+- **A subagent's approval shows in the app,** with its whole command; however many ask, their session alerts once ([README](README.md#what-it-sends)).
+- **A worker session can alert you when you want it to:** switch its bell on in the app; without that it stays silent, as before.
+- **The app shows what each agent said last as soon as it opens,** from the session's record on your own host.
 - **The app's Git screen shows a change within a second or two,** whoever made it, and no longer asks the server at intervals ([how](README.md#watching-a-repository)).
 
 ## 0.19.1 - 2026-12-23

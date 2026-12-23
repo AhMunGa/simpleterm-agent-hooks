@@ -191,6 +191,17 @@ func (w *winProcs) Get(pid int) (Proc, bool) {
 
 var ntQuery = syscall.NewLazyDLL("ntdll.dll").NewProc("NtQueryInformationProcess")
 
+var tickCount = syscall.NewLazyDLL("kernel32.dll").NewProc("GetTickCount64")
+
+// Booted is when this system started, zero where that is not known.
+func Booted() time.Time {
+	if tickCount.Find() != nil {
+		return time.Time{}
+	}
+	ms, _, _ := tickCount.Call()
+	return time.Now().Add(-time.Duration(ms) * time.Millisecond)
+}
+
 // Args is the command line (Windows 8.1 and later give it to a limited query).
 func (w *winProcs) Args(pid int) string {
 	h, err := syscall.OpenProcess(processQueryLimited, false, uint32(pid))

@@ -3,8 +3,8 @@ package hook
 import (
 	"encoding/json"
 	"io"
-	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -30,7 +30,7 @@ type eventFields struct {
 	TurnBy, View                          string // OpenCode
 	Feedback, Path, Server, MTool         string // Antigravity
 	Workspaces                            []string
-	LastInput, Invocation, Steps          string
+	LastInput, Invocation, Steps, Root    string
 	FullyIdle, Ended                      string
 	Recoverable, ErrContext               string // Copilot
 	Stamp, Key                            string
@@ -106,14 +106,14 @@ func wanted(agent string) []string {
 	case "agy":
 		w := f("conversationId toolCall.name toolCall.args.CommandLine toolCall.args.questions.0.question toolCall.args.Path " +
 			"toolCall.args.ServerName toolCall.args.ToolName toolCall.args.ArtifactMetadata.RequestFeedback terminationReason error fullyIdle " +
-			"executionNum transcriptPath lastUserInput invocationNum initialNumSteps modelName")
+			"executionNum transcriptPath lastUserInput invocationNum initialNumSteps modelName rootConversationId")
 		for k := range 8 {
 			w = append(w, "workspacePaths."+strconv.Itoa(k))
 		}
 		return w
 	case "grok":
 		return f("hook_event_name hookEventName notificationType sessionId cwd message lastAssistantMessage error errorDetails reason promptId timestamp " +
-			"prompt stop_hook_active permissionMode agentId agent_id subagentId agentType subagentType toolName toolUseId transcriptPath transcript_path")
+			"prompt stop_hook_active permissionMode agentId agent_id subagentId agentType subagentType description toolName toolUseId transcriptPath transcript_path")
 	case "copilot":
 		return f("hookName hook_event_name hookEventName sessionId session_id cwd transcriptPath transcript_path message notification_type " +
 			"toolName tool_name agentId agent_id agentType agent_type agentDisplayName parentAgentId parent_agent_id stopReason prompt reason " +
@@ -206,8 +206,9 @@ func (h *Hook) parse() {
 			h.AgentID = v
 		case "agent_type", "agentType", "subagentType":
 			first(&h.SubType, v)
-		case "agent_name", "agentDisplayName":
-			h.SubName = v
+		case "agent_name", "agentDisplayName", "description":
+			// description: Grok Build's, of the sub-agent a SubagentStart names.
+			first(&h.SubName, v)
 		case "agent_background":
 			h.SubBg = v
 		case "parentAgentId", "parent_agent_id":
@@ -228,6 +229,8 @@ func (h *Hook) parse() {
 			in.Status = v
 		case "parent_session_id":
 			h.SubParSession = v
+		case "rootConversationId":
+			in.Root = v
 		case "title":
 			h.OCTitle = v
 		case "turn_by":
@@ -320,10 +323,13 @@ func (h *Hook) parse() {
 	}
 	h.DirV = h.Cwd
 	h.CwdF = jsonx.Norm(jsonx.Base(h.Cwd), false)
-	if wire.IsID(h.AgentID) {
-		h.SubID = h.AgentID
+	if h.AgentID != "" {
+		// A name that is no id (name@team) is a sub-agent's all the same.
+		h.SubID = reNoID.ReplaceAllString(h.AgentID[:min(len(h.AgentID), 128)], ".")
 	}
 }
+
+var reNoID = regexp.MustCompile("[^A-Za-z0-9._:-]")
 
 // --- sub-agents (if/event-v2-turn#sub) ----------------------------------------------------------
 
@@ -363,7 +369,7 @@ func (h *Hook) subAgent() bool {
 			// started it when that was not the main session.
 			f := h.run(h.Sid + ".subof")
 			s, _ := sys.Head(f, 1024)
-			_ = os.Remove(f)
+			_ = sys.Remove(f)
 			if p := sys.LineOf(s, 2); wire.IsID(p) {
 				h.SubPar = p
 			}
@@ -377,10 +383,13 @@ func (h *Hook) subAgent() bool {
 			return false
 		}
 		if h.Event == "SubagentStart" {
+			// Line 2: the sub-agent that started it, when that was not the main session; 3: its name;
+			// 4: what it is.
 			up := top + "\n"
 			if top != h.RawSid {
-				up += h.RawSid + "\n"
+				up += h.RawSid
 			}
+			up += "\n" + jsonx.Trim(h.SubName, 100, 400) + "\n" + jsonx.Trim(h.SubType, 64, 256) + "\n"
 			_ = sys.Write(h.run(sidKey(h.SubID)+".subof"), up)
 		}
 		if top != h.RawSid {
@@ -392,44 +401,79 @@ func (h *Hook) subAgent() bool {
 		return h.AgentID != "" || h.SubType == ""
 	case "copilot:subagentStart":
 		// Its own hooks come under its id, a request without agentId: known from here (ofSubAgent).
+		// Line 3: what it is (whoAsks).
 		if wire.IsID(h.AgentID) && wire.IsID(h.RawSid) && h.AgentID != h.RawSid {
-			_ = sys.Write(h.run(sidKey(h.AgentID)+".subof"), h.RawSid+"\n")
+			_ = sys.Write(h.run(sidKey(h.AgentID)+".subof"), h.RawSid+"\n\n"+jsonx.Trim(h.SubType, 64, 256)+"\n")
 		}
 	case "copilot:userPromptSubmitted", "copilot:agentStop":
 		if h.AgentID != "" && h.RawSid == h.AgentID {
 			if h.Event == "agentStop" {
-				_ = os.Remove(h.run(h.Sid + ".subof"))
+				_ = sys.Remove(h.run(h.Sid + ".subof"))
 			}
 			return h.Event == "agentStop" && h.liftTo(h.SubPar)
 		}
 	case "agy:PreInvocation", "agy:Stop":
-		rec := inputFile(h.TPath)
-		if p := agyParent(rec); p != "" && p != h.RawSid {
-			id := h.RawSid
-			if h.Event != "Stop" || !h.liftTo(p) {
-				return false
+		if p := h.agyUp(); p != "" {
+			if h.Event == "Stop" && h.agyLift(p) {
+				h.sendState("sub_stop", nil)
 			}
-			h.SubType = "subagent"
-			// What the parent called it, from the parent's own record.
-			if t, ok := readAgyTurn(inputFile(strings.ReplaceAll(h.TPath, id, p))); ok && t.agents[id] != nil {
-				h.SubName = t.agents[id].role
-				first(&t.agents[id].kind, h.SubType)
-				h.SubType = t.agents[id].kind
-			}
-			h.sendState("sub_stop", nil)
 			return false
 		}
 		// A sub-agent's first model call may come before its record has a line: no steps and
 		// no input (a person's first call has 1 and the prompt).
 		return h.Event != "PreInvocation" || h.In.Steps != "0" || h.In.LastInput != ""
 	case "agy:PreToolUse", "agy:PostToolUse":
-		// A sub-agent's conversation (invoke_subagent) asks nobody: no question, plan or tool
-		// request of it is sent or kept, and its tool calls go to its own permission policy.
-		if p := agyParent(inputFile(h.TPath)); p != "" && p != h.RawSid {
-			return false
+		// A sub-agent's conversation (invoke_subagent) asks on its session's screen: a call of it
+		// that agy may ask about is its session's (agyCall). Nothing else of it is kept.
+		if p := h.agyUp(); p != "" {
+			return h.Event == "PreToolUse" && h.Tool != "write_file" && h.agyLift(p)
+		}
+	case "grok:PreToolUse", "grok:PostToolUse":
+		// Its prompt comes as its main session's, naming no call.
+		if top := h.grokTop(h.RawSid); h.SubType != "" && wire.IsID(top) && top != h.RawSid {
+			h.SubName = sys.Line(h.run(h.Sid+".subof"), 3)
+			return h.liftTo(top)
+		}
+	case "grok:Notification":
+		// Before 1.0.104 it came under the sub-agent's id. Whose it is must be known.
+		if top := h.grokTop(h.RawSid); h.SubType != "" {
+			return top != h.RawSid && h.liftTo(top)
+		}
+	case "copilot:notification", "copilot:preToolUse":
+		// Its approval comes as its session's (1.0.118), before that under its own id.
+		if p := sys.Line(h.run(h.Sid+".subof"), 1); wire.IsID(p) {
+			return h.Event == "notification" && h.liftTo(p)
 		}
 	case "claude:SubagentStart", "claude:SubagentStop":
 		h.claudeAgent()
+	}
+	return true
+}
+
+// agyUp is the session that a sub-agent's conversation of Antigravity CLI belongs to, "" for a
+// session's own: 1.6.3 names it in every hook, an older one in the sub-agent's record.
+func (h *Hook) agyUp() string {
+	p := h.In.Root
+	if !wire.IsID(p) {
+		p = agyParent(inputFile(h.TPath))
+	}
+	if p == h.RawSid {
+		return ""
+	}
+	return p
+}
+
+// agyLift makes the hook its session's, the sub-agent named as the session's own record has it.
+func (h *Hook) agyLift(parent string) bool {
+	id := h.RawSid
+	if !h.liftTo(parent) {
+		return false
+	}
+	h.SubType = "subagent"
+	if t, ok := readAgyTurn(inputFile(strings.ReplaceAll(h.TPath, id, parent))); ok && t.agents[id] != nil {
+		h.SubName = t.agents[id].role
+		first(&t.agents[id].kind, h.SubType)
+		h.SubType = t.agents[id].kind
 	}
 	return true
 }

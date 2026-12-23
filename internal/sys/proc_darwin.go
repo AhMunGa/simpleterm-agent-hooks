@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -15,11 +16,21 @@ import (
 // a ps for each look (a tab's identity takes a dozen).
 func Table() Procs { return kernProcs{} }
 
+// Booted is when this system started, zero where that is not known.
+func Booted() time.Time {
+	b := sysctl(ctlKern, kernBootTime)
+	if len(b) < 8 {
+		return time.Time{}
+	}
+	return time.Unix(int64(binary.LittleEndian.Uint64(b)), 0)
+}
+
 type kernProcs struct{}
 
 const (
 	ctlKern       = 1
 	kernProc      = 14
+	kernBootTime  = 21
 	kernProcPid   = 1
 	kernProcUID   = 5
 	kernProcArgs2 = 49

@@ -159,6 +159,51 @@ func TestLinkLevels(t *testing.T) {
 	}
 }
 
+// A sub-agent raises no alert: no relay link gets its request, at any level. Its session alerts once
+// while any of them waits, at its own level, and that is taken back after the last of them. The
+// tunnel gets all of it.
+func TestSubAgentAlert(t *testing.T) {
+	spawn := spawnFed
+	var wg sync.WaitGroup
+	t.Cleanup(func() { wg.Wait(); spawnFed = spawn })
+	ra, rb, tun := newFake(t), newFake(t), newFake(t)
+	h := costRun(t)
+	t.Setenv("SIMPLETERM_HOOK_TEST_SUB_GRACE", "0.01")
+	t.Setenv("SIMPLETERM_HOOK_TEST_PW_EVERY", "0.01")
+	spawnFed = func(_ string, _ *os.File, args ...string) error {
+		wg.Go(func() { RunJobs(args[1]) })
+		return nil
+	}
+	costLevel(t, costLink(t, h, idR, ra.URL, false, false), "needs-reply")
+	costLevel(t, costLink(t, h, idR2, rb.URL, false, false), "none")
+	costLink(t, h, idT, tun.URL, false, true)
+	got := func(when string, a, b, c int) {
+		t.Helper()
+		var x, y, z int
+		for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			if x, y, z = len(ra.got("/v1/ingest")), len(rb.got("/v1/ingest")), len(tun.got("/v1/ingest")); x == a && y == b && z == c {
+				return
+			}
+		}
+		t.Errorf("%s: the relays got %d and %d, the tunnel %d; want %d, %d and %d", when, x, y, z, a, b, c)
+	}
+	var subs []*Hook
+	for _, who := range []string{"sub1", "sub2"} {
+		c := *h
+		c.AwSid, c.AwWho, c.SubID = "s1", "a"+who, who
+		asEvent(&c, "question", false)
+		c.keepAlert(c.Rid, "n")
+		c.deliver(&Job{Kind: "send", Ev: c.newEvent("question", c.Rid), Scope: "all", Hold: c.holdRelays("question", c.Rid)})
+		subs = append(subs, &c)
+	}
+	got("two ask", 1, 0, 3)
+	for k, c := range subs {
+		c.endWaits("terminal", false, "")
+		c.flush()
+		got("ended "+c.SubID, 1+k, 0, 4+2*k)
+	}
+}
+
 // The levels decide before the route: at none a done goes to no relay link, also one with
 // tunnel_routing=1 and no tunnel here (its app is away); at all it goes there, with fast.
 func TestLinkLevelRouting(t *testing.T) {

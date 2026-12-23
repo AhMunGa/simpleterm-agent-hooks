@@ -434,7 +434,7 @@ func removeOld(dir, prefix string, age time.Duration) {
 			continue
 		}
 		if st, err := e.Info(); err == nil && time.Since(st.ModTime()) > age {
-			_ = os.Remove(filepath.Join(dir, e.Name()))
+			_ = sys.Remove(filepath.Join(dir, e.Name()))
 		}
 	}
 }
@@ -445,6 +445,12 @@ func (h *Hook) alertEarly() {
 	if h.RawSid == "" || (!sys.IsFile(h.alertFile()) && !h.starts()) {
 		return
 	}
+	h.alertSession()
+	h.alertSync()
+}
+
+// alertSession names the session whose line counts: a sub-agent's is its session's.
+func (h *Hook) alertSession() {
 	s := h.RawSid
 	if wire.IsID(h.SubParSession) && wire.IsID(s) {
 		s = h.SubParSession
@@ -453,7 +459,6 @@ func (h *Hook) alertEarly() {
 		h.Al.Sid = s
 	}
 	h.Al.Bg = h.inBackground()
-	h.alertSync()
 }
 
 // alertCounts is what the level kept back of this session: done, error, info.
@@ -538,10 +543,10 @@ func (h *Hook) relayLinks() (out []*links.Link) {
 }
 
 // holdRelays tells which relay links do not get an event: those whose level keeps it back
-// (linkLevel, if/session-alerts-hook#levels), and for a done that asks nothing and an error every
-// link while the session's relay cooldown runs (cooling). An event the levels keep from every
-// relay link is logged and counted. One answer per event (its request and its notify-only copy
-// ask again): run/alh.<rid>, the event and the ids held.
+// (linkLevel, if/session-alerts-hook#levels), all of them for a sub-agent's, and for a done that
+// asks nothing and an error every link while the session's relay cooldown runs (cooling). An event
+// the levels keep from every relay link is logged and counted. One answer per event (its request
+// and its notify-only copy ask again): run/alh.<rid>, the event and the ids held.
 func (h *Hook) holdRelays(ev, rid string) holds {
 	switch ev {
 	case "resolved", "notify", "test", "usage":
@@ -569,6 +574,18 @@ func (h *Hook) holdRelays(ev, rid string) holds {
 	}
 	h.common()
 	h.alertLevel(false, false, false)
+	// A sub-agent raises no alert (if/session-alerts-hook#sub): the tunnels get its request, for the
+	// app's card and its row, and no relay link does, at any level.
+	if h.SubID != "" || h.AgentID != "" {
+		for _, l := range relays {
+			out[l.ID] = true
+		}
+		if f != "" {
+			_ = sys.Write(f, strings.Join(append([]string{ev}, out.ids()...), " ")+"\n")
+		}
+		h.log("route ev="+ev, "sub-agent")
+		return out
+	}
 	wants := ev == "permission" || ev == "question" || ev == "auth" ||
 		(ev == "done" && h.Spec != nil && h.Spec.Has("turn.asks", "true"))
 	// A loop that fails the same way again was told of once.
@@ -641,7 +658,7 @@ func (h *Hook) cooled(e *Event) (undo func()) {
 	_ = sys.Replace(f, itoa(h.Now)+"\n", 0o600)
 	return func() {
 		if err != nil {
-			_ = os.Remove(f)
+			_ = sys.Remove(f)
 		} else {
 			_ = sys.Replace(f, old, 0o600)
 		}
