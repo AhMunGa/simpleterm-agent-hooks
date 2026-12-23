@@ -128,6 +128,16 @@ func (l *Look) Agent() int {
 	return l.d.self
 }
 
+// Runs tells whether process pid is that agent's, by the name it is known by here.
+func (l *Look) Runs(agent string, pid int) bool {
+	p, ok := l.d.p.Get(pid)
+	if !ok {
+		return false
+	}
+	name, _ := l.d.agent(p)
+	return family(name) == agent
+}
+
 // Detect applies if/hook-tab-identity#rules.
 func (l *Look) Detect(in Input) Tab {
 	d := &l.d

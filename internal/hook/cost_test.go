@@ -131,16 +131,17 @@ func TestLevels(t *testing.T) {
 				costAlerts(t, h, f.text)
 			}
 			// (One minute each; "-" for a minute with none.)
-			for k, sid := range strings.Fields(f.spoken) {
-				if sid != "-" {
-					h.keepSpoken("claude-code."+sid, spoken{now - int64(k)*60, tabid.Person, "claude-code", sid, 0, "-"})
+			for _, sid := range []string{"s1", "s2", "s3", "s4"} {
+				if slices.Contains(strings.Fields(f.over), sid) {
+					continue
 				}
-			}
-			for _, sid := range strings.Fields(f.untold) {
-				h.keepSpoken("claude-code."+sid, spoken{now, tabid.Untold, "claude-code", sid, 0, "-"})
-			}
-			for _, sid := range strings.Fields(f.over) {
-				_ = sys.Write(h.run("over.claude-code."+sid), "")
+				s := seat{agent: "claude-code", sid: sid, seen: now, marker: "-"}
+				if k := slices.Index(strings.Fields(f.spoken), sid); k >= 0 {
+					s.at, s.sign = now-int64(k)*60, tabid.Person
+				} else if f.untold == sid {
+					s.at, s.sign = now, tabid.Untold
+				}
+				putSeat(h, s)
 			}
 			var sent []string
 			for _, ev := range []string{"question", "permission", "auth", "asks", "error", "done"} {
@@ -171,198 +172,6 @@ func TestLevels(t *testing.T) {
 				t.Errorf("state alerts %+v, want %s", ps, f.alerts)
 			}
 		})
-	}
-}
-
-// Each ring says why it was chosen and where it runs, for the app; what the user chose there, by the
-// bell or by writing, wakes a session marked as another's worker.
-func TestBells(t *testing.T) {
-	h := costRun(t)
-	h.App = "claude-code"
-	costAlerts(t, h, "v=1\nplaces\t3\tv=1\nclaude-code\ts1\t-\tall\t7\thand\t5\ncodex\t-\ttab x\tneeds-reply\t8\ncodex\toff\t-\tnone\t9\n")
-	h.keepSpoken("codex.s7", spoken{h.Now - 60, tabid.Person, "codex", "s7", 0, "tmux %3 work"})
-	// Its line names the pane alone: one session, not two.
-	h.keepSpoken("codex.s8", spoken{h.Now, tabid.Person, "codex", "s8", 0, "tab x"})
-	h.alertLevel(false, false, false)
-	want := []string{"claude-code s1 all hand 5", "codex - needs-reply hand 8 tab x", "codex s7 needs-reply free " + itoa(h.Now-60) + " tmux %3 work"}
-	if got := bellTexts(h.bells()); !slices.Equal(got, want) {
-		t.Errorf("%q", got)
-	}
-	for line, want := range map[string]bool{"s1\t-\tneeds-reply\t7\thand\t5": true, "s1\t-\tall\t7\twritten\t5": true, "s1\t-\tnone\t7\thand\t5": false, "s2\t-\tall\t7": false} {
-		costAlerts(t, h, "v=1\nclaude-code\t"+line+"\n")
-		if got := h.belled(); got != want {
-			t.Errorf("%s: %v", line, got)
-		}
-	}
-}
-
-// A prompt takes a place, not from a sub-agent and not where nobody typed it, until a day after the
-// session's last event, or its agent's end; the session's end gives it up, and the next prompt takes
-// it again.
-func TestSpokenTo(t *testing.T) {
-	h := costRun(t)
-	t.Setenv("SIMPLETERM_HOOK_TEST_RELAY_LEVEL", "")
-	h.App = "claude-code"
-	may := func(when, want string) {
-		t.Helper()
-		h.alertLevel(false, false, false)
-		if got := h.level(); got != want {
-			t.Errorf("%s: %s, want %s", when, got, want)
-		}
-	}
-	sub := *h
-	sub.SubID = "sub1"
-	sub.spokenTo()
-	may("a sub-agent's prompt", "none")
-	h.PromptBy = "schedule"
-	h.spokenTo()
-	may("a schedule's", "none")
-	h.PromptBy = "user"
-	t.Setenv("SIMPLETERM_SUBAGENT", "1")
-	h.spokenTo()
-	may("one to a session marked as a worker", "none")
-	t.Setenv("SIMPLETERM_SUBAGENT", "")
-	h.spokenTo()
-	may("a prompt", "needs-reply")
-	// (Neither when this machine started nor who runs the test decides anything here.)
-	was, wasBooted := alive, booted
-	t.Cleanup(func() { alive, booted = was, wasBooted })
-	booted = func() time.Time { return time.Time{} }
-	h.keepSpoken("claude-code.s1", spoken{h.Now, tabid.Person, "claude-code", "s1", 4242, "-"})
-	alive = func(int) bool { return true }
-	spoke := h.run("spoke.claude-code.s1")
-	old := func(d time.Duration) {
-		at := time.Now().Add(-d)
-		_ = os.Chtimes(spoke, at, at)
-	}
-	h.Now += 90 * 3600
-	old(23 * time.Hour)
-	may("a job that works through the weekend", "needs-reply")
-	h.placeSeen()
-	if a, _ := sys.Age(spoke); a > time.Minute {
-		t.Errorf("its last event was %v ago", a)
-	}
-	old(25 * time.Hour)
-	may("a day after its last event", "none")
-	h.spokenTo()
-	may("spoken to again", "needs-reply")
-
-	// The machine started again since: its process id says nothing.
-	h.keepSpoken("claude-code.s1", spoken{h.Now, tabid.Person, "claude-code", "s1", 4242, "-"})
-	old(time.Hour)
-	booted = func() time.Time { return time.Now().Add(-time.Minute) }
-	may("the machine started again", "none")
-	booted = func() time.Time { return time.Time{} }
-
-	// Its agent was killed: no hook tells that.
-	alive = func(int) bool { return false }
-	h.keepSpoken("claude-code.s1", spoken{h.Now, tabid.Person, "claude-code", "s1", 4242, "-"})
-	may("its agent is gone", "none")
-	h.placeBack()
-	if s, _ := h.readSpoken("claude-code.s1"); s.pid == 4242 {
-		t.Error("resumed: still the process it had")
-	}
-	h.keepSpoken("claude-code.s1", spoken{h.Now, tabid.Person, "claude-code", "s1", 0, "-"})
-	may("one that has no process of its own", "needs-reply")
-	alive = func(int) bool { return true }
-
-	// One prompt of which nothing is told leaves the day's better sign.
-	h.Began, h.BeganSign = true, tabid.Untold
-	h.Tab.Pane = ""
-	h.spokenTo()
-	if s, _ := h.readSpoken("claude-code.s1"); s.sign != tabid.Person {
-		t.Errorf("sign %d", s.sign)
-	}
-	h.Began = false
-
-	h.T0 = time.Now().Add(time.Minute)
-	h.placeLeft()
-	may("ended", "none")
-	if !sys.IsFile(h.run("over.claude-code.s1")) {
-		t.Error("nothing says that it ended")
-	}
-	h.spokenTo()
-	may("resumed and spoken to", "needs-reply")
-	if sys.IsFile(h.run("over.claude-code.s1")) {
-		t.Error("spoken to, and still over")
-	}
-	h.placeLeft()
-	h.placeBack()
-	if sys.IsFile(h.run("over.claude-code.s1")) {
-		t.Error("resumed, and still over")
-	}
-	h.spokenTo()
-	h.T0 = time.Now().Add(-time.Minute)
-	h.placeLeft()
-	may("an end that comes after the resume", "needs-reply")
-
-	// The clock was ahead, and is right again: it keeps nobody else away.
-	costAlerts(t, h, "v=1\nplaces\t1\tv=1\n")
-	h.keepSpoken("codex.s2", spoken{h.Now + 40*86400, tabid.Person, "codex", "s2", 0, "-"})
-	may("another's mark from the future", "needs-reply")
-	_ = os.Remove(h.run("spoke.codex.s2"))
-	if sys.Windows {
-		return
-	}
-	// Whether somebody has its pane in front, as herdr says it.
-	bin := t.TempDir()
-	t.Setenv("SIMPLETERM_HOOK_TEST", "1")
-	t.Setenv("SIMPLETERM_HOOK_TEST_IDBIN", bin)
-	h.Tab.Mux, h.Tab.Pane, h.Began = "herdr", "w1:p1", false
-	for _, c := range []struct{ out, want string }{
-		{`{"result":{"pane":{"focused":false}}}`, "none"},
-		{`{"result":{"pane":{"focused":true}}}`, "needs-reply"},
-		{"no answer", "needs-reply"},
-	} {
-		_ = os.Remove(h.run("spoke.claude-code.s1"))
-		if err := os.WriteFile(filepath.Join(bin, "herdr"), []byte("#!/bin/sh\necho '"+c.out+"'\n"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		h.spokenTo()
-		may("herdr says "+c.out, c.want)
-	}
-}
-
-// A session with a line that ended holds no place, by its record or by what placeLeft kept, which
-// outlives the line; its mark goes a day after its last event.
-func TestPlaceOver(t *testing.T) {
-	h := costRun(t)
-	t.Setenv("SIMPLETERM_HOOK_TEST_RELAY_LEVEL", "")
-	h.App, h.T0 = "claude-code", time.Now().Add(time.Minute)
-	costAlerts(t, h, "v=1\nplaces\t1\tv=1\nclaude-code\ts2\t-\tall\t7\n")
-	h.keepSpoken("claude-code.s1", spoken{h.Now, tabid.Person, "claude-code", "s1", 0, "-"})
-	may := func(when, want string) {
-		t.Helper()
-		h.alertLevel(false, false, false)
-		if got := h.level(); got != want {
-			t.Errorf("%s: %s, want %s", when, got, want)
-		}
-	}
-	may("the line holds the place", "none")
-	end := filepath.Join(h.StDir, "sessions", "claude-code", "s2.ended")
-	if err := sys.MkPrivate(filepath.Dir(filepath.Dir(end)), filepath.Dir(end)); err != nil {
-		t.Fatal(err)
-	}
-	_ = os.WriteFile(end, nil, 0o600)
-	may("its record says that it ended", "needs-reply")
-	_ = os.Remove(end)
-	may("resumed", "none")
-	other := *h
-	other.RawSid, other.Sid, other.Al.Sid = "s2", "s2", "s2"
-	other.placeLeft()
-	may("it ended with no record", "needs-reply")
-
-	over, spoke := h.run("over.claude-code.s2"), h.run("spoke.claude-code.s1")
-	for _, c := range []struct {
-		days        int
-		over, spoke bool
-	}{{0, true, true}, {2, true, false}, {7, true, false}, {9, false, false}} {
-		at := time.Now().Add(-time.Duration(c.days) * 24 * time.Hour)
-		_, _ = os.Chtimes(over, at, at), os.Chtimes(spoke, at, at)
-		h.turnCleanup()
-		if a, b := sys.IsFile(over), sys.IsFile(spoke); a != c.over || b != c.spoke {
-			t.Errorf("after %d days: over %v, spoken %v", c.days, a, b)
-		}
 	}
 }
 

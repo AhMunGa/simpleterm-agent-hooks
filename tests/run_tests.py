@@ -4582,7 +4582,7 @@ def v2_run_case(s, case, conf=None, want_n=0):
             if rid in (V2_RID, V2_URID):
                 text = f.read_bytes().decode("utf-8", "replace").replace(pv, '"pv":"@PV@"')
                 # A place left over says when its session got its prompt: this run's clock.
-                text = re.sub(r' free \d+"', ' free @NOW@"', text)
+                text = re.sub(r' free \d+ ', ' free @NOW@ ', text)
                 got.append("%s %s %s" % (V2_LINK_NAMES.get(link, link), ev, text))
         return sorted(got), outs
     finally:
@@ -12143,7 +12143,7 @@ def t_alerts_relay(s):
         raw = [r.get("plain") for r in tctl("/_ctl/records")["records"] if r["path"] == "/v1/ingest" and r["body"]["ev"] == "state"
                and (r.get("plain_json") or {}).get("sid") == "sa1"]
         s.check("alerts: a state carries alerts and alerts_skipped after st", bool(raw) and
-                re.search(r'"st":"running","alerts":"needs-reply","bells":\["claude-code sa1 needs-reply hand \d+"\],"alerts_skipped":\{"done":3,"error":0,"info":1\}', raw[-1]), str(raw)[:400])
+                re.search(r'"st":"running","alerts":"needs-reply","bells":\["claude-code sa1 needs-reply hand \d+ 1"\],"alerts_skipped":\{"done":3,"error":0,"info":1\}', raw[-1]), str(raw)[:400])
         s.check("alerts: the relay gets no state", "state" not in relay("sa1"), str(relay("sa1")))
         # sub_start and sub_stop carry alerts too.
         sub = lambda name: json.dumps({"session_id": "sa1", "cwd": "/w", "hook_event_name": name, "agent_id": "ag1", "agent_type": "explore"})
@@ -12198,12 +12198,25 @@ def t_alerts_relay(s):
         s.check("alerts S4: spoken to after it, another session has the place", relay("sd1") == first
                 and relay("sd2") != [], str((relay("sd1"), relay("sd2"))))
         bells = [p.get("bells") for e, p in tunnel("sd2") if e == "state"][-1:]
-        s.check("alerts S4: a state says who alerts here now, to the tunnel alone", bells == [["claude-code sd2 needs-reply free 1020"]]
+        s.check("alerts S4: a state says who alerts here now, to the tunnel alone", bells == [["claude-code sd2 needs-reply free 1020 1"]]
                 and all("bells" not in p for e, p in evs(s.records(), "sd2")), str(bells))
-        run("claude", cc_event("sd2", "SessionEnd", reason="other"), {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_NOW": "1040"})
-        perm("sd1", 1050)
+        # (No process is known of these sessions: one lives for an hour after its last event, here at 1031.)
+        run("claude", cc_event("sd2", "PostToolUse", tool_name="Read", tool_input={}), {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_NOW": "4600"})
+        perm("sd1", 4700)
+        s.settle("any event of a session keeps its place")
+        s.check("alerts S4: one that told something within the hour keeps its place", relay("sd1") == first, str(relay("sd1")))
+        run("claude", cc_event("sd2", "SessionEnd", reason="other"), {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_NOW": "4710"})
+        perm("sd1", 4720)
         s.settle("the place is given up")
         s.check("alerts S4: the end of that session gives it up", len(relay("sd1")) > len(first), str(relay("sd1")))
+        prompt("sd3", 4730)
+        had = relay("sd1")
+        perm("sd1", 4740)
+        s.settle("a third one has it")
+        s.check("alerts S4: a third one took the place", relay("sd1") == had, str(relay("sd1")))
+        perm("sd1", 4730 + 3601)
+        s.settle("nothing was heard of it for an hour")
+        s.check("alerts S4: one that is not known to live holds no place", len(relay("sd1")) > len(had), str(relay("sd1")))
         # W13: the hook of an agent without its agent line reads the lines all the same.
         hook_rows = dict(al_rows(secs["hook"], "W"))
         w13 = hook_rows["W13"]

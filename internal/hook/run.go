@@ -13,6 +13,7 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/fault"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
@@ -401,8 +402,12 @@ func (h *Hook) handle() {
 			copilotClear()
 		}
 	}
-	if h.Event != "SessionEnd" && h.Event != "sessionEnd" {
-		h.placeSeen()
+	switch h.Event {
+	case "SessionEnd", "sessionEnd":
+	case "SessionStart", "sessionStart", "UserPromptSubmit", "userPromptSubmitted", "PreInvocation":
+		h.placeSeen(true)
+	default:
+		h.placeSeen(false)
 	}
 	// Before the sub-agent branches: a sub-agent's waits are kept under its own id.
 	h.FP = wire.Key(h.Tool + "\t" + jsonx.Trim(h.In.Detail, 200, 800))
@@ -437,9 +442,6 @@ func (h *Hook) handle() {
 		if h.Event == "UserPromptSubmit" {
 			h.planApproved()
 		}
-	}
-	if h.Event == "SessionStart" || h.Event == "sessionStart" {
-		h.placeBack()
 	}
 	h.alertEarly()
 	switch h.Event {
@@ -567,7 +569,7 @@ func (h *Hook) newTurn(prompt string) {
 		h.usageReport()
 		h.printState("running", "")
 	}
-	h.spokenTo()
+	h.spokenTo(tabid.Person)
 	h.turnRuns()
 	h.sessTurn("running", prompt)
 }
@@ -754,7 +756,7 @@ func (h *Hook) opencode() {
 		h.noteTurn()
 		h.PromptBy = "user"
 		h.turnMark()
-		h.spokenTo()
+		h.spokenTo(tabid.Person)
 		h.sendState("running", nil)
 		h.sessTurn("running", "")
 	case "View":
@@ -834,7 +836,15 @@ func (h *Hook) agy() {
 		// background task's report and a scheduled run alike.
 		h.noteTurn()
 		if in.Invocation == "0" { // the turn's first model call
-			h.spokenTo()
+			// A person's prompt stands in its record by now, the message that wakes a scheduled run
+			// not yet [measured 1.6.3]: of a turn that is not there nothing is told.
+			says := tabid.Person
+			if t, ok := readAgyTurn(inputFile(h.TPath)); ok && t.ended {
+				says = tabid.Untold
+			} else if ok {
+				h.PromptBy = t.by
+			}
+			h.spokenTo(says)
 			h.turnRuns()
 		} else {
 			h.sendState("running", nil)

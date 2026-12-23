@@ -168,6 +168,7 @@ type agyTask struct {
 // agyTurn is who opened the turn that just ended and what is still left.
 type agyTurn struct {
 	by          string // user, schedule, task, agent; "" when no turn start was read
+	ended       bool   // that turn is over, and no step of a next one is there yet
 	crons, subs []jsonx.Line
 	sched       int
 	cmds, nsubs int
@@ -287,6 +288,7 @@ func readAgyTurn(file string) (r agyTurn, ok bool) {
 			open = true
 		}
 	})
+	r.ended = open
 	crons, bg := factList{name: "session_crons"}, factList{name: "background_tasks"}
 	for _, id := range tasks.ids {
 		t := tasks.m[id]

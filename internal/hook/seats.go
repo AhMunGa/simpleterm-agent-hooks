@@ -16,21 +16,20 @@ import (
 
 // Which sessions of this host may alert (if/session-alerts-hook#places). Three of the user's
 // account do, one of them its end too: the app chooses them, writes a line for each on its host
-// and, in the places line, how many of this host may alert in all. What its lines leave of that, a
-// session whose line ended too, goes to the sessions that a person spoke to last here (spokenTo).
-// Every other session is silent. This is the one place that says so.
+// and, in the places line, how many of this host may alert in all. What its lines leave of that goes
+// to the sessions that a person spoke to last here (spokenTo). Every other session is silent.
+//
+// One rule says what counts against a session that asks: a place is taken only by a session known to
+// live (living), chosen by the app or not. In doubt it is not counted, and the one that asks alerts:
+// more than three for a while are too many, an approval that nobody hears of is lost.
 
 // maxPlaces is how many sessions alert where no app has said how many.
 const maxPlaces = 3
 
-// spokenFor is how long a session that was spoken to may take a place left over after its last hook
-// event: a job may work through a weekend and ask then.
-const spokenFor = 24 * time.Hour
-
-// untoldBefore is by how much a prompt that nothing says a person gave counts as an earlier one. The
-// hooks of Codex's shared server and of OpenCode 2.x's service are never told: they come after a
-// person's of the same hour, not after every person's of the day.
-const untoldBefore = time.Hour
+// untoldBefore is by how much a prompt that nothing says a person gave counts as an earlier one: the
+// hooks of Codex's shared server and of OpenCode 2.x's service are never told. heardFor is how long
+// after its last hook event a session with no process of its own is known to live.
+const untoldBefore, heardFor = 3600, 3600
 
 // level is the level this session alerts at, on every device. A test build (-tags hooktest) takes
 // SIMPLETERM_HOOK_TEST_RELAY_LEVEL for a session without a line, also in a run without
@@ -52,38 +51,37 @@ func (h *Hook) level() string {
 	return "none"
 }
 
-// bells are the sessions of this host that alert now, each with its level: those with a line that
-// have not ended, and those in the places left over.
+// bells are the sessions of this host that alert now, each with its level: those the app chose, with
+// whether they hold a place, and those in the places left over.
 func (h *Hook) bells() (out []Chosen) {
 	left := h.Al.Places
 	if left < 0 {
 		left = maxPlaces
 	}
+	seats := h.living()
 	lined := map[string]bool{}
 	for _, l := range h.Al.Lines {
-		if l.Sid == "-" {
-			lined[l.Agent+" "+l.Marker] = true
-		} else {
-			lined[seatName(l.Agent, l.Sid)] = true
+		k := slices.IndexFunc(seats, func(s seat) bool {
+			return s.agent == l.Agent && (l.Sid == "-" && s.marker == l.Marker || recName(s.sid) == recName(l.Sid))
+		})
+		if k >= 0 {
+			lined[seatName(seats[k].agent, seats[k].sid)] = true
+			l.Holds, l.Marker = l.Level != "none", seats[k].marker
+		} else if l.Sid != "-" {
+			l.Marker = "-" // its pane may be another's by now
 		}
-		if l.Level != "none" && !h.sessOver(l.Agent, l.Sid) {
-			out = append(out, l)
+		if l.Holds {
 			left--
 		}
-	}
-	var all []spoken
-	fs, _ := filepath.Glob(h.run("spoke.*"))
-	for _, f := range fs {
-		name := strings.TrimPrefix(filepath.Base(f), "spoke.")
-		if w, ok := h.spokeAt(name); ok && !lined[name] && !lined[w.agent+" "+w.marker] {
-			all = append(all, w)
+		if l.Level != "none" {
+			out = append(out, l)
 		}
 	}
-	slices.SortFunc(all, func(a, b spoken) int {
-		return cmp.Or(cmp.Compare(b.order(), a.order()), strings.Compare(a.sid, b.sid))
-	})
-	for _, s := range all[:min(len(all), max(int(left), 0))] {
-		out = append(out, Chosen{Agent: s.agent, Sid: s.sid, Marker: s.marker, Level: "needs-reply", By: "free", ByAt: s.at})
+	for _, s := range seats {
+		if left > 0 && s.at > 0 && !lined[seatName(s.agent, s.sid)] {
+			out = append(out, Chosen{Agent: s.agent, Sid: s.sid, Marker: s.marker, Level: "needs-reply", By: "free", ByAt: s.at, Holds: true})
+			left--
+		}
 	}
 	return out
 }
@@ -98,11 +96,11 @@ func Bells() []string {
 	return bellTexts(h.bells())
 }
 
-// bellTexts are they as the app reads them: <agent> <sid> <level> <why> <when>, and the marker where
-// there is one: the app may know a pane and not its session yet.
+// bellTexts are they as the app reads them: <agent> <sid> <level> <why> <when> <1: it holds a place>, and
+// the marker where there is one: the app may know a pane and not its session yet.
 func bellTexts(bs []Chosen) (w []string) {
 	for _, b := range bs {
-		s := strings.Join([]string{b.Agent, b.Sid, b.Level, b.By, itoa(b.ByAt)}, " ")
+		s := strings.Join([]string{b.Agent, b.Sid, b.Level, b.By, itoa(b.ByAt), map[bool]string{true: "1", false: "0"}[b.Holds]}, " ")
 		if b.Marker != "" && b.Marker != "-" {
 			s += " " + b.Marker
 		}
@@ -111,143 +109,164 @@ func bellTexts(bs []Chosen) (w []string) {
 	return w
 }
 
-// spoken is what run/spoke.<session> keeps of a session: when it was spoken to, the sign, whose it
-// is, its agent's process (0: none that is its own) and its marker. The file's own time is that of
-// the session's last hook event (placeSeen).
-type spoken struct {
-	at         int64
-	sign       tabid.Sign
-	agent, sid string
-	pid        int
-	marker     string
+// seat is what this host keeps of a session, in two files that no two events write from what they
+// read: run/live.<session>, by every hook event of it (seen, its agent's process, 0 where that is not
+// its own, whose it is and its marker), and run/spoke.<session>, by a prompt alone (at, sign).
+type seat struct {
+	seen, at           int64
+	pid                int
+	sign               tabid.Sign
+	agent, sid, marker string
 }
 
+func seatName(agent, sid string) string { return agent + "." + recName(sid) }
+
 // order is where it stands among the others, the latest first.
-func (s spoken) order() int64 {
+func (s seat) order() int64 {
 	if s.sign == tabid.Untold {
-		return s.at - int64(untoldBefore/time.Second)
+		return s.at - untoldBefore
 	}
 	return s.at
 }
 
-// readSpoken reads it, however old.
-func (h *Hook) readSpoken(name string) (s spoken, ok bool) {
-	f := strings.Fields(sys.Line(h.run("spoke."+name), 1))
-	if len(f) < 6 || !isAgentName(f[2]) || !wire.IsID(f[3]) {
-		return s, false
+// living are the sessions known to live, the one spoken to last first. The session whose hook this is
+// does. Another one does while its agent's process runs that agent, where it is the one of that
+// process heard last (/clear, a new conversation); one with no process of its own, within an hour of
+// its last hook event. OpenCode and Antigravity CLI never tell a session's end, Codex not when its
+// terminal was closed.
+func (h *Hook) living() (out []seat) {
+	own := seatName(h.App, h.Al.Sid)
+	fs, _ := filepath.Glob(h.run("live.*"))
+	var all []seat
+	for _, f := range fs {
+		w := strings.Fields(sys.Line(f, 1))
+		if len(w) < 5 || !isAgentName(w[2]) || !wire.IsID(w[3]) {
+			continue
+		}
+		seen, _ := sys.Uint(w[0])
+		pid, _ := sys.Uint(w[1])
+		s := seat{seen: seen, pid: int(pid), agent: w[2], sid: w[3], marker: strings.Join(w[4:], " ")}
+		name := seatName(s.agent, s.sid)
+		if name == own {
+			s.seen = 1 << 62
+		}
+		s.at, s.sign = h.spoken(name)
+		all = append(all, s)
 	}
-	at, ok1 := sys.Uint(f[0])
-	n, ok2 := sys.Uint(f[1])
-	pid, ok3 := sys.Uint(f[4])
-	if at > h.Now+60 {
-		at = 0 // the clock was ahead then: nobody knows when, and it keeps no other from a place
+	slices.SortFunc(all, func(a, b seat) int { return cmp.Compare(b.seen, a.seen) })
+	proc, pane := map[string]bool{}, map[string]bool{}
+	for _, s := range all {
+		p := s.agent + " " + itoa(int64(s.pid))
+		switch {
+		case seatName(s.agent, s.sid) == own:
+		case s.pid == 0 && max(h.Now-s.seen, s.seen-h.Now) >= heardFor:
+			continue
+		case s.pid > 0 && (proc[p] || !agentRuns(h, s.agent, s.pid)):
+			continue
+		}
+		proc[p] = true
+		if pane[s.marker] {
+			s.marker = "-" // another session is in that pane now
+		}
+		pane[s.marker] = true
+		out = append(out, s)
 	}
-	return spoken{at, tabid.Sign(n), f[2], f[3], int(pid), strings.Join(f[5:], " ")}, ok1 && ok2 && ok3
+	slices.SortStableFunc(out, func(a, b seat) int { return cmp.Compare(b.order(), a.order()) })
+	return out
 }
 
-// spokeAt reads it where it counts: the session told something within the last day, and its agent,
-// where it has a process of its own, lives. OpenCode and Antigravity CLI never tell a session's end,
-// Codex not when its terminal was closed.
-func (h *Hook) spokeAt(name string) (s spoken, ok bool) {
-	age, is := sys.Age(h.run("spoke." + name))
-	if s, ok = h.readSpoken(name); !ok || !is || age > spokenFor {
-		return s, false
+// agentRuns tells whether process pid runs that agent, and not another program that got its number;
+// agentProcess is the process of this session's agent, 0 where nothing tells it and where it serves
+// many sessions. (Variables for the tests.)
+var agentRuns = func(h *Hook, agent string, pid int) bool {
+	for name, app := range apps {
+		if app == agent && alive(pid) && h.look().Runs(name, pid) {
+			return true
+		}
 	}
-	return s, s.pid == 0 || alive(s.pid) && !time.Now().Add(-age).Before(booted().Add(-5*time.Second))
+	return false
 }
 
-func (h *Hook) keepSpoken(name string, s spoken) {
-	_ = sys.Write(h.run("spoke."+name), strings.Join([]string{itoa(s.at), itoa(int64(s.sign)), s.agent, s.sid, itoa(int64(s.pid)), s.marker}, " ")+"\n")
-}
-
-// ownPid is the process of the session's agent; 0 where nothing tells it, and where it serves many
-// sessions.
-func (h *Hook) ownPid() int {
+var agentProcess = func(h *Hook) int {
 	if h.Agent == "opencode" || h.tab().Daemon {
 		return 0
 	}
 	return h.look().Agent()
 }
 
-func seatName(agent, sid string) string { return agent + "." + recName(sid) }
+// spoken is when a person last spoke to the session, 0 for never.
+func (h *Hook) spoken(name string) (at int64, sign tabid.Sign) {
+	w := strings.Fields(sys.Line(h.run("spoke."+name), 1))
+	if len(w) != 2 {
+		return 0, 0
+	}
+	at, _ = sys.Uint(w[0])
+	n, _ := sys.Uint(w[1])
+	return at, tabid.Sign(n)
+}
 
 // spokenTo is for a prompt that began a turn of this session: it takes a place left over, unless an
 // agent or a script gave it (tabid.Began) or it is a sub-agent's. A session marked as another's
-// worker (subordinate) takes none. A session where nothing says who gave the prompt comes after
-// those where something does.
-func (h *Hook) spokenTo() {
+// worker (subordinate) takes none. atMost: what the agent itself says of who gave it.
+func (h *Hook) spokenTo(atMost tabid.Sign) {
 	h.common()
 	if !wire.IsID(h.Al.Sid) || h.SubID != "" || h.AgentID != "" || (h.PromptBy != "" && h.PromptBy != "user") || subordinate() {
 		return
 	}
-	name := seatName(h.App, h.Al.Sid)
-	// It goes on, whether its start told so or not.
-	_ = os.Remove(h.run("over." + name))
 	_, sign := h.began()
 	if sign == tabid.Untold {
 		sign = h.tab().FrontNow()
 	}
-	if sign == tabid.Nobody {
+	if sign = min(sign, atMost); sign == tabid.Nobody {
 		return
 	}
-	// Somebody was at it today: one prompt of which nothing is told changes nothing of that.
-	if was, ok := h.spokeAt(name); ok && was.sign > sign {
-		sign = was.sign
+	// After every prompt there was, also while the clock is behind what it was.
+	now := seat{at: h.Now, sign: sign}
+	fs, _ := filepath.Glob(h.run("spoke.*"))
+	for _, f := range fs {
+		at, _ := h.spoken(strings.TrimPrefix(filepath.Base(f), "spoke."))
+		now.at = max(now.at, at+1)
 	}
-	h.keepSpoken(name, spoken{h.Now, sign, h.App, h.Al.Sid, h.ownPid(), h.alertMarker()})
-}
-
-// placeSeen is for every hook event of a session, a sub-agent's too: it goes on.
-func (h *Hook) placeSeen() {
-	_, id := h.session()
-	if !wire.IsID(id) {
-		return
-	}
-	f := h.run("spoke." + seatName(h.App, id))
-	if a, ok := sys.Age(f); ok && (a > 30*time.Second || a < 0) {
-		now := time.Now()
-		_ = os.Chtimes(f, now, now)
+	name := seatName(h.App, h.Al.Sid)
+	was := seat{}
+	// One of which nothing is told does not take away what a person's before it gives.
+	if was.at, was.sign = h.spoken(name); was.at == 0 || now.order() >= was.order() {
+		_ = sys.Write(h.run("spoke."+name), itoa(now.at)+" "+itoa(int64(now.sign))+"\n")
 	}
 }
 
-// placeBack is for a session that begins or goes on: it has not ended any more, and what it was
-// spoken to before counts again, with the process it has now.
-func (h *Hook) placeBack() {
+// placeSeen is for every hook event of a session but its end, a sub-agent's too: it lives. anew: it
+// begins or goes on, maybe in another process.
+func (h *Hook) placeSeen(anew bool) {
 	_, id := h.session()
 	if !wire.IsID(id) {
 		return
 	}
 	name := seatName(h.App, id)
-	_ = os.Remove(h.run("over." + name))
-	if s, ok := h.readSpoken(name); ok {
-		s.pid, s.marker = h.ownPid(), h.alertMarker()
-		h.keepSpoken(name, s)
+	f := h.run("live." + name)
+	seen, ok := sys.Uint(sys.Line(f, 1)[:strings.IndexByte(sys.Line(f, 1)+" ", ' ')])
+	if ok && !anew && h.Now >= seen && h.Now-seen < 30 || h.look().Origin().Headless {
+		return
 	}
+	_ = sys.Write(f, strings.Join([]string{itoa(h.Now), itoa(int64(agentProcess(h))), h.App, id, h.alertMarker()}, " ")+"\n")
+	// (turnCleanup goes by its time.)
+	now := time.Now()
+	_ = os.Chtimes(h.run("spoke."+name), now, now)
 }
 
-// placeLeft gives up the session's place as it ends: its line stays for a resume, and counts no more.
-// Not when it goes on already (sessEnd).
+// placeLeft is for its end: its line stays for a resume, and nothing else of it. Not when it goes on
+// already, here (its end can come late) or in another process.
 func (h *Hook) placeLeft() {
 	h.common()
 	if !wire.IsID(h.Al.Sid) {
 		return
 	}
-	since := []string{h.run("spoke." + seatName(h.App, h.Al.Sid))}
-	if f := h.sessFile(); f != "" {
-		since = append(since, f+".beat")
+	name := seatName(h.App, h.Al.Sid)
+	st, err := sys.Stat(h.run("live." + name))
+	if w := strings.Fields(sys.Line(h.run("live."+name), 1)); err == nil && len(w) > 1 &&
+		(st.ModTime().After(h.T0) || w[1] != itoa(int64(agentProcess(h)))) {
+		return
 	}
-	for _, f := range since {
-		if st, err := sys.Stat(f); err == nil && st.ModTime().After(h.T0) {
-			return
-		}
-	}
-	_ = os.Remove(h.run("spoke." + seatName(h.App, h.Al.Sid)))
-	_ = sys.Write(h.run("over."+seatName(h.App, h.Al.Sid)), itoa(h.Now)+"\n")
-}
-
-// sessOver tells whether a session ended: its record says so, or what placeLeft kept where there
-// is no record (outside a SimpleTerm session).
-func (h *Hook) sessOver(agent, sid string) bool {
-	return wire.IsID(sid) && (sys.IsFile(filepath.Join(h.StDir, "sessions", agent, recName(sid)+".ended")) ||
-		sys.IsFile(h.run("over."+seatName(agent, sid))))
+	_ = os.Remove(h.run("live." + name))
+	_ = os.Remove(h.run("spoke." + name))
 }

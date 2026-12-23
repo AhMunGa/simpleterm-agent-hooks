@@ -41,6 +41,8 @@ type Chosen struct {
 	// and when.
 	By   string
 	ByAt int64
+	// Holds: it takes one of the places, as it is known to live (living).
+	Holds bool
 }
 
 type alertLine struct {
@@ -98,7 +100,7 @@ func (l *alertLine) write() {
 
 // chosen is the line for bells. One without a reason was chosen by hand, when it was written.
 func (l *alertLine) chosen() Chosen {
-	c := Chosen{l.agent, l.sid, l.mk, l.level, "hand", l.at}
+	c := Chosen{Agent: l.agent, Sid: l.sid, Marker: l.mk, Level: l.level, By: "hand", ByAt: l.at}
 	if f := strings.Split(l.rest, "\t"); len(f) > 2 && (f[1] == "hand" || f[1] == "written") {
 		if at, ok := sys.Uint(f[2]); ok {
 			c.By, c.ByAt = f[1], at
