@@ -7,3 +7,4 @@ func newEars() (ears, error)      { return nil, errSystem }
 func trusted(string) bool         { return false }
 func foreign(string, string) bool { return false }
 func samePath(a, b string) bool   { return a == b }
+func composed(path string) string { return path }

@@ -3,6 +3,7 @@ package watch
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,13 +38,14 @@ type watcher struct {
 	tell *teller
 
 	ears   ears
-	repos  []*repo // the one the app shows, then its submodules
-	places []place // the innermost first
-	why    string  // what keeps it from hearing all of the work tree; "": nothing
-	said   string  // the last ready line's hears and why
+	repos  []*repo         // the one the app shows, then its submodules
+	places []place         // the innermost first
+	why    string          // what keeps it from hearing all of the work tree; "": nothing
+	nested map[string]bool // submodules met that .gitmodules may not name, by path
+	said   string          // the last ready line's hears and why
 
-	armed       bool // the app looked since the last changed line
-	first, last time.Time
+	armed       bool      // the app looked since the last changed line
+	first, last time.Time // of what was heard since the last line or look; first may be none
 
 	// What there is to say.
 	sure  bool                       // something the app shows
@@ -59,13 +61,54 @@ type watcher struct {
 	next time.Time // not learned anew before
 	held time.Time // git is at work: looked at again then
 
-	old    map[string]bool // paths the app was told of, and git was not at work since
-	repeat bool            // one of them changed again
-	pace   time.Duration   // how long that waits after the last line or look
-	rang   time.Time       // when one last did
-	told   time.Time       // the last line or look
-	hinted bool            // the app knows that something was heard since
-	quiet  time.Time       // nothing is asked of git before, after it was asked for nothing
+	old    map[string]*echo // paths the app was told of, and git was not at work since
+	repeat map[string]*echo // those that changed again
+	told   time.Time        // the last line or look
+	hinted bool             // the app knows that something was heard since
+	quiet  time.Time        // nothing is asked of git before, after it was asked for nothing
+}
+
+// echo is a path that was told of and may change again and again.
+type echo struct {
+	rang time.Time     // when it last did
+	gap  time.Duration // between two of those changes, of late
+	pace time.Duration // how long one waits after the last line or look
+}
+
+const (
+	// calm is how long nothing changes again before that counts as over.
+	calm = 5 * time.Second
+	// seldom is how far apart changes are that are each told of soon.
+	seldom = 4 * time.Second
+)
+
+func (e *echo) ring(now time.Time) {
+	since := now.Sub(e.rang)
+	if e.pace == 0 || since > e.pace+calm {
+		e.pace = again
+	}
+	e.gap = max(min(since, calm), e.gap*3/4)
+	e.rang = now
+}
+
+// due is when it is told of again: when its turn has come, or it was left alone. A file that is
+// written every other second is not left alone each time in between.
+func (e *echo) due(told time.Time) time.Time {
+	turn, rested := told.Add(e.pace), e.rang.Add(max(still, e.gap*3/2))
+	if turn.Before(rested) {
+		return turn
+	}
+	return rested
+}
+
+// tell: it is told of now. What goes on waits twice as long the next time.
+func (e *echo) tell(told, now time.Time) {
+	switch {
+	case e.gap >= seldom:
+		e.pace = again
+	case !now.Before(told.Add(e.pace)):
+		e.pace = min(2*e.pace, againMost)
+	}
 }
 
 // doubt is a path git has to be asked about.
@@ -74,15 +117,15 @@ type doubt struct {
 	open  bool // the system did not say whether it is a folder
 }
 
-// share is how many times as long as its work took the program rests, where the app does not hear
-// of it and so sets no pace: a tenth of one processor at most.
+// share is how many times as long as its work took (effort) the program rests, where the app does not
+// hear of it and so sets no pace: a tenth of one processor at most.
 const share = 10
 
 // maxAsks bounds the paths git is asked about before a line: with more of them the app looks.
 const maxAsks = 5000
 
 func begin(ctx context.Context, root string, t *teller) (*watcher, error) {
-	w := &watcher{ctx: ctx, git: findGit(), root: root, tell: t, armed: true}
+	w := &watcher{ctx: ctx, git: findGit(), root: root, tell: t, armed: true, nested: map[string]bool{}}
 	if w.git == "" {
 		return nil, errNoGit
 	}
@@ -117,21 +160,23 @@ func findGit() string {
 
 // open listens to the work tree as it is now, instead of what was listened to before.
 func (w *watcher) open() error {
-	began := time.Now()
+	work := begun()
 	w.close()
 	r, err := openRepo(w.ctx, w.git, w.root)
 	if err != nil {
 		return err
 	}
-	w.repos = w.withSubmodules(r, 0)
+	w.places, w.why = nil, ""
+	if err := w.addSubmodules(r); err != nil {
+		w.why = reason(err)
+	}
 	if w.ears, err = newEars(); err != nil {
 		return err
 	}
-	w.places, w.why = nil, ""
 	for _, r := range w.repos {
-		w.places = append(w.places, place{r.top, tree, r}, place{r.gitDir, own, r})
+		w.places = append(w.places, place{composed(r.top), tree, r}, place{composed(r.gitDir), own, r})
 		if r.common != r.gitDir {
-			w.places = append(w.places, place{r.common, shared, r})
+			w.places = append(w.places, place{composed(r.common), shared, r})
 		}
 	}
 	slices.SortStableFunc(w.places, func(a, b place) int { return len(b.dir) - len(a.dir) })
@@ -145,25 +190,96 @@ func (w *watcher) open() error {
 	} else {
 		err = w.openEach()
 	}
-	w.next = time.Now().Add(share * time.Since(began))
+	w.next = time.Now().Add(share * work.took())
 	return err
 }
 
-// withSubmodules is r and the submodules in it that are there. A submodule of theirs is no news to
-// r beyond a few levels.
-func (w *watcher) withSubmodules(r *repo, level int) []*repo {
-	repos := []*repo{r}
-	for _, d := range r.submodules(w.ctx) {
-		dir := filepath.Join(r.top, filepath.FromSlash(d))
-		if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
-			continue
+// maxRepos is how many repositories are listened to: the one the app shows and its submodules.
+var maxRepos = 100
+
+// addSubmodules makes repos of top and the submodules in it that are there, with those in them.
+// No link is followed to one, and none is opened twice. errLimit: there are more.
+func (w *watcher) addSubmodules(top *repo) error {
+	w.repos = []*repo{top}
+	var tops []os.FileInfo
+	if st, err := os.Stat(top.top); err == nil {
+		tops = append(tops, st)
+	}
+	for i := 0; i < len(w.repos); i++ {
+		r := w.repos[i]
+		met := map[string]bool{}
+		for _, d := range r.named(w.ctx) {
+			met[d] = true
 		}
-		r.inner[d] = true
-		if sub, err := openRepo(w.ctx, w.git, dir); err == nil && level < 4 {
-			repos = append(repos, w.withSubmodules(sub, level+1)...)
+		for path := range w.nested {
+			if d, in := under(path, r.top); in && d != "" {
+				met[d+"/"] = true
+			}
+		}
+		at := real(r.top)
+		for d := range met {
+			dir := filepath.Join(r.top, filepath.FromSlash(d))
+			if !isRepository(dir) {
+				delete(met, d)
+			} else if is, in := under(real(dir), at); !in || !samePath(is+"/", d) {
+				delete(met, d) // by a link
+			}
+		}
+		is := r.nests(w.ctx, slices.Sorted(maps.Keys(met)))
+		for _, d := range slices.Sorted(maps.Keys(is)) {
+			dir := filepath.Join(r.top, filepath.FromSlash(d))
+			if is[d] != opened {
+				// What else it is, is found out where it is come by: its top folder is listened to then.
+				delete(w.nested, dir)
+				continue
+			}
+			r.inner[d] = plain
+			st, err := os.Stat(dir)
+			if err != nil || slices.ContainsFunc(tops, func(t os.FileInfo) bool { return os.SameFile(t, st) }) {
+				continue
+			}
+			if len(tops) >= maxRepos {
+				return errLimit
+			}
+			tops = append(tops, st)
+			if sub, err := openRepo(w.ctx, w.git, dir); err == nil {
+				r.inner[d] = opened
+				w.repos = append(w.repos, sub)
+			}
 		}
 	}
-	return repos
+	return nil
+}
+
+// sort finds out what folders of r with a repository of their own are to it. A submodule nobody
+// knew of is opened when the rest is learned anew.
+func (w *watcher) sort(r *repo, dirs []string) {
+	for d, n := range r.nests(w.ctx, dirs) {
+		if path := filepath.Join(r.top, filepath.FromSlash(d)); n == opened {
+			if w.nested[path] {
+				n = plain // it could not be
+			} else {
+				w.nested[path], w.anew = true, true
+				n = entry
+			}
+		}
+		r.inner[d] = n
+	}
+}
+
+// sortAgain: what git tracks changed, and with it maybe what those folders are.
+func (w *watcher) sortAgain(r *repo) {
+	for d, n := range r.nests(w.ctx, slices.Sorted(maps.Keys(r.inner))) {
+		was := r.inner[d]
+		path := filepath.Join(r.top, filepath.FromSlash(d))
+		if n == was || n == opened && was == plain && w.nested[path] {
+			continue
+		}
+		if n == opened {
+			w.nested[path] = true
+		}
+		w.anew = true
+	}
 }
 
 // openDeep listens to the outermost folders, with all below them.
@@ -246,6 +362,12 @@ func (w *watcher) walk(r *repo, dirs []string) (news bool, err error) {
 		// Without an answer of git's, they are listened to.
 		_ = r.learnIgnored(w.ctx, dirs)
 		var below []string
+		in := func(d string, names []string) {
+			for _, n := range names {
+				below = append(below, d+n+"/")
+			}
+		}
+		nests := map[string][]string{} // the folders in those with a repository of their own
 		for _, d := range dirs {
 			if r.skips(d) {
 				continue
@@ -262,16 +384,20 @@ func (w *watcher) walk(r *repo, dirs []string) (news bool, err error) {
 			} else if err != nil {
 				continue
 			}
-			names, nested := subfolders(path)
-			if nested && d != "" {
-				r.inner[d] = true
-				w.ears.drop(path)
-				news = true
+			names, git := subfolders(path)
+			news = true
+			if _, sorted := r.inner[d]; git && d != "" && !sorted && isRepository(path) {
+				nests[d] = names
 				continue
 			}
-			news = true
-			for _, n := range names {
-				below = append(below, d+n+"/")
+			in(d, names)
+		}
+		// One entry of r's, or a submodule: its top folder alone stays listened to, where its
+		// repository may end.
+		w.sort(r, slices.Sorted(maps.Keys(nests)))
+		for d, names := range nests {
+			if r.inner[d] == plain {
+				in(d, names)
 			}
 		}
 		dirs = below
@@ -333,7 +459,7 @@ func (w *watcher) announce() {
 }
 
 // run is the watch, until the app or the work tree goes.
-func (w *watcher) run(asks <-chan []byte) int {
+func (w *watcher) run(said <-chan word) int {
 	end := func(why string, code int) int {
 		w.tell.say(line{Type: "end", Why: why})
 		return code
@@ -344,12 +470,12 @@ func (w *watcher) run(asks <-chan []byte) int {
 	for w.tell.err == nil {
 		due.Reset(time.Until(w.due()))
 		select {
-		case _, open := <-asks:
+		case l, open := <-said:
 			if !open {
 				return exitOK
 			}
 			silent.Reset(lease)
-			w.looks(time.Now())
+			w.looks(l.at)
 		case ss := <-w.ears.heard():
 			for i := range ss {
 				w.hear(&ss[i])
@@ -368,18 +494,21 @@ func (w *watcher) run(asks <-chan []byte) int {
 	return exitFailed
 }
 
-// looks: the app says that it looks at the repository now, and so sees what was before. It is told
-// that there was something: a look that finds a change this program says nothing of shows the app
-// that changes are not heard here.
-func (w *watcher) looks(now time.Time) {
-	w.armed, w.hinted, w.told = true, false, now
+// looks: the app said at that time that it looks at the repository, and so sees what was before. It
+// is told that there was something: a look that finds a change this program says nothing of shows the
+// app that changes are not heard here.
+func (w *watcher) looks(at time.Time) {
+	w.armed, w.hinted, w.told = true, false, at
 	// The look may see what comes right before it, or may not.
-	young := now.Sub(w.last) <= covered
-	if w.repeat || !young && (w.sure || w.asks()) {
+	young := func(heard time.Time) bool { return at.Sub(heard) <= covered }
+	if len(w.repeat) > 0 || !young(w.last) && (w.sure || w.asks()) {
 		w.hint()
 	}
-	if !young {
-		w.sure, w.maybe, w.repeat = false, nil, false
+	maps.DeleteFunc(w.repeat, func(_ string, e *echo) bool { return !young(e.rang) })
+	// What comes now is waited for as after any other line.
+	if w.first = w.last; !young(w.last) {
+		w.first = time.Time{}
+		w.sure, w.maybe = false, nil
 	}
 }
 
@@ -392,20 +521,17 @@ func (w *watcher) hint() {
 }
 
 // ring: a path the app was told of changed again.
-func (w *watcher) ring() {
-	now := time.Now()
-	if w.pace == 0 || now.Sub(w.rang) > w.pace+calm {
-		w.pace = again
+func (w *watcher) ring(path string) {
+	e := w.old[path]
+	e.ring(time.Now())
+	if w.repeat == nil {
+		w.repeat = map[string]*echo{}
 	}
-	w.rang, w.repeat = now, true
+	w.repeat[path] = e
 	if w.armed {
 		w.hint()
 	}
-	w.touch()
 }
-
-// calm is how long nothing changes again before that counts as over.
-const calm = 5 * time.Second
 
 // hear takes in one change.
 func (w *watcher) hear(s *sound) {
@@ -414,26 +540,45 @@ func (w *watcher) hear(s *sound) {
 		w.stir()
 		return
 	}
+	path := composed(s.path)
 	for i := range w.places {
 		p := &w.places[i]
-		if rel, in := under(s.path, p.dir); in {
-			if s.lost {
-				if p.area == tree && rel != "" && slices.ContainsFunc(append(above(rel), rel+"/"), p.r.skips) {
-					return
-				}
-				break
-			}
-			if p.area == tree {
-				w.hearTree(p.r, rel, s)
-			} else {
-				w.hearGitDir(p, rel, s)
-			}
-			return
+		rel, in := under(path, p.dir)
+		if !in {
+			continue
 		}
+		if path != s.path && rel != "" && p.r.rawNames(w.ctx) {
+			names := strings.Split(s.path, "/")
+			rel = strings.Join(names[len(names)-1-strings.Count(rel, "/"):], "/")
+		}
+		if s.lost {
+			if p.area == tree && rel != "" && w.deaf(p.r, rel+"/") {
+				return
+			}
+			break
+		}
+		if p.area == tree {
+			w.hearTree(p.r, rel, s)
+		} else {
+			w.hearGitDir(p, rel, s)
+		}
+		return
 	}
 	// Changes were lost, or this is a name of the folder the program does not know.
 	w.anew = w.anew || s.lost
 	w.stir()
+}
+
+// deaf tells whether nothing that was lost in a folder can be news to r.
+func (w *watcher) deaf(r *repo, dir string) bool {
+	for _, d := range append(above(dir), dir) {
+		if r.skips(d) {
+			// The end of a repository would be.
+			_, nested := r.inner[d]
+			return !nested || isRepository(filepath.Join(r.top, filepath.FromSlash(d)))
+		}
+	}
+	return false
 }
 
 // stir: there is something to say.
@@ -501,11 +646,21 @@ func (w *watcher) hearTree(r *repo, rel string, s *sound) {
 		if s.kind == gone {
 			w.check = true
 			w.stir()
+		} else if s.kind == made && r != w.repos[0] {
+			// Another folder lies where a submodule did.
+			w.anew = true
+			w.stir()
 		}
 		return
 	}
 	for _, d := range above(rel) {
-		if r.skips(d) || d == ".git/" || strings.HasSuffix(d, "/.git/") {
+		if d == ".git/" || strings.HasSuffix(d, "/.git/") {
+			return
+		}
+		if !r.skips(d) {
+			continue
+		}
+		if _, nested := r.inner[d]; !nested || rel != d+".git" {
 			return
 		}
 	}
@@ -522,33 +677,39 @@ func (w *watcher) hearTree(r *repo, rel string, s *sound) {
 		w.anew = true
 		w.stir()
 		return
-	case w.sure && deep:
-		// It is said anyway.
-		w.touch()
-		return
 	}
+	folder := rel + "/"
 	d := doubt{moved: s.kind != altered}
 	if s.is == unknown {
-		_, folder := r.known[rel+"/"]
-		if _, known := r.known[rel]; !folder && !known {
+		_, was := r.said(folder)
+		switch {
+		case s.kind == made:
 			d.open = true
-		} else if folder {
+		case was:
 			s.is = aFolder
-			if s.kind == gone {
-				delete(r.known, rel+"/")
-			}
+		default:
+			_, file := r.said(rel)
+			d.open = !file
 		}
 	}
 	if s.is == aFolder {
 		if s.kind == altered {
 			return
 		}
-		rel += "/"
+		rel = folder
+	}
+	v := r.verdict(rel)
+	// Also when all is said anyway: what is known has to stay true.
+	if s.kind != altered && r.forget(folder) {
+		w.anew = true
+	}
+	if w.sure && deep {
+		w.touch()
+		return
 	}
 	if s.kind == gone && s.is != aFile {
 		w.ears.drop(s.path)
 	}
-	v := r.verdict(rel)
 	if v == no {
 		return
 	}
@@ -563,15 +724,15 @@ func (w *watcher) hearTree(r *repo, rel string, s *sound) {
 		w.touch()
 		return
 	}
-	if v == yes && !w.sure && w.old[s.path] {
-		w.ring()
+	if v == yes && !w.sure && w.old[s.path] != nil {
+		w.ring(s.path)
 		return
 	}
-	if v == yes && len(w.old) < maxAsks {
+	if v == yes && w.old[s.path] == nil && len(w.old) < maxAsks {
 		if w.old == nil {
-			w.old = map[string]bool{}
+			w.old = map[string]*echo{}
 		}
-		w.old[s.path] = true
+		w.old[s.path] = &echo{}
 	}
 	if v == yes || w.sure {
 		w.stir()
@@ -595,22 +756,22 @@ func (w *watcher) due() time.Time {
 	at := time.Now().Add(time.Hour)
 	if w.armed && (w.sure || w.maybe != nil || w.fresh != nil || w.regit || w.index != nil || w.check) {
 		at = w.settled()
-		for _, not := range []time.Time{w.quiet, w.held} {
-			if at.Before(not) {
-				at = not
-			}
+		if !w.sure && at.Before(w.quiet) {
+			at = w.quiet
+		}
+		if at.Before(w.held) {
+			at = w.held
 		}
 	}
-	if w.armed && w.repeat {
-		next := w.told.Add(w.pace)
-		if s := w.settled(); s.After(next) {
-			next = s
-		}
-		if w.held.After(next) {
-			next = w.held
-		}
-		if next.Before(at) {
-			at = next
+	if w.armed {
+		for _, e := range w.repeat {
+			next := e.due(w.told)
+			if next.Before(w.held) {
+				next = w.held
+			}
+			if next.Before(at) {
+				at = next
+			}
 		}
 	}
 	if w.anew {
@@ -628,7 +789,7 @@ func (w *watcher) due() time.Time {
 // settled is when what was heard is taken as one.
 func (w *watcher) settled() time.Time {
 	a, b := w.last.Add(quiet), w.first.Add(most)
-	if a.Before(b) {
+	if w.first.IsZero() || a.Before(b) {
 		return a
 	}
 	return b
@@ -636,6 +797,7 @@ func (w *watcher) settled() time.Time {
 
 // act does what is due and tells the app of it.
 func (w *watcher) act(now time.Time) error {
+	work := begun()
 	if w.check && w.armed {
 		w.check = false
 		for _, dir := range []string{w.repos[0].top, w.repos[0].gitDir, w.repos[0].common} {
@@ -669,6 +831,7 @@ func (w *watcher) act(now time.Time) error {
 		if kept, ok := r.exceptions(w.ctx); ok && !sameKept(kept, r.kept) {
 			w.anew = true
 		}
+		w.sortAgain(r)
 	}
 	for r, dirs := range w.fresh {
 		news, err := w.walk(r, dirs)
@@ -680,8 +843,8 @@ func (w *watcher) act(now time.Time) error {
 	if !w.sure {
 		w.sure = w.asks()
 	}
-	if !w.sure && w.repeat && !now.Before(w.told.Add(w.pace)) {
-		w.sure, w.pace = true, min(2*w.pace, againMost)
+	for _, e := range w.repeat {
+		w.sure = w.sure || !now.Before(e.due(w.told))
 	}
 	w.announce()
 	if w.sure && w.gitWorks(now) {
@@ -690,11 +853,14 @@ func (w *watcher) act(now time.Time) error {
 		return nil
 	}
 	if w.sure {
-		w.armed, w.hinted, w.repeat, w.told = false, false, false, now
+		for _, e := range w.repeat {
+			e.tell(w.told, now)
+		}
+		w.armed, w.hinted, w.repeat, w.told = false, false, nil, now
 		w.tell.say(line{Type: "changed"})
 	} else {
 		// Names nobody has seen before, all ignored, may go on for ever.
-		w.quiet = time.Now().Add(share * time.Since(now))
+		w.quiet = time.Now().Add(share * work.took())
 	}
 	w.forget()
 	return nil
@@ -717,30 +883,31 @@ func (w *watcher) forget() {
 // asks tells whether git looks at one of the paths it has to be asked about.
 func (w *watcher) asks() bool {
 	for r, doubts := range w.maybe {
-		var all, paths []string
+		var paths, nests []string
+		all := map[string]bool{}
+		in := func(p string) string { return filepath.Join(r.top, filepath.FromSlash(p)) }
 		for p, d := range doubts {
 			if d.open {
-				if st, err := os.Lstat(filepath.Join(r.top, filepath.FromSlash(p))); err == nil && st.IsDir() {
+				if st, err := os.Lstat(in(p)); err == nil && st.IsDir() {
 					p += "/"
 				}
 			}
-			for _, d := range above(p) {
-				if _, known := r.known[d]; known {
+			// (With p itself when it is a folder.)
+			for _, u := range above(p + "x") {
+				if _, known := r.said(u); known || all[u] {
 					continue
 				}
-				all = append(all, d)
-				if _, err := os.Lstat(filepath.Join(r.top, filepath.FromSlash(d), ".git")); err == nil {
-					r.inner[d] = true
+				if all[u] = true; isRepository(in(u)) {
+					nests = append(nests, u)
 				}
 			}
-			all = append(all, p)
+			all[p] = true
 			// Something in an altered folder is, and that is heard itself.
 			if d.moved || !strings.HasSuffix(p, "/") {
 				paths = append(paths, p)
 			}
 		}
-		slices.Sort(all)
-		if !r.learnIgnored(w.ctx, slices.Compact(all)) {
+		if w.sort(r, nests); w.anew || !r.learnIgnored(w.ctx, slices.Sorted(maps.Keys(all))) {
 			return true
 		}
 		for _, p := range paths {

@@ -283,3 +283,5 @@ func foreign(dir, top string) bool {
 }
 
 func samePath(a, b string) bool { return a == b }
+
+func composed(path string) string { return path }

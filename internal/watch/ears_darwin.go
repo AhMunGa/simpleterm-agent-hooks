@@ -1,9 +1,11 @@
 package watch
 
 import (
+	"bytes"
 	"os"
 	"strings"
 	"syscall"
+	"unsafe"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/fsevents"
 )
@@ -25,7 +27,7 @@ func (e *streams) crowded() bool         { return false }
 func (e *streams) heard() <-chan []sound { return e.out }
 
 func (e *streams) add(dir string) error {
-	s, err := fsevents.Open(dir, func(es []fsevents.Event) {
+	s, err := fsevents.Open(onDisk(dir), func(es []fsevents.Event) {
 		var ss []sound
 		for _, v := range es {
 			if s, ok := soundOf(v.Path, v.Flags, dir); ok {
@@ -44,6 +46,44 @@ func (e *streams) add(dir string) error {
 	}
 	e.open = append(e.open, s)
 	return nil
+}
+
+// onDisk is dir as the disk has its name, with its capitals: changes are told of no other.
+func onDisk(dir string) string {
+	f, err := os.Open(dir)
+	if err != nil {
+		return dir
+	}
+	defer f.Close()
+	var b [1024]byte // PATH_MAX
+	if _, _, e := syscall.Syscall(syscall.SYS_FCNTL, f.Fd(), syscall.F_GETPATH, uintptr(unsafe.Pointer(&b[0]))); e != 0 {
+		return dir
+	}
+	name, _, _ := bytes.Cut(b[:], []byte{0})
+	return string(name)
+}
+
+// composed is path with its Korean syllables whole. The Finder takes them apart in the names it
+// writes; git on a Mac reads them whole (repo.rawNames), and a disk takes both for one name.
+func composed(path string) string {
+	if strings.IndexByte(path, 0xE1) < 0 {
+		return path // where the letters of a syllable begin in UTF-8
+	}
+	var out []rune
+	for _, c := range path {
+		if n := len(out); n > 0 {
+			switch last := out[n-1]; {
+			case last >= 0x1100 && last < 0x1113 && c >= 0x1161 && c < 0x1176:
+				out[n-1] = 0xAC00 + ((last-0x1100)*21+c-0x1161)*28
+				continue
+			case last >= 0xAC00 && last < 0xD7A4 && (last-0xAC00)%28 == 0 && c > 0x11A7 && c < 0x11C3:
+				out[n-1] = last + c - 0x11A7
+				continue
+			}
+		}
+		out = append(out, c)
+	}
+	return string(out)
 }
 
 func (e *streams) close() {

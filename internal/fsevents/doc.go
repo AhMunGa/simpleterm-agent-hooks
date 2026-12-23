@@ -26,7 +26,8 @@
 //   - FSEvents calls back, on a thread of the system's that Go knows nothing of. No Go code may run
 //     there. The callback is the assembly named heard: it writes the three numbers it was given to a
 //     socket and waits for one byte. A goroutine reads them, copies the paths out of C's memory and
-//     sends that byte. The memory is C's only until the callback returns, hence the wait.
+//     sends that byte. The memory is C's only until the callback returns, hence the wait, and hence
+//     a stream that closes waits for a copy under way before its socket does (next).
 //
 // A signal that comes to such a thread would end the program. The system blocks all of them there but
 // those a fault of the thread's own raises, and the socket is set to raise no SIGPIPE.

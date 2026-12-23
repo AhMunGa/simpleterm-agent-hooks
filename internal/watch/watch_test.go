@@ -2,6 +2,7 @@ package watch
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,7 +19,7 @@ import (
 )
 
 var (
-	seed  = flag.Int64("watch.seed", 1, "the first of the random orders")
+	seed  = flag.Int64("watch.seed", 0, "the first of the random orders; 0: another one each time")
 	seeds = flag.Int("watch.seeds", 2, "how many random orders")
 	steps = flag.Int("watch.steps", 60, "how many changes in each")
 )
@@ -94,6 +96,14 @@ func (b *box) write(name, text string) {
 	b.must(os.WriteFile(b.path(name), []byte(text), 0o644))
 }
 
+// clone is a repository like b, beside it.
+func (b *box) clone() string {
+	b.t.Helper()
+	lib := filepath.Join(filepath.Dir(b.dir), "lib")
+	b.git("clone", "-q", b.dir, lib)
+	return lib
+}
+
 // app is the other side of a watch.
 type app struct {
 	t     testing.TB
@@ -157,11 +167,33 @@ func (a *app) next(within time.Duration) (line, bool) {
 
 func (a *app) expect(kind string) line {
 	a.t.Helper()
-	l, ok := a.next(20 * time.Second)
+	l, ok := a.next(patient)
 	if !ok || l.Type != kind {
 		a.t.Fatalf("not %s: %+v %v", kind, l, ok)
 	}
 	return l
+}
+
+// patient is how long a test waits for what has to be told. A busy Mac hands a change on seconds
+// after it was made; what never comes is lost.
+const patient = 20 * time.Second
+
+// silent: nothing is told of what do does. What comes may be of something before it, on such a Mac,
+// but not each time.
+func (a *app) silent(name string, do func()) {
+	a.t.Helper()
+	for n := 1; ; n++ {
+		a.settle()
+		do()
+		l, ok := a.next(700 * time.Millisecond)
+		if !ok {
+			return
+		}
+		if n == 3 {
+			a.t.Errorf("%s: told though nothing the app shows changed: %+v", name, l)
+			return
+		}
+	}
 }
 
 // settle: nothing more comes of what was done before.
@@ -171,6 +203,22 @@ func (a *app) settle() {
 		if _, ok := a.next(400 * time.Millisecond); !ok {
 			return
 		}
+	}
+}
+
+// step does something, and the app has to be told when it would show another thing then.
+func (a *app) step(b *box, name string, do func()) {
+	a.t.Helper()
+	a.settle()
+	was := b.shown()
+	do()
+	l, ok := a.next(time.Second)
+	now := b.shown()
+	if now != was && !ok {
+		l, ok = a.next(patient)
+	}
+	if now != was && (!ok || l.Type != "changed") {
+		a.t.Errorf("%s: not told: %+v\nwas\n%s\nis\n%s", name, l, was, now)
 	}
 }
 
@@ -241,16 +289,14 @@ func TestTellsOfEachChange(t *testing.T) {
 		{"objects alone", in(b.dir, "hash-object", "-w", "src/deep/b.txt"), false},
 		{"a new rule", write(".gitignore", "*.log\n"), true},
 	} {
+		if !c.told {
+			a.silent(c.name, c.do)
+			continue
+		}
 		a.settle()
 		began := time.Now()
 		c.do()
-		if !c.told {
-			if l, ok := a.next(700 * time.Millisecond); ok {
-				t.Errorf("%s: told though nothing the app shows changed: %+v", c.name, l)
-			}
-			continue
-		}
-		if l, ok := a.next(5 * time.Second); !ok || l.Type != "changed" {
+		if l, ok := a.next(patient); !ok || l.Type != "changed" {
 			t.Errorf("%s: not told: %+v", c.name, l)
 			continue
 		}
@@ -340,6 +386,35 @@ func TestAFileThatChangesAgainAndAgain(t *testing.T) {
 	if a.seen.Load() == 0 {
 		t.Error("the app does not know that something was heard")
 	}
+	// Its last state is not waited for as long as its turn would take.
+	defer func(m time.Duration) { againMost = m }(againMost)
+	againMost = 30 * time.Second
+	quick := false
+	for began := time.Now(); time.Since(began) < 9*time.Second; time.Sleep(20 * time.Millisecond) {
+		b.write("run.txt", fmt.Sprint(time.Now()))
+		if len(a.lines) > 0 {
+			a.expect("changed")
+			a.looks()
+			last = time.Now()
+		}
+		if time.Since(began) > 5*time.Second && !quick {
+			// Another file that was told of is not held up by it.
+			quick = true
+			b.write("a.txt", "once")
+			a.expect("changed")
+			a.looks()
+			b.write("a.txt", "twice")
+			if l, ok := a.next(2 * time.Second); !ok || l.Type != "changed" {
+				t.Errorf("a file waits for another that goes on: %+v", l)
+			}
+			a.looks()
+		}
+	}
+	if l, ok := a.next(still + time.Second); !ok || l.Type != "changed" {
+		t.Errorf("the last state of a file that was written again and again: %+v", l)
+	}
+	a.looks()
+	last = time.Now()
 	// What is new is told at once meanwhile, and so is the same file after a commit.
 	for _, do := range []func(){
 		func() { b.write("other.txt", "o") },
@@ -377,8 +452,229 @@ func TestKeepsToItsRepository(t *testing.T) {
 	}
 }
 
+// A folder may be a repository for a while, and what it is to the one around it the index says.
+func TestRepositoriesInTheWorkTree(t *testing.T) {
+	b := newBox(t)
+	lib := b.clone()
+	a := watchBox(t, b.dir)
+	a.expect("ready")
+	for _, s := range []struct {
+		name string
+		do   func()
+	}{
+		{"clone", func() { b.git("clone", "-q", lib, "starter") }},
+		{"edit in it", func() { b.write("starter/a.txt", "in the clone") }},
+		{"its repository goes", func() { b.must(os.RemoveAll(b.path("starter/.git"))) }},
+		{"add", func() { b.git("add", "starter") }},
+		{"commit", func() { b.git("commit", "-qm", "starter") }},
+		{"edit after that", func() { b.write("starter/a.txt", "of ours") }},
+		{"new file after that", func() { b.write("starter/new.txt", "n") }},
+
+		{"clone, and its repository goes soon", func() {
+			b.git("clone", "-q", lib, "two")
+			time.Sleep(time.Second)
+			b.must(os.RemoveAll(b.path("two/.git")))
+		}},
+		{"new file there", func() { b.write("two/new.txt", "n") }},
+		{"add that", func() { b.git("add", "two") }},
+		{"edit there", func() { b.write("two/a.txt", "of ours") }},
+
+		{"clone a third", func() { b.git("clone", "-q", lib, "three") }},
+		{"it goes", func() { b.must(os.RemoveAll(b.path("three"))) }},
+		{"a plain folder of its name", func() { b.write("three/plain.txt", "p") }},
+		{"more in it", func() { b.write("three/plain2.txt", "p") }},
+
+		{"clone a fourth", func() { b.git("clone", "-q", lib, "four") }},
+		{"add it as it is", func() { b.git("add", "four") }}, // .gitmodules does not name it
+		{"edit in it", func() { b.write("four/a.txt", "of a submodule") }},
+		{"commit in it", func() { b.git("-C", b.path("four"), "commit", "-qam", "there") }},
+		{"rename it", func() { b.must(os.Rename(b.path("four"), b.path("five"))) }},
+		{"back", func() { b.must(os.Rename(b.path("five"), b.path("four"))) }},
+		{"edit in it again", func() { b.write("four/new.txt", "of a submodule") }},
+		{"it is tracked no more", func() { b.git("rm", "-rqf", "--cached", "four") }},
+		{"nor is it a repository", func() { b.must(os.RemoveAll(b.path("four/.git"))) }},
+		{"edit in what it was", func() { b.must(os.Remove(b.path("four/a.txt"))) }},
+
+		{"a submodule deeper down", func() { b.git("clone", "-q", lib, "five/lib") }},
+		{"add only that", func() { b.git("add", "five/lib") }},
+		{"a repository around it", func() { b.git("init", "-q", "five") }},
+		{"a file between the two", func() { b.write("five/x", "of ours") }},
+		{"edit in the submodule", func() { b.write("five/lib/a.txt", "of the submodule") }},
+
+		{"a repository among our files", func() { b.git("init", "-q", "src") }},
+		{"edit of a file of ours there", func() { b.write("src/deep/b.txt", "still ours") }},
+		{"new file of ours there", func() { b.write("src/new.txt", "still ours") }},
+	} {
+		a.step(b, s.name, s.do)
+	}
+}
+
+func TestAFolderWithRulesGivesWay(t *testing.T) {
+	b := newBox(t)
+	b.write("pkg/.gitignore", "*.tmp\n")
+	b.write("pkg/x.tmp", "1")
+	b.write("new/x.tmp", "1")
+	b.git("add", ".")
+	b.git("commit", "-qm", "pkg")
+	a := watchBox(t, b.dir)
+	a.expect("ready")
+	a.step(b, "an ignored file", func() { b.write("pkg/x.tmp", "2") })
+	a.step(b, "another folder takes the name", func() {
+		b.must(os.Rename(b.path("pkg"), b.path("old")))
+		b.must(os.Rename(b.path("new"), b.path("pkg")))
+		b.git("add", "-A")
+	})
+	a.step(b, "commit", func() { b.git("commit", "-qm", "swap") })
+	a.step(b, "the file is tracked now", func() { b.write("pkg/x.tmp", "3") })
+}
+
+// silence are ears that hear nothing: a test says itself what there is.
+type silence struct{}
+
+func (silence) deep() bool            { return true }
+func (silence) add(string) error      { return nil }
+func (silence) drop(string)           {}
+func (silence) crowded() bool         { return false }
+func (silence) heard() <-chan []sound { return nil }
+func (silence) close()                {}
+
+func deafWatch(t *testing.T, known ...string) (*watcher, string) {
+	d := real(t.TempDir())
+	r := &repo{top: d, gitDir: filepath.Join(d, ".git"), common: filepath.Join(d, ".git"), inner: map[string]nest{}}
+	for _, p := range known {
+		r.keep(p, false)
+	}
+	return &watcher{ears: silence{}, tell: &teller{w: io.Discard}, armed: true, repos: []*repo{r},
+		places: []place{{r.gitDir, own, r}, {d, tree, r}}}, d
+}
+
+// Where the system does not say what a path is, as Windows, what is known of it must not outlive it.
+func TestAFileInTheStepsOfAFolder(t *testing.T) {
+	w, d := deafWatch(t, "x/", "x/f")
+	if err := os.WriteFile(filepath.Join(d, "x"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []sound{{path: "x/f", kind: gone}, {path: "x", kind: gone}, {path: "x", kind: made}, {path: "x", kind: altered}} {
+		s.path = filepath.Join(d, filepath.FromSlash(s.path))
+		w.hear(&s)
+	}
+	w.forget()
+	w.old = nil
+	w.looks(time.Now().Add(time.Second))
+	if w.hear(&sound{path: filepath.Join(d, "x"), kind: altered}); !w.sure && w.maybe == nil {
+		t.Error("an edit of a file is not heard, whose name was a folder's")
+	}
+}
+
+func TestGathersAfterALook(t *testing.T) {
+	w, d := deafWatch(t, "a", "b")
+	w.armed = false
+	w.hear(&sound{path: filepath.Join(d, "a"), kind: altered, is: aFile})
+	w.last, w.first = w.last.Add(-time.Second), w.first.Add(-time.Second)
+	w.looks(time.Now())
+	w.hear(&sound{path: filepath.Join(d, "b"), kind: altered, is: aFile})
+	if in := time.Until(w.due()); in < quiet/2 {
+		t.Errorf("the first change after a look is told after %v", in)
+	}
+}
+
+// Names nobody saw before, for which git rests, do not hold up what is sure.
+func TestTellsWhatIsSureAtOnce(t *testing.T) {
+	w, d := deafWatch(t, "a")
+	w.quiet = time.Now().Add(time.Minute)
+	w.hear(&sound{path: filepath.Join(d, "a"), kind: altered, is: aFile})
+	if in := time.Until(w.due()); in > most {
+		t.Errorf("told after %v", in)
+	}
+}
+
+func TestSubmodules(t *testing.T) {
+	b, out := newBox(t), newBox(t)
+	lib := b.clone()
+	b.git("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib, "sub")
+	mods, err := os.ReadFile(b.path(".gitmodules"))
+	b.must(err)
+	b.write(".gitmodules", string(mods)+"[submodule \"again\"]\n\tpath = sub\n\turl = x\n[submodule \"link\"]\n\tpath = link\n\turl = x\n")
+	if err := os.Symlink(out.dir, b.path("link")); err != nil {
+		t.Logf("no link here: %v", err)
+	}
+	b.git("add", "-A")
+	b.git("commit", "-qm", "submodules")
+	opened := func() []string {
+		w, err := begin(context.Background(), b.dir, &teller{w: io.Discard})
+		b.must(err)
+		defer w.close()
+		var tops []string
+		for _, r := range w.repos {
+			tops = append(tops, r.top)
+		}
+		return append(tops, w.why)
+	}
+	if got := opened(); !slices.EqualFunc(got, []string{b.dir, b.path("sub"), ""}, samePath) {
+		t.Errorf("listens to %q", got)
+	}
+	defer func(m int) { maxRepos = m }(maxRepos)
+	maxRepos = 1
+	if got := opened(); !slices.EqualFunc(got, []string{b.dir, "limit"}, samePath) {
+		t.Errorf("with more than it may, it listens to %q", got)
+	}
+}
+
+func TestAsksOfAnyName(t *testing.T) {
+	b := newBox(t)
+	r, err := openRepo(context.Background(), findGit(), b.dir)
+	b.must(err)
+	all := []string{"build/", "src/", ":x/", ":x", ":(top)y", ":!z", ":!z.log", "-q", "a\nb.log", "한글.log", "*.txt", "a b"}
+	if !r.learnIgnored(context.Background(), all) {
+		t.Fatal("git does not answer")
+	}
+	for _, p := range all {
+		if ignored, known := r.said(p); !known || ignored != (p == "build/" || strings.HasSuffix(p, ".log")) {
+			t.Errorf("%q: ignored %v, known %v", p, ignored, known)
+		}
+	}
+}
+
+// stuck is an output nobody takes: a call that does not return, as one to a disk that is gone.
+type stuck struct{ began, goOn chan struct{} }
+
+func (s stuck) Write(b []byte) (int, error) {
+	select {
+	case s.began <- struct{}{}:
+	default:
+	}
+	<-s.goOn
+	return len(b), nil
+}
+
+func TestEndsThoughACallDoesNot(t *testing.T) {
+	b := newBox(t)
+	left := make(chan int, 1)
+	defer func(g time.Duration) { grace, leave = g, os.Exit }(grace)
+	grace, leave = 200*time.Millisecond, func(code int) { left <- code }
+	in, app := io.Pipe()
+	out, code := stuck{make(chan struct{}, 1), make(chan struct{})}, make(chan int, 1)
+	go func() { code <- Run(in, out) }()
+	q, _ := json.Marshal(request{V: 1, Root: b.dir})
+	_, _ = app.Write(append(q, '\n'))
+	<-out.began
+	for range 40 {
+		_, _ = app.Write([]byte("{\"v\":1}\n")) // more than may wait
+	}
+	_ = app.Close()
+	select {
+	case <-left:
+	case <-time.After(20 * time.Second):
+		t.Error("it waits for ever")
+	}
+	close(out.goOn)
+	<-code
+}
+
 func TestLosesNothingButWhatIsIgnored(t *testing.T) {
-	r := &repo{top: "/r", gitDir: "/r/.git", common: "/r/.git", known: map[string]bool{"node_modules/": true, "src/": false}}
+	r := &repo{top: "/r", gitDir: "/r/.git", common: "/r/.git"}
+	r.keep("node_modules/", true)
+	r.keep("src/", false)
 	for path, news := range map[string]bool{
 		"/r/node_modules": false, "/r/node_modules/a/b": false, "/r/src": true, "/r": true, "/r/.git": true, "/": true, "": true,
 	} {
@@ -392,8 +688,7 @@ func TestLosesNothingButWhatIsIgnored(t *testing.T) {
 
 func TestLinkedWorktreeAndSubmodule(t *testing.T) {
 	b := newBox(t)
-	lib := filepath.Join(filepath.Dir(b.dir), "lib")
-	b.git("clone", "-q", b.dir, lib)
+	lib := b.clone()
 	b.git("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib, "sub mod")
 	b.git("commit", "-qm", "with a submodule")
 	a := watchBox(t, b.dir)
@@ -404,11 +699,7 @@ func TestLinkedWorktreeAndSubmodule(t *testing.T) {
 	a.settle()
 	b.git("-C", b.path("sub mod"), "commit", "-qam", "there")
 	a.expect("changed")
-	a.settle()
-	b.write("sub mod/build/o", "ignored there\n")
-	if l, ok := a.next(700 * time.Millisecond); ok {
-		t.Errorf("told of an ignored file of the submodule: %+v", l)
-	}
+	a.silent("an ignored file of the submodule", func() { b.write("sub mod/build/o", "ignored there\n") })
 	a.end()
 
 	tree := filepath.Join(filepath.Dir(b.dir), "tree")
@@ -421,12 +712,12 @@ func TestLinkedWorktreeAndSubmodule(t *testing.T) {
 	a.settle()
 	b.git("-C", tree, "tag", "from-there")
 	a.expect("changed")
-	a.settle()
-	b.write("a.txt", "of the main worktree\n")
-	b.git("add", "a.txt")
-	if l, ok := a.next(700 * time.Millisecond); ok {
-		t.Errorf("told of the main worktree's files: %+v", l)
-	}
+	n := 0
+	a.silent("the main worktree's files", func() {
+		n++
+		b.write("a.txt", fmt.Sprintf("of the main worktree %d\n", n))
+		b.git("add", "a.txt")
+	})
 	a.settle()
 	b.git("switch", "-q", "-c", "main2")
 	a.expect("changed")
@@ -520,22 +811,35 @@ func (b *box) shown() string {
 // would show something else than at its last look, it has to be told. It also looks by itself now and
 // then, and what such a look finds has to be said as well: the app trusts no watch that did not hear it.
 func TestNeverMissesAChange(t *testing.T) {
+	first := *seed
+	if first == 0 {
+		first = time.Now().UnixNano() % 1e9
+	}
 	for n := range *seeds {
-		s := *seed + int64(n)
+		// The name of the test that fails has the order: -watch.seed gives it again.
+		s := first + int64(n)
 		t.Run(fmt.Sprint(s), func(t *testing.T) { randomOrder(t, rand.New(rand.NewSource(s))) })
 	}
 }
 
 func randomOrder(t *testing.T, r *rand.Rand) {
 	b := newBox(t)
+	lib := b.clone()
 	a := watchBox(t, b.dir)
 	a.expect("ready")
-	names := []string{"a.txt", "src/deep/b.txt", "src/c.txt", "n/one.txt", "n/m/two.txt", "n/m/k/three.txt", "build/o.txt", "e.log", "keep.log"}
-	folders := []string{"src", "n", "n/m", "build", "src/deep", "p"}
+	names := []string{"a.txt", "src/deep/b.txt", "src/c.txt", "n/one.txt", "n/m/two.txt", "n/m/k/three.txt", "build/o.txt", "e.log", "keep.log",
+		"src/x.tmp", "n/x.tmp", "lib/a.txt", "lib/new.txt", "lib/src/deep/b.txt", "n/lib/new.txt"}
+	folders := []string{"src", "n", "n/m", "build", "src/deep", "p", "lib", "n/lib"}
+	repos := []string{"lib", "n/lib", "src", "n"} // also of files that are tracked here
 	pick := func(l []string) string { return l[r.Intn(len(l))] }
+	write := func() string {
+		n := pick(names)
+		_ = os.MkdirAll(filepath.Dir(b.path(n)), 0o755)
+		_ = os.WriteFile(b.path(n), []byte(fmt.Sprint(r.Int63())), 0o644)
+		return "write " + n
+	}
 	do := []func() string{
-		func() string { n := pick(names); b.write(n, fmt.Sprint(r.Int63())); return "write " + n },
-		func() string { n := pick(names); b.write(n, fmt.Sprint(r.Int63())); return "write " + n },
+		write, write, write,
 		func() string { n := pick(names); _ = os.Remove(b.path(n)); return "delete " + n },
 		func() string { n := pick(folders); _ = os.RemoveAll(b.path(n)); return "delete folder " + n },
 		func() string {
@@ -568,6 +872,42 @@ func randomOrder(t *testing.T, r *rand.Rand) {
 		func() string { _, _ = b.try("gc", "-q"); return "gc" },
 		func() string { _, _ = b.try("add", "-f", "build/o.txt"); return "add -f" },
 		func() string { _, _ = b.try("reset", "-q", "--hard"); return "reset" },
+		func() string { n := pick(repos[:2]); _, _ = b.try("clone", "-q", lib, n); return "clone " + n },
+		func() string {
+			n := pick(repos)
+			_ = os.MkdirAll(b.path(n), 0o755)
+			_, _ = b.try("init", "-q", n)
+			return "init " + n
+		},
+		func() string { n := pick(repos); _ = os.RemoveAll(b.path(n + "/.git")); return "delete " + n + "/.git" },
+		func() string {
+			n := pick(repos)
+			if _, err := os.Stat(b.path(n + "/.git")); err == nil {
+				_, _ = b.try("-C", b.path(n), "add", "-A")
+				_, _ = b.try("-C", b.path(n), "commit", "-qm", "inner")
+			}
+			return "commit in " + n
+		},
+		func() string { n := pick(repos); _, _ = b.try("rm", "-rqf", "--cached", n); return "rm --cached " + n },
+		func() string {
+			// A file where a folder was, and the other way round.
+			n := pick([]string{"p", "n/m"})
+			st, err := os.Stat(b.path(n))
+			_ = os.RemoveAll(b.path(n))
+			if err == nil && st.IsDir() {
+				_ = os.WriteFile(b.path(n), []byte("a file"), 0o644)
+			} else if os.MkdirAll(b.path(n), 0o755) == nil {
+				_ = os.WriteFile(b.path(n+"/in.txt"), []byte("in a folder"), 0o644)
+			}
+			return "file or folder " + n
+		},
+		func() string {
+			n := pick([]string{"src", "n"})
+			if os.MkdirAll(b.path(n), 0o755) == nil {
+				_ = os.WriteFile(b.path(n+"/.gitignore"), []byte("*.tmp\n"), 0o644)
+			}
+			return "rules in " + n
+		},
 		func() string {
 			b.write(".gitignore", []string{"build/\n*.log\n", "*.log\n", "n/\n", "build/\n!keep.log\n"}[r.Intn(4)])
 			return "rules"
@@ -586,7 +926,7 @@ func randomOrder(t *testing.T, r *rand.Rand) {
 			told := len(a.lines) > 0
 			a.looks()
 			now := b.shown()
-			for end := time.Now().Add(3 * time.Second); now != seen && !told && a.seen.Load() == before; time.Sleep(5 * time.Millisecond) {
+			for end := time.Now().Add(patient); now != seen && !told && a.seen.Load() == before; time.Sleep(5 * time.Millisecond) {
 				if told = len(a.lines) > 0; time.Now().After(end) {
 					t.Fatalf("a look found what was not heard; the last things done: %q\nseen\n%s\nnow\n%s", done[max(0, len(done)-6):], seen, now)
 				}
@@ -597,7 +937,7 @@ func randomOrder(t *testing.T, r *rand.Rand) {
 			now := b.shown()
 			within := time.Duration(0)
 			if now != seen {
-				within = 5 * time.Second
+				within = patient
 			}
 			l, ok := a.next(within)
 			if !ok && now != seen {

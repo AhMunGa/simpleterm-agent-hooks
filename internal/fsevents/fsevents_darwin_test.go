@@ -4,8 +4,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -117,4 +119,50 @@ func TestStandsAmongSignals(t *testing.T) {
 	last := filepath.Join(dir, "last")
 	must(t, os.WriteFile(last, nil, 0o644))
 	h.wait(t, last, Created)
+}
+
+// A stream is closed and another opened when the rules of a repository change, also while everything
+// in it is written.
+func TestClosesInAStorm(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	must(t, err)
+	end := time.Now().Add(12 * time.Second)
+	var all sync.WaitGroup
+	for g := range 6 {
+		d := filepath.Join(dir, strings.Repeat("d", 100), strconv.Itoa(g))
+		must(t, os.MkdirAll(d, 0o755))
+		all.Add(1)
+		go func() {
+			defer all.Done()
+			for i := 0; time.Now().Before(end); i++ {
+				_ = os.WriteFile(filepath.Join(d, strings.Repeat("f", 100)+strconv.Itoa(i%5000)), nil, 0o644)
+			}
+		}()
+	}
+	files := func() int {
+		es, _ := os.ReadDir("/dev/fd")
+		return len(es)
+	}
+	before := files()
+	var events atomic.Int64
+	for n := 0; time.Now().Before(end); n++ {
+		s, err := Open(dir, func(es []Event) {
+			for _, e := range es {
+				if !strings.HasPrefix(e.Path, dir) {
+					t.Errorf("not a path of it: %q", e.Path)
+				}
+			}
+			events.Add(int64(len(es)))
+		})
+		must(t, err)
+		time.Sleep(time.Duration(60+n%90) * time.Millisecond)
+		s.Close()
+	}
+	all.Wait()
+	if now := files(); now > before+3 {
+		t.Errorf("%d files are open, %d were", now, before)
+	}
+	if events.Load() == 0 {
+		t.Error("nothing was heard")
+	}
 }

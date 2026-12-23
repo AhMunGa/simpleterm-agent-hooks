@@ -3,6 +3,7 @@ package fsevents
 import (
 	"errors"
 	"os"
+	"runtime"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -55,10 +56,14 @@ type Event struct {
 
 // Stream is one folder, heard with all below it.
 type Stream struct {
-	ref uintptr
-	// ours is Go's end of the socket. The other one stays open as long as the program: a last
-	// callback may be on its way when the stream ends.
-	ours *os.File
+	ref, queue, path, paths uintptr // C's
+
+	ours   *os.File // Go's end of the socket
+	theirs int      // the callback's
+
+	// What C is given the address of. It does not move here.
+	name  *byte
+	about [5]uintptr
 }
 
 var errMissing = errors.New("fsevents: a function is missing")
@@ -76,14 +81,15 @@ func load() error {
 	fn := map[string]uintptr{}
 	for _, n := range []string{"FSEventStreamCreate", "FSEventStreamSetDispatchQueue", "FSEventStreamStart",
 		"FSEventStreamStop", "FSEventStreamInvalidate", "FSEventStreamRelease", "dispatch_queue_create",
-		"CFStringCreateWithCString", "CFArrayCreateMutable", "CFArrayAppendValue"} {
+		"dispatch_sync_f", "dispatch_release", "free", "CFStringCreateWithCString", "CFArrayCreateMutable",
+		"CFArrayAppendValue", "CFRelease"} {
 		p, _, _ := cCall(dlsymAddr, rtldDefault, cString(n), 0, 0, 0, 0)
 		if p == 0 {
 			return errMissing
 		}
 		fn[n] = p
 	}
-	createFn, functions = fn["FSEventStreamCreate"], fn
+	createFn, functions, label = fn["FSEventStreamCreate"], fn, cString("simpleterm.watch")
 	return nil
 }
 
@@ -94,7 +100,7 @@ func call(name string, a ...uintptr) uintptr {
 	return r
 }
 
-// cString is s for C.
+// cString is s for C, for good.
 func cString(s string) uintptr {
 	b, err := syscall.BytePtrFromString(s)
 	if err != nil {
@@ -104,57 +110,82 @@ func cString(s string) uintptr {
 	return uintptr(unsafe.Pointer(b))
 }
 
-// held keeps the few strings C was given from being collected.
+// held keeps the few strings load gave C from being collected.
 var held []*byte
 
-// Open hears dir. hear gets the changes in the order they came, on one goroutine; while it runs, the
-// system gathers the next ones. Open and Close are for one goroutine.
+// label is the name of the queues.
+var label uintptr
+
+// Open hears dir, whose name has to be as the disk has it. hear gets the changes in the order they
+// came, on one goroutine; while it runs, the system gathers the next ones. Open and Close are for one
+// goroutine.
 func Open(dir string, hear func([]Event)) (*Stream, error) {
 	if err := load(); err != nil {
+		return nil, err
+	}
+	name, err := syscall.BytePtrFromString(dir)
+	if err != nil {
 		return nil, err
 	}
 	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
 	if err != nil {
 		return nil, err
 	}
-	fail := func(err error) (*Stream, error) {
-		_ = syscall.Close(fds[0])
-		_ = syscall.Close(fds[1])
-		return nil, err
-	}
 	syscall.CloseOnExec(fds[0])
 	syscall.CloseOnExec(fds[1])
-	if err := syscall.SetsockoptInt(fds[1], syscall.SOL_SOCKET, syscall.SO_NOSIGPIPE, 1); err != nil {
-		return fail(err)
-	}
-	path, paths := call("CFStringCreateWithCString", 0, cString(dir), utf8Encoding), call("CFArrayCreateMutable")
-	if path == 0 || paths == 0 {
-		return fail(errMissing)
-	}
-	call("CFArrayAppendValue", paths, path)
-	// FSEventStreamContext: a version, info, and three functions it does not need.
-	about := &[5]uintptr{1: uintptr(fds[1])}
-	ref, _, _ := cCall(createAddr, 0, heardAddr, uintptr(unsafe.Pointer(about)), paths, sinceNow, noDefer|watchRoot|fileEvents)
-	if ref == 0 {
-		return fail(errMissing)
-	}
-	call("FSEventStreamSetDispatchQueue", ref, call("dispatch_queue_create", cString("simpleterm.watch")))
-	if byte(call("FSEventStreamStart", ref)) == 0 {
-		return fail(errMissing)
-	}
 	_ = syscall.SetNonblock(fds[0], true)
-	s := &Stream{ref: ref, ours: os.NewFile(uintptr(fds[0]), "fsevents")}
+	s := &Stream{ours: os.NewFile(uintptr(fds[0]), "fsevents"), theirs: fds[1], name: name}
+	if err := syscall.SetsockoptInt(s.theirs, syscall.SOL_SOCKET, syscall.SO_NOSIGPIPE, 1); err != nil {
+		s.Close()
+		return nil, err
+	}
+	s.path = call("CFStringCreateWithCString", 0, uintptr(unsafe.Pointer(s.name)), utf8Encoding)
+	s.paths = call("CFArrayCreateMutable")
+	s.queue = call("dispatch_queue_create", label)
+	if s.path == 0 || s.paths == 0 || s.queue == 0 {
+		s.Close()
+		return nil, errMissing
+	}
+	call("CFArrayAppendValue", s.paths, s.path)
+	// FSEventStreamContext: a version, info, and three functions it does not need.
+	s.about[1] = uintptr(s.theirs)
+	s.ref, _, _ = cCall(createAddr, 0, heardAddr, uintptr(unsafe.Pointer(&s.about)), s.paths, sinceNow, noDefer|watchRoot|fileEvents)
+	if s.ref == 0 {
+		s.Close()
+		return nil, errMissing
+	}
+	call("FSEventStreamSetDispatchQueue", s.ref, s.queue)
+	began := byte(call("FSEventStreamStart", s.ref)) != 0
+	runtime.KeepAlive(s)
+	if !began {
+		s.Close()
+		return nil, errMissing
+	}
 	go s.read(hear)
 	return s, nil
 }
 
 // Close ends the stream. hear may run once more.
 func (s *Stream) Close() {
-	// First: a callback that waits for Go goes on then, and the stream waits for it.
+	// First: a callback that waits for Go goes on then, and the stream waits for it. A batch that is
+	// being copied is copied to its end before the socket closes (next).
 	_ = s.ours.Close()
-	call("FSEventStreamStop", s.ref)
-	call("FSEventStreamInvalidate", s.ref)
-	call("FSEventStreamRelease", s.ref)
+	if s.ref != 0 {
+		call("FSEventStreamStop", s.ref)
+		call("FSEventStreamInvalidate", s.ref)
+		// No callback comes after those on the queue now. This one does nothing.
+		call("dispatch_sync_f", s.queue, 0, functions["free"])
+		call("FSEventStreamRelease", s.ref)
+	}
+	for _, o := range []uintptr{s.paths, s.path} {
+		if o != 0 {
+			call("CFRelease", o)
+		}
+	}
+	if s.queue != 0 {
+		call("dispatch_release", s.queue)
+	}
+	_ = syscall.Close(s.theirs)
 }
 
 // batch is what the callback writes: its number of events, their paths and their flags.
@@ -165,22 +196,51 @@ type batch struct {
 }
 
 func (s *Stream) read(hear func([]Event)) {
+	c, err := s.ours.SyscallConn()
+	if err != nil {
+		return
+	}
 	for {
-		var b batch
-		if n, err := s.ours.Read((*[unsafe.Sizeof(b)]byte)(unsafe.Pointer(&b))[:]); err != nil || n != int(unsafe.Sizeof(b)) {
-			return
-		}
-		es := make([]Event, b.n)
-		paths, flags := unsafe.Slice(b.paths, b.n), unsafe.Slice(b.flags, b.n)
-		for i, p := range paths {
-			es[i] = Event{goString(p), flags[i]}
-		}
-		// The callback goes on, and the memory above is no more.
-		if _, err := s.ours.Write([]byte{1}); err != nil {
+		es, ok := next(c)
+		if !ok {
 			return
 		}
 		hear(es)
 	}
+}
+
+// next takes one batch. The callback goes on, and its memory is no more, when it is given its byte
+// or the socket closes. A Close waits for the function that Read of a RawConn runs, so both the copy
+// and the byte are in there.
+func next(c syscall.RawConn) (es []Event, ok bool) {
+	err := c.Read(func(fd uintptr) bool {
+		var b batch
+		n, err := 0, syscall.EINTR
+		for err == syscall.EINTR {
+			n, err = read(fd, (*[unsafe.Sizeof(b)]byte)(unsafe.Pointer(&b))[:])
+		}
+		if err == syscall.EAGAIN {
+			return false // when there is something, again
+		}
+		if err != 0 || n != int(unsafe.Sizeof(b)) {
+			return true
+		}
+		es = make([]Event, b.n)
+		paths, flags := unsafe.Slice(b.paths, b.n), unsafe.Slice(b.flags, b.n)
+		for i, p := range paths {
+			es[i] = Event{goString(p), flags[i]}
+		}
+		_, werr := syscall.Write(int(fd), []byte{1})
+		ok = werr == nil
+		return true
+	})
+	return es, ok && err == nil
+}
+
+func read(fd uintptr, b []byte) (int, syscall.Errno) {
+	n, err := syscall.Read(int(fd), b)
+	e, _ := err.(syscall.Errno)
+	return n, e
 }
 
 func goString(p *byte) string {

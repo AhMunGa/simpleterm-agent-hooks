@@ -1004,24 +1004,32 @@ answer:  {"v":1,"type":"ready","hears":"all"}              or "some", with "why"
 - **`seen`** answers a look the app began by itself, when something had changed, and comes when a change waits for the
   end of a git command. A look that finds a change without either
   line shows the app that this file system does not tell, and it goes back to its intervals.
-- **What it listens to.** The work tree without what git ignores, submodules, and in the git folder what the screen
-  shows: `HEAD`, the index, refs, stashes, worktrees, the configuration, a merge or a rebase that began. git itself says
-  what is ignored (`git check-ignore`, and `git ls-files` for files it tracks although a rule ignores them), with the
-  settings of a repository that could start a program turned off.
+- **What it listens to.** The work tree without what git ignores, submodules (links in a repository's list of them are
+  not followed), and in the git folder what the screen shows: `HEAD`, the index, refs, stashes, worktrees, the
+  configuration, a merge or a rebase that began. git itself says what is ignored (`git check-ignore`, and
+  `git ls-files` for files it tracks although a rule ignores them), with the settings of a repository that could start
+  a program turned off.
 - **How.** inotify on Linux, [FSEvents](internal/fsevents/doc.go) on macOS (on a Mac with an Intel processor this part
-  is built, but has not been run), `ReadDirectoryChangesW` on Windows. Not on the BSDs: `end`, `system`.
+  is built, but has not been run; a very busy Mac may tell of a change some seconds late), `ReadDirectoryChangesW` on
+  Windows. Not on the BSDs: `end`, `system`.
+- **Another repository in the work tree** is what the index says of it: a submodule when it is tracked as one, whether
+  `.gitmodules` names it or not, an ordinary folder when files in it are tracked, and otherwise one untracked entry
+  whose content is no news. That changes with `git add`, or when its `.git` goes.
 - **`some`** tells the app to look at its intervals as well. `files`: the folder is on a file system that does not tell
   of every change, such as NFS, SMB, sshfs, WSL's `/mnt` or a folder shared into a container; only local ones known to
   tell count. `limit` (Linux): a watch is needed for each folder, and the user's limit
   (`fs.inotify.max_user_watches`) is there for their editors too. All runs of the program together take a quarter of it,
-  20,000 at most, and never more than half of what is free; over that, only the git folder is listened to.
+  20,000 at most, and never more than half of what is free; over that, only the git folder is listened to. With more
+  than 100 submodules it is the same, on every system.
 - **A file that changes again and again**, such as a log that is not ignored, is already in the app's list: it is told of
-  after 1, 2, 4 … 30 seconds while that goes on. Another file, or a change in the git folder, is told at once meanwhile.
+  after 1, 2, 4 … 30 seconds while that goes on, and its last state when nothing was written for 1.5 seconds (longer
+  for one written every few seconds). Another file, or a change in the git folder, is told at once meanwhile.
 - **What it costs.** It reads what the system gathered 40 times a second at most, however many files are written, asks
   git only about names it has not seen, and rests ten times as long as a question took that led to nothing.
 - **It ends** when its input does, as the app leaves the screen or the connection closes, and after 15 minutes without a
-  line of the app's: a connection that is lost without a word stays open on the server for hours. An update of the
-  program does not end it; the next watch is the new one.
+  line of the app's: a connection that is lost without a word stays open on the server for hours. A call to a network
+  disk that is gone may never return; it ends 5 seconds later all the same. An update of the program does not end it; the
+  next watch is the new one.
 
 ## Context and rate limits
 

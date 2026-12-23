@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"time"
 )
@@ -26,9 +27,11 @@ var (
 	covered = 50 * time.Millisecond
 
 	// A path that was told of and changes again is still in the app's list. It is told of again after
-	// again, and twice as long after each time while that goes on: a log somebody writes.
+	// again, and twice as long after each time while that goes on: a log somebody writes. Its last
+	// state is told of once it was left alone for still.
 	again     = time.Second
 	againMost = 30 * time.Second
+	still     = 1500 * time.Millisecond
 
 	// patience is how long a git command that runs is waited for.
 	patience = 30 * time.Second
@@ -36,6 +39,11 @@ var (
 	// lease is how long the program stays without a word of the app. A connection that is lost
 	// without an end leaves sshd, and so this program's input, open for hours.
 	lease = 15 * time.Minute
+
+	// grace is how long the program takes to end at most. A file call on a network disk that is gone
+	// never returns, and what waits in one hears of no end.
+	grace = 5 * time.Second
+	leave = os.Exit
 )
 
 // Lease changes how long the program stays without a word of the app (tests).
@@ -80,33 +88,56 @@ func (t *teller) say(l line) {
 	_, t.err = t.w.Write(append(b, '\n'))
 }
 
+// word is a line of the app's, and when it came.
+type word struct {
+	text []byte
+	at   time.Time
+}
+
 // Run is "simpleterm-hook watch": the request on in, the answer on out.
 func Run(in io.Reader, out io.Writer) int {
+	over, stay := make(chan struct{}), lease+grace
+	defer close(over)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	asks := make(chan []byte)
+	said := make(chan word, 16)
 	go func() {
-		defer cancel()
-		defer close(asks)
-		readLines(in, func(l []byte) {
+		// This goroutine calls nothing that can stand still but the input.
+		late := time.AfterFunc(stay, func() {
 			select {
-			case asks <- l:
-			case <-ctx.Done():
+			case <-over:
+			default:
+				leave(exitFailed)
 			}
 		})
+		readLines(in, func(l []byte) {
+			late.Reset(stay)
+			select {
+			case said <- word{l, time.Now()}:
+			default: // as many looks wait to be heard of
+			}
+		})
+		late.Reset(grace)
+		cancel()
+		close(said)
+		<-over
+		late.Stop()
 	}()
 	t := &teller{w: out}
-	first, open := <-asks
+	first, open := <-said
 	if !open {
 		return exitOK
 	}
 	var q request
-	if json.Unmarshal(first, &q) != nil || q.V != 1 || !filepath.IsAbs(q.Root) {
+	if json.Unmarshal(first.text, &q) != nil || q.V != 1 || !filepath.IsAbs(q.Root) {
 		t.say(line{Type: "end", Why: "request"})
 		return exitMisuse
 	}
 	w, err := begin(ctx, filepath.Clean(q.Root), t)
 	if ctx.Err() != nil {
+		if w != nil {
+			w.close()
+		}
 		return exitOK
 	}
 	if err != nil {
@@ -115,7 +146,7 @@ func Run(in io.Reader, out io.Writer) int {
 	}
 	defer w.close()
 	defer atEnd(w)
-	return w.run(asks)
+	return w.run(said)
 }
 
 // readLines gives each line of in that is not empty.

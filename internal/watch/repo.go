@@ -23,12 +23,82 @@ type repo struct {
 	common string // the repository's: another folder for a linked worktree
 
 	// known is what git answered: whether a path is ignored.
-	known map[string]bool
+	known   answer
+	answers int // how many were kept there since it was empty
 	// kept are the files git tracks although a rule ignores them (true), and the folders they are
 	// in (false).
 	kept map[string]bool
-	// inner are the folders with a repository of their own. To this one they are one entry.
-	inner map[string]bool
+	// inner are the folders with a repository of their own that were met.
+	inner map[string]nest
+	// raw: git takes the names here as the disk has them. nil: not asked yet (composed).
+	raw *bool
+}
+
+// nest is what a folder with a repository of its own is to the one around it. That one's index says
+// it, and not .gitmodules.
+type nest uint8
+
+const (
+	entry  nest = iota // one entry, whatever is in it
+	opened             // a submodule: its files count, and it is listened to as a repository
+	plain              // a folder like any other: files in it are tracked, or it cannot be opened
+)
+
+// answer is what git said of a path, with what it said of those below when it is a folder.
+type answer struct {
+	below   map[string]*answer // by name, a folder's with its slash
+	said    bool
+	ignored bool
+}
+
+// at finds a path; grow: there will be an answer.
+func (a *answer) at(path string, grow bool) *answer {
+	for path != "" && a != nil {
+		n := strings.IndexByte(path, '/') + 1
+		if n == 0 {
+			n = len(path)
+		}
+		next := a.below[path[:n]]
+		if next == nil && grow {
+			if a.below == nil {
+				a.below = map[string]*answer{}
+			}
+			next = &answer{}
+			a.below[strings.Clone(path[:n])] = next
+		}
+		a, path = next, path[n:]
+	}
+	return a
+}
+
+// said is git's answer about path. known: it was asked.
+func (r *repo) said(path string) (ignored, known bool) {
+	a := r.known.at(path, false)
+	return a != nil && a.ignored, a != nil && a.said
+}
+
+func (r *repo) keep(path string, ignored bool) {
+	a := r.known.at(path, true)
+	if !a.said {
+		r.answers++
+	}
+	a.said, a.ignored = true, ignored
+}
+
+// forget drops what is known of a folder and of all in it: another one may lie there now, with
+// other rules. true: a submodule that is listened to was among them.
+func (r *repo) forget(dir string) (heard bool) {
+	name := strings.LastIndexByte(dir[:len(dir)-1], '/') + 1
+	if in := r.known.at(dir[:name], false); in != nil {
+		delete(in.below, dir[name:])
+	}
+	for d, n := range r.inner {
+		if strings.HasPrefix(d, dir) {
+			delete(r.inner, d)
+			heard = heard || n == opened
+		}
+	}
+	return heard
 }
 
 // maxKnown bounds what is remembered of git's answers.
@@ -39,11 +109,25 @@ const maxKnown = 50_000
 var settings = []string{"-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "log.showSignature=false",
 	"-c", "safe.bareRepository=explicit"}
 
-// What git cost so far, for the tests that measure (cost_hooktest.go).
+// What git cost so far.
 var (
-	gitTime atomic.Int64 // nanoseconds
-	gitRuns atomic.Int32
+	gitTime atomic.Int64 // nanoseconds of the processor
+	gitWait atomic.Int64 // nanoseconds until it was done
+	gitRuns atomic.Int32 // for the tests that measure (cost_hooktest.go)
 )
+
+// effort measures work with git's part in processor time: on a busy server git stands in line for
+// most of the time it takes, and a rest as many times as long would be one of many seconds.
+type effort struct {
+	began time.Time
+	git   int64
+}
+
+func begun() effort { return effort{time.Now(), gitTime.Load() - gitWait.Load()} }
+
+func (e effort) took() time.Duration {
+	return max(0, time.Since(e.began)+time.Duration(gitTime.Load()-gitWait.Load()-e.git))
+}
 
 // ask runs git in dir and gives its output and its exit code; -1 when it did not end by itself.
 func ask(ctx context.Context, git, dir string, input []byte, args ...string) ([]byte, int) {
@@ -56,7 +140,9 @@ func ask(ctx context.Context, git, dir string, input []byte, args ...string) ([]
 	c.Stdin = bytes.NewReader(input)
 	c.WaitDelay = time.Second
 	sys.Hidden(c)
+	began := time.Now()
 	out, err := c.Output()
+	gitWait.Add(int64(time.Since(began)))
 	if gitRuns.Add(1); c.ProcessState != nil {
 		gitTime.Add(int64(c.ProcessState.UserTime() + c.ProcessState.SystemTime()))
 	}
@@ -93,6 +179,16 @@ func openRepo(ctx context.Context, git, dir string) (*repo, error) {
 	return r, r.learn(ctx)
 }
 
+// rawNames tells whether git takes the names here as the disk has them (composed).
+func (r *repo) rawNames(ctx context.Context) bool {
+	if r.raw == nil {
+		out, _ := ask(ctx, r.git, r.top, nil, "config", "--bool", "--get", "core.precomposeunicode")
+		raw := strings.TrimSpace(string(out)) != "true"
+		r.raw = &raw
+	}
+	return *r.raw
+}
+
 // real is a path without links; the path itself where that cannot be told.
 func real(path string) string {
 	if p, err := filepath.EvalSymlinks(path); err == nil {
@@ -103,7 +199,7 @@ func real(path string) string {
 
 // learn forgets what git answered and reads the exceptions again.
 func (r *repo) learn(ctx context.Context) error {
-	r.known, r.inner = map[string]bool{}, map[string]bool{}
+	r.known, r.answers, r.inner = answer{}, 0, map[string]nest{}
 	kept, ok := r.exceptions(ctx)
 	if !ok {
 		return errNoRepository
@@ -128,35 +224,109 @@ func (r *repo) exceptions(ctx context.Context) (map[string]bool, bool) {
 	return kept, true
 }
 
-// submodules are the folders of the submodules .gitmodules names.
-func (r *repo) submodules(ctx context.Context) []string {
-	if _, err := os.Lstat(filepath.Join(r.top, ".gitmodules")); err != nil {
+// named are the folders .gitmodules names as submodules.
+func (r *repo) named(ctx context.Context) []string {
+	if st, err := os.Lstat(filepath.Join(r.top, ".gitmodules")); err != nil || !st.Mode().IsRegular() {
 		return nil
 	}
 	out, _ := ask(ctx, r.git, r.top, nil, "config", "-z", "--file", ".gitmodules", "--get-regexp", `^submodule\..*\.path$`)
 	var dirs []string
 	for _, e := range words(out) {
 		_, p, ok := strings.Cut(e, "\n")
-		if ok && p != "" && filepath.IsLocal(filepath.FromSlash(p)) {
+		if ok && p != "" && filepath.IsLocal(filepath.FromSlash(p)) && filepath.Clean(p) != "." {
 			dirs = append(dirs, strings.TrimSuffix(filepath.ToSlash(filepath.Clean(p)), "/")+"/")
 		}
 	}
 	return dirs
 }
 
-// learnIgnored asks git about paths it was not asked about. false: it did not answer.
-func (r *repo) learnIgnored(ctx context.Context, paths []string) bool {
-	if len(r.known)+len(paths) > maxKnown {
-		r.known = map[string]bool{}
+// isRepository tells whether dir has a repository of its own, as git sees that: with one that is
+// not whole, what is in dir are files like any other.
+func isRepository(dir string) bool {
+	at := filepath.Join(dir, ".git")
+	st, err := os.Stat(at)
+	if err != nil {
+		return false
 	}
-	var in bytes.Buffer
-	for _, p := range paths {
-		if _, known := r.known[p]; !known && p != "" {
-			in.WriteString(p)
-			in.WriteByte(0)
+	if !st.IsDir() {
+		if !st.Mode().IsRegular() || st.Size() > maxLine {
+			return false
+		}
+		b, _ := os.ReadFile(at)
+		to, ok := strings.CutPrefix(string(b), "gitdir: ")
+		if !ok {
+			return false
+		}
+		at = filepath.FromSlash(strings.TrimRight(to, "\r\n"))
+		if !filepath.IsAbs(at) {
+			at = filepath.Join(dir, at)
 		}
 	}
-	if in.Len() == 0 {
+	has := func(name string) bool {
+		_, err := os.Lstat(filepath.Join(at, name))
+		return err == nil
+	}
+	return has("HEAD") && (has("commondir") || has("objects") && has("refs"))
+}
+
+// maxSpecs is how many folders git is asked about by name: with more it lists the whole index.
+const maxSpecs = 100
+
+// nests tells what folders with a repository of their own are to r. Without an answer they are
+// folders like any other, and too much is told of them rather than too little.
+func (r *repo) nests(ctx context.Context, dirs []string) map[string]nest {
+	is := map[string]nest{}
+	if len(dirs) == 0 {
+		return is
+	}
+	args := []string{"--literal-pathspecs", "ls-files", "-z", "--stage", "--"}
+	for _, d := range dirs {
+		if len(dirs) <= maxSpecs {
+			args = append(args, strings.TrimSuffix(d, "/"))
+		}
+	}
+	out, code := ask(ctx, r.git, r.top, nil, args...)
+	for _, d := range dirs {
+		if is[d] = entry; code != 0 {
+			is[d] = plain
+		}
+	}
+	for _, e := range words(out) {
+		about, path, _ := strings.Cut(e, "\t")
+		if strings.HasPrefix(about, "160000 ") {
+			if _, asked := is[path+"/"]; asked {
+				is[path+"/"] = opened
+			}
+		}
+		for _, d := range above(path) {
+			if _, asked := is[d]; asked {
+				is[d] = plain
+			}
+		}
+	}
+	return is
+}
+
+// learnIgnored asks git about paths it was not asked about. false: it did not answer.
+func (r *repo) learnIgnored(ctx context.Context, paths []string) bool {
+	if r.answers+len(paths) > maxKnown {
+		r.known, r.answers = answer{}, 0
+	}
+	var in bytes.Buffer
+	var asked []string
+	for _, p := range paths {
+		if _, known := r.said(p); known || p == "" {
+			continue
+		}
+		asked = append(asked, p)
+		if p[0] == ':' {
+			// To git that begins a pattern with a meaning of its own.
+			in.WriteString("./")
+		}
+		in.WriteString(p)
+		in.WriteByte(0)
+	}
+	if len(asked) == 0 {
 		return true
 	}
 	// Without the index, which git would go through for each path; kept has what it would say.
@@ -164,23 +334,25 @@ func (r *repo) learnIgnored(ctx context.Context, paths []string) bool {
 	if code != 0 && code != 1 {
 		return false
 	}
-	for _, p := range paths {
-		if _, known := r.known[p]; !known {
-			r.known[p] = false
-		}
+	for _, p := range asked {
+		r.keep(p, false)
 	}
 	for _, p := range words(out) {
-		r.known[p] = true
+		r.keep(strings.TrimPrefix(p, "./"), true)
 	}
 	return true
 }
 
-// skips tells whether git looks at nothing in a folder, by what is known of it.
+// skips tells whether nothing in a folder is news to r, by what is known of it.
 func (r *repo) skips(dir string) bool {
 	if _, kept := r.kept[dir]; kept {
 		return false
 	}
-	return r.inner[dir] || r.known[dir]
+	if n, nested := r.inner[dir]; nested && n != plain {
+		return true
+	}
+	ignored, _ := r.said(dir)
+	return ignored
 }
 
 type verdict uint8
@@ -201,11 +373,11 @@ func (r *repo) verdict(path string) verdict {
 		if r.skips(d) {
 			return no
 		}
-		if _, known := r.known[d]; !known {
+		if _, known := r.said(d); !known {
 			v = askIt
 		}
 	}
-	ignored, known := r.known[path]
+	ignored, known := r.said(path)
 	switch {
 	case known && ignored:
 		return no

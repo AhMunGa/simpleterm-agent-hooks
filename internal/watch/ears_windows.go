@@ -2,6 +2,7 @@ package watch
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -64,15 +65,29 @@ func (e *changes) add(dir string) error {
 
 func (e *changes) close() {
 	close(e.done)
+	// A call may be about to begin, and only one that runs can be cancelled.
+	go func() {
+		for left := 1; left > 0; time.Sleep(pause) {
+			e.mu.Lock()
+			for _, h := range e.open {
+				_ = syscall.CancelIoEx(h, nil)
+			}
+			left = len(e.open)
+			e.mu.Unlock()
+		}
+	}()
+}
+
+// leave closes a folder nobody reads any more.
+func (e *changes) leave(h syscall.Handle) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	for _, h := range e.open {
-		_ = syscall.CancelIoEx(h, nil)
-	}
+	e.open = slices.DeleteFunc(e.open, func(o syscall.Handle) bool { return o == h })
+	_ = syscall.CloseHandle(h)
 }
 
 func (e *changes) read(h syscall.Handle, dir string, began chan struct{}) {
-	defer syscall.CloseHandle(h)
+	defer e.leave(h)
 	b := make([]uint32, 16<<10) // 64 KB, the most a network drive takes; aligned
 	if trusted(dir) {
 		b = make([]uint32, 64<<10)
@@ -143,3 +158,5 @@ func foreign(string, string) bool { return false }
 func samePath(a, b string) bool {
 	return a == b || strings.EqualFold(strings.ReplaceAll(a, "/", `\`), strings.ReplaceAll(b, "/", `\`))
 }
+
+func composed(path string) string { return path }
