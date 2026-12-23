@@ -437,6 +437,9 @@ func GrokModel(home, sid string) (model, effort string) {
 	if s := grokFile(home, sid, "grok-session-effort"); s != "" {
 		model, effort, _ = strings.Cut(strings.TrimRight(strings.ReplaceAll(s, "\r", ""), "\n"), "\n")
 		if reGrokModel.MatchString(model) {
+			if !reGrokModel.MatchString(effort) {
+				effort = ""
+			}
 			return model, effort
 		}
 	}
@@ -444,7 +447,7 @@ func GrokModel(home, sid string) (model, effort string) {
 	return g["current_model_id"], g["reasoning_effort"]
 }
 
-// (A model's id is the user's own word for one in config.toml.)
+// (A model's id is the user's own word for one in config.toml. No byte that JSON escapes.)
 var reGrokModel = regexp.MustCompile(`^[^\x00-\x1f"\\]{1,200}$`)
 
 // grokFile is the start of file name in a Grok session's folder, "" without one. 2.x has a folder of its

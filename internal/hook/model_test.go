@@ -172,7 +172,7 @@ func TestModelInfo(t *testing.T) {
 	check("grok start", m, e, "grok-4.6", "high")
 	// 2.x has a file of its own for them, and goes on there with a session that 1.x began (2.0.25).
 	own := filepath.Join(d, "grok", "agent-host", "sessions", "33333333")
-	for text, want := range map[string][2]string{"other\nhigh": {"other", "high"}, "grok-5\n": {"grok-5", ""}, "": {"grok-4.6", "high"}} {
+	for text, want := range map[string][2]string{"other\nhigh": {"other", "high"}, "grok-5\n": {"grok-5", ""}, "grok-5\n\"x": {"grok-5", ""}, "": {"grok-4.6", "high"}} {
 		write(filepath.Join(own, "grok-session-effort"), text)
 		m, e = run("grok", "", `{"hook_event_name":"UserPromptSubmit","sessionId":"33333333","cwd":"/w"}`)
 		check("grok 2.x", m, e, want[0], want[1])
