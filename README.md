@@ -517,7 +517,7 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
 > group READMEs); `#name` is an anchor `{#name}` in that file. To find one, start at
 > `docs/spec/README.md` (top level), go to the group README, then the file.
 
-- **Who sent it**: the format (`fmt`: 2), the plugin's version, the agent's version (from its
+- **Who sent it**: the format (`fmt`: 2), the program's version, the agent's version (from its
   transcript or rollout, `COPILOT_CLI_BINARY_VERSION`, or for OpenCode, Antigravity and Grok Build a
   cached `--version`, run in the background when the executable changes), the session and turn
   ids, the subagent, the working folder, the permission mode, a multiplexer (`tmux`, `screen`,
