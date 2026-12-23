@@ -734,3 +734,21 @@ func (h *Hook) stopFlow() {
 	h.bgPause(h.Asks == "true")
 	h.turnCleanup()
 }
+
+// titleReply: the Stop of a hidden turn that names the thread (Codex) is no turn end. For
+// Claude Code there is no evidence that one comes, but its Stop is checked too.
+func (h *Hook) titleReply() bool {
+	r := strings.TrimLeft(h.Last, " ")
+	return h.Event == "Stop" && (h.Agent == "codex" || h.Agent == "claude") && (strings.HasPrefix(r, "{\\\"title\\\":") || strings.HasPrefix(r, "{\"title\":"))
+}
+
+// turnOther is true when the event names a turn other than the one the mark has: the
+// report of a cancelled turn that came after the next turn had started (Grok Build
+// 1.0.77 documents that it can).
+func (h *Hook) turnOther() bool {
+	if !wire.IsID(h.Tid) {
+		return false
+	}
+	t := sys.Line(h.run(h.Sid+".turn"), 5)
+	return t != "" && t != h.Tid
+}

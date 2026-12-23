@@ -384,12 +384,13 @@ func (h *Hook) subAgent() bool {
 			return false
 		}
 		if h.Event == "SubagentStart" {
-			// Line 2: the sub-agent that started it, when that was not the main session; 3: its name.
+			// Line 2: the sub-agent that started it, when that was not the main session; 3: its name;
+			// 4: what it is.
 			up := top + "\n"
 			if top != h.RawSid {
 				up += h.RawSid
 			}
-			up += "\n" + jsonx.Trim(h.SubName, 100, 400) + "\n"
+			up += "\n" + jsonx.Trim(h.SubName, 100, 400) + "\n" + jsonx.Trim(h.SubType, 64, 256) + "\n"
 			_ = sys.Write(h.run(sidKey(h.SubID)+".subof"), up)
 		}
 		if top != h.RawSid {
@@ -401,7 +402,7 @@ func (h *Hook) subAgent() bool {
 		return h.AgentID != "" || h.SubType == ""
 	case "copilot:subagentStart":
 		// Its own hooks come under its id, a request without agentId: known from here (ofSubAgent).
-		// Line 3: what it is (copilotAsks).
+		// Line 3: what it is (whoAsks).
 		if wire.IsID(h.AgentID) && wire.IsID(h.RawSid) && h.AgentID != h.RawSid {
 			_ = sys.Write(h.run(sidKey(h.AgentID)+".subof"), h.RawSid+"\n\n"+jsonx.Trim(h.SubType, 64, 256)+"\n")
 		}
@@ -414,11 +415,8 @@ func (h *Hook) subAgent() bool {
 		}
 	case "agy:PreInvocation", "agy:Stop":
 		if p := h.agyUp(); p != "" {
-			if h.Event == "Stop" {
-				h.agyCallOver()
-				if h.agyLift(p) {
-					h.sendState("sub_stop", nil)
-				}
+			if h.Event == "Stop" && h.agyLift(p) {
+				h.sendState("sub_stop", nil)
 			}
 			return false
 		}

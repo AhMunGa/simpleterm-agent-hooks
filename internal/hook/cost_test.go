@@ -164,18 +164,28 @@ func TestLinkLevels(t *testing.T) {
 // tunnel gets all of it.
 func TestSubAgentAlert(t *testing.T) {
 	spawn := spawnFed
-	spawnFed = func(_ string, _ *os.File, args ...string) error { RunJobs(args[1]); return nil }
-	t.Cleanup(func() { spawnFed = spawn })
+	var wg sync.WaitGroup
+	t.Cleanup(func() { wg.Wait(); spawnFed = spawn })
 	ra, rb, tun := newFake(t), newFake(t), newFake(t)
 	h := costRun(t)
+	t.Setenv("SIMPLETERM_HOOK_TEST_SUB_GRACE", "0.01")
+	t.Setenv("SIMPLETERM_HOOK_TEST_PW_EVERY", "0.01")
+	spawnFed = func(_ string, _ *os.File, args ...string) error {
+		wg.Go(func() { RunJobs(args[1]) })
+		return nil
+	}
 	costLevel(t, costLink(t, h, idR, ra.URL, false, false), "needs-reply")
 	costLevel(t, costLink(t, h, idR2, rb.URL, false, false), "none")
 	costLink(t, h, idT, tun.URL, false, true)
 	got := func(when string, a, b, c int) {
 		t.Helper()
-		if x, y, z := len(ra.got("/v1/ingest")), len(rb.got("/v1/ingest")), len(tun.got("/v1/ingest")); x != a || y != b || z != c {
-			t.Errorf("%s: the relays got %d and %d, the tunnel %d; want %d, %d and %d", when, x, y, z, a, b, c)
+		var x, y, z int
+		for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			if x, y, z = len(ra.got("/v1/ingest")), len(rb.got("/v1/ingest")), len(tun.got("/v1/ingest")); x == a && y == b && z == c {
+				return
+			}
 		}
+		t.Errorf("%s: the relays got %d and %d, the tunnel %d; want %d, %d and %d", when, x, y, z, a, b, c)
 	}
 	var subs []*Hook
 	for _, who := range []string{"sub1", "sub2"} {

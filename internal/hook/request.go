@@ -164,14 +164,14 @@ func (h *Hook) wait(ev, mode string) {
 	if r.mode == "shared" || r.mode == "hidden" {
 		r.relink(r.mode == "shared")
 	}
-	h.subStands(h.Rid, os.Getpid())
+	h.hold(r.id)
 	r.sendAll()
 	for _, k := range r.links {
 		r.poll(k)
 	}
 	c, from, out := r.loop()
 	cancel()
-	r.w.dropMark()
+	r.w.dropMark(out == "window" && c.act == "")
 	if from != nil && c.act != "" {
 		if s := h.emit(c); s != "" {
 			h.answer()
@@ -465,15 +465,15 @@ func (r *request) loop() (c choice, from *reqLink, out string) {
 		}
 		waiting = waiting || r.reconnecting()
 		switch {
+		case local() || h.heldEnded():
+			h.log("permission answered-at-terminal")
+			return choice{}, nil, "terminal"
 		case !waiting:
 			// (A poll ends at the deadline itself.)
 			if !time.Now().Add(time.Second).Before(r.deadline) {
 				h.log("permission timeout")
 			}
 			return choice{}, nil, "window"
-		case local():
-			h.log("permission answered-at-terminal")
-			return choice{}, nil, "terminal"
 		case r.w.answered():
 			h.log("permission answered-at-terminal (window closed)")
 			return choice{}, nil, "terminal"
@@ -648,8 +648,12 @@ func (h *Hook) resultEvent(scope, id, rrid, out, what string) *Event {
 // finish tells every link that took the request how it ended, in the background. from
 // is the link whose decision applied.
 func (r *request) finish(out string, from *reqLink, act string) {
-	if out != "window" || r.id == "" || r.h.AwSid == "" {
-		r.h.subGone(r.h.Rid)
+	if r.h.heldEnded() {
+		// Its sub-agent ended meanwhile, and that hook told every link.
+		return
+	}
+	if out != "window" || r.id == "" {
+		r.h.letGo()
 	}
 	if r.id == "" {
 		return
@@ -658,11 +662,6 @@ func (r *request) finish(out string, from *reqLink, act string) {
 	// next ending hook (if/relay-wait-ends#window).
 	if out == "window" {
 		r.keep()
-		if rec := inputFile(r.h.TPath); rec != "" && r.h.Agent == "codex" && r.h.SubID != "" {
-			if st, err := sys.Stat(rec); err == nil {
-				r.h.later(Job{Kind: "cxwatch", A: []string{rec, itoa(int64(r.w.pid))}, N: st.Size()})
-			}
-		}
 	}
 	if to := r.ends(out, from, act); len(to) > 0 {
 		r.h.later(Job{Kind: "results", To: to})

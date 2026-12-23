@@ -6452,19 +6452,30 @@ def t_wait_ends_alert(s):
             dict(genv, GROK_HOOK_EVENT="subagent_stop"))
         settle("grok sub-agent SubagentStop")
         none_yet("grok sub-agent under its own id: its SubagentStop")
-    # Grok 1.0.104: the sub-agent's call comes under its own id, its prompt under the session's, naming no call: the
-    # request has the command and the sub-agent. The session's own call after it is its own again. (A tunnel: no relay link
-    # gets a sub-agent's request.)
+    # Grok 1.0.104: the sub-agent's call comes under its own id, its prompt under the session's, naming no call: its record
+    # says whose it is, and the request has the command and the sub-agent's name. The session's own call after it is its own
+    # again. (A tunnel: no relay link gets a sub-agent's request.)
     s.setup([(relay[0], dict(relay[1], kind="tunnel"))])
+
+    def grecord(sid, *kinds):
+        f = s.tmp / "grokrec" / sid / "events.jsonl"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        (f.parent / "updates.jsonl").touch()
+        with f.open("a") as o:
+            for k in kinds:
+                o.write(json.dumps({"ts": "2026-12-01T08:01:%06.3fZ" % (time.time() % 60), "type": k}, separators=(",", ":")) + "\n")
+        return str(f.parent / "updates.jsonl")
     GP = "01a2308a-7777-7bf1-a82d-ce9fadd561c7"
-    gtop = {"sessionId": GP, "session_id": GP, "cwd": "/w/grokproj", "workspaceRoot": "/w/grokproj"}
+    gtop = {"sessionId": GP, "session_id": GP, "cwd": "/w/grokproj", "workspaceRoot": "/w/grokproj", "transcriptPath": grecord(GP, "turn_started")}
     run("claude", dict(gtop, hookEventName="subagent_start", hook_event_name="SubagentStart", subagentId=GS, subagentType="general-purpose",
                        description="Install\nthe deps", timestamp="2026-12-01T08:01:00.0Z"), dict(genv, GROK_HOOK_EVENT="subagent_start"))
     for who, cmd, stamp in ((gsub, "npm install left-pad", "2026-12-01T08:01:01.0Z"), (gtop, "make", "2026-12-01T08:01:05.0Z")):
         run("claude", dict(who, hookEventName="pre_tool_use", hook_event_name="PreToolUse", toolName="run_terminal_command", toolUseId="call_1",
                            toolInput={"command": cmd}, timestamp=stamp), dict(genv, GROK_HOOK_EVENT="pre_tool_use"))
+        grecord(who["sessionId"], "permission_requested")
         run("claude", dict(gtop, hookEventName="notification", hook_event_name="Notification", notificationType="permission_prompt",
                            message="Tool permission requested", level="info", timestamp=stamp), dict(genv, GROK_HOOK_EVENT="notification"))
+        grecord(who["sessionId"], "permission_resolved")
     settle("grok permission_prompts")
     asked = [r.get("plain_json") or {} for r in ingests(s, "question") if not held(r)]
     s.check("grok: a sub-agent's prompt is its session's, with the command and who asks; the session's own has no sub",
@@ -6478,7 +6489,7 @@ def t_wait_ends_alert(s):
     s.setup([(relay[0], dict(relay[1], kind="tunnel"))])
     run("copilot", dict(cp, timestamp=1796112940000, agentId=CS, agentName="explore"), cenv, args=("subagentStart",))
     run("copilot", dict(cnote, timestamp=1796112948386), cenv, args=("notification",))
-    settle("copilot sub-agent permission_prompt")
+    wait_for(lambda: len(ingests(s, "question")) >= 2, 10)  # (a process goes on with it until its end)
     asked = [r.get("plain_json") or {} for r in ingests(s, "question") if not held(r)]
     s.check("copilot sub-agent under its own id: its permission_prompt is its session's",
             [(a.get("sid"), (a.get("sub") or {}).get("id")) for a in asked] == [(cp["sessionId"], CS)], str(asked)[:300])
@@ -6649,7 +6660,7 @@ AGY_WINDOW = ("● Bash(npm test)\n\n╭─────────────�
               "│ Do you want to run it?               │\n│ › 1. Yes                             │\n│   2. No                              │\n"
               "╰──────────────────────────────────────╯\n esc to cancel                    ⚑ 1 needs you\n")
 # A sub-agent's: a strip above the input, in the session's own pane (1.6.3).
-AGY_STRIP = ("● Bash(npm test)\n\n  Running…\n\n┃ self: Codebase Researcher needs approval for Bash\n┃ %s\n┃ ctrl+k approve · alt+j manage\n"
+AGY_STRIP = ("● Bash(npm test)\n\n  Running…\n\n ┃ self: Codebase Researcher needs approval for\n ┃ Bash\n ┃ ──────────────\n ┃\n ┃ %s\n ┃\n ┃ ctrl+k approve · alt+j manage\n"
              "> \n ? for shortcuts                    ⚑ 1 needs you\n")
 AGY_WORK = "● Bash(npm test)\n\n  Running…\n\n> \n esc to cancel\n"
 
@@ -7316,21 +7327,25 @@ def t_v2_link_waits(s):
                                      "form": {"fields": [{"key": "colour", "type": "string", "description": "Which colour?"}]}})):
             setup({"push": "sent", "decision": "allow", "after": 1}, {"push": "sent"})
             rc, out, err, el = s.run("opencode", json.dumps(dict(oc_sub, hook_event_name=name, **more)))
-            s.settle("an OpenCode subagent's " + name)
+            wait_for(lambda: relay_got() and [r for r in sent_of(("ses_child1", "ses_root1")) if (r.get("plain_json") or {}).get("req")], 10)
             got = [(r.get("plain_json") or {}) for r in sent_of(("ses_child1", "ses_root1")) if (r.get("plain_json") or {}).get("req")]
             s.check("waits: an OpenCode subagent's %s (a child session's) is its session's, with who asks" % name,
                     [(p.get("sid"), (p.get("sub") or {}).get("id")) for p in got] == [("ses_root1", "ses_child1")]
                     and relay_got()[:1] == ["held"] and set(relay_got()[1:]) <= {"resolved"},
                     "%r %.2fs %s %s" % (out, el, str(got)[:300], s.log_text()[-300:]))
+            s.run("opencode", json.dumps(dict(oc_sub, hook_event_name="FormEnd" if name == "Form" else "ReqEnd", request_id=more["request_id"])))
+            s.settle("an OpenCode subagent's " + name)
         # With no tunnel there is nobody to wait for: the hook ends at once and the agent asks in its own window.
         for agent, inp in (("codex", dict(json.loads(codex), session_id="cxsub", agent_id="01a2a183-3025-7490", agent_type="default")),
                            ("opencode", dict(oc_sub, hook_event_name="PermissionRequest", tool_name="bash", tool_input={"command": "make"},
                                              request_id="per_c2"))):
             s.setup([(LINK_A, {"push": "sent", "decision": "allow"})], conf={"codex_wait": 40})
             rc, out, err, el = s.run(agent, json.dumps(inp))
-            s.settle("a subagent's request with no tunnel")
+            wait_for(relay_got, 10)
             s.check("waits: a %s subagent's request with no tunnel ends at once and goes to no relay" % agent,
                     out.strip() == "" and el < 20 and relay_got() == ["held"], "%r %.2fs %s" % (out, el, s.log_text()[-300:]))
+            s.run(agent, json.dumps(dict(inp, hook_event_name="SubagentStop" if agent == "codex" else "ReqEnd")))
+            s.settle("a subagent's request with no tunnel")
         short = {"SIMPLETERM_HOOK_TEST": "1"}
         # The main thread's request (shared) keeps claude_wait: the relay's allow after its 4 s is applied.
         setup({"ingest_delay": 7}, {"ingest_delay": 4, "decision": "allow"})
@@ -8622,321 +8637,705 @@ cat "${0%/*}/zellij.d/clients"
 """
 
 
-def t_sub_asks(s):
-    """SimpleTerm if/event-v2-turn#sub, if/session-alerts-hook#sub: whose a request is, and what it raises. A sub-agent's
-    goes to the app's tunnel alone. While a window of one stands its session alerts, once and at its own level, with
-    nothing of the request, and takes it back when no such window is left. The session's own request rings as ever,
-    also beside a sub-agent at work."""
+# --- what a sub-agent asks: the same scenarios for every agent ------------------------------------------------------
+
+SUB_HELD = ("the session waits", None)
+# A stand-in agent: it runs the hook commands it is told, as its children, and goes on beside those that wait.
+SUB_STAND = """import json, os, subprocess, sys
+for l in sys.stdin:
+    j = json.loads(l)
+    p = subprocess.Popen(j["argv"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=j["env"])
+    p.stdin.write(j["input"].encode())
+    p.stdin.close()
+    if j["wait"]:
+        p.wait()
+    print(p.pid, flush=True)
+"""
+
+
+class SubAgent:
+    """A coding agent with a session, its sub-agents and the windows they ask in, told of as this agent does: by its hooks, its
+    records, its screen. The scenarios (SUB_SCENARIOS) know none by name; what one cannot tell is said here."""
+    name = ""
+    conf = {}
+    subs = ("sub-a", "sub-b")
+    holds = 0  # seconds for which its hook waits for an answer before the window has the request
+    sees_allowed = True  # that a call was allowed shows before it ends
+
+    def __init__(self, s):
+        self.s = s
+        self.cmd = {}  # the call each asker has open
+        self.open = []  # whose windows stand, the one in front first
+        self.n = 0
+        self.dir = s.tmp / ("subs-" + self.name)
+        shutil.rmtree(self.dir, ignore_errors=True)
+        self.dir.mkdir(parents=True)
+        self.extra = dict(NEEDS_REPLY, SIMPLETERM="1", LC_SIMPLETERM_TAB="st1-00000000000000a1", SIMPLETERM_HOOK_TEST="1",
+                          SIMPLETERM_HOOK_TEST_SUB_GRACE="0.5", SIMPLETERM_HOOK_TEST_HW_EVERY="0.1", SIMPLETERM_HOOK_TEST_HW_FIRST="4",
+                          SIMPLETERM_HOOK_TEST_HW_BEHIND="1", SIMPLETERM_HOOK_TEST_PW_EVERY="0.2", SIMPLETERM_HOOK_TEST_PW_FIRST="4")
+        self.begin()
+        self.p = s.popen([sys.executable, "-I", "-c", SUB_STAND], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=s.env(self.extra), cwd=str(s.tmp))
+        self.began()
+
+    def hook(self, d, args=(), agent=None, wait=True, **env):
+        """Runs a hook command; returns its process id."""
+        line = {"argv": list(self.s.argv) + [agent or self.name] + list(args), "env": self.s.env(dict(self.extra, **env)),
+                "input": d if isinstance(d, str) else json.dumps(d), "wait": wait}
+        self.p.stdin.write((json.dumps(line) + "\n").encode())
+        self.p.stdin.flush()
+        return int(self.p.stdout.readline())
+
+    def begin(self):
+        pass
+
+    def began(self):
+        pass
+
+    def sub(self, who):
+        """The session starts a sub-agent."""
+
+    def ask(self, who, cmd):
+        """who (None: the session itself) is about to run cmd, and asks: its window comes up, or waits behind another's."""
+        self.cmd[who] = cmd
+        self.n += 1
+        self.asks(who, cmd)
+        self.open.append(who)
+        self.shown()
+
+    def works(self, who, cmd):
+        """who runs cmd, which the user's rules allow."""
+        self.cmd[who] = cmd
+        self.n += 1
+
+    def allow(self, who):
+        """The user allows it at the window. The call runs."""
+        self.close(who, True)
+
+    def refuse(self, who):
+        """The user turns it down at the window. who goes on."""
+        self.close(who, False)
+
+    def close(self, who, yes):
+        self.open.remove(who)
+        self.shown()
+        self.answered(who, yes)
+
+    def shown(self):
+        """The windows on the screen changed."""
+
+    def answered(self, who, yes):
+        pass
+
+    def ran(self, who):
+        """Its call has ended."""
+
+    def ends(self, who):
+        """A sub-agent ends."""
+
+    def turn(self):
+        """The session's turn ends, its sub-agents go on."""
+
+    def prompt(self):
+        """The user's next prompt."""
+
+    def kill(self):
+        self.p.kill()
+        self.p.wait(5)
+
+    def quit(self):
+        if self.p.poll() is None:
+            self.p.stdin.close()
+            self.p.wait(10)
+
+
+class SubClaude(SubAgent):
+    """Claude Code 2.1.357: every request names who asks; its session file says that a window stands and since when, not whose, and
+    changes nothing from one window to the next; a sub-agent's transcript has the result of a call that was turned down."""
+    name = "claude"
+    subs = ("a42a3936ffcdae563", "b42a3936ffcdae563")
+
+    def began(self):
+        self.files = self.s.home / ".claude" / "sessions"
+        shutil.rmtree(self.files, ignore_errors=True)
+        self.files.mkdir(parents=True)
+        self.state("busy")
+
+    def state(self, status, at=None):
+        self.now, at = status, at or int(time.time() * 1000)
+        t = self.files / ("%d.tmp" % self.p.pid)
+        t.write_text(json.dumps({"pid": self.p.pid, "sessionId": "win-1", "cwd": "/w", "status": status,
+                                 "waitingFor": "permission prompt" if status == "waiting" else None, "statusUpdatedAt": at}))
+        os.replace(t, self.files / ("%d.json" % self.p.pid))
+        return at
+
+    def shown(self):
+        want = "waiting" if self.open else "busy"
+        if want != self.now:
+            self.state(want)
+
+    def who(self, who):
+        return dict(transcript_path=str(self.dir / "win-1.jsonl"), **(dict(agent_id=who, agent_type="general-purpose") if who else {}))
+
+    def line(self, who, content):
+        f = self.dir / "win-1" / "subagents" / ("agent-%s.jsonl" % who)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        with f.open("a") as o:
+            o.write(json.dumps({"type": "assistant", "agentId": who, "message": {"content": [content]}}, separators=(",", ":"), ensure_ascii=False) + "\n")
+
+    def request(self, who, cmd, wait=True):
+        if who:
+            self.line(who, {"type": "tool_use", "id": "toolu_%d" % self.n, "name": "Bash", "input": {"command": cmd}})
+        return self.hook(v2_perm(cmd, session="win-1", **self.who(who)), wait=wait)
+
+    def asks(self, who, cmd):
+        self.request(who, cmd, wait=bool(who))
+
+    def works(self, who, cmd):
+        super().works(who, cmd)
+        self.request(who, cmd)
+
+    def answered(self, who, yes):
+        if who and not yes:
+            self.line(who, {"type": "tool_result", "tool_use_id": "toolu_%d" % self.n, "content": "The user doesn't want to proceed"})
+
+    def ran(self, who):
+        d = json.loads(v2_perm(self.cmd[who], session="win-1", **self.who(who)))
+        d.pop("permission_suggestions", None)
+        self.hook(dict(d, hook_event_name="PostToolUse", tool_response={"stdout": ""}))
+
+    def event(self, name, **kw):
+        self.hook(cc_event("win-1", name, transcript_path=str(self.dir / "win-1.jsonl"), **kw))
+
+    def ends(self, who):
+        self.event("SubagentStop", agent_id=who, agent_type="general-purpose", stop_hook_active=False, last_assistant_message="ok")
+
+    def turn(self):
+        self.event("Stop", stop_hook_active=False, last_assistant_message="Started a helper.", background_tasks=[], session_crons=[])
+
+    def prompt(self):
+        self.event("UserPromptSubmit", prompt="and now?")
+
+
+class SubCodex(SubAgent):
+    """Codex 0.177.4: every request names who asks, and its hook holds it; then the window has it. Esc there ends the sub-agent's turn,
+    which its rollout says. A call that was allowed there is not to be seen until it ends."""
+    name = "codex"
+    subs = ("01a2a183-3025-7490", "01a2a183-3025-7491")
+    conf = {"codex_wait": 2}
+    holds = 2
+    sees_allowed = False
+
+    def d(self, who, name, **kw):
+        roll = self.dir / ("rollout-%s.jsonl" % (who or "main"))
+        if not roll.exists():
+            roll.write_text(json.dumps({"type": "session_meta"}) + "\n")
+        return dict({"session_id": "cxsub", "turn_id": "t1", "transcript_path": str(roll), "cwd": "/w/repo", "permission_mode": "default", "model": "gpt",
+                     "hook_event_name": name}, **(dict(kw, agent_id=who, agent_type="default") if who else kw))
+
+    def asks(self, who, cmd):
+        self.at = time.time()
+        self.hook(self.d(who, "PermissionRequest", tool_name="Bash", tool_input={"command": cmd}), wait=False)
+
+    def close(self, who, yes):
+        time.sleep(max(self.at + self.holds + 0.7 - time.time(), 0))  # (no window before that)
+        super().close(who, yes)
+
+    def answered(self, who, yes):
+        if not yes:
+            with (self.dir / ("rollout-%s.jsonl" % (who or "main"))).open("a") as f:
+                f.write(json.dumps({"type": "event_msg", "payload": {"type": "turn_aborted", "reason": "interrupted"}}, separators=(",", ":")) + "\n")
+
+    def ran(self, who):
+        self.hook(self.d(who, "PostToolUse", tool_name="Bash", tool_input={"command": self.cmd[who]}, tool_response="ok"))
+
+    def ends(self, who):
+        self.hook(self.d(who, "SubagentStop", stop_hook_active=False))
+
+    def turn(self):
+        self.hook(self.d(None, "Stop", stop_hook_active=False, last_assistant_message="Started a helper."))
+
+    def prompt(self):
+        self.hook(self.d(None, "UserPromptSubmit", turn_id="t2", prompt="and now?"))
+
+
+class SubOpenCode(SubAgent):
+    """OpenCode 2.x: a sub-agent is a session of its own, with its parent; the hook holds the request beside the window, and the bridge
+    tells of every answer: it ends the hook, or sends ReqEnd."""
+    name = "opencode"
+    subs = ("ses_child1", "ses_child2")
+    conf = {"opencode_wait": 2}
+    holds = 2
+
+    def d(self, who, name, **kw):
+        return dict({"session_id": who or "ses_root1", "cwd": "/w/o", "oc": "2", "hook_event_name": name},
+                    **(dict(kw, parent_session_id="ses_root1") if who else kw))
+
+    def asks(self, who, cmd):
+        self.req = getattr(self, "req", {})
+        rid = "per_%d" % self.n
+        self.req[who] = (rid, self.hook(self.d(who, "PermissionRequest", tool_name="bash", tool_input={"command": cmd}, request_id=rid), wait=False), time.time())
+
+    def answered(self, who, yes):
+        rid, pid, at = self.req[who]
+        if time.time() - at < self.holds - 0.5:
+            os.kill(pid, signal.SIGTERM)
+        else:
+            self.hook(self.d(who, "ReqEnd", request_id=rid))
+
+    def turn(self):
+        self.hook(self.d(None, "Stop", last_assistant_message="Started a helper."))
+
+    def prompt(self):
+        self.hook(self.d(None, "UserPromptSubmit", prompt="and now?"))
+
+
+class SubAgy(SubAgent):
+    """Antigravity CLI 1.6.3: a hook before every call, none for a window: the pane shows it, a sub-agent's as a strip with its command."""
+    name = "agy"
+    subs = ("sa-sub", "sa-sub2")
+    chain = {100: {"ppid": 90, "comm": "sh"}, 90: {"ppid": 80, "comm": "agy", "args": "agy"}, 80: {"ppid": 70, "comm": "-zsh"},
+             70: {"ppid": 1, "comm": "tmux", "args": "tmux new -s w"}}
+
+    def begin(self):
+        tab_bin(self.dir, procs=self.chain)
+        write(self.dir / "tmux", PW_FAKE).chmod(0o755)
+        self.shown()
+        self.extra.update(TMUX=str(self.s.tmp / "tmux-sock") + ",4242,0", TMUX_PANE="%5", SIMPLETERM_HOOK_TEST_IDBIN=str(self.dir),
+                          SIMPLETERM_HOOK_TEST_IDPPID="100")
+
+    def shown(self):
+        front = self.open[0] if self.open else ""
+        write(self.dir / "screens" / "last", AGY_WORK if front == "" else AGY_WINDOW if front is None
+              else AGY_STRIP % self.cmd[front].replace("\n", "\n┃ "))
+
+    def call(self, who, cmd):
+        self.hook(agy_input("run_command", {"CommandLine": cmd}, {"conversationId": who or "sa-main", "rootConversationId": "sa-main", "stepIdx": self.n}),
+                  args=("PreToolUse",))
+
+    def asks(self, who, cmd):
+        self.call(who, cmd)
+
+    def works(self, who, cmd):
+        super().works(who, cmd)
+        self.call(who, cmd)
+
+    def ran(self, who):
+        self.hook({"conversationId": who or "sa-main", "rootConversationId": "sa-main", "workspacePaths": ["/w/p"], "invocationNum": 1}, args=("PreInvocation",))
+
+    def ends(self, who):
+        self.hook({"conversationId": who or "sa-main", "rootConversationId": "sa-main", "workspacePaths": ["/w/p"], "fullyIdle": bool(who),
+                   "terminationReason": "NO_TOOL_CALL", "error": ""}, args=("Stop",))
+
+    def turn(self):
+        self.ends(None)
+
+    def prompt(self):
+        self.hook({"conversationId": "sa-main", "rootConversationId": "sa-main", "workspacePaths": ["/w/p"], "invocationNum": 0, "initialNumSteps": 1,
+                   "lastUserInput": "and now?"}, args=("PreInvocation",))
+
+    def kill(self):
+        super().kill()
+        shutil.rmtree(self.dir / "screens")  # (its pane is gone)
+
+
+class SubGrok(SubAgent):
+    """Grok Build 1.0.104: the prompt's notification names the session alone and no call; events.jsonl of whoever asks says when the prompt
+    came up and when it was answered."""
+    name = "grok"
+    subs = ("01a2308a-5555-7bf1-a82d-ce9fadd561c7", "01a2308a-6666-7bf1-a82d-ce9fadd561c7")
+    top = "01a2308a-7777-7bf1-a82d-ce9fadd561c7"
+
+    def h(self, who, event, snake, **kw):
+        self.k = getattr(self, "k", 0) + 1
+        sid = who or self.top
+        d = {"sessionId": sid, "session_id": sid, "cwd": "/w/g", "workspaceRoot": "/w/g", "hookEventName": snake, "hook_event_name": event,
+             "timestamp": "2026-12-01T08:%02d:%02d.0Z" % divmod(self.k, 60), "transcriptPath": str(self.dir / sid / "updates.jsonl")}
+        self.hook(dict(d, **(dict(kw, subagentType="general-purpose") if who else kw)), agent="claude", GROK_HOOK_EVENT=snake)
+
+    def event(self, who, **kw):
+        f = self.dir / (who or self.top) / "events.jsonl"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        (f.parent / "updates.jsonl").touch()
+        with f.open("a") as o:
+            o.write(json.dumps(dict({"ts": time.strftime("%Y-%m-%dT%H:%M:%S.", time.gmtime()) + "%03dZ" % (time.time() * 1000 % 1000)}, **kw), separators=(",", ":")) + "\n")
+
+    def began(self):
+        self.event(None, type="turn_started")
+
+    def sub(self, who):
+        self.event(who, type="turn_started")
+        self.h(None, "SubagentStart", "subagent_start", subagentId=who, subagentType="general-purpose", description="bg")
+
+    def tool(self, who, event, snake):
+        self.h(who, event, snake, toolName="run_terminal_command", toolUseId="call_%s" % (who or "main")[:13], toolInput={"command": self.cmd[who]})
+
+    def asks(self, who, cmd):
+        self.tool(who, "PreToolUse", "pre_tool_use")
+        self.event(who, type="permission_requested", tool_name="run_terminal_command")
+        self.h(None, "Notification", "notification", notificationType="permission_prompt", message="Tool permission requested", level="info")
+
+    def works(self, who, cmd):
+        super().works(who, cmd)
+        self.tool(who, "PreToolUse", "pre_tool_use")
+
+    def answered(self, who, yes):
+        self.event(who, type="permission_resolved", tool_name="run_terminal_command", decision="allow" if yes else "deny")
+
+    def ran(self, who):
+        self.tool(who, "PostToolUse", "post_tool_use")
+
+    def ends(self, who):
+        self.h(who, "SubagentStop", "subagent_stop", subagentId=who)
+
+    def turn(self):
+        self.h(None, "Stop", "stop", promptId="p%d" % self.n, reason="end_turn", stopHookActive=False, lastAssistantMessage="Started it.")
+
+    def prompt(self):
+        self.h(None, "UserPromptSubmit", "user_prompt_submit", promptId="q%d" % self.n, prompt="and now?")
+
+
+class SubCopilot(SubAgent):
+    """Copilot CLI 1.0.118: the prompt's notification names the session alone; the session's events.jsonl has the request a moment later,
+    with who asks and an id, and its answer."""
+    name = "copilot"
+    subs = ("2b8bb664-8b88-426d-a079-519b4e6c0cf0", "3c8bb664-8b88-426d-a079-519b4e6c0cf0")
+    top = "1a7aa553-7a77-415c-9968-409d9a3d5bef"
+
+    def begin(self):
+        self.extra["COPILOT_CLI_BINARY_VERSION"] = "1.0.118"
+        self.rec = self.s.home / ".copilot" / "session-state" / self.top / "events.jsonl"
+        self.rec.parent.mkdir(parents=True, exist_ok=True)
+        self.rec.write_text(json.dumps({"type": "session.start", "data": {"sessionId": self.top}}) + "\n")
+        self.req = {}
+
+    def h(self, event, d, wait=True, **kw):
+        self.hook(dict(dict({"sessionId": self.top, "cwd": "/w/proj", "timestamp": int(time.time() * 1000)}, **d), **kw), args=(event,), wait=wait)
+
+    def line(self, who, kind, data):
+        l = {"type": kind, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()), "data": data}
+        with self.rec.open("a") as f:
+            f.write(json.dumps(dict(l, agentId=who) if who else l, separators=(",", ":")) + "\n")
+
+    def sub(self, who):
+        self.h("subagentStart", {}, agentId=who, agentName="explore", agentType="explore", parentAgentId=self.top)
+
+    def asks(self, who, cmd):
+        self.h("notification", {}, wait=False, message="Run command: " + cmd, title="Permission needed", hook_event_name="Notification",
+               notification_type="permission_prompt")
+        time.sleep(0.2)
+        self.req[who] = "r%d" % self.n
+        self.line(who, "permission.requested", {"requestId": self.req[who], "permissionRequest": {"kind": "shell", "fullCommandText": cmd}})
+
+    def answered(self, who, yes):
+        self.line(who, "permission.completed", {"requestId": self.req[who], "result": {"kind": "approved" if yes else "denied"}})
+
+    def ends(self, who):
+        self.h("agentStop", {"sessionId": who}, agentId=who, agentType="explore", parentAgentId=self.top, stopReason="end_turn")
+
+    def turn(self):
+        self.h("agentStop", {}, stopReason="end_turn")
+
+    def prompt(self):
+        self.h("userPromptSubmitted", {}, prompt="and now?")
+
+
+class SubSeen:
+    """What the relay and the app's tunnel heard."""
+
+    def __init__(self, s, tctl):
+        self.s, self.tctl = s, tctl
+
+    def asked(self, ctl=None):
+        """What a link was asked, in order: (the command, the sub-agent's id), SUB_HELD for the session's alert."""
+        out = []
+        for r in ingests(self.s, None, ctl):
+            if r["body"]["ev"] in ("question", "permission"):
+                p = r.get("plain_json") or {}
+                out.append(SUB_HELD if held(r) else (((p.get("req") or {}).get("ask") or {}).get("cmd"), (p.get("sub") or {}).get("id")))
+        return out
+
+    def told(self):
+        """The requests the app got, once each."""
+        return [x for k, x in enumerate(self.app()) if x != SUB_HELD and x not in self.app()[:k]]
+
+    def app(self):
+        return self.asked(self.tctl)
+
+    def ends(self, ctl=None):
+        """The ends a link heard: not a request handed to its window."""
+        return [r["out"] for r in ((x.get("plain_json") or {}).get("res") or {} for x in ingests(self.s, "resolved", ctl)) if r.get("out") != "window"]
+
+    def bad(self):
+        """What no link may ever hear: an end that names no request (the app reads none without), an event of a sub-agent on the relay, an
+        event under another session than the one that waits."""
+        out = [r["body"]["ev"] for r in ingests(self.s) if (r.get("plain_json") or {}).get("sub")]
+        sids = set()
+        for c in (None, self.tctl):
+            for r in ingests(self.s, None, c):
+                p = r.get("plain_json") or {}
+                sids.add(p.get("sid"))
+                if r["body"]["ev"] == "resolved" and not (p.get("res") or {}).get("req"):
+                    out.append("an end without a request")
+        return out + (["sessions %s" % sids] if len(sids - {None}) > 1 else [])
+
+    def stand(self):
+        """How many alerts of the session stand on the relay."""
+        return self.asked().count(SUB_HELD) - len(self.ends())
+
+    def both(self):
+        return "relay %s %s, tunnel %s %s, bad %s, log %s" % (self.asked(), self.ends(), self.app(), self.ends(self.tctl), self.bad(), self.s.log_text()[-700:])
+
+
+def sub_one(a, w, check):
+    """A sub-agent asks, and its session goes on beside it."""
+    A = a.subs[0]
+    a.sub(A)
+    a.ask(A, "npm ci")
+    wait_for(lambda: w.asked() and w.told(), 8)
+    check("the app gets it with who asks, the relay its session's alert alone", w.asked() == [SUB_HELD] and w.told() == [("npm ci", A)])
+    a.turn()
+    a.prompt()
+    time.sleep(a.holds + 1.5)
+    check("the session's turn ends and the next begins: it stands, and nothing rings again", w.asked() == [SUB_HELD] and not w.ends())
+    a.allow(A)
+    if not a.sees_allowed:
+        a.ran(A)
+    wait_for(lambda: w.ends() and len(w.ends(w.tctl)) >= 2, 8)
+    time.sleep(0.6)
+    check("allowed, the call still runs: both are taken back, once", w.ends() == ["terminal"] and w.ends(w.tctl) == ["terminal"] * 2)
+    a.ran(A)
+    a.ends(A)
+
+
+def sub_own(a, w, check):
+    """The session itself asks, beside a sub-agent at work."""
+    A = a.subs[0]
+    a.sub(A)
+    a.works(A, "npm test")
+    a.ask(None, "git push")
+    wait_for(w.asked, 8)
+    time.sleep(1)
+    check("it rings as ever, with its command, and nothing of the sub-agent does", w.asked() == [("git push", None)] and w.told() == [("git push", None)])
+    a.allow(None)
+    a.ran(None)
+    a.ran(A)
+    a.ends(A)
+    a.turn()
+
+
+def sub_two(a, w, check):
+    """Two sub-agents ask."""
+    A, B = a.subs
+    a.sub(A)
+    a.sub(B)
+    a.ask(A, "npm ci")
+    a.ask(B, "make all")
+    wait_for(lambda: w.asked() and (len(w.told()) >= 2 or a.name == "agy"), 8)
+    time.sleep(0.6)
+    # (Antigravity shows one window at a time, and tells of the one behind once it stands.)
+    first, both = ("npm ci", A), sorted([("npm ci", A), ("make all", B)])
+    check("the session alerts once", w.asked() == [SUB_HELD] and (w.told() == [first] if a.name == "agy" else sorted(w.told()) == both))
+    a.allow(A)
+    a.ran(A)
+    wait_for(lambda: len(w.ends(w.tctl)) >= 1 and len(w.told()) >= 2, 8)
+    time.sleep(1)
+    check("the first is answered: the app has the second, and the alert stands", sorted(w.told()) == both and w.stand() == 1 and len(w.asked()) == 1)
+    a.allow(B)
+    a.ran(B)
+    wait_for(lambda: w.ends() and len(w.ends(w.tctl)) >= 3, 8)
+    time.sleep(0.6)
+    check("both answered: all is taken back, once", w.ends() == ["terminal"] and w.ends(w.tctl) == ["terminal"] * 3)
+    a.ends(A)
+    a.ends(B)
+
+
+def sub_refused(a, w, check):
+    """The user turns it down at the window; the sub-agent goes on and asks again."""
+    A = a.subs[0]
+    a.sub(A)
+    a.ask(A, "rm -rf build")
+    wait_for(lambda: w.asked() and w.told(), 8)
+    time.sleep(a.holds + 0.5)
+    a.refuse(A)
+    wait_for(lambda: w.ends() and len(w.ends(w.tctl)) >= 2, 8)
+    check("both are taken back", w.ends() == ["terminal"] and w.ends(w.tctl) == ["terminal"] * 2)
+    a.ask(A, "rm -r build/tmp")
+    wait_for(lambda: len(w.asked()) >= 2 and len(w.told()) >= 2, 8)
+    check("the next is told anew", w.asked() == [SUB_HELD] * 2 and w.told()[-1] == ("rm -r build/tmp", A) and w.stand() == 1)
+    a.allow(A)
+    a.ran(A)
+    a.ends(A)
+
+
+def sub_text(a, w, check):
+    """A command with quotes, a backslash, a line break and Hangul."""
+    A, cmd = a.subs[0], "git commit -m \"fix: '인용'\" \\\n  -m \"둘째 줄 C:\\\\work\""
+    a.sub(A)
+    a.ask(A, cmd)
+    wait_for(lambda: w.asked() and w.told(), 8)
+    check("the app gets it as it is", w.asked() == [SUB_HELD] and w.told() == [(cmd, A)])
+    a.allow(A)
+    a.ran(A)
+    a.ends(A)
+
+
+def sub_long(a, w, check):
+    """A call was allowed and runs for long; another sub-agent asks meanwhile."""
+    A, B = a.subs
+    a.sub(A)
+    a.sub(B)
+    a.ask(A, "npm test")
+    wait_for(lambda: w.asked() and w.told(), 8)
+    time.sleep(a.holds + 0.5)
+    a.allow(A)
+    time.sleep(2)
+    a.ask(B, "rm -rf dist")
+    wait_for(lambda: len(w.told()) >= 2, 8)
+    time.sleep(0.6)
+    check("the session alerts for the second", w.told()[-1] == ("rm -rf dist", B) and w.stand() == 1)
+    a.allow(B)
+    a.ran(B)
+    a.ran(A)
+    wait_for(lambda: w.stand() == 0 and len(w.ends(w.tctl)) >= len(w.told()) + len(w.asked()), 8)
+    check("both over: nothing stands", w.stand() == 0)
+    a.ends(A)
+    a.ends(B)
+
+
+def sub_killed(a, w, check):
+    """The agent is killed under the window."""
+    A = a.subs[0]
+    a.sub(A)
+    a.ask(A, "npm ci")
+    wait_for(lambda: w.asked() and w.told(), 8)
+    a.kill()
+    wait_for(lambda: w.ends() and len(w.ends(w.tctl)) >= 2, 12)
+    check("both are taken back", len(w.ends()) == 1 and len(w.ends(w.tctl)) == 2 and "gone" in w.ends(w.tctl))
+
+
+def sub_settled(a, w, check):
+    """A call that asks nothing."""
+    A = a.subs[0]
+    a.sub(A)
+    a.works(A, "ls -la")
+    time.sleep(1.5)
+    a.ran(A)
+    a.ends(A)
+    check("nothing is told", not w.asked() and not w.app())
+
+
+SUB_SCENARIOS = (sub_one, sub_own, sub_two, sub_refused, sub_text, sub_long, sub_killed, sub_settled)
+
+
+def sub_suite(s, kind, more=None):
+    """SimpleTerm if/event-v2-turn#sub, #held: what a sub-agent asks goes to the app's tunnel alone, with who asks. While a window of one stands
+    its session alerts, once and at its own level, with nothing of the request, and that is taken back when no such window is left."""
     if IS_WIN:
         return
     tun, tctl = s.spawn_mock()
-    quick = dict(NEEDS_REPLY, SIMPLETERM="1", LC_SIMPLETERM_TAB="st1-00000000000000a1", SIMPLETERM_HOOK_TEST="1", SIMPLETERM_HOOK_TEST_SUB_GRACE="0.5",
-                 SIMPLETERM_HOOK_TEST_HW_EVERY="0.1", SIMPLETERM_HOOK_TEST_HW_FIRST="4", SIMPLETERM_HOOK_TEST_HW_BEHIND="1")
-    run = s.home / ".simpleterm" / "run"
-    HELD = ("the session waits", None)
-
-    def setup(**kw):
-        s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url}), (LINK_A, {"push": "sent"})], **kw)
-        tctl("/_ctl/reset", {})
-        tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown", max_body=65536, push="sent")}})
-
-    def asked(ctl=None):
-        """What a link was asked, in order: (the command, the sub-agent's id)."""
-        out = []
-        for r in ingests(s, None, ctl):
-            if r["body"]["ev"] in ("question", "permission"):
-                p = r.get("plain_json") or {}
-                out.append(HELD if held(r) else (((p.get("req") or {}).get("ask") or {}).get("cmd"), (p.get("sub") or {}).get("id")))
-        return out
-
-    def ends(ctl=None):
-        return [((r.get("plain_json") or {}).get("res") or {}).get("out") for r in ingests(s, "resolved", ctl)]
-
-    def over(relay, tunnel):
-        """So many ends came to each, and a moment later no more; each names its request (the app reads none without)."""
-        wait_for(lambda: len(ends()) >= relay and len(ends(tctl)) >= tunnel, 10)
-        time.sleep(0.5)
-        named = all(((r.get("plain_json") or {}).get("res") or {}).get("req") for c in (None, tctl) for r in ingests(s, "resolved", c))
-        return named and len(ends()) == relay and len(ends(tctl)) == tunnel
-
-    def both():
-        return "relay %s %s, tunnel %s %s, log %s" % (asked(), ends(), asked(tctl), ends(tctl), s.log_text()[-500:])
-
     try:
-        # --- Copilot CLI 1.0.118: the notification names the session alone; its record says who asks, a moment later.
-        P, C = "1a7aa553-7a77-415c-9968-409d9a3d5bef", "2b8bb664-8b88-426d-a079-519b4e6c0cf0"
-        rec = s.home / ".copilot" / "session-state" / P / "events.jsonl"
-        cenv = dict(quick, COPILOT_CLI_BINARY_VERSION="1.0.118")
-        top = {"sessionId": P, "cwd": "/w/proj"}
-        kid = {"sessionId": C, "cwd": "/w/proj", "agentId": C, "agentType": "explore", "parentAgentId": P}
+        for scenario in SUB_SCENARIOS + ((more,) if more else ()):
+            s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url}), (LINK_A, {"push": "sent"})], conf=kind.conf or None)
+            tctl("/_ctl/reset", {})
+            tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown", max_body=65536, push="sent")}})
+            a, w = kind(s), SubSeen(s, tctl)
+            name = "sub asks: %s: %s" % (kind.name, scenario.__name__[4:])
 
-        def cp(event, d, **kw):
-            return ("copilot", json.dumps(dict(d, timestamp=int(time.time() * 1000), **kw)), cenv), {"args": (event,)}
+            def check(what, ok):
+                s.check("%s: %s" % (name, what), ok and not w.bad(), w.both())
 
-        def note(cmd, agent, rid, wait=0.0):
-            """The prompt's notification, and its line in the record a moment after."""
-            a, k = cp("notification", top, message="Run command: " + cmd, title="Permission needed",
-                      hook_event_name="Notification", notification_type="permission_prompt")
-            p = s.start(*a, **k)
-            time.sleep(wait)
-            line = {"type": "permission.requested", "id": rid, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
-                    "data": {"requestId": rid, "permissionRequest": {"kind": "shell", "fullCommandText": cmd}}}
-            with rec.open("a") as f:
-                f.write(json.dumps(dict(line, agentId=agent) if agent else line) + "\n")
-            s.finish(p, 20)
-
-        setup()
-        rec.parent.mkdir(parents=True, exist_ok=True)
-        rec.write_text(json.dumps({"type": "session.start", "data": {"sessionId": P}}) + "\n")
-        a, k = cp("subagentStart", top, agentId=C, agentName="explore", agentType="explore", parentAgentId=P)
-        s.run(*a, **k)
-        note("touch x", C, "r1", wait=0.3)
-        wait_for(asked, 10)
-        time.sleep(0.5)
-        s.check("sub asks: copilot, a sub-agent's prompt raises its session's alert alone", asked() == [HELD], both())
-        s.check("sub asks: copilot, the app gets it with who asks", ("touch x", C) in asked(tctl), both())
-        a, k = cp("userPromptSubmitted", top, prompt="and now?")
-        s.run(*a, **k)
-        time.sleep(1.5)
-        s.check("sub asks: copilot, the session goes on beside it", not ends(), both())
-        with rec.open("a") as f:
-            f.write(json.dumps({"type": "permission.completed", "agentId": C, "data": {"requestId": "r1", "result": {"kind": "approved"}}}) + "\n")
-        wait_for(lambda: ends() and len(ends(tctl)) >= 2, 10)
-        s.settle("copilot: the prompt was answered")
-        s.check("sub asks: copilot, both are taken back once it is answered, the sub-agent still at work",
-                over(1, 2), both())
-        a, k = cp("agentStop", kid, stopReason="end_turn")
-        s.run(*a, **k)
-        setup()
-        a, k = cp("subagentStart", top, agentId=C, agentName="explore", agentType="explore", parentAgentId=P)
-        s.run(*a, **k)
-        note("git push", None, "r2")
-        s.settle("copilot: the session's own prompt")
-        s.check("sub asks: copilot, the session's own prompt beside a sub-agent rings with its command", asked() == [("git push", None)], both())
-
-        # --- Grok Build: the prompt's notification names no call.
-        G, GS = "01a2308a-7777-7bf1-a82d-ce9fadd561c7", "01a2308a-5555-7bf1-a82d-ce9fadd561c7"
-        gtop = {"sessionId": G, "session_id": G, "cwd": "/w/g", "workspaceRoot": "/w/g"}
-        gkid = {"sessionId": GS, "session_id": GS, "cwd": "/w/g", "workspaceRoot": "/w/g", "subagentType": "general-purpose"}
-        n = [0]
-
-        def g(d, event, snake, **kw):
-            n[0] += 1
-            s.run("claude", json.dumps(dict(d, hookEventName=snake, hook_event_name=event, timestamp="2026-12-01T08:01:%02d.0Z" % n[0], **kw)),
-                  dict(quick, GROK_HOOK_EVENT=snake))
-
-        def tool(d, event, snake, call, cmd, name="run_terminal_command"):
-            g(d, event, snake, toolName=name, toolUseId=call, toolInput={"path" if name == "read_file" else "command": cmd})
-
-        ask = dict(notificationType="permission_prompt", message="Tool permission requested", level="info")
-        setup()
-        g(gtop, "SubagentStart", "subagent_start", subagentId=GS, subagentType="general-purpose", description="bg")
-        tool(gtop, "PreToolUse", "pre_tool_use", "call_main", "git push")
-        tool(gkid, "PreToolUse", "pre_tool_use", "call_sub", "/w/g/a.txt", name="read_file")
-        g(gtop, "Notification", "notification", **ask)
-        s.settle("grok: the session's own prompt")
-        s.check("sub asks: grok, the session's own prompt rings with its command, a sub-agent's call between",
-                asked() == [("git push", None)], both())
-        tool(gkid, "PostToolUse", "post_tool_use", "call_sub", "/w/g/a.txt", name="read_file")
-        tool(gtop, "PostToolUse", "post_tool_use", "call_main", "git push")
-        setup()
-        g(gtop, "SubagentStart", "subagent_start", subagentId=GS, subagentType="general-purpose", description="bg")
-        tool(gkid, "PreToolUse", "pre_tool_use", "call_sub2", "rm -rf build")
-        g(gtop, "Stop", "stop", promptId="p1", reason="end_turn", stopHookActive=False, lastAssistantMessage="Started it.")
-        g(gtop, "Notification", "notification", **ask)
-        s.settle("grok: a sub-agent's prompt")
-        s.check("sub asks: grok, a sub-agent's prompt raises its session's alert alone", asked() == [HELD]
-                and ("rm -rf build", GS) in asked(tctl), both())
-        g(gtop, "UserPromptSubmit", "user_prompt_submit", promptId="p2", prompt="go on")
-        s.settle("grok: the session's next prompt")
-        s.check("sub asks: grok, the session goes on beside it", not ends(), both())
-        tool(gkid, "PostToolUse", "post_tool_use", "call_sub2", "rm -rf build")
-        s.settle("grok: the call ran")
-        s.check("sub asks: grok, both are taken back once the call ran", over(1, 2), both())
-
-        # --- Codex: the hook waits on the app, and the session's turn ends beside the sub-agent.
-        setup(conf={"codex_wait": 60})
-        base = {"session_id": "cxsub", "turn_id": "t1", "transcript_path": None, "cwd": "/w/repo", "permission_mode": "default", "model": "gpt"}
-        who = {"agent_id": "01a2a183-3025-7490", "agent_type": "default"}
-        p = s.start("codex", json.dumps(dict(base, hook_event_name="PermissionRequest", tool_name="Bash", tool_input={"command": "make deploy"}, **who)), quick)
-        wait_for(lambda: asked(tctl), 15)
-        wait_for(lambda: [r for r in tctl("/_ctl/records")["records"] if r["path"] == "/v1/decision"], 10)
-        wait_for(asked, 10)
-        s.check("sub asks: codex, its session's alert alone", asked() == [HELD], both())
-        s.run("codex", json.dumps(dict(base, hook_event_name="Stop", stop_hook_active=False, last_assistant_message="Started a helper.")), quick)
-        s.run("codex", json.dumps(dict(base, hook_event_name="UserPromptSubmit", turn_id="t2", prompt="and now?")), quick)
-        time.sleep(3)  # (three looks of the waiting hook)
-        s.check("sub asks: codex, the session's turn ends beside it: it waits on", p.poll() is None and not ends(tctl), both())
-        s.run("codex", json.dumps(dict(base, hook_event_name="SubagentStop", stop_hook_active=False, **who)), quick)
-        try:
-            s.finish(p, 15)
-        except subprocess.TimeoutExpired:
-            p.kill()
-        s.settle("codex: the sub-agent's end")
-        s.check("sub asks: codex, both are taken back at its end", over(1, 2), both())
-
-        # Handed to its window, which Esc closes: Codex runs no hook for that, but writes that the turn was given up.
-        s.setup([(LINK_A, {"push": "sent"})], conf={"codex_wait": 60})
-        tctl("/_ctl/reset", {})
-        roll = write(s.tmp / "rollout-cxsub.jsonl", json.dumps({"type": "event_msg", "payload": {"type": "task_complete"}}, separators=(",", ":")) + "\n")
-        s.run("codex", json.dumps(dict(base, hook_event_name="PermissionRequest", tool_name="Bash", tool_input={"command": "make deploy"},
-                                       **dict(who, transcript_path=str(roll)))), dict(quick, SIMPLETERM_HOOK_TEST_PW_EVERY="0.2"))
-        wait_for(asked, 10)
-        time.sleep(1.5)
-        s.check("sub asks: codex, in its window: its session's alert stands", asked() == [HELD] and not ends(), both())
-        with roll.open("a") as f:
-            f.write(json.dumps({"type": "event_msg", "payload": {"type": "turn_aborted", "reason": "interrupted"}}, separators=(",", ":")) + "\n")
-        wait_for(ends, 10)
-        s.settle("codex: the window was refused")
-        s.check("sub asks: codex, refused with Esc: the alert is taken back", ends() == ["terminal"], both())
-
-        # --- Antigravity CLI: every call is followed, and the pane shows whose window stands.
-        chain = {100: {"ppid": 90, "comm": "sh"}, 90: {"ppid": 80, "comm": "agy", "args": "agy"}, 80: {"ppid": 70, "comm": "-zsh"},
-                 70: {"ppid": 1, "comm": "tmux", "args": "tmux new -s w"}}
-        strip = AGY_STRIP % "rm -rf\n┃ build"
-
-        def agy(name, last):
-            setup()
-            root = s.tmp / "subasks" / name
-            tab_bin(root, procs=chain)
-            write(root / "tmux", PW_FAKE).chmod(0o755)
-            write(root / "screens" / "last", last)
-            env = dict(quick, TMUX=str(s.tmp / "tmux-sock") + ",4242,0", TMUX_PANE="%5", SIMPLETERM_HOOK_TEST_IDBIN=str(root),
-                       SIMPLETERM_HOOK_TEST_IDPPID="100", SIMPLETERM_HOOK_TEST_PW_EVERY="0.2", SIMPLETERM_HOOK_TEST_PW_FIRST="3")
-            for sid, cmd in (("sa-main", "npm test"), ("sa-sub", "rm -rf build"), ("sa-sub2", "make lint")):
-                s.run("agy", agy_input("run_command", {"CommandLine": cmd}, {"conversationId": sid, "rootConversationId": "sa-main", "stepIdx": 1}),
-                      env, args=("PreToolUse",))
-            wait_for(asked, 8)
-            time.sleep(1)  # (looks of the other watches)
-            return env, root
-
-        env, root = agy("sub", strip)
-        s.check("sub asks: agy, a sub-agent's window is that call's alone, and its session alerts once",
-                asked() == [HELD] and [x for x in asked(tctl) if x != HELD] == [("rm -rf build", "sa-sub")], both())
-        for sid in ("sa-sub", "sa-sub2"):
-            s.run("agy", json.dumps({"conversationId": sid, "rootConversationId": "sa-main", "workspacePaths": ["/w/p"], "fullyIdle": True,
-                                     "terminationReason": "NO_TOOL_CALL", "error": ""}), env, args=("Stop",))
-        s.check("sub asks: agy, a sub-agent's end ends its watch", not list(run.glob("sa-sub*.aq")), str(sorted(x.name for x in run.glob("*.aq"))))
-        write(root / "screens" / "last", AGY_WORK)
-        s.run("agy", json.dumps({"conversationId": "sa-main", "workspacePaths": ["/w/p"], "invocationNum": 1}), env, args=("PreInvocation",))
-        s.settle("agy: the windows closed")
-        s.check("sub asks: agy, both are taken back", over(1, 2), both())
-        env, root = agy("own", AGY_WINDOW)
-        s.check("sub asks: agy, the session's own window rings with its command", asked() == [("npm test", None)]
-                and asked(tctl) == [("npm test", None)], both())
-        write(root / "screens" / "last", AGY_WORK)
-        for sid in ("sa-main", "sa-sub", "sa-sub2"):
-            s.run("agy", json.dumps({"conversationId": sid, "rootConversationId": "sa-main", "workspacePaths": ["/w/p"], "fullyIdle": True,
-                                     "terminationReason": "NO_TOOL_CALL", "error": ""}), env, args=("Stop",))
-        s.settle("agy: the turn's end")
-
-        # --- Claude Code: its session file says that a window stands, not whose.
-        files = s.home / ".claude" / "sessions"
-        many = "import subprocess, sys\nfor l in sys.stdin:\n    subprocess.run(sys.argv[1:], input=l.encode())\n    print('ok', flush=True)\n"
-
-        def state(pid, status="waiting", at=None):
-            files.mkdir(parents=True, exist_ok=True)
-            t = files / ("%d.tmp" % pid)
-            at = at or int(time.time() * 1000)
-            t.write_text(json.dumps({"pid": pid, "sessionId": "win-1", "cwd": "/w", "status": status,
-                                     "waitingFor": "permission prompt" if status == "waiting" else None, "statusUpdatedAt": at}))
-            os.replace(t, files / ("%d.json" % pid))
-            return at
-
-        def claude():
-            shutil.rmtree(files, ignore_errors=True)
-            setup()
-            agent = s.popen([sys.executable, "-I", "-c", many] + list(s.argv) + ["claude"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            env=s.env(quick), cwd=str(s.tmp))
-            state(agent.pid, "busy")
-            return agent
-
-        def sub_ask(agent, who, cmd):
-            agent.stdin.write((v2_perm(cmd, session="win-1", agent_id=who, agent_type="general-purpose") + "\n").encode())
-            agent.stdin.flush()
-            agent.stdout.readline()
-
-        agent = claude()
-        sub_ask(agent, "c42a3936ffcdae563", "npm run settled")
-        time.sleep(5)  # (longer than the look for a window)
-        s.check("sub asks: claude, with no window nothing is sent, and the hook writes no mark of its own",
-                not asked() and not asked(tctl) and not list(run.glob("perm.*")), both())
-        old = int(time.time() * 1000) - 60000
-        state(agent.pid, at=old)  # (another's window)
-        sub_ask(agent, "c42a3936ffcdae563", "npm run ran")
-        ran = json.loads(v2_perm("npm run ran", session="win-1", agent_id="c42a3936ffcdae563", agent_type="general-purpose"))
-        s.run("claude", json.dumps({k: v for k, v in dict(ran, hook_event_name="PostToolUse", tool_response={"stdout": ""}).items()
-                                    if k != "permission_suggestions"}), quick)
-        time.sleep(2)
-        s.check("sub asks: claude, a call that ran beside another's window asked nothing", not asked() and not asked(tctl), both())
-        sub_ask(agent, "c42a3936ffcdae563", "npm run behind")
-        wait_for(lambda: len(asked(tctl)) >= 2, 10)
-        p = next((x for x in (r.get("plain_json") or {} for r in ingests(s, "question", tctl)) if x.get("sub")), {})
-        s.check("sub asks: claude, behind another's window it is told a little later: no answer from here, in its session's tab",
-                (p.get("sid"), (p.get("req") or {}).get("wait"), (p.get("req") or {}).get("can"), p.get("tab"))
-                == ("win-1", "none", None, {"st": "a", "tm": quick["LC_SIMPLETERM_TAB"]}), "%s %s" % (p, both()))
-        state(agent.pid, "busy")
-        wait_for(lambda: ends() and len(ends(tctl)) >= 2, 10)
-        agent.stdin.close()
-        agent.wait(10)
-        s.settle("claude: the looks' end")
-
-        agent = claude()
-        sub_ask(agent, "a42a3936ffcdae563", "npm ci")
-        sub_ask(agent, "b42a3936ffcdae563", "make all")
-        state(agent.pid)
-        wait_for(lambda: len(asked(tctl)) >= 3, 10)
-        time.sleep(1)  # (a second alert would have come)
-        s.check("sub asks: claude, two sub-agents ask: the app gets both, the session alerts once",
-                asked() == [HELD] and sorted(x for x in asked(tctl) if x != HELD) == [("make all", "b42a3936ffcdae563"), ("npm ci", "a42a3936ffcdae563")],
-                both())
-        state(agent.pid, "busy")
-        wait_for(lambda: ends() and len(ends(tctl)) >= 3, 10)
-        time.sleep(1)  # (another end would have come)
-        s.check("sub asks: claude, it is taken back once", over(1, 3) and ends() == ["terminal"], both())
-        # A window that comes up as the one before goes is the same wait.
-        sub_ask(agent, "a42a3936ffcdae563", "npm run a")
-        state(agent.pid)
-        wait_for(lambda: len(asked()) >= 2, 10)
-        # The agent is killed: its session file stays as it was.
-        agent.kill()
-        agent.wait(5)
-        got = wait_for(lambda: len(ends()) >= 2, 10)
-        s.check("sub asks: claude, killed under its window: over, gone", got and "gone" in ends(tctl), both())
-        s.settle("claude: killed")
-
-        agent = claude()
-        at = state(agent.pid)
-        run.mkdir(parents=True, exist_ok=True)
-        own = run / ("perm.win-1.%d" % os.getpid())
-        own.write_text("%d\n" % at)  # (the session's own request: its hook waits, and saw this window)
-        sub_ask(agent, "a42a3936ffcdae563", "npm run long")
-        time.sleep(3)
-        s.check("sub asks: claude, the session's own window is no sub-agent's", not asked() and not asked(tctl), both())
-        own.unlink()
-        state(agent.pid, "busy")
-        sub_ask(agent, "researcher@my-team", "npm run b")
-        state(agent.pid)
-        wait_for(asked, 10)
-        time.sleep(0.5)
-        s.check("sub asks: claude, a teammate's id is one too", asked() == [HELD]
-                and [x[1] for x in asked(tctl) if x != HELD][-1:] == ["researcher.my-team"], both())
-        state(agent.pid, "busy")
-        agent.stdin.close()
-        agent.wait(10)
-        s.settle("claude: the last window closed")
-        # A sub-agent's turn that failed is none of the session's.
-        setup()
-        s.run("claude", cc_event("so1", "UserPromptSubmit", prompt="go"), quick)
-        s.run("claude", cc_event("so1", "StopFailure", error="server_error", last_assistant_message="API Error: 500",
-                                 agent_id="a42a3936ffcdae563", agent_type="Explore"), quick)
-        s.settle("claude: a sub-agent's failed turn")
-        s.check("sub asks: claude, a sub-agent's failed turn tells no error of the session", not ingests(s, "error") and not ingests(s, "error", tctl), both())
-        left = sorted(x.name for x in run.glob("*") if x.name.startswith(("sw.", "sh.")))
-        s.check("sub asks: nothing is left of the alerts", not left, str(left))
+            try:
+                scenario(a, w, check)
+            finally:
+                a.quit()
+            s.settle(name)
+            left = sorted(x.name for x in (s.home / ".simpleterm" / "run").glob("*") if x.name.startswith(("aw.", "sh.", "call.")))
+            check("nothing is left", not left)
+            if left:
+                s.reap()
     finally:
         tun.terminate()
         tun.wait(5)
+
+
+def t_sub_claude(s):
+    sub_suite(s, SubClaude, sub_claude_windows)
+
+
+def t_sub_codex(s):
+    sub_suite(s, SubCodex)
+
+
+def t_sub_opencode(s):
+    sub_suite(s, SubOpenCode)
+
+
+def t_sub_agy(s):
+    sub_suite(s, SubAgy)
+
+
+def t_sub_grok(s):
+    sub_suite(s, SubGrok)
+
+
+def t_sub_copilot(s):
+    sub_suite(s, SubCopilot, sub_copilot_named)
+
+
+def sub_claude_windows(a, w, check):
+    """Whose a window is that the session file only says stands."""
+    A, B = a.subs
+    old = a.state("waiting", int(time.time() * 1000) - 60000)  # (another's window, nobody knows whose)
+    a.cmd[A] = "npm run ran"
+    a.request(A, a.cmd[A])
+    a.ran(A)
+    time.sleep(2)
+    check("a call that ran beside another's window asked nothing", not w.app())
+    a.request(A, "npm run behind")
+    wait_for(lambda: len(w.app()) >= 2, 8)
+    p = next((x for x in (r.get("plain_json") or {} for r in ingests(a.s, "question", w.tctl)) if x.get("sub")), {})
+    check("behind it, it is told a little later: no answer from here, in its session's tab",
+          (p.get("sid"), (p.get("req") or {}).get("wait"), (p.get("req") or {}).get("can"), p.get("tab"))
+          == ("win-1", "none", None, {"st": "a", "tm": a.extra["LC_SIMPLETERM_TAB"]}))
+    a.state("busy")
+    wait_for(lambda: w.stand() == 0 and len(w.ends(w.tctl)) >= 2, 8)
+    # The session's own request: its hook hands it to the window, and the window stands on.
+    with (a.s.home / ".simpleterm" / "agent-hook.conf").open("a") as f:
+        f.write("claude_wait=2\n")
+    at = a.state("waiting")
+    n = len(w.told())
+    a.hook(v2_perm("git push", session="win-1", **a.who(None)))
+    a.request(A, "npm run dev")
+    time.sleep(3)
+    check("the session's own window, whose hook has ended, is no sub-agent's", w.told()[n:] == [("git push", None)] and old < at)
+    a.cmd[None] = "git push"
+    a.ran(None)  # (allowed; the sub-agent's comes up in its place, and the file stays as it is)
+    wait_for(lambda: ("npm run dev", A) in w.told(), 8)
+    check("once that one is over the window is the sub-agent's", w.told()[n:] == [("git push", None), ("npm run dev", A)])
+    a.state("busy")
+    a.request("researcher@my-team", "npm run b")
+    a.state("waiting")
+    wait_for(lambda: w.told()[-1][0] == "npm run b", 8)
+    check("a teammate's id is one too", w.told()[-1] == ("npm run b", "researcher.my-team"))
+    a.state("busy")
+    wait_for(lambda: w.stand() == 0, 8)
+    a.event("StopFailure", error="server_error", last_assistant_message="API Error: 500", agent_id=B, agent_type="Explore")
+    time.sleep(0.5)
+    check("a sub-agent's failed turn tells no error of the session", not ingests(a.s, "error") and not ingests(a.s, "error", w.tctl))
+
+
+def sub_copilot_named(a, w, check):
+    """The session's own prompt and a sub-agent's are open at once: the notification says which one it is of."""
+    A = a.subs[0]
+    a.sub(A)
+    a.line(A, "permission.requested", {"requestId": "r90", "permissionRequest": {"kind": "shell", "fullCommandText": "touch x"}})
+    a.line(None, "permission.requested", {"requestId": "r91", "permissionRequest": {"kind": "shell", "fullCommandText": "git push"}})
+    a.line(A, "permission.requested", {"requestId": "r92", "permissionRequest": {"kind": "shell", "fullCommandText": "touch y"}})
+    a.h("notification", {}, message="Run command: git push", title="Permission needed", hook_event_name="Notification", notification_type="permission_prompt")
+    wait_for(w.asked, 8)
+    check("the session's own", w.asked() == [("git push", None)])
+    a.ends(A)
+    a.turn()
 
 
 def tab_bin(root, procs=None, tmux=None, linux=None, container=False, zellij=None):
@@ -13851,7 +14250,7 @@ TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t
          t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
          t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_agy_window, t_plan_approved, t_v2_link_waits, t_v2_window, t_v2_not_sent,
-         t_v2_state, t_v2_state_turns, t_sub_sessions, t_sub_asks, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
+         t_v2_state, t_v2_state_turns, t_sub_sessions, t_sub_claude, t_sub_codex, t_sub_opencode, t_sub_agy, t_sub_grok, t_sub_copilot, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
          t_v2_versions, t_v2_claude_question_once, t_alerts_vectors, t_alerts_file, t_alerts_relay, t_relay_cost,
          t_ask_remote, t_ask_devices, t_ask_choices, t_ask_timeout, t_ask_signal, t_ask_unreachable, t_ask_args, t_ask_tty,
          t_notify_strict, t_notify_stdin, t_ask_option, t_opencode_interrupt,

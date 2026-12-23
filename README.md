@@ -531,14 +531,21 @@ A sub-agent of a session runs in the session's own process. Its start and stop a
 permission requests, questions and plans go to the app over the SSH tunnel, with who asks, but to no relay link
 at any level. While a prompt of one waits for you, its session does: that session alerts once, however many
 sub-agents ask, as its own requests do (at `needs-reply` and up), with nothing of what is asked, and the alert is
-taken back when none of their prompts is left. Only a prompt that is there counts: Claude Code's by its session file,
-Antigravity CLI's by the pane, the others' by the hook they run as they ask. A sub-agent is told by the agent id in
-its hook input (`agent_id`, `agentId` or `subagentId`), OpenCode's by its child session, and Antigravity CLI's by
-a conversation that another one started. Grok Build and Copilot CLI (1.0.118) tell of a prompt under the session's
-name alone: Grok Build's is of the call that started just before it, the session's own where both have one, and
-Copilot CLI's is looked up in the session's `events.jsonl`. Codex names a sub-agent since 0.177.4; an older one's
-request stays its session's. Two sub-agents of Claude Code cannot be told apart by its session file: a call that
-runs without asking, while another's prompt stands, shows in the app as asking until that prompt is gone.
+taken back when none of their prompts is left. Only a prompt that is there counts, and each agent shows it in a way of
+its own:
+
+| Agent | Whose the prompt is | That it stands, and that it was answered |
+|---|---|---|
+| Claude Code | `agent_id` | its session file says that a prompt stands and since when, not whose: one that came up after the call is the call's. The sub-agent's transcript has the result of a call you refused |
+| Codex (0.177.4) | `agent_id`; an older one's request stays its session's | the hook holds it, then the prompt has it. The sub-agent's rollout says that you refused; a call you allowed there is not to be seen before it ends (after 10 s at most for one that goes on) |
+| OpenCode | the child session | the hook holds it beside the prompt; the plugin tells of every answer |
+| Antigravity CLI | a conversation that another one started | the pane: a strip with the command above the input |
+| Grok Build (1.0.104) | the notification names the session alone; `events.jsonl` of the session and of each sub-agent has the prompt | the same file: `permission_resolved` |
+| Copilot CLI (1.0.118) | the same: the session's `events.jsonl` has the request, with the sub-agent's id | the same file: `permission.completed` |
+
+Where the record of Grok Build or Copilot CLI does not tell within 1.5 s, the prompt counts as the session's own: it
+alerts, with its command. Two sub-agents of Claude Code that ask at the same moment cannot be told apart by its session
+file: a call that your rules allow just then shows in the app as asking until it has run.
 
 **The end of a Copilot CLI session.** Copilot CLI writes no OSC 7501 `clear` when it exits
 (1.0.109), so SimpleTerm would keep it as the tab's agent until the next shell prompt. On
@@ -1428,7 +1435,8 @@ plugins/antigravity/                   Antigravity CLI (plugin.json, hooks.json)
 plugins/copilot/                       GitHub Copilot CLI (plugin.json, hooks.json)
 plugins/opencode/                      OpenCode 2.x (package.json, index.js, tui.js)
 cmd/simpleterm-hook/                   the program's commands
-internal/hook/                         what a hook does, per agent; usage asks; simpleterm ask
+internal/hook/                         what a hook does; usage asks; simpleterm ask. agents.go: what an agent's file
+                                       (agent_*.go) answers; subwait.go: a sub-agent's request, for all of them
 internal/wire/, jsonx/, text/          the event format and its encryption; JSON; reading a message's text
 internal/links/, tabid/, usage/        link files and HTTP; the terminal tab; limits and their cache
 internal/ctl/                          ctl: OpenCode's background service for the app

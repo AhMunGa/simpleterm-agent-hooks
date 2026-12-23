@@ -31,6 +31,7 @@ type claudeWindow struct {
 
 	closed, shared bool // of the last look: the session waits on nothing; its window has other hooks on it
 	seen           bool
+	behind         bool // the window first seen stood before this request
 	shut           int
 }
 
@@ -63,10 +64,18 @@ func (w *claudeWindow) setMark() {
 		w.mark = ""
 	}
 }
-func (w *claudeWindow) dropMark() {
-	if w.mark != "" {
-		_ = os.Remove(w.mark)
+
+// dropMark: the hook ends. stands: its window does not, and is the session's still (ownWindow).
+func (w *claudeWindow) dropMark(stands bool) {
+	if w.mark == "" {
+		return
 	}
+	if stands && !w.behind {
+		saw := w.wat
+		first(&saw, "0")
+		_ = sys.Write(w.h.run(w.h.Sid+".ownwin"), saw+" "+itoa(w.h.Start)+"\n")
+	}
+	_ = os.Remove(w.mark)
 }
 
 // look is the state of a decidable request's window. "permission prompt" is the
@@ -102,7 +111,12 @@ func (w *claudeWindow) look() windowState {
 			return winOther
 		}
 		w.wat = s.wat
-		_ = sys.Write(w.mark, s.wat+"\n")
+		// One that stood before may be a subagent's.
+		t := s.wat + "\n"
+		if w.behind = s.at < (w.h.Start-1)*1000; w.behind {
+			t += "behind\n"
+		}
+		_ = sys.Write(w.mark, t)
 	}
 	// The session waits on nothing now. Another window in the place of the one first
 	// seen is not that: the file does not say whose it is.

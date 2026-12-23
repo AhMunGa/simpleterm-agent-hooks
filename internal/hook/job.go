@@ -164,17 +164,12 @@ func (j *Job) do() {
 		h.askLater(j)
 	case "plan":
 		h.planWatch(j.A[0])
-	case "agywin":
-		h.agyWatch()
-	case "helperwin":
-		h.helperWatch(int(j.N))
-	case "copwatch":
-		h.copilotWatch(j.A[0], j.A[1], int(j.N))
-	case "cxwatch":
-		pid, _ := sys.Uint(j.A[1])
-		h.codexWatch(j.A[0], j.N, int(pid))
-	case "subgone":
-		h.subsGone(j.A[0], j.A[1])
+	case "mayask":
+		h.goWithCall(j.A[0])
+	case "follow":
+		h.goOn(j.A[0])
+	case "subover":
+		h.subOver(j.A[0], j.A[1])
 	case "done", "bgdone", "goal":
 		h.lateDone(j)
 	case "ask":

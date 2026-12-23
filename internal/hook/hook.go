@@ -64,7 +64,9 @@ type Hook struct {
 	// Whose kept waits these are (waits.go): the event's own session, and m or
 	// a<subagent>.
 	AwSid, AwWho string
-	Follows      int    // the process that watches the window of the wait it keeps (subStands), 0: none
+	Follows      int    // the process that goes with the sub-agent's request it keeps (stands), 0: a new one
+	Watch        Watch  // where that one can see the request's window
+	holds, held  bool   // this hook waits with the request itself: it writes its record, has written it (hold)
 	Last         string // the last assistant message
 	InputCut     bool
 

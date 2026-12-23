@@ -1,0 +1,493 @@
+package hook
+
+import (
+	"encoding/json"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/links"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
+)
+
+// subWorld plays an agent, its windows and the processes of its hooks: each job runs in this process,
+// under a pid of its own, and can be killed between two of its looks.
+type subWorld struct {
+	t      *testing.T
+	h      *Hook // the session's own run
+	plain  string
+	tun    *links.Link
+	agent  int // its process
+	wg     sync.WaitGroup
+	asks   []*subAsk
+	runs   int // times the session began to wait
+	mu     sync.Mutex
+	next   int
+	killed map[int]bool
+	shut   bool // the test is over: so is every process
+	up     map[string]bool
+}
+
+type subAsk struct {
+	id, kind string
+	c        *Hook
+	r        *request // held: while its hook waits
+}
+
+// fakeAgent is the adapter of the world: the engine asks it as any other.
+type fakeAgent struct{ w *subWorld }
+
+func (fakeAgent) asks(*Hook) (by subAsker, ok bool) { return by, false }
+func (f fakeAgent) watch(h *Hook) Watch             { return Watch{Pid: f.w.agent, At: h.Start, Asked: h.SubID} }
+func (fakeAgent) handed(*Hook) string               { return "n" }
+func (fakeAgent) ends(h *Hook) ending {
+	return map[string]ending{"Tool": {what: endCall, out: "terminal"}, "Prompt": {what: endTurn, out: "terminal"},
+		"SubDone": {what: endTurn, out: "terminal"}}[h.Event]
+}
+func (f fakeAgent) window(h *Hook, w *Watch) window {
+	return window{first: 2 * time.Second, misses: 2, lost: 3, kind: "agy_seen", match: "n",
+		every: func(time.Duration) time.Duration { return 4 * time.Millisecond },
+		over:  func() bool { return !f.w.stands(w.Asked) },
+		look: func(bool) see {
+			if f.w.stands(w.Asked) {
+				return seeMine
+			}
+			return seeNone
+		}}
+}
+
+func newSubWorld(t *testing.T) *subWorld {
+	w := &subWorld{t: t, h: costRun(t), plain: t.TempDir(), next: 1 << 30, killed: map[int]bool{}, up: map[string]bool{}}
+	for k, v := range map[string]string{"PLAIN": w.plain, "SUB_GRACE": "0.25", "RID": "", "TMS": "", "TS": ""} {
+		t.Setenv("SIMPLETERM_HOOK_TEST_"+k, v)
+	}
+	costLevel(t, costLink(t, w.h, idR, newFake(t).URL, false, false), "needs-reply")
+	w.tun = costLink(t, w.h, idT, newFake(t).URL, false, true)
+	w.h.Agent, w.h.AwSid, w.h.AwWho = "fake", "s1", "m"
+	oldSpawn, oldPid, oldAlive, oldPause := spawnFed, selfPid, alive, pause
+	agents["fake"] = fakeAgent{w}
+	spawnFed = func(_ string, _ *os.File, args ...string) error {
+		w.wg.Go(func() { RunJobs(args[1]) })
+		return nil
+	}
+	selfPid = func() int { w.mu.Lock(); defer w.mu.Unlock(); w.next++; return w.next }
+	alive = func(pid int) bool { w.mu.Lock(); defer w.mu.Unlock(); return pid > 1<<30 && !w.killed[pid] && !w.shut }
+	pause = func(self int, d time.Duration) {
+		time.Sleep(d)
+		if !alive(self) {
+			runtime.Goexit()
+		}
+	}
+	w.agent = selfPid()
+	t.Cleanup(func() {
+		w.mu.Lock()
+		w.shut = true
+		w.mu.Unlock()
+		w.wg.Wait()
+		spawnFed, selfPid, alive, pause = oldSpawn, oldPid, oldAlive, oldPause
+		delete(agents, "fake")
+	})
+	return w
+}
+
+func (w *subWorld) stands(id string) bool  { w.mu.Lock(); defer w.mu.Unlock(); return w.up[id] }
+func (w *subWorld) set(id string, up bool) { w.mu.Lock(); defer w.mu.Unlock(); w.up[id] = up }
+func (w *subWorld) kill(pid int)           { w.mu.Lock(); defer w.mu.Unlock(); w.killed[pid] = true }
+
+func (w *subWorld) standing() (n int) {
+	for _, a := range w.asks {
+		if w.stands(a.id) {
+			n++
+		}
+	}
+	return n
+}
+
+// ask: a new sub-agent asks, its window comes up. No hook tells that it does (call), a hook tells it
+// (told), or the hook waits for the answer itself (held).
+func (w *subWorld) ask(kind string) *subAsk {
+	if w.standing() == 0 {
+		w.runs++
+	}
+	c := *w.h
+	a := &subAsk{id: "sub" + strconv.Itoa(len(w.asks)+1), kind: kind, c: &c}
+	c.SubID, c.AwWho, c.Rid, c.jobs = a.id, "a"+a.id, wire.RandHex(8), nil
+	c.Common, c.AT = false, nil
+	c.prep(nil)
+	w.asks = append(w.asks, a)
+	w.set(a.id, true)
+	switch kind {
+	case "call":
+		c.mayAsk("", c.agent().watch(&c))
+	case "told":
+		c.keepAlert(c.Rid, "n")
+		c.alert("question")
+	case "held":
+		c.hold("req-" + a.id)
+		c.deliver(&Job{Kind: "send", Ev: c.newEvent("question", c.Rid), Scope: "tunnel"})
+		a.r = &request{h: &c, id: "req-" + a.id, w: &claudeWindow{h: &c},
+			links: []*reqLink{{l: w.tun, took: true, ans: answer{code: 200, push: "sent"}, rid: c.Rid}}}
+	}
+	c.flush()
+	return a
+}
+
+// end: the user answered.
+func (w *subWorld) end(a *subAsk) {
+	if !w.stands(a.id) {
+		return
+	}
+	w.set(a.id, false)
+	if a.r != nil {
+		a.r.finish("terminal", nil, "")
+		a.r = nil
+		a.c.flush()
+	}
+}
+
+// hookEnds: a hook of the sub-agent says that it is over, before anything saw it.
+func (w *subWorld) hookEnds(a *subAsk) {
+	x := *a.c
+	x.jobs, x.held, x.Watch, x.Event = nil, false, Watch{}, "SubDone"
+	x.waitEnds()
+	x.flush()
+	w.end(a)
+}
+
+// hand: the hook that waited is out of time, and the agent's window has the request.
+func (w *subWorld) hand(a *subAsk) {
+	if a.r != nil && w.stands(a.id) {
+		a.r.finish("window", nil, "")
+		a.r = nil
+		a.c.flush()
+	}
+}
+
+// killOne kills the process that goes with a request. The window stands on: any hook of the session
+// finds it out.
+func (w *subWorld) killOne(a *subAsk) {
+	for _, s := range w.h.subWaits("s1") {
+		if s.sub == a.id && s.pid > 0 {
+			w.kill(s.pid)
+			a.r = nil
+		}
+	}
+	w.session("Tool")
+}
+
+// killAgent: every window is gone with it, and so are the hooks that wait.
+func (w *subWorld) killAgent() {
+	w.kill(w.agent)
+	for _, a := range w.asks {
+		w.set(a.id, false)
+		if a.r != nil {
+			for _, s := range w.h.subWaits("s1") {
+				if s.sub == a.id && s.pid > 0 {
+					w.kill(s.pid)
+				}
+			}
+			a.r = nil
+		}
+	}
+	w.session("Tool")
+	w.agent = selfPid()
+}
+
+// session runs a hook of the session itself.
+func (w *subWorld) session(ev string) {
+	x := *w.h
+	x.Event, x.jobs = ev, nil
+	x.waitEnds()
+	x.flush()
+}
+
+type subHeard struct{ asked, over []string }
+
+// heard is what the links got: of each sub-agent, of the session's alert for them, and of its own waits.
+func (w *subWorld) heard() (subs map[string]*subHeard, alert, own subHeard, bad []string) {
+	subs = map[string]*subHeard{}
+	es, _ := os.ReadDir(w.plain)
+	of := map[string]string{}
+	type ev struct {
+		Rid, Ev, Sid, Msg string
+		Sub               *struct{ ID string }
+		Res               *struct{ Rrid, Req, Out string }
+	}
+	var ends, relay []ev
+	seen := map[string]bool{}
+	for _, e := range es {
+		p := strings.Split(e.Name(), ".")
+		if len(p) < 3 || strings.HasSuffix(e.Name(), ".jsonl") {
+			continue
+		}
+		b, _ := os.ReadFile(filepath.Join(w.plain, e.Name()))
+		var j ev
+		if json.Unmarshal(b, &j) != nil {
+			continue // (being written)
+		}
+		tunnel := strings.HasPrefix(idT, p[0])
+		if !tunnel {
+			if j.Sub != nil {
+				bad = append(bad, "the relay got "+e.Name())
+			}
+			if j.Ev == "resolved" {
+				relay = append(relay, j)
+			}
+			continue
+		}
+		if j.Sid != "s1" {
+			bad = append(bad, e.Name()+" has sid "+j.Sid)
+		}
+		switch {
+		case seen[j.Rid]:
+		case j.Ev == "resolved":
+			if j.Res.Out != "window" {
+				ends = append(ends, j)
+			}
+		case j.Sub != nil:
+			if subs[j.Sub.ID] == nil {
+				subs[j.Sub.ID] = &subHeard{}
+			}
+			subs[j.Sub.ID].asked = append(subs[j.Sub.ID].asked, j.Rid)
+			of[j.Rid] = j.Sub.ID
+		case j.Msg == "own":
+			own.asked = append(own.asked, j.Rid)
+			of[j.Rid] = "own"
+		case j.Ev == "question":
+			alert.asked = append(alert.asked, j.Rid)
+			of[j.Rid] = "alert"
+		}
+		seen[j.Rid] = true
+	}
+	for _, j := range ends {
+		switch who := of[j.Res.Rrid]; {
+		case who == "alert":
+			alert.over = append(alert.over, j.Res.Rrid)
+		case who == "own":
+			own.over = append(own.over, j.Res.Rrid)
+		case subs[who] != nil:
+			subs[who].over = append(subs[who].over, j.Res.Rrid)
+		default:
+			bad = append(bad, "an end of nothing: "+j.Res.Rrid)
+		}
+		if j.Res.Req == "" {
+			bad = append(bad, "an end that names no request")
+		}
+	}
+	for _, j := range relay {
+		if who := of[j.Res.Rrid]; who != "alert" && who != "own" {
+			bad = append(bad, "the relay got an end of "+who+" "+j.Res.Rrid)
+		}
+	}
+	return subs, alert, own, bad
+}
+
+// agrees: every window that stands was told once, every one that closed is taken back once, and
+// the session alerts as long as one stands, once.
+func (w *subWorld) agrees() (why string) {
+	subs, alert, _, bad := w.heard()
+	if len(bad) > 0 {
+		return strings.Join(bad, "; ")
+	}
+	for _, a := range w.asks {
+		id := a.id
+		s := subs[id]
+		if s == nil {
+			s = &subHeard{}
+		}
+		up := w.stands(id)
+		switch {
+		case len(s.asked) > 1, up && len(s.asked) != 1:
+			return fmt.Sprintf("%s (%s) told %d times", id, a.kind, len(s.asked))
+		case up && len(s.over) != 0, !up && len(s.over) != len(s.asked):
+			return fmt.Sprintf("%s (%s) stands %v, told %d, taken back %d", id, a.kind, up, len(s.asked), len(s.over))
+		}
+	}
+	if up, n := len(alert.asked)-len(alert.over), w.standing(); up != min(n, 1) {
+		return fmt.Sprintf("%d stand, %d alerts of the session do", n, up)
+	}
+	if len(alert.asked) > w.runs {
+		return fmt.Sprintf("the session alerted %d times for %d waits", len(alert.asked), w.runs)
+	}
+	return ""
+}
+
+func (w *subWorld) rest(did []string) {
+	w.t.Helper()
+	why := "?"
+	for end := time.Now().Add(8 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if why = w.agrees(); why == "" {
+			// And it stays so.
+			time.Sleep(60 * time.Millisecond)
+			if why = w.agrees(); why == "" {
+				return
+			}
+		}
+	}
+	l, _ := os.ReadFile(filepath.Join(w.h.StDir, "agent-hook.log"))
+	es, _ := os.ReadDir(w.h.runDir())
+	var fs []string
+	for _, e := range es {
+		fs = append(fs, e.Name())
+	}
+	w.t.Fatalf("%s\nafter %s\nrun: %s\nlog: %s", why, strings.Join(did, ", "), strings.Join(fs, " "), l[max(0, len(l)-1500):])
+}
+
+// Sub-agents ask and are answered in any order, side by side, beside a session that goes on, asks for
+// itself and ends its turns; hooks hand their request over, and processes are killed. Every window
+// that stands is told once, every one that closed is taken back, the session alerts once while one
+// stands, and its own waits are nobody else's.
+func TestSubWaitsAnyOrder(t *testing.T) {
+	seeds, _ := strconv.Atoi(os.Getenv("SUBWAIT_SEEDS"))
+	for seed := range max(seeds, 4) {
+		t.Run(strconv.Itoa(seed), func(t *testing.T) {
+			w := newSubWorld(t)
+			rnd := rand.New(rand.NewPCG(uint64(seed), 7))
+			var did []string
+			owns := 0
+			for range 24 {
+				var a *subAsk
+				if len(w.asks) > 0 {
+					a = w.asks[rnd.IntN(len(w.asks))]
+				}
+				op := rnd.IntN(13)
+				switch {
+				case op < 4 || a == nil:
+					kind := []string{"call", "told", "held"}[rnd.IntN(3)]
+					did = append(did, w.ask(kind).id+" asks ("+kind+")")
+				case op < 7:
+					did = append(did, "answered "+a.id)
+					w.end(a)
+				case op == 7:
+					did = append(did, "a hook ends "+a.id)
+					w.hookEnds(a)
+				case op == 8:
+					did = append(did, "handed over "+a.id)
+					w.hand(a)
+				case op == 9:
+					if w.stands(a.id) {
+						w.rest(did)
+						did = append(did, "killed the process of "+a.id)
+						w.killOne(a)
+					}
+				case op == 10:
+					x := *w.h
+					x.Rid, x.MsgF = wire.RandHex(8), "own"
+					x.prep(nil)
+					x.keepAlert(x.Rid, "n")
+					x.alert("question")
+					x.flush()
+					owns++
+					did = append(did, "the session asks")
+				case op == 11 && rnd.IntN(3) == 0:
+					w.rest(did)
+					did = append(did, "killed the agent")
+					w.killAgent()
+				default:
+					did = append(did, "the session's next prompt")
+					w.session("Prompt")
+				}
+				if rnd.IntN(3) == 0 {
+					w.rest(did)
+				} else {
+					time.Sleep(time.Duration(rnd.IntN(25)) * time.Millisecond)
+				}
+			}
+			for _, a := range w.asks {
+				w.end(a)
+			}
+			w.session("Prompt")
+			w.rest(append(did, "all answered"))
+			if _, _, own, _ := w.heard(); len(own.asked) != owns || len(own.over) != owns {
+				t.Errorf("the session's own: asked %d, told %d, taken back %d\nafter %s", owns, len(own.asked), len(own.over), strings.Join(did, ", "))
+			}
+			if fs, _ := filepath.Glob(filepath.Join(w.h.runDir(), "*")); len(fs) > 0 {
+				for _, f := range fs {
+					if b := filepath.Base(f); strings.HasPrefix(b, "aw.") || strings.HasPrefix(b, "sh.") {
+						t.Errorf("left: %s", b)
+					}
+				}
+			}
+		})
+	}
+}
+
+// The process of the only request there is is killed: the next hook of the session starts another, which
+// sees the answer. With its agent killed too, the request is over.
+func TestSubWaitsKilled(t *testing.T) {
+	for _, kind := range []string{"call", "told", "held"} {
+		t.Run(kind, func(t *testing.T) {
+			w := newSubWorld(t)
+			a := w.ask(kind)
+			w.rest([]string{kind + " asks"})
+			w.killOne(a)
+			w.rest([]string{kind + " asks", "its process is killed"})
+			w.end(a)
+			w.rest([]string{kind + " asks", "its process is killed", "answered"})
+			w.ask(kind)
+			w.rest([]string{"another " + kind + " asks"})
+			w.killAgent()
+			w.rest([]string{"another " + kind + " asks", "its agent is killed"})
+		})
+	}
+}
+
+// The sub-agent ended as its hook ran out of time: the request is not handed to a window any more.
+func TestSubWaitsHandedLate(t *testing.T) {
+	w := newSubWorld(t)
+	a := w.ask("held")
+	w.rest([]string{"asks"})
+	r := a.r
+	a.r = nil
+	w.hookEnds(a)
+	r.keep()
+	w.rest([]string{"asks", "its sub-agent ends", "handed over"})
+	if n := len(w.h.subWaits("s1")); n != 0 {
+		t.Errorf("%d records left", n)
+	}
+}
+
+// A request that may have been allowed long ago, for all that can be seen (Watch.Blind), counts for a
+// while only: the next one alerts anew, and the alert before is taken back.
+func TestSubWaitsBlind(t *testing.T) {
+	w := newSubWorld(t)
+	a := w.ask("held")
+	a.c.Watch.Blind = true
+	w.hand(a)
+	w.rest([]string{"handed over"})
+	time.Sleep(50 * time.Millisecond) // (its process wrote the record)
+	for _, s := range w.h.subWaits("s1") {
+		old := time.Now().Add(-2 * subBlind)
+		if err := os.Chtimes(s.file, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.runs++
+	w.ask("told")
+	w.rest([]string{"handed over", "long after, another asks"})
+	if _, alert, _, _ := w.heard(); len(alert.asked) != 2 {
+		t.Errorf("alerted %d times", len(alert.asked))
+	}
+}
+
+// The engine of requests knows no agent by name: what one does differently is in its file.
+func TestEngineNamesNoAgent(t *testing.T) {
+	for _, f := range []string{"subwait.go", "waits.go"} {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name := range agents {
+			if strings.Contains(string(b), strconv.Quote(name)) {
+				t.Errorf("%s names %q", f, name)
+			}
+		}
+	}
+}
