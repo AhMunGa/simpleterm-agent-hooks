@@ -8653,10 +8653,11 @@ def t_sub_asks(s):
         return [((r.get("plain_json") or {}).get("res") or {}).get("out") for r in ingests(s, "resolved", ctl)]
 
     def over(relay, tunnel):
-        """So many ends came to each, and a moment later no more."""
+        """So many ends came to each, and a moment later no more; each names its request (the app reads none without)."""
         wait_for(lambda: len(ends()) >= relay and len(ends(tctl)) >= tunnel, 10)
         time.sleep(0.5)
-        return len(ends()) == relay and len(ends(tctl)) == tunnel
+        named = all(((r.get("plain_json") or {}).get("res") or {}).get("req") for c in (None, tctl) for r in ingests(s, "resolved", c))
+        return named and len(ends()) == relay and len(ends(tctl)) == tunnel
 
     def both():
         return "relay %s %s, tunnel %s %s, log %s" % (asked(), ends(), asked(tctl), ends(tctl), s.log_text()[-500:])

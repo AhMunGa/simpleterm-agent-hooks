@@ -50,7 +50,10 @@ func (h *Hook) keepAlert(rid, match string) {
 	}
 	// A sub-agent's is kept with no link too: its end takes its session's alert back.
 	if len(to) > 0 || h.SubID != "" {
-		h.writeWait(rid, h.Spec.S("req.id"), match, to)
+		// An alert without a request is named by its own rid (if/event-v2-request#res).
+		id := h.Spec.S("req.id")
+		first(&id, rid)
+		h.writeWait(rid, id, match, to)
 	}
 }
 
