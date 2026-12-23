@@ -394,3 +394,54 @@ func (claude) on(h *Hook) {
 		h.sessTurn("idle", "")
 	}
 }
+
+// --- its answers --------------------------------------------------------------------------------
+
+func (claude) waitKey() string                                { return "claude_wait" }
+func (claude) undecided(*Hook) string                         { return "" }
+func (claude) sequences() bool                                { return true }
+func (claude) settles(*Hook) []string                         { return nil }
+func (claude) others(*Hook, string) (ids []string, told bool) { return nil, false }
+func (claude) cut() string                                    { return "gone" }
+
+func (claude) questions() askFields {
+	return askFields{path: "tool_input.questions", q: "question", label: "label", free: true, object: true}
+}
+
+// stands: its session file tells of the window (claudeWindow).
+func (claude) stands(h *Hook, pid int, _ string) standing {
+	w := &claudeWindow{h: h, pid: pid}
+	w.setMark()
+	return w
+}
+
+// A reason the user typed, wrapped as Claude Code reads a user's rejection: a bare
+// reason is read as script output and ignored [measured].
+const claudeDeny = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). To tell you how to proceed, the user said:\\n"
+
+func (claude) give(h *Hook, c choice) string {
+	switch c.act {
+	case "allow":
+		return h.permissionOutput(field("behavior", "allow"))
+	case "deny":
+		return h.permissionOutput(field("behavior", "deny") + "," + field("message", denied))
+	case "allow_scope":
+		if s := jsonx.RawSpan(h.input, "permission_suggestions."+strconv.Itoa(c.orig)); s != "" {
+			return h.permissionOutput(field("behavior", "allow") + ",\"updatedPermissions\":[" + s + "]")
+		}
+	case "deny_reason", "plan_refine":
+		return h.permissionOutput(field("behavior", "deny") + "," + field("message", claudeDeny+c.reason))
+	case "answer":
+		if s := jsonx.RawSpan(h.input, "tool_input.questions"); s != "" && c.answers != "" {
+			return h.permissionOutput(field("behavior", "allow") + ",\"updatedInput\":{\"questions\":" + s + ",\"answers\":" + c.answers + "}")
+		}
+	case "plan_approve":
+		if s := jsonx.RawSpan(h.input, "tool_input"); s != "" {
+			if c.mode == "accept_edits" {
+				s += ",\"updatedPermissions\":[{\"type\":\"setMode\",\"mode\":\"acceptEdits\",\"destination\":\"session\"}]"
+			}
+			return h.permissionOutput(field("behavior", "allow") + ",\"updatedInput\":" + s)
+		}
+	}
+	return ""
+}

@@ -42,7 +42,7 @@ func Skip(agent, mode string, stdin io.Reader) {
 	h := &Hook{Agent: agent, Mode: mode}
 	h.guard()
 	_ = h.agent().input(nil, stdin)
-	h.agyDefault()
+	h.undecided()
 }
 
 // Run is a hook: simpleterm-hook hook <agent> [event]. It prints only what the agent
@@ -137,7 +137,7 @@ func (h *Hook) belled() bool {
 
 // finish ends the run: Antigravity's answer, the background work, the log.
 func (h *Hook) finish() {
-	h.agyDefault()
+	h.undecided()
 	h.flush()
 	h.trimLog()
 }

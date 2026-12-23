@@ -11,6 +11,7 @@ type agent interface {
 	app() string // its name in what is sent
 	events
 	requests
+	answers
 }
 
 // events: what its hooks tell, and what the engine does then.
@@ -113,6 +114,45 @@ type requests interface {
 	// handed is what ends a request that its hook left to the agent's window (writeWait).
 	handed(h *Hook) string
 }
+
+// answers: how a request waits for the person's answer in the app, and how the agent is given it.
+type answers interface {
+	// waitKey is the setting that tells how long a hook of it may wait for a device.
+	waitKey() string
+	// stands follows the agent's own window of request id while the hook waits; pid: the agent, 0 not known.
+	stands(h *Hook, pid int, id string) standing
+	// questions are the names its questions have in its event.
+	questions() askFields
+	// settles are the decisions that settle the session's other open requests too; nil: as the request says
+	// (wire.Meta.Aff).
+	settles(h *Hook) []string
+	// others are the session's requests that are open now but id; told: the agent tells of them.
+	others(h *Hook, id string) (ids []string, told bool)
+	// cut is what became of a request whose hook the agent ended: "terminal" (answered there) or "gone".
+	cut() string
+	// give is the text that gives it a decision, "" when it has none for it.
+	give(h *Hook, c choice) string
+	// undecided is what it is told by a run that decides nothing, "": nothing.
+	undecided(h *Hook) string
+	// sequences: it passes the terminal sequences of a hook's answer on.
+	sequences() bool
+}
+
+// standing is the agent's own window of a request beside the hook that waits.
+type standing interface {
+	// answered tells how it is known that the user answered there, "": it is not.
+	answered() string
+	// leave: the hook ends, and the window stands on (still) or does not.
+	leave(still bool)
+}
+
+// untold is a window that nothing shows.
+type untold struct{}
+
+func (untold) answered() string { return "" }
+func (untold) leave(bool)       {}
+
+var usualQuestions = askFields{path: "questions", q: "question", label: "label", free: true}
 
 var agents = map[string]agent{
 	"claude": claude{}, "codex": codex{}, "opencode": openCode{}, "agy": agy{}, "grok": grok{}, "copilot": copilot{},
@@ -254,3 +294,13 @@ func (script) prompts(*Hook) prompting                  { return noPrompt }
 func (script) early(*Hook) reach                        { return reachAll }
 func (script) enter(*Hook) bool                         { return true }
 func (script) on(*Hook)                                 {}
+
+func (script) waitKey() string                                { return "claude_wait" }
+func (script) undecided(*Hook) string                         { return "" }
+func (script) sequences() bool                                { return false }
+func (script) questions() askFields                           { return usualQuestions }
+func (script) settles(*Hook) []string                         { return nil }
+func (script) others(*Hook, string) (ids []string, told bool) { return nil, false }
+func (script) cut() string                                    { return "gone" }
+func (script) stands(*Hook, int, string) standing             { return untold{} }
+func (script) give(*Hook, choice) string                      { return "" }

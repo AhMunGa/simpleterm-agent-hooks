@@ -282,3 +282,15 @@ func (copilot) on(h *Hook) {
 		h.sessTurn("idle", "")
 	}
 }
+
+// --- its answers --------------------------------------------------------------------------------
+
+func (copilot) waitKey() string                                { return "claude_wait" }
+func (copilot) undecided(*Hook) string                         { return "" }
+func (copilot) sequences() bool                                { return false }
+func (copilot) questions() askFields                           { return usualQuestions }
+func (copilot) settles(*Hook) []string                         { return nil }
+func (copilot) others(*Hook, string) (ids []string, told bool) { return nil, false }
+func (copilot) cut() string                                    { return "gone" }
+func (copilot) stands(*Hook, int, string) standing             { return untold{} }
+func (copilot) give(*Hook, choice) string                      { return "" }

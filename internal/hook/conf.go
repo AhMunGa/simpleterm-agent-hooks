@@ -204,13 +204,7 @@ func (h *Hook) confSecs(name string) int64 {
 
 // waitCap is how long a request of the agent waits for a device (<agent>_wait, 540 seconds at
 // most; agy 110).
-func (h *Hook) waitCap(agent string) int64 {
-	switch agent {
-	case "codex", "agy", "opencode":
-		return h.confSecs(agent + "_wait")
-	}
-	return h.confSecs("claude_wait")
-}
+func (h *Hook) waitCap() int64 { return h.confSecs(h.agent().waitKey()) }
 
 // pollStep is one long poll's seconds: the most a tunnel or the relay holds a poll before it
 // answers pending (if/ssh-tunnel-http#decision), so a decision comes at once and a wait costs the

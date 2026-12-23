@@ -3,7 +3,6 @@ package hook
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -23,19 +22,6 @@ const (
 
 // print writes the hook's answer to the agent.
 func (h *Hook) print(s string) { _, _ = os.Stdout.WriteString(s + "\n") }
-
-// agyDefault: Antigravity gets an explicit answer from every run. PreToolUse:
-// allow, which leaves the call to its permission policy; others {} (go on).
-func (h *Hook) agyDefault() {
-	if h.Agent != "agy" || !h.answer() {
-		return
-	}
-	if h.Mode == "PreToolUse" {
-		h.print("{\"decision\":\"allow\"}")
-	} else {
-		h.print("{}")
-	}
-}
 
 // --- a link's decision --------------------------------------------------------------
 
@@ -229,13 +215,6 @@ func (h *Hook) answeredLocally(base string, since int64, fp string) bool {
 
 // --- decisions in the agent's own format (if/event-decision#format) ---------------------
 
-// A reason the user typed, wrapped as Claude Code reads a user's rejection: a bare
-// reason is read as script output and ignored [measured].
-const claudeDeny = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). To tell you how to proceed, the user said:\\n"
-
-// What an Antigravity Stop hook says to go on with an approved plan.
-const agyPlanOK = "The user approved the plan in SimpleTerm. Implement it now."
-
 // choice is a decision and what its extension added.
 type choice struct {
 	act                   string
@@ -243,11 +222,18 @@ type choice struct {
 	orig                  int // the agent's own index of the chosen scope
 }
 
-// inTab: Claude Code passes terminal sequences on, and the session is in SimpleTerm. Not in
+// undecided is the answer of a run that decides nothing.
+func (h *Hook) undecided() {
+	if s := h.agent().undecided(h); s != "" && h.answer() {
+		h.print(s)
+	}
+}
+
+// inTab: the agent passes terminal sequences on, and the session is in SimpleTerm. Not in
 // Zellij: it sends an OSC 9 of any pane on (0.46.1, measured), as a notice the user reads, and
 // the app would take it for the tab's own agent.
 func (h *Hook) inTab() bool {
-	return h.Agent == "claude" && os.Getenv("SIMPLETERM") == "1" && os.Getenv("ZELLIJ") == ""
+	return h.agent().sequences() && os.Getenv("SIMPLETERM") == "1" && os.Getenv("ZELLIJ") == ""
 }
 
 func (h *Hook) stateJSON(st string) string {
@@ -257,59 +243,14 @@ func (h *Hook) stateJSON(st string) string {
 	return ",\"terminalSequence\":\"" + jEsc + "]9;simpleterm:state=" + st + jBel + "\""
 }
 
-// emit is the text that gives the agent a decision, "" when it has none for it.
-func (h *Hook) emit(c choice) string {
-	pr := func(decision string) string {
-		return "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{" + decision + "}}" + h.stateJSON("running") + "}"
-	}
-	q := func(k, v string) string { return "\"" + k + "\":\"" + v + "\"" }
-	const denied = "Denied from SimpleTerm"
-	switch h.Agent + ":" + c.act {
-	case "claude:allow", "codex:allow":
-		return pr(q("behavior", "allow"))
-	case "claude:deny", "codex:deny":
-		return pr(q("behavior", "deny") + "," + q("message", denied))
-	case "claude:allow_scope":
-		if s := jsonx.RawSpan(h.input, "permission_suggestions."+strconv.Itoa(c.orig)); s != "" {
-			return pr(q("behavior", "allow") + ",\"updatedPermissions\":[" + s + "]")
-		}
-	case "claude:deny_reason", "claude:plan_refine":
-		return pr(q("behavior", "deny") + "," + q("message", claudeDeny+c.reason))
-	case "claude:answer":
-		if s := jsonx.RawSpan(h.input, "tool_input.questions"); s != "" && c.answers != "" {
-			return pr(q("behavior", "allow") + ",\"updatedInput\":{\"questions\":" + s + ",\"answers\":" + c.answers + "}")
-		}
-	case "claude:plan_approve":
-		if s := jsonx.RawSpan(h.input, "tool_input"); s != "" {
-			if c.mode == "accept_edits" {
-				s += ",\"updatedPermissions\":[{\"type\":\"setMode\",\"mode\":\"acceptEdits\",\"destination\":\"session\"}]"
-			}
-			return pr(q("behavior", "allow") + ",\"updatedInput\":" + s)
-		}
-	case "codex:deny_reason":
-		return pr(q("behavior", "deny") + "," + q("message", c.reason))
-	// Antigravity: auto_approve approves a call that would ask.
-	case "agy:allow":
-		return "{\"decision\":\"auto_approve\"}"
-	case "agy:deny":
-		return "{\"decision\":\"deny\"," + q("reason", denied) + "}"
-	case "agy:deny_reason":
-		return "{\"decision\":\"deny\"," + q("reason", c.reason) + "}"
-	case "agy:plan_approve":
-		return "{\"decision\":\"continue\"," + q("reason", agyPlanOK) + "}"
-	// OpenCode: the plugin's bridge replies.
-	case "opencode:allow", "opencode:deny":
-		return "{" + q("decision", c.act) + "}"
-	case "opencode:allow_scope":
-		return "{\"decision\":\"allow\",\"scope\":\"always\"}"
-	case "opencode:deny_reason":
-		return "{\"decision\":\"deny\"," + q("message", c.reason) + "}"
-	case "opencode:answer":
-		if c.answers != "" {
-			return "{\"decision\":\"answer\",\"answers\":" + c.answers + "}"
-		}
-	}
-	return ""
+// field is a JSON field of text that is escaped already.
+func field(k, v string) string { return "\"" + k + "\":\"" + v + "\"" }
+
+const denied = "Denied from SimpleTerm"
+
+// permissionOutput is a decision in the form of a PermissionRequest hook of Claude Code, and of Codex.
+func (h *Hook) permissionOutput(decision string) string {
+	return "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{" + decision + "}}" + h.stateJSON("running") + "}"
 }
 
 // askFields are the names an agent's questions have in its event.
@@ -319,11 +260,11 @@ type askFields struct {
 	object         bool // {question: answer} (Claude Code), else a list per question
 }
 
-// answers puts an answer decision (ext: its extension) in the agent's form: a choice
+// picked puts an answer decision (ext: its extension) in the agent's form: a choice
 // by its label, several as an array, typed text as it is, both joined with ", ". ""
 // when it does not fit: every question must be answered,
 // choices index the original list, typed text only where the question takes it.
-func answers(facts, ext []jsonx.Line, f askFields, nq int) string {
+func picked(facts, ext []jsonx.Line, f askFields, nq int) string {
 	e, x := jsonx.Map(facts), jsonx.Map(ext)
 	type one struct {
 		q     int
@@ -400,14 +341,8 @@ func answers(facts, ext []jsonx.Line, f askFields, nq int) string {
 	return "[" + strings.Join(parts, ",") + "]"
 }
 
-// openOthers lists the session's other requests that are open now: OpenCode's bridge
-// keeps them in run/oc.<session>.pending.
-func (h *Hook) openOthers(id string) (out []string) {
-	s, _ := sys.Head(filepath.Join(h.runDir(), "oc."+h.Sid+".pending"), 16384)
-	sys.Lines(s, func(l string) {
-		if wire.IsID(l) && l != id {
-			out = append(out, l)
-		}
-	})
-	return out
+// others are the session's requests that are open now but id, as far as its agent tells.
+func (h *Hook) others(id string) []string {
+	ids, _ := h.agent().others(h, id)
+	return ids
 }

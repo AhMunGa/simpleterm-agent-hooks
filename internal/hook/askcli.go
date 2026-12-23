@@ -445,7 +445,7 @@ func (a *asker) run(ctx context.Context, cancel func()) int {
 	a.tell(head + "\n")
 	deadline := h.T0.Add(time.Duration(o.Timeout) * time.Second)
 	r := &request{h: h, ev: ev, mode: "shared", id: h.Spec.S("req.id"), win: h.Spec.S("req.win"), deadline: deadline,
-		ctx: ctx, got: make(chan gotVerdict, 4*links.Max), w: &claudeWindow{h: h}, parent: os.Getppid(), links: ls}
+		ctx: ctx, got: make(chan gotVerdict, 4*links.Max), w: untold{}, parent: os.Getppid(), links: ls}
 	a.r = r
 	// Its shell ends: on Windows nothing else tells (a process keeps its parent's id there).
 	if r.parent > 1 {

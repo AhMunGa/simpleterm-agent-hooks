@@ -163,3 +163,26 @@ func (codexNotify) on(h *Hook) {
 		h.alert("done")
 	}
 }
+
+// --- its answers --------------------------------------------------------------------------------
+
+func (codex) waitKey() string                                { return "codex_wait" }
+func (codex) undecided(*Hook) string                         { return "" }
+func (codex) sequences() bool                                { return false }
+func (codex) questions() askFields                           { return usualQuestions }
+func (codex) settles(*Hook) []string                         { return nil }
+func (codex) others(*Hook, string) (ids []string, told bool) { return nil, false }
+func (codex) cut() string                                    { return "gone" }
+func (codex) stands(*Hook, int, string) standing             { return untold{} }
+
+func (codex) give(h *Hook, c choice) string {
+	switch c.act {
+	case "allow":
+		return h.permissionOutput(field("behavior", "allow"))
+	case "deny":
+		return h.permissionOutput(field("behavior", "deny") + "," + field("message", denied))
+	case "deny_reason":
+		return h.permissionOutput(field("behavior", "deny") + "," + field("message", c.reason))
+	}
+	return ""
+}

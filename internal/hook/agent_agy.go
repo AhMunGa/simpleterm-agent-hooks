@@ -319,7 +319,7 @@ func (agy) on(h *Hook) {
 				d = in.Server + "/" + in.MTool
 			}
 			h.MsgF = "approve " + h.Tool + ": " + d
-			if h.SubID != "" || h.waitCap("agy") <= 0 {
+			if h.SubID != "" || h.waitCap() <= 0 {
 				h.agyCall()
 				return
 			}
@@ -409,4 +409,41 @@ func (h *Hook) agyStop() {
 	h.usageReport()
 	h.turnCleanup()
 	h.sessTurn("idle", in.LastInput)
+}
+
+// --- its answers --------------------------------------------------------------------------------
+
+func (agy) waitKey() string                                { return "agy_wait" }
+func (agy) sequences() bool                                { return false }
+func (agy) questions() askFields                           { return usualQuestions }
+func (agy) settles(*Hook) []string                         { return nil }
+func (agy) others(*Hook, string) (ids []string, told bool) { return nil, false }
+func (agy) cut() string                                    { return "gone" }
+func (agy) stands(*Hook, int, string) standing             { return untold{} }
+
+// undecided: it gets an explicit answer from every run. PreToolUse: allow, which leaves the call to its
+// permission policy; others {} (go on).
+func (agy) undecided(h *Hook) string {
+	if h.Mode == "PreToolUse" {
+		return "{\"decision\":\"allow\"}"
+	}
+	return "{}"
+}
+
+// What an Antigravity Stop hook says to go on with an approved plan.
+const agyPlanOK = "The user approved the plan in SimpleTerm. Implement it now."
+
+// give: auto_approve approves a call that would ask.
+func (agy) give(_ *Hook, c choice) string {
+	switch c.act {
+	case "allow":
+		return "{\"decision\":\"auto_approve\"}"
+	case "deny":
+		return "{\"decision\":\"deny\"," + field("reason", denied) + "}"
+	case "deny_reason":
+		return "{\"decision\":\"deny\"," + field("reason", c.reason) + "}"
+	case "plan_approve":
+		return "{\"decision\":\"continue\"," + field("reason", agyPlanOK) + "}"
+	}
+	return ""
 }

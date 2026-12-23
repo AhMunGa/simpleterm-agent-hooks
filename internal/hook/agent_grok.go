@@ -290,3 +290,15 @@ func (grok) on(h *Hook) {
 		}
 	}
 }
+
+// --- its answers --------------------------------------------------------------------------------
+
+func (grok) waitKey() string                                { return "claude_wait" }
+func (grok) undecided(*Hook) string                         { return "" }
+func (grok) sequences() bool                                { return false }
+func (grok) questions() askFields                           { return usualQuestions }
+func (grok) settles(*Hook) []string                         { return nil }
+func (grok) others(*Hook, string) (ids []string, told bool) { return nil, false }
+func (grok) cut() string                                    { return "gone" }
+func (grok) stands(*Hook, int, string) standing             { return untold{} }
+func (grok) give(*Hook, choice) string                      { return "" }

@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/ctl"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
 type openCode struct{}
@@ -128,4 +130,73 @@ func (openCode) on(h *Hook) {
 		// interrupt and no alert, as at Claude Code's Esc and Grok's StopCancelled.
 		h.interrupted()
 	}
+}
+
+// --- its answers --------------------------------------------------------------------------------
+
+func (openCode) waitKey() string        { return "opencode_wait" }
+func (openCode) undecided(*Hook) string { return "" }
+func (openCode) sequences() bool        { return false }
+func (openCode) questions() askFields   { return usualQuestions }
+
+// settles: always and reject settle the session's other open permission requests: these decisions are judged
+// by the requests open now. A question's reject settles only the question.
+func (openCode) settles(h *Hook) []string {
+	if h.Ev == evAsk {
+		return []string{"allow_scope", "deny", "deny_reason"}
+	}
+	return nil
+}
+
+// others: the plugin's bridge keeps them in run/oc.<session>.pending.
+func (openCode) others(h *Hook, id string) (ids []string, told bool) {
+	s, _ := sys.Head(h.run("oc."+h.Sid+".pending"), 16384)
+	sys.Lines(s, func(l string) {
+		if wire.IsID(l) && l != id {
+			ids = append(ids, l)
+		}
+	})
+	return ids, true
+}
+
+// cut: the bridge ends the hook when its prompt was answered.
+func (openCode) cut() string { return "terminal" }
+
+// stands: Windows has no signal for the bridge to send. The request is open while the bridge keeps it.
+func (openCode) stands(h *Hook, _ int, id string) standing {
+	if sys.Windows && has(h.others(""), id) {
+		return ocPending{h, id}
+	}
+	return untold{}
+}
+
+type ocPending struct {
+	h  *Hook
+	id string
+}
+
+func (p ocPending) answered() string {
+	if has(p.h.others(""), p.id) {
+		return ""
+	}
+	return "not pending"
+}
+
+func (ocPending) leave(bool) {}
+
+// give: the plugin's bridge replies.
+func (openCode) give(_ *Hook, c choice) string {
+	switch c.act {
+	case "allow", "deny":
+		return "{" + field("decision", c.act) + "}"
+	case "allow_scope":
+		return "{\"decision\":\"allow\",\"scope\":\"always\"}"
+	case "deny_reason":
+		return "{\"decision\":\"deny\"," + field("message", c.reason) + "}"
+	case "answer":
+		if c.answers != "" {
+			return "{\"decision\":\"answer\",\"answers\":" + c.answers + "}"
+		}
+	}
+	return ""
 }

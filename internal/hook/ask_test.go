@@ -316,7 +316,7 @@ func TestAskDecisions(t *testing.T) {
 	judge := func(o AskOpts, l *links.Link, v verdict) (askAnswer, string) {
 		a, _, _, m := askPlain(t, o, l)
 		k := &reqLink{l: l, meta: m, rid: rid, nonce: nonce}
-		r := &request{h: a.h, id: id, ctx: context.Background(), links: []*reqLink{k}, w: &claudeWindow{h: a.h}}
+		r := &request{h: a.h, id: id, ctx: context.Background(), links: []*reqLink{k}, w: untold{}}
 		c, res := r.judge(k, v)
 		if res != "apply" {
 			return askAnswer{}, res

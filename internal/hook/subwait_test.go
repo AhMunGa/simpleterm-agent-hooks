@@ -146,7 +146,7 @@ func (w *subWorld) ask(kind string) *subAsk {
 	case "held":
 		c.hold("req-" + a.id)
 		c.deliver(&Job{Kind: "send", Ev: c.newEvent("question", c.Rid), Scope: "tunnel"})
-		a.r = &request{h: c, id: "req-" + a.id, w: &claudeWindow{h: c},
+		a.r = &request{h: c, id: "req-" + a.id, w: untold{},
 			links: []*reqLink{{l: w.tun, took: true, ans: answer{code: 200, push: "sent"}, rid: c.Rid}}}
 	}
 	c.flush()
