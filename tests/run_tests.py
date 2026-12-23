@@ -1212,6 +1212,9 @@ def t_simpleterm_gating(s):
         j3 = {}
     s.check("gating: signal handler prints waiting at once",
             j3.get("terminalSequence") == "\x1b]9;simpleterm:state=waiting approve Bash: npm test\x07", out3)
+    _, out3, _, _ = s.run("claude", json.dumps(dict(json.loads(perm_input()), agent_id="a42a3936ffcdae563", agent_type="general-purpose")),
+                          {"SIMPLETERM": "1"}, args=("signal",))
+    s.check("gating: signal handler prints nothing for a subagent's request", out3 == "", out3)
     _, out4, _, _ = s.run("codex", stop, {"SIMPLETERM": "1"})
     s.check("gating: codex never prints a sequence", out4 == "", out4)
     s.ctl("/_ctl/reset", {})
@@ -6443,8 +6446,9 @@ def t_wait_ends_alert(s):
         settle("grok sub-agent SubagentStop")
         none_yet("grok sub-agent under its own id: its SubagentStop")
     # Grok 1.0.104: the sub-agent's call comes under its own id, its prompt under the session's, naming no call: the
-    # request has the command and the sub-agent. The session's own call after it is its own again.
-    s.setup([relay])
+    # request has the command and the sub-agent. The session's own call after it is its own again. (A tunnel: no relay link
+    # gets a sub-agent's request.)
+    s.setup([(relay[0], dict(relay[1], kind="tunnel"))])
     GP = "01a2308a-7777-7bf1-a82d-ce9fadd561c7"
     gtop = {"sessionId": GP, "session_id": GP, "cwd": "/w/grokproj", "workspaceRoot": "/w/grokproj"}
     run("claude", dict(gtop, hookEventName="subagent_start", hook_event_name="SubagentStart", subagentId=GS, subagentType="general-purpose",
@@ -6464,7 +6468,7 @@ def t_wait_ends_alert(s):
     CS = "2b8bb664-8b88-426d-a079-519b4e6c0cf0"
     cnote = dict(cp, sessionId=CS, message="Run command: touch x", title="Permission needed", hook_event_name="Notification",
                  notification_type="permission_prompt")
-    s.setup([relay])
+    s.setup([(relay[0], dict(relay[1], kind="tunnel"))])
     run("copilot", dict(cp, timestamp=1796112940000, agentId=CS, agentName="explore"), cenv, args=("subagentStart",))
     run("copilot", dict(cnote, timestamp=1796112948386), cenv, args=("notification",))
     settle("copilot sub-agent permission_prompt")
@@ -6474,7 +6478,9 @@ def t_wait_ends_alert(s):
     run("copilot", dict(cp, sessionId=CS, agentId=CS, parentAgentId=cp["sessionId"], agentName="explore", timestamp=1796112970000,
                         stopReason="end_turn"), cenv, args=("agentStop",))
     settle("copilot sub-agent agentStop")
-    end_ok("copilot sub-agent under its own id: its agentStop", asked[0].get("rid") if asked else None)
+    s.check("wait end copilot sub-agent under its own id: its agentStop: the tunnel hears of the end",
+            [(res(r).get("rrid"), res(r).get("out")) for r in ends()] == [(asked[0].get("rid") if asked else None, "terminal")],
+            str([res(r) for r in ends()])[:300])
     run("copilot", dict(cnote, timestamp=1796112980000), cenv, args=("notification",))
     settle("copilot permission_prompt once the id is no sub-agent's")
     s.check("wait end copilot: an id that is no sub-agent's any more asks as a session", bool(ingests(s)), s.log_text()[-300:])
@@ -6717,8 +6723,8 @@ def t_agy_window(s):
     s.check("agy window: the next model call ends the last one", ends() == ["terminal", "terminal"], str(ends()))
 
     # A sub-agent's call (1.6.3 names its session): told as its session's, and the session's own turn end, which comes
-    # while the window stands, does not take the look away.
-    setup()
+    # while the window stands, does not take the look away. A sub-agent raises no alert: the app's tunnel alone gets it.
+    s.setup([(LINK_A, {"push": "sent", "kind": "tunnel"})])
     call("helper", [AGY_WORK] * 3 + [AGY_WINDOW] * 6, AGY_WORK, "aw-8-sub", root="aw-8")
     s.run("agy", json.dumps({"conversationId": "aw-8", "rootConversationId": "aw-8", "workspacePaths": ["/w/agyproj"], "fullyIdle": False,
                              "terminationReason": "NO_TOOL_CALL", "error": ""}), args=("Stop",))
@@ -7265,24 +7271,37 @@ def t_v2_link_waits(s):
         s.check("waits: a Claude Code subagent's request with no window: nothing to a tunnel or a relay, nothing printed",
                 out.strip() == "" and el < 5 and not tun_of("sub") and not s.records("/v1/ingest"), "%r %.2fs %s" % (out, el, s.log_text()[-300:]))
         # Codex's (0.177.4 names it) hides like its session's own: the app's answer is the hook's.
-        setup({"push": "sent"}, {"push": "sent", "decision": "allow"}, conf={"codex_wait": 20})
+        # A sub-agent raises no alert: the relay gets neither the request nor its end.
+        setup({"push": "sent", "decision": "allow", "after": 1}, {"push": "sent"}, conf={"codex_wait": 20})
         rc, out, err, el = s.run("codex", json.dumps(dict(json.loads(codex), session_id="cxsub", agent_id="01a2a183-3025-7490", agent_type="default")))
         got = [(r.get("plain_json") or {}) for r in tun_of("cxsub")]
         s.check("waits: a Codex subagent's request is its session's, with who asks, and waits",
                 len(got) == 1 and (got[0].get("sub") or {}).get("id") == "01a2a183-3025-7490" and got[0]["req"]["wait"] == "hidden"
-                and "allow" in got[0]["req"]["can"], "%r %s" % (out, str(got)[:400]))
+                and "allow" in got[0]["req"]["can"] and behavior(out).get("behavior") == "allow", "%r %s" % (out, str(got)[:400]))
+        s.settle("a Codex subagent's request")
+        s.check("waits: a Codex subagent's request goes to no relay", not s.records("/v1/ingest"), str(s.records("/v1/ingest"))[:300])
         # OpenCode's subagent asks from a child session of its own: the plugin names its parent (parent_session_id).
         oc_sub = {"session_id": "ses_child1", "cwd": "/w/ocproj", "oc": "2", "parent_session_id": "ses_root1"}
         for name, more in (("PermissionRequest", {"tool_name": "bash", "tool_input": {"command": "make"}, "request_id": "per_c1"}),
                            ("Form", {"request_id": "frm_c1", "message": "Which colour?",
                                      "form": {"fields": [{"key": "colour", "type": "string", "description": "Which colour?"}]}})):
-            setup({"push": "sent"}, {"push": "sent", "decision": "allow"})
+            setup({"push": "sent", "decision": "allow", "after": 1}, {"push": "sent"})
             rc, out, err, el = s.run("opencode", json.dumps(dict(oc_sub, hook_event_name=name, **more)))
             s.settle("an OpenCode subagent's " + name)
             got = [(r.get("plain_json") or {}) for r in sent_of(("ses_child1", "ses_root1")) if (r.get("plain_json") or {}).get("req")]
             s.check("waits: an OpenCode subagent's %s (a child session's) is its session's, with who asks" % name,
-                    [(p.get("sid"), (p.get("sub") or {}).get("id")) for p in got] == [("ses_root1", "ses_child1")],
+                    [(p.get("sid"), (p.get("sub") or {}).get("id")) for p in got] == [("ses_root1", "ses_child1")]
+                    and not s.records("/v1/ingest"),
                     "%r %.2fs %s %s" % (out, el, str(got)[:300], s.log_text()[-300:]))
+        # With no tunnel there is nobody to wait for: the hook ends at once and the agent asks in its own window.
+        s.setup([(LINK_A, {"push": "sent", "decision": "allow"})], conf={"codex_wait": 40})
+        for agent, inp in (("codex", dict(json.loads(codex), session_id="cxsub", agent_id="01a2a183-3025-7490", agent_type="default")),
+                           ("opencode", dict(oc_sub, hook_event_name="PermissionRequest", tool_name="bash", tool_input={"command": "make"},
+                                             request_id="per_c2"))):
+            rc, out, err, el = s.run(agent, json.dumps(inp))
+            s.settle("a subagent's request with no tunnel")
+            s.check("waits: a %s subagent's request with no tunnel ends at once and goes to no relay" % agent,
+                    out.strip() == "" and el < 20 and not s.records("/v1/ingest"), "%r %.2fs %s" % (out, el, s.log_text()[-300:]))
         short = {"SIMPLETERM_HOOK_TEST": "1"}
         # The main thread's request (shared) keeps claude_wait: the relay's allow after its 4 s is applied.
         setup({"ingest_delay": 7}, {"ingest_delay": 4, "decision": "allow"})

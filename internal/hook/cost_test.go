@@ -159,6 +159,28 @@ func TestLinkLevels(t *testing.T) {
 	}
 }
 
+// A sub-agent raises no alert: at any level no relay link gets its request, and none its end; the
+// tunnel gets both.
+func TestSubAgentNoRelay(t *testing.T) {
+	ra, tun := newFake(t), newFake(t)
+	h := costRun(t)
+	costLevel(t, costLink(t, h, idR, ra.URL, false, false), "all")
+	costLink(t, h, idT, tun.URL, false, true)
+	h.AwSid, h.AwWho, h.SubID = "s1", "asub1", "sub1"
+	asEvent(h, "question", false)
+	h.keepAlert(h.Rid, "n")
+	h.deliver(&Job{Kind: "send", Ev: h.newEvent("question", h.Rid), Scope: "all", Hold: h.holdRelays("question", h.Rid)})
+	h.jobs = nil
+	h.endWaits("terminal", false, "")
+	if len(h.jobs) != 1 {
+		t.Fatalf("jobs %+v", h.jobs)
+	}
+	h.sendResults(h.jobs[0].To)
+	if a, b := len(ra.got("/v1/ingest")), len(tun.got("/v1/ingest")); a != 0 || b != 2 {
+		t.Errorf("the relay got %d, the tunnel %d; want 0 and 2", a, b)
+	}
+}
+
 // The levels decide before the route: at none a done goes to no relay link, also one with
 // tunnel_routing=1 and no tunnel here (its app is away); at all it goes there, with fast.
 func TestLinkLevelRouting(t *testing.T) {

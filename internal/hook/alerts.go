@@ -571,7 +571,7 @@ func (h *Hook) relayLinks() (out []*links.Link) {
 }
 
 // holdRelays tells which relay links do not get an event: those whose level keeps it back
-// (linkLevel, if/session-alerts-hook#levels), and for a done that asks nothing and an error every
+// (linkLevel, if/session-alerts-hook#levels), all of them for a sub-agent's, and for a done that asks nothing and an error every
 // link while the session's relay cooldown runs (cooling). An event the levels keep from every
 // relay link is logged and counted. One answer per event (its request and its notify-only copy
 // ask again): run/alh.<rid>, the event and the ids held.
@@ -602,6 +602,18 @@ func (h *Hook) holdRelays(ev, rid string) holds {
 	}
 	h.common()
 	h.alertLevel(false, false, false)
+	// A sub-agent raises no alert (if/session-alerts-hook#sub): the tunnels get its request, for the
+	// app's card and its row, and no relay link does, at any level.
+	if h.SubID != "" {
+		for _, l := range relays {
+			out[l.ID] = true
+		}
+		if f != "" {
+			_ = sys.Write(f, strings.Join(append([]string{ev}, out.ids()...), " ")+"\n")
+		}
+		h.log("route ev="+ev, "sub-agent")
+		return out
+	}
 	wants := ev == "permission" || ev == "question" || ev == "auth" ||
 		(ev == "done" && h.Spec != nil && h.Spec.Has("turn.asks", "true"))
 	// The end of the work the user asked to be told of goes to every device that is told of

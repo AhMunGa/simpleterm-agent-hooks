@@ -60,12 +60,26 @@ func (h *Hook) helperWatch(pid int) {
 	if h.Tool == "AskUserQuestion" {
 		want = "input needed"
 	}
-	every := testSeconds("HW_EVERY", 0.5)
+	// Closely at first: the app hears of the wait from the terminal too, and must know within a second
+	// that a subagent asks.
+	soon, every := testSeconds("HW_EVERY", 0.2), testSeconds("HW_EVERY", 0.5)
 	first, behind, life := testSeconds("HW_FIRST", 30), testSeconds("HW_BEHIND", 5), testSeconds("PW_LIFE", 3600)
 	start := time.Now()
-	told, miss, fail := false, 0, 0
+	told := false
+	// Since when its session file is lost, and since when it waits no more.
+	var lost, over time.Time
+	since := func(t *time.Time) time.Duration {
+		if t.IsZero() {
+			*t = time.Now()
+		}
+		return time.Since(*t)
+	}
 	for {
-		time.Sleep(every)
+		if time.Since(start) < 5*time.Second {
+			time.Sleep(soon)
+		} else {
+			time.Sleep(every)
+		}
 		if !mine() || time.Since(start) >= life {
 			return
 		}
@@ -73,21 +87,21 @@ func (h *Hook) helperWatch(pid int) {
 		switch {
 		case !ok || !s.mine:
 			// Claude Code ended, or shows another session now.
-			if fail++; fail >= 6 {
+			if since(&lost) >= 5*every {
 				if told {
 					h.endWaits("gone", false, "")
 				}
 				return
 			}
 		case s.waiting && (s.waitingFor == want || s.waitingFor == "permission prompt"):
-			miss, fail = 0, 0
+			lost, over = time.Time{}, time.Time{}
 			if !told && (s.at >= (h.Start-1)*1000 || time.Since(start) >= behind) {
 				told = true
 				h.tellWindow("claude_seen", "t")
 			}
 		case told:
-			fail = 0
-			if miss++; miss >= 2 {
+			lost = time.Time{}
+			if since(&over) >= every {
 				h.endWaits("terminal", false, "")
 				return
 			}

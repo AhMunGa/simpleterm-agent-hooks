@@ -282,7 +282,7 @@ app.
 | Agent event | Alert (`ev`) | Badge (Claude Code, SimpleTerm sessions only) |
 |---|---|---|
 | Claude `PermissionRequest` | `permission` (waits for your answer, up to 540 s); for `AskUserQuestion` a `question` you can answer on every device | waiting, then running |
-| Claude `PermissionRequest` of a subagent (`agent_id`) | `question`, once Claude Code's session file says that a prompt is on the screen; answered there, as Claude Code hides a subagent's prompt while its hook waits. One that your rules or the classifier settle sends nothing | waiting |
+| Claude `PermissionRequest` of a subagent (`agent_id`) | `question`, once Claude Code's session file says that a prompt is on the screen; answered there, as Claude Code hides a subagent's prompt while its hook waits. One that your rules or the classifier settle sends nothing. It goes to the SSH tunnel only, as every request of a sub-agent | none (Claude Code's own report says it) |
 | Claude `PreToolUse` `AskUserQuestion`, `Notification` (idle, elicitation, input needed) | `question` (one per question: the `PermissionRequest` of the same question goes first, the `PreToolUse` one only when none came within `ask_delay`; `idle_prompt` once, for a turn whose end no hook told, such as Esc while the model writes, and to the SSH tunnel only: none after a `/model` or `/effort` of a session without a turn) | waiting (idle keeps done; `agent_needs_input`, another session's, leaves the badge) |
 | Claude `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` | none (context, see below) | running |
 | Claude `Stop` / `StopFailure` | `done` (sent 3 s later on Claude Code, see below; none for a subagent's own `Stop`, with `agent_id`) / `error` or `auth` | done / error (a login error too) |
@@ -521,14 +521,13 @@ agent decides as it does without the hook. Where the process table cannot be rea
 as before. A request it skips leaves a line in `agent-hook.log` (`skip nested under=<agent>`,
 `skip headless`, `skip subordinate` or `skip subagent`).
 
-**Workers and sub-agents ask nobody.** A session that another session started as its worker in a pane
+**Workers ask nobody, and sub-agents raise no alert.** A session that another session started as its worker in a pane
 or tab of its own (a team lead's worker) has no agent above it in the process table, so whoever starts
 it says so in its environment: `SIMPLETERM_SUBAGENT=1`, or a team's name in `SIMPLETERM_TEAM`. The hook
 then sends, records and waits for nothing of it, as for an agent another agent started (Antigravity CLI
 still gets its default answer). A sub-agent of a session runs in the session's own process: its start
-and stop are reported as before, but its permission requests, questions and plans are sent nowhere and
-wait for nothing. Its window opens on the session's screen, where the session's own report says that
-it waits. A sub-agent is told by the agent id in its hook input (`agent_id`, `agentId` or `subagentId`),
+and stop are reported as before, and its permission requests, questions and plans go to the app over
+the SSH tunnel, with who asks, but to no relay link at any level: a sub-agent raises no alert. A sub-agent is told by the agent id in its hook input (`agent_id`, `agentId` or `subagentId`),
 OpenCode's by its child session, Grok Build's own hooks by `subagentType`, Copilot CLI's by the id its
 `subagentStart` named, and Antigravity CLI's by a conversation that another one started. Codex's hooks
 name no sub-agent, so its request stays its session's.

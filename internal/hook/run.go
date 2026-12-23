@@ -475,7 +475,10 @@ func (h *Hook) handle() {
 func (h *Hook) permission() {
 	in := &h.In
 	if h.Mode == "signal" {
-		h.printState("waiting", "approve "+h.Tool+": "+in.Detail)
+		// A subagent's may yet be settled with no window, and it raises no alert.
+		if h.AgentID == "" {
+			h.printState("waiting", "approve "+h.Tool+": "+in.Detail)
+		}
 		return
 	}
 	kind := map[string]string{"claude": "claude_perm", "codex": "codex_perm", "opencode": "oc_perm"}[h.Agent]
