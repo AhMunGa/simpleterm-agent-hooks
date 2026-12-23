@@ -819,7 +819,7 @@ by comparing versions:
 
 ```
 $ simpleterm-hook version --json
-{"v":1,"version":"0.19.1","caps":["admin-v1","state","link","conf","alerts","setup"]}
+{"v":1,"version":"0.19.1","caps":["admin-v1","state","agents","link","conf","alerts"]}
 ```
 
 | Cap | Commands |

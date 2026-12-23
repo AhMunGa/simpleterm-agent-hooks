@@ -2992,7 +2992,8 @@
    "steps": [
     {
      "args": [
-      "copilot"
+      "copilot",
+      "agentStop"
      ],
      "input": {
       "hookName": "agentStop",

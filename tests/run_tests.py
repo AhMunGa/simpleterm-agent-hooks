@@ -3470,7 +3470,7 @@ def session_end_cases(s, tctl, clear):
     new = s.log_text()[len(log0):]
     s.check("session end: no terminal -> nothing, no log line about it (the sends log as always)",
             out == "" and not re.search(r"tty|7501|clear", new), new[-300:])
-    # Other events and other agents' ends write nothing; a Claude-format hook in Copilot (COPILOT_CLI=1) writes it once.
+    # Other events and other agents' ends write nothing, nor does a Claude Code hook in Copilot (COPILOT_CLI=1).
     _, tty = on_tty(s, "copilot", json.dumps(dict(base, stopReason="end_turn")), env, ("agentStop",))
     s.check("session end: Copilot agentStop -> nothing on the terminal", tty == b"", repr(tty))
     for agent, ev in (("claude", {"session_id": "cse-cc", "hook_event_name": "SessionEnd", "reason": "other"}),
@@ -3480,7 +3480,7 @@ def session_end_cases(s, tctl, clear):
         s.check("session end: %s SessionEnd -> nothing on the terminal" % agent, tty == b"", repr(tty))
     _, tty = on_tty(s, "claude", json.dumps({"sessionId": "cse-cf", "hook_event_name": "SessionEnd", "reason": "user_exit"}),
                     dict(env, COPILOT_CLI="1"))
-    s.check("session end: Copilot through the Claude Code plugin -> the bytes, once", tty == clear, repr(tty))
+    s.check("session end: a Claude Code hook that Copilot runs does nothing (Copilot has its own)", tty == b"", repr(tty))
     s.settle("the hooks' background work")
 
 
@@ -6500,22 +6500,16 @@ def t_wait_ends_alert(s):
     settle("grok ask PostToolUse")
     end_ok("grok ask with a parallel call -> the ask's PostToolUse", rid[0] if rid else None)
 
-    # The Claude-format PostToolUse Copilot runs from the Claude plugin (COPILOT_CLI=1) keeps its session heartbeat
-    # (PR #29 review L2); only Copilot's own postToolUse ends at once.
+    # Copilot has hooks of its own from us: a Claude Code hook that it runs (COPILOT_CLI=1) does nothing.
     s.setup([relay])
     cps = "3c9cc775-9c99-4e3f-b1b0-62af5f7d1d01"
     ccl = {"COPILOT_CLI": "1", "COPILOT_CLI_BINARY_VERSION": "1.0.117", "SIMPLETERM": "1"}
-    run("claude", {"session_id": cps, "cwd": "/w/proj", "hook_event_name": "UserPromptSubmit", "prompt": "go"}, ccl)
-    beats = list((s.home / ".simpleterm" / "sessions").glob("*/%s.beat" % cps))
-    if beats:
-        old = time.time() - 120
-        os.utime(beats[0], (old, old))
-        for bt in (s.home / ".simpleterm" / "run").glob("*.beatts"):
-            bt.write_text("%d\n" % (int(time.time()) - 120))
-    run("claude", {"session_id": cps, "cwd": "/w/proj", "hook_event_name": "PostToolUse", "tool_name": "bash",
-                   "tool_input": {"command": "ls"}, "tool_response": "ok"}, ccl)
-    s.check("copilot Claude-format PostToolUse: the session heartbeat is touched", beats and beats[0].stat().st_mtime > time.time() - 60,
-            str(beats) + (str(time.time() - beats[0].stat().st_mtime) if beats else ""))
+    logged = s.log_text()
+    for ev in ({"hook_event_name": "UserPromptSubmit", "prompt": "go"},
+               {"hook_event_name": "PostToolUse", "tool_name": "bash", "tool_input": {"command": "ls"}, "tool_response": "ok"}):
+        run("claude", dict(ev, session_id=cps, cwd="/w/proj"), ccl)
+    s.check("a Claude Code hook that Copilot runs does nothing", s.log_text() == logged
+            and not list((s.home / ".simpleterm" / "sessions").glob("*/%s*" % cps)), s.log_text()[len(logged):][-300:])
 
     # Antigravity ask_question -> the next model call (invocationNum 1).
     s.setup([relay])
@@ -11768,7 +11762,7 @@ def t_cli(s):
     s.check("cli version", s.cli("version")[:2] == (0, "simpleterm-hook %s\n" % v), str(s.cli("version")))
     s.check("cli version --json: the version and the caps of the admin commands",
             json.loads(s.cli("version", "--json")[1]) == {"v": 1, "version": v,
-                                                           "caps": ["admin-v1", "state", "link", "conf", "alerts", "setup"]})
+                                                           "caps": ["admin-v1", "state", "agents", "link", "conf", "alerts"]})
     s.check("cli help", s.cli("help")[0] == 0 and "usage vendor" in s.cli("help")[1])
     for a in ((), ("bogus",), ("usage",), ("usage", "ask"), ("usage", "ask", "--agent", "copilot"), ("usage", "read", "--agent", "x"),
               ("status", "--x"), ("remove", "now"), ("setup", "--x"), ("scan",), ("self-update", "--check", "--rollback"), ("image",), ("image", "bogus"), ("image", "preview", "--max", "x"),
