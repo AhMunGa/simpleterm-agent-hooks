@@ -13,6 +13,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 ## Unreleased
 
 - **A push for an MCP tool says that it has arguments:** it named the tool alone, and now gives how many characters they are.
+- **The app's Git screen shows a change within a second or two,** whoever made it, and no longer asks the server at intervals ([how](README.md#watching-a-repository)).
 
 ## 0.19.1 - 2026-12-23
 

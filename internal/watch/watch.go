@@ -1,0 +1,151 @@
+// Package watch tells the app that a git repository changed, for as long as the app shows it
+// (SimpleTerm if/git-watch). It is no daemon: it ends when its standard input does, which is when
+// the app closes the channel or its connection is gone. It writes nothing into the repository,
+// takes no lock there and asks git only what is ignored.
+package watch
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"path/filepath"
+	"time"
+)
+
+// Timings; tests shorten them.
+var (
+	// A change is told once nothing followed it for quiet, and at the latest after most: a commit
+	// writes several files.
+	quiet = 50 * time.Millisecond
+	most  = 300 * time.Millisecond
+
+	// What changed longer than this before the app said that it looks is what it then sees.
+	covered = 50 * time.Millisecond
+
+	// lease is how long the program stays without a word of the app. A connection that is lost
+	// without an end leaves sshd, and so this program's input, open for hours.
+	lease = 15 * time.Minute
+)
+
+// Lease changes how long the program stays without a word of the app (tests).
+func Lease(d time.Duration) { lease = d }
+
+// Exit codes. The app reads the lines, a person or a test the code.
+const (
+	exitOK     = 0
+	exitFailed = 1
+	exitMisuse = 2
+)
+
+// maxLine bounds a line of the app's.
+const maxLine = 64 << 10
+
+// request is the app's first line. Every later line that is not empty says that it looks at the
+// repository now.
+type request struct {
+	V    int    `json:"v"`
+	Root string `json:"root"`
+}
+
+// teller writes the lines of the answer.
+type teller struct {
+	w   io.Writer
+	err error
+}
+
+type line struct {
+	V     int    `json:"v"`
+	Type  string `json:"type"`
+	Hears string `json:"hears,omitempty"`
+	Why   string `json:"why,omitempty"`
+}
+
+func (t *teller) say(l line) {
+	if t.err != nil {
+		return
+	}
+	l.V = 1
+	b, _ := json.Marshal(l)
+	_, t.err = t.w.Write(append(b, '\n'))
+}
+
+// Run is "simpleterm-hook watch": the request on in, the answer on out.
+func Run(in io.Reader, out io.Writer) int {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	asks := make(chan []byte)
+	go func() {
+		defer cancel()
+		defer close(asks)
+		readLines(in, func(l []byte) {
+			select {
+			case asks <- l:
+			case <-ctx.Done():
+			}
+		})
+	}()
+	t := &teller{w: out}
+	first, open := <-asks
+	if !open {
+		return exitOK
+	}
+	var q request
+	if json.Unmarshal(first, &q) != nil || q.V != 1 || !filepath.IsAbs(q.Root) {
+		t.say(line{Type: "end", Why: "request"})
+		return exitMisuse
+	}
+	w, err := begin(ctx, filepath.Clean(q.Root), t)
+	if ctx.Err() != nil {
+		return exitOK
+	}
+	if err != nil {
+		t.say(line{Type: "end", Why: reason(err)})
+		return exitFailed
+	}
+	defer w.close()
+	defer atEnd(w)
+	return w.run(asks)
+}
+
+// readLines gives each line of in that is not empty.
+func readLines(in io.Reader, line func([]byte)) {
+	r := bufio.NewReaderSize(in, maxLine)
+	for {
+		l, err := r.ReadSlice('\n')
+		long := errors.Is(err, bufio.ErrBufferFull)
+		for errors.Is(err, bufio.ErrBufferFull) {
+			_, err = r.ReadSlice('\n')
+		}
+		l = bytes.TrimSpace(bytes.TrimPrefix(l, []byte("\xef\xbb\xbf")))
+		if len(l) > 0 && !long {
+			line(bytes.Clone(l))
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// why is an error the app is told of by a word.
+type why string
+
+func (w why) Error() string { return string(w) }
+
+const (
+	errNoRepository = why("repository") // no work tree there, or not one of its own
+	errNoGit        = why("no-git")
+	errSystem       = why("system") // nothing to listen with on this system
+	errLimit        = why("limit")  // the system gives the user no more
+	errGone         = why("gone")
+)
+
+func reason(err error) string {
+	var w why
+	if errors.As(err, &w) {
+		return string(w)
+	}
+	return "failed"
+}

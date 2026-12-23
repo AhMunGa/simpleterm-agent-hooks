@@ -1,0 +1,284 @@
+package watch
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+)
+
+// repo is a work tree and its repository: the one the app shows, or a submodule in it. Paths in it
+// are relative to top, with slashes; a folder's ends in one, and top itself is "".
+type repo struct {
+	git    string
+	top    string
+	gitDir string // the work tree's own
+	common string // the repository's: another folder for a linked worktree
+
+	// known is what git answered: whether a path is ignored.
+	known map[string]bool
+	// kept are the files git tracks although a rule ignores them (true), and the folders they are
+	// in (false).
+	kept map[string]bool
+	// inner are the folders with a repository of their own. To this one they are one entry.
+	inner map[string]bool
+}
+
+// maxKnown bounds what is remembered of git's answers.
+const maxKnown = 50_000
+
+// settings are those the app reads a repository with: a stranger's may name programs to run. No
+// file monitor, no hook, no repository that lies among the files of another.
+var settings = []string{"-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "log.showSignature=false",
+	"-c", "safe.bareRepository=explicit"}
+
+// What git cost so far, for the tests that measure (cost_hooktest.go).
+var (
+	gitTime time.Duration
+	gitRuns int
+)
+
+// ask runs git in dir and gives its output and its exit code; -1 when it did not end by itself.
+func ask(ctx context.Context, git, dir string, input []byte, args ...string) ([]byte, int) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	c := exec.CommandContext(ctx, git, append(append([]string{"-C", dir}, settings...), args...)...)
+	c.Env = sys.EnvWithout(os.Environ(), []string{"LC_ALL", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"},
+		"LC_ALL=C", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
+	c.Stdin = bytes.NewReader(input)
+	c.WaitDelay = time.Second
+	sys.Hidden(c)
+	out, err := c.Output()
+	if gitRuns++; c.ProcessState != nil {
+		gitTime += c.ProcessState.UserTime() + c.ProcessState.SystemTime()
+	}
+	var ended *exec.ExitError
+	switch {
+	case err == nil:
+		return out, 0
+	case errors.As(err, &ended) && ended.Exited():
+		return out, ended.ExitCode()
+	}
+	return nil, -1
+}
+
+// openRepo finds the repository of the work tree whose top folder dir is.
+func openRepo(ctx context.Context, git, dir string) (*repo, error) {
+	out, code := ask(ctx, git, dir, nil, "rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir")
+	l := strings.Split(strings.TrimSuffix(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n"), "\n")
+	if code != 0 || len(l) != 3 || l[0] == "" {
+		return nil, errNoRepository
+	}
+	r := &repo{git: git, top: filepath.FromSlash(l[0]), gitDir: real(filepath.FromSlash(l[1])), common: filepath.FromSlash(l[2])}
+	if !filepath.IsAbs(r.common) {
+		r.common = filepath.Join(dir, r.common)
+	}
+	r.common = real(r.common)
+	a, err1 := os.Stat(dir)
+	b, err2 := os.Stat(r.top)
+	if err1 != nil || err2 != nil || !os.SameFile(a, b) {
+		return nil, errNoRepository
+	}
+	if _, in := under(r.top, r.gitDir); in {
+		return nil, errNoRepository
+	}
+	return r, r.learn(ctx)
+}
+
+// real is a path without links; the path itself where that cannot be told.
+func real(path string) string {
+	if p, err := filepath.EvalSymlinks(path); err == nil {
+		return p
+	}
+	return path
+}
+
+// learn forgets what git answered and reads the exceptions again.
+func (r *repo) learn(ctx context.Context) error {
+	r.known, r.inner = map[string]bool{}, map[string]bool{}
+	kept, ok := r.exceptions(ctx)
+	if !ok {
+		return errNoRepository
+	}
+	r.kept = kept
+	return nil
+}
+
+// exceptions are the values of kept.
+func (r *repo) exceptions(ctx context.Context) (map[string]bool, bool) {
+	out, code := ask(ctx, r.git, r.top, nil, "ls-files", "-z", "--cached", "--ignored", "--exclude-standard")
+	if code != 0 {
+		return nil, false
+	}
+	kept := map[string]bool{}
+	for _, f := range words(out) {
+		kept[f] = true
+		for _, d := range above(f) {
+			kept[d] = false
+		}
+	}
+	return kept, true
+}
+
+// submodules are the folders of the submodules .gitmodules names.
+func (r *repo) submodules(ctx context.Context) []string {
+	if _, err := os.Lstat(filepath.Join(r.top, ".gitmodules")); err != nil {
+		return nil
+	}
+	out, _ := ask(ctx, r.git, r.top, nil, "config", "-z", "--file", ".gitmodules", "--get-regexp", `^submodule\..*\.path$`)
+	var dirs []string
+	for _, e := range words(out) {
+		_, p, ok := strings.Cut(e, "\n")
+		if ok && p != "" && filepath.IsLocal(filepath.FromSlash(p)) {
+			dirs = append(dirs, strings.TrimSuffix(filepath.ToSlash(filepath.Clean(p)), "/")+"/")
+		}
+	}
+	return dirs
+}
+
+// learnIgnored asks git about paths it was not asked about. false: it did not answer.
+func (r *repo) learnIgnored(ctx context.Context, paths []string) bool {
+	if len(r.known)+len(paths) > maxKnown {
+		r.known = map[string]bool{}
+	}
+	var in bytes.Buffer
+	for _, p := range paths {
+		if _, known := r.known[p]; !known && p != "" {
+			in.WriteString(p)
+			in.WriteByte(0)
+		}
+	}
+	if in.Len() == 0 {
+		return true
+	}
+	// Without the index, which git would go through for each path; kept has what it would say.
+	out, code := ask(ctx, r.git, r.top, in.Bytes(), "check-ignore", "-z", "--stdin", "--no-index")
+	if code != 0 && code != 1 {
+		return false
+	}
+	for _, p := range paths {
+		if _, known := r.known[p]; !known {
+			r.known[p] = false
+		}
+	}
+	for _, p := range words(out) {
+		r.known[p] = true
+	}
+	return true
+}
+
+// skips tells whether git looks at nothing in a folder, by what is known of it.
+func (r *repo) skips(dir string) bool {
+	if _, kept := r.kept[dir]; kept {
+		return false
+	}
+	return r.inner[dir] || r.known[dir]
+}
+
+type verdict uint8
+
+const (
+	no    verdict = iota // the app does not show it
+	yes                  // it may
+	askIt                // git has to say
+)
+
+// verdict tells whether a change of path matters.
+func (r *repo) verdict(path string) verdict {
+	if _, kept := r.kept[path]; kept {
+		return yes
+	}
+	v := yes
+	for _, d := range above(path) {
+		if r.skips(d) {
+			return no
+		}
+		if _, known := r.known[d]; !known {
+			v = askIt
+		}
+	}
+	ignored, known := r.known[path]
+	switch {
+	case known && ignored:
+		return no
+	case !known || v == askIt:
+		return askIt
+	}
+	return yes
+}
+
+// above are the folders path is in, the outermost first, without top.
+func above(path string) []string {
+	var dirs []string
+	for i := 0; i < len(path)-1; i++ {
+		if path[i] == '/' {
+			dirs = append(dirs, path[:i+1])
+		}
+	}
+	return dirs
+}
+
+func words(b []byte) []string {
+	s := strings.TrimSuffix(string(b), "\x00")
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, "\x00")
+}
+
+// under is path relative to dir, with slashes, when it is dir ("") or in it.
+func under(path, dir string) (string, bool) {
+	if len(path) < len(dir) || !samePath(path[:len(dir)], dir) {
+		return "", false
+	}
+	rest := path[len(dir):]
+	switch {
+	case rest == "":
+		return "", true
+	case os.IsPathSeparator(rest[0]):
+		return filepath.ToSlash(rest[1:]), true
+	case os.IsPathSeparator(dir[len(dir)-1]):
+		return filepath.ToSlash(rest), true
+	}
+	return "", false
+}
+
+// inGitDir tells whether the app shows something of the file at rel in a git folder. own: it is the
+// work tree's own folder, not only the repository's.
+func inGitDir(rel string, own bool) bool {
+	first, rest, deeper := strings.Cut(rel, "/")
+	base := rel[strings.LastIndexByte(rel, '/')+1:]
+	if strings.HasSuffix(base, ".lock") {
+		return false
+	}
+	switch first {
+	case "", "objects", "lfs", "hooks", "modules", "branches", "description", "gc.pid", "gc.log",
+		// They say again what refs do, or nothing the app shows.
+		"FETCH_HEAD", "ORIG_HEAD", "COMMIT_EDITMSG":
+		return false
+	case "logs":
+		// A stash that is not the last one is in no ref.
+		return rest == "refs/stash"
+	case "info":
+		return rest == "exclude"
+	case "rebase-merge", "rebase-apply", "sequencer":
+		// That there is one is shown, not how far it is: HEAD and the index tell that.
+		return own && !deeper
+	case "refs", "packed-refs", "reftable", "config", "config.worktree", "shallow", "HEAD":
+		return true
+	case "worktrees":
+		// Another worktree: that it is there, and its branch.
+		_, file, in := strings.Cut(rest, "/")
+		return !in && rest != "" || file == "HEAD" || file == "locked" || file == "gitdir"
+	}
+	if strings.HasPrefix(first, "fsmonitor--daemon") || strings.HasPrefix(first, ".watchman-cookie-") {
+		return false
+	}
+	return own
+}
