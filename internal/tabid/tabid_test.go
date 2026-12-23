@@ -824,6 +824,8 @@ func TestOrigin(t *testing.T) {
 // The variables of a multiplexer are the hook's own only inside that multiplexer's server
 // (AhMunGa/simple-term#1590).
 func TestMuxInherited(t *testing.T) {
+	// No tool of this machine: a Zellij or a tmux that runs here would be asked for its clients.
+	t.Setenv("PATH", t.TempDir())
 	p := func(pid, ppid int, comm, args string) fake {
 		return fake{sys.Proc{Pid: pid, Ppid: ppid, Comm: comm}, args, "", nil}
 	}

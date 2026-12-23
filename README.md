@@ -536,7 +536,7 @@ its own:
 
 | Agent | Whose the prompt is | That it stands, and that it was answered |
 |---|---|---|
-| Claude Code | `agent_id` | its session file says that a prompt stands and since when, not whose: one that came up after the call is the call's. The sub-agent's transcript has the result of a call you refused |
+| Claude Code | `agent_id` | its session file says that a prompt stands and since when, not whose: one that came up after the call is the call's. A call made while another's prompt stands is told when a new one comes up, or after a minute: the first may have been allowed and run on. The sub-agent's transcript has the result of a call you refused |
 | Codex (0.177.4, 0.180.0) | `agent_id`; one older than 0.177.4 gives none: its request stays its session's | the hook holds it, then the prompt has it. The sub-agent's rollout says that you refused; a call you allowed there is not to be seen before it ends (after 10 s at most for one that goes on) |
 | OpenCode (2.6.7) | the child session | the hook holds it beside the prompt; the plugin tells of every answer |
 | Antigravity CLI (1.6.3) | a conversation that another one started | the pane: a strip with the command above the input. It gives up on a sub-agent's call by itself after 60 s without an answer, and does not run it |
@@ -1436,8 +1436,9 @@ plugins/antigravity/                   Antigravity CLI (plugin.json, hooks.json)
 plugins/copilot/                       GitHub Copilot CLI (plugin.json, hooks.json)
 plugins/opencode/                      OpenCode 2.x (package.json, index.js, tui.js)
 cmd/simpleterm-hook/                   the program's commands
-internal/hook/                         what a hook does; usage asks; simpleterm ask. agents.go: what an agent's file
-                                       (agent_*.go) answers; subwait.go: a sub-agent's request, for all of them
+internal/hook/                         what a hook does; usage asks; simpleterm ask. agents.go: what the engine asks of an
+                                       agent; agent_*.go: one agent each, all that differs between them (a new agent
+                                       is a file and a line in agents.go); subwait.go: a sub-agent's request
 internal/wire/, jsonx/, text/          the event format and its encryption; JSON; reading a message's text
 internal/links/, tabid/, usage/        link files and HTTP; the terminal tab; limits and their cache
 internal/ctl/                          ctl: OpenCode's background service for the app
