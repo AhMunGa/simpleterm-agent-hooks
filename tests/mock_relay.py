@@ -311,6 +311,9 @@ class LocalServer(ThreadingHTTPServer):
     """A server on a loopback address. HTTPServer's own bind looks the address's name up (socket.getfqdn), which takes
     half a minute on a machine whose lookups time out (GitHub's macOS runners)."""
 
+    # Several agents connect at once; of Python's 5 waiting ones a busy machine turned some away.
+    request_queue_size = 128
+
     def server_bind(self):
         socketserver.TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[0], self.server_address[1]

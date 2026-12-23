@@ -11712,6 +11712,8 @@ class LocalServer(http.server.ThreadingHTTPServer):
     """A server on a loopback address, without the name lookup of HTTPServer's own bind (socket.getfqdn): half a minute
     on a machine whose lookups time out."""
 
+    request_queue_size = 128  # as mock_relay's
+
     def server_bind(self):
         socketserver.TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[0], self.server_address[1]
