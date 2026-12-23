@@ -1,0 +1,12 @@
+{
+  "name": "simpleterm",
+  "version": "1.0.0",
+  "description": "Tells the SimpleTerm app on your phone or tablet when Codex waits for you, finishes or fails, and takes your answers",
+  "hooks": "./hooks/hooks.json",
+  "interface": {
+    "displayName": "SimpleTerm",
+    "shortDescription": "Alerts and approvals from Codex on your phone or tablet",
+    "developerName": "AhMunGa",
+    "websiteURL": "https://github.com/AhMunGa/simpleterm-agent-hooks"
+  }
+}

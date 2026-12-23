@@ -28,13 +28,10 @@ func New(agent, mode string) *Hook {
 	}
 	h := &Hook{Agent: agent, Mode: mode, StDir: filepath.Join(home, ".simpleterm"), T0: time.Now(), Rid: wire.RandHex(8)}
 	if agent == "claude" {
-		// Grok Build runs Claude Code plugins' hooks: it sets GROK_HOOK_EVENT. GitHub Copilot
-		// CLI loads a Claude Code plugin given to it (--plugin-dir): it sets COPILOT_CLI=1,
-		// and then this is Copilot, never a Claude Code wait.
-		if os.Getenv("COPILOT_CLI") == "1" {
-			h.Agent, h.Mode = "copilot", ""
-		} else if os.Getenv("GROK_HOOK_EVENT") != "" {
-			h.Agent = "grok"
+		// Another agent that was given Claude Code's hooks, as Grok Build takes them from Claude
+		// Code's settings, has its own from us: these do nothing there, or it would tell all twice.
+		if os.Getenv("COPILOT_CLI") == "1" || os.Getenv("GROK_HOOK_EVENT") != "" {
+			return nil
 		}
 	}
 	h.App = apps[h.Agent]

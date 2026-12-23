@@ -18,8 +18,8 @@ Hooks that connect a coding agent on your server to the SimpleTerm iPad/phone SS
   agents' approval card) and on its terminal, and gets the first answer as its exit code.
 
 One repository serves six agents: Claude Code, Codex, GitHub Copilot CLI, Antigravity CLI, Grok Build
-and OpenCode 2.x, on macOS, Linux, Windows and the BSDs. The plugins only name the hooks. The work is
-done by one program, `simpleterm-hook`, in `~/.simpleterm/bin`. It is not a service: every hook starts
+and OpenCode 2.x, on macOS, Linux, Windows and the BSDs. Each agent gets a small file that only names
+the hooks. The work is done by one program, `simpleterm-hook`, in `~/.simpleterm/bin`. It is not a service: every hook starts
 it, and it ends by itself.
 
 ## What each agent supports
@@ -54,10 +54,7 @@ Windows: see [Windows](#windows).
 
 ## Install
 
-First the program, then the plugin of each agent you use. The SimpleTerm app can do both for you
-after asking; it does not edit your agents' settings files.
-
-### The program
+One line. The SimpleTerm app does the same when you turn it on for a server.
 
 macOS, Linux and the BSDs:
 
@@ -74,98 +71,80 @@ irm https://raw.githubusercontent.com/AhMunGa/simpleterm-agent-hooks/v0.19.1/scr
 The script takes the file for your system from the newest [release](https://github.com/AhMunGa/simpleterm-agent-hooks/releases),
 compares its SHA-256 with the release's `SHA256SUMS` and installs nothing when they differ. The program
 then puts itself into `~/.simpleterm/bin` as `simpleterm-hook-<version>`, and `simpleterm-hook` names the
-one in use (a link, on Windows a copy). You can also download the file yourself, make it executable
-and run `./<file> self-update --install`, or build it: `go build ./cmd/simpleterm-hook` (Go 1.27.4).
+one in use (a link, on Windows a copy). Then it runs `simpleterm-hook setup`. You can also download the file
+yourself, make it executable and run `./<file> self-update --install` and `./<file> setup`, or build it:
+`go build ./cmd/simpleterm-hook` (Go 1.27.4).
+
+### What setup does
+
+`simpleterm-hook setup` connects every coding agent that is on this host. It puts files of its own, with
+SimpleTerm's name, where the agent reads its user's hooks, and edits none of yours:
+
+| Agent | What is put there | From version |
+|---|---|---|
+| Claude Code | `~/.claude/skills/simpleterm/` (`hooks/hooks.json`, `.claude-plugin/plugin.json`) | 2.1.157 |
+| Codex | the plugin `simpleterm@simpleterm`, by Codex's own `plugin` commands, from `~/.simpleterm/codex/` | hooks: see below |
+| GitHub Copilot CLI | `~/.copilot/hooks/simpleterm.json` | 0.0.422 |
+| Antigravity CLI | `~/.gemini/config/plugins/simpleterm-antigravity/` | |
+| Grok Build | `~/.grok/hooks/simpleterm.json` | |
+| OpenCode | `~/.config/opencode/plugins/simpleterm/` | 2.0 |
+
+`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `GROK_HOME` and `XDG_CONFIG_HOME` (OpenCode) move the agent's folder;
+`status`, a later `setup` and `remove` find it again without the variable. An agent that is open
+takes them once you start it again (OpenCode, Antigravity and Grok Build at once). An agent you install later is
+connected by the next `setup`; the app and `self-update` run it.
+
+**What is yours stays.** `~/.simpleterm/setup.json` records each file that `setup` put somewhere, with its SHA-256 (folders below your home as `~/…`).
+Only such a file, unchanged since, or one that is to the byte what the program has built in is replaced or removed.
+Anything else with SimpleTerm's name (a hook or a skill of your own, a link, a marketplace) is left as it is, and `setup`
+says that it is in the way. What you turn off in an agent (its plugin, one hook, all hooks) stays off: `setup` and updates
+leave it so, and `status` says so.
+
+**Codex's approval.** Codex runs a hook only after its user approved it, and that approval is part of what you
+turn on with `setup`. Codex records it itself, over its own interface (`codex app-server`), in `config.toml` as its
+`/hooks` screen does: `setup` hands back the hashes that Codex lists, for this plugin's hooks alone and only when
+each is to the letter the one built into the program, and then asks Codex whether it runs them. No other
+hook is touched, and nothing is bypassed. Where it does not come through (an administrator's rules, a Codex without
+that interface) `setup` says that Codex is not connected. Codex binds an approval to every byte of a plugin; this
+one names no version of the program, so an update asks for nothing.
+
+```
+simpleterm-hook status     how each agent is connected
+simpleterm-hook setup      again: mends what is missing, writes nothing that is as it should be
+simpleterm-hook remove     takes SimpleTerm out of every agent; its files alone go, and hooks still open do nothing
+```
 
 **Without the program the hooks do nothing.** Every hook command ends with exit code 0, whether the
 program is missing, fails or crashes, and Antigravity's `PreToolUse` then answers
 `{"decision":"allow"}` (agy takes no answer for a denial), so its own permission rules decide.
 
-### The plugins
+### Notes on the agents
 
-Every command names a release by its tag, the newest one that changed the plugins. A release's tag never
-moves, so an agent keeps the plugin you installed, whatever is on `main`, until you install another
-release ([Update](#update)). The SimpleTerm app installs the release it was built with, by its commit.
-
-#### Claude Code
-
-```sh
-claude plugin marketplace remove simpleterm-agent-hooks
-claude plugin marketplace add "https://github.com/AhMunGa/simpleterm-agent-hooks.git#v0.19.1"
-claude plugin install simpleterm@simpleterm-agent-hooks
-```
-
-The first line only clears an old entry of this marketplace (a marketplace of the same name cannot
-be added from another source); with none it fails, and you go on. The hooks load in new sessions.
-In a running session, run `/reload-plugins`.
-
-#### Codex
-
-```sh
-codex plugin marketplace remove simpleterm-agent-hooks
-codex plugin marketplace add https://github.com/AhMunGa/simpleterm-agent-hooks --ref v0.19.1
-codex plugin add simpleterm@simpleterm-agent-hooks
-```
-
-The first line is the same clean-up as for Claude Code; with no old entry it fails, and you go on.
-
-**Trust the hooks once.** Codex does not run plugin hooks until you review them. Start `codex`;
-at **Hooks need review** choose **Trust all and continue** (or open `/hooks`). `codex exec` skips
-untrusted hooks without a message, so do this in the interactive `codex` first. Codex asks again
-only when a hook's command changes. The commands name no version and no plugin folder, so an update
-that changes only the program asks nothing.
-
-#### GitHub Copilot CLI
-
-```sh
-copilot plugin marketplace remove simpleterm-agent-hooks --force
-copilot plugin marketplace add "https://github.com/AhMunGa/simpleterm-agent-hooks.git#v0.19.1"
-copilot plugin install simpleterm-copilot@simpleterm-agent-hooks
-```
-
-The first line is the same clean-up as for Claude Code; with no old entry it fails, and you go on.
-
-Copilot reads its own catalog in this repository (`.github/plugin/marketplace.json`), which lists
-only `simpleterm-copilot`; Claude Code and Codex read `.claude-plugin/marketplace.json` and do not
-see it.
-
-The plugin is `simpleterm-copilot`, a folder of its own (`plugins/copilot`) with hooks in Copilot's
-own format: a session's prompts, the plan review (`exit_plan_mode`), its prompts and questions
-(`notification`), the end of a turn (`agentStop`), subagents, errors and the session's end.
-Copilot does not read `~/.claude`; do not give it the Claude Code plugin (if you do, the hook sees
-`COPILOT_CLI=1` and acts as this plugin, without waiting). Copilot's permission hook runs for every
-tool call, also for those that never prompt (read-only commands, already allowed ones), so the
-plugin does not register it yet and Copilot's permission prompts are alerts: answer them in the
-terminal. Errors that Copilot retries are no alerts; the turn that ends on one is.
+- **Claude Code** loads a plugin in `~/.claude/skills` with no install step (`/plugin` shows it as `skills-dir`). An
+  administrator can shut that place (`strictPluginOnlyCustomization`, `strictKnownMarketplaces`).
+- **Grok Build** also runs the hooks of Claude Code's settings and installed plugins, but does not look in
+  `~/.claude/skills`, so nothing comes twice. It has no hook that can approve a permission: its permission waits
+  are alerts only.
+- **GitHub Copilot CLI**: its permission hook runs for every tool call, also for those that never prompt
+  (read-only commands, already allowed ones), so it is not registered yet and Copilot's permission prompts are
+  alerts: answer them in the terminal. Errors that Copilot retries are no alerts; the turn that ends on one is.
+- **OpenCode 2.x** runs plugins in a shared background service, so ours sends alerts to linked devices but writes
+  nothing to the terminal. `index.js` runs in that service. `tui.js` runs in every OpenCode TUI and tells the service
+  which session the TUI shows, with that terminal tab's SimpleTerm marker and its tmux, screen, herdr or Zellij
+  pane. The service then sends a session's alerts and requests with the tab of the TUI that shows it, and keeps a
+  record for resuming a session that a SimpleTerm tab shows. A session that runs in another tab of the TUI is
+  marked so that the app does not move the row to it, and a session that several TUIs show at once is sent
+  without a tab. OpenCode 2.4 automations count as scheduled turns, as the schedules of 2.2 and 2.3 did. abduco and
+  dtach are not detected for OpenCode 2.x.
 
 #### Antigravity CLI (`agy`)
-
-```sh
-agy plugin install https://github.com/AhMunGa/simpleterm-agent-hooks/tree/v0.19.1/plugins/antigravity
-```
-
-If your `agy` does not take a GitHub folder, install from a copy:
-
-```sh
-mkdir -p -m 700 ~/.simpleterm
-git clone --depth 1 --branch v0.19.1 https://github.com/AhMunGa/simpleterm-agent-hooks ~/.simpleterm/src
-agy plugin install ~/.simpleterm/src/plugins/antigravity
-```
-
-Both ways install the same files into `~/.gemini/config/plugins/simpleterm-antigravity` (agy 1.5.4),
-and the plugin does not use the copy afterwards. The SimpleTerm app installs from the copy, which
-every agy takes.
-
-The plugin is `simpleterm-antigravity`, a folder of its own (`plugins/antigravity`): agy reads
-`plugin.json` and `hooks.json` at a plugin's top, and treats a folder with `.claude-plugin/` as a
-Claude Code plugin. Check that the hooks loaded with `agy -p "/hooks" --output-format json`.
 
 agy has one command per hook for every system, run by `sh` or, on Windows, by `cmd.exe`, so each
 command is written to work in both. agy reads `{}` or nothing from `PreToolUse` as a denial and a failed
 or timed-out hook as a failed tool call (measured), so that command answers `{"decision":"allow"}`
 whenever the program does not.
 
-agy has no hook for a prompt either. The plugin takes its `PreInvocation` hook, which runs before
+agy has no hook for a prompt either. Ours takes its `PreInvocation` hook, which runs before
 every model call, as a turn's start when `invocationNum` is 0: a person's prompt, a background
 command's report and a scheduled run all start that way (measured on 1.5.16 and 1.5.5). It sends the SSH
 tunnel `state` `running`; at a later call of the turn the hook ends at once. agy waits for this
@@ -193,53 +172,17 @@ it there. A plan for review (agy writes `plan.md` with `RequestFeedback`) is an 
 **Signing in over SSH.** With SSH variables set, agy keeps its sign-in in a file instead of the
 keychain (measured), so on a server you reach by SSH you sign in to agy there once.
 
-#### Grok Build
-
-Grok Build runs the hooks of Claude Code plugins that are enabled in `~/.claude/settings.json`.
-If the Claude Code plugin above is installed, **Grok already uses it**: install nothing more. The
-hook sees Grok's `GROK_HOOK_EVENT` and reports `grok-build` events. Otherwise:
-
-```sh
-grok plugin install "AhMunGa/simpleterm-agent-hooks@v0.19.1#plugins/simpleterm" --trust
-```
-
-Keep the quotes: zsh with `extendedglob` and csh read a bare `#`. Grok loads a plugin name once,
-so having both does not send alerts twice (and the hook drops a second copy of the same event
-anyway). Grok has no hook that can approve a permission, so its permission waits are alerts only.
-
-#### OpenCode 2.x
-
-```sh
-opencode plugin add "github:AhMunGa/simpleterm-agent-hooks#v0.19.1::path:plugins/opencode"
-```
-
-`opencode plugin add` records the plugin in `~/.config/opencode/opencode.json`. To leave that
-file alone, copy the folder instead: `plugins/opencode` to `~/.config/opencode/plugins/simpleterm/`.
-Use one way, not both (OpenCode refuses the same plugin id twice). OpenCode 2.x runs plugins in
-a shared background service, so the plugin sends alerts to linked devices but writes nothing to
-the terminal.
-
-The folder has two parts. `index.js` runs in that service. `tui.js` runs in every OpenCode TUI and
-tells the service which session the TUI shows, with that terminal tab's SimpleTerm marker and its
-tmux, screen, herdr or Zellij pane. The service then sends a session's alerts and requests with the tab of
-the TUI that shows it, and keeps a record for resuming a session that a SimpleTerm tab shows. A
-session that runs in another tab of the TUI is marked so that the app does not move the row to it,
-and a session that several TUIs show at once is sent without a tab. OpenCode 2.4 automations count
-as scheduled turns, as the schedules of 2.2 and 2.3 did. abduco and dtach are not detected for
-OpenCode 2.x.
-
 ## Pair with the SimpleTerm app
 
-The plugin sends no alerts until the app links this server. In SimpleTerm, connect a tab to the
-server, open the **Agents** panel and choose **Set up agent alerts**, then **Link this device**
-(relay push must be on in Settings > Notifications). The app writes one link file per device to
+No alert is sent until the app links this server. In SimpleTerm, connect a tab to the
+server, open the **Agents** panel and turn it on there (relay push must be on in Settings > Notifications). The app writes one link file per device to
 `~/.simpleterm/links/<linkId>.conf`, holding the relay address and the keys for that device, with `simpleterm-hook link put` over the SSH
 connection itself ([Admin commands](#admin-commands)).
 Revoking the link in the app stops delivery at the relay. Deleting the file stops the hook from
 sending.
 
 Status badges need no link: in a SimpleTerm session (`SIMPLETERM=1`) Claude Code shows them as
-soon as the plugin is installed.
+soon as `setup` has run.
 
 ### Through the SSH connection (inside tmux too)
 
@@ -597,7 +540,7 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
 > group READMEs); `#name` is an anchor `{#name}` in that file. To find one, start at
 > `docs/spec/README.md` (top level), go to the group README, then the file.
 
-- **Who sent it**: the format (`fmt`: 2), the plugin's version, the agent's version (from its
+- **Who sent it**: the format (`fmt`: 2), the program's version, the agent's version (from its
   transcript or rollout, `COPILOT_CLI_BINARY_VERSION`, or for OpenCode, Antigravity and Grok Build a
   cached `--version`, run in the background when the executable changes), the session and turn
   ids, the subagent, the working folder, the permission mode, a multiplexer (`tmux`, `screen`,
@@ -900,15 +843,17 @@ approval (the same request, card and notification buttons, with `app` `script` a
 
 | Command | What it does |
 |---|---|
-| `simpleterm-hook doctor [--json] [--send-test]` | says why no alert arrives: the program, every link (it asks each whether it takes this server), the agents' plugins, the usage asks, the terminal tab; it warns of a tmux package that can abort its server on a pane read (`tmux`, `el10_capture_pane_crash`, below). `--send-test` also sends a test alert |
-| `simpleterm-hook scan [--json]` | the agents on this host and their plugins, with each plugin's version: its install record's, else its own manifest's |
+| `simpleterm-hook doctor [--json] [--send-test]` | says why no alert arrives: the program, every link (it asks each whether it takes this server), how each agent is connected, the usage asks, the terminal tab; it warns of a tmux package that can abort its server on a pane read (`tmux`, `el10_capture_pane_crash`, below). `--send-test` also sends a test alert |
+| `simpleterm-hook setup [--json] [--if-on]` | connects every coding agent of this host ([What setup does](#what-setup-does)); `--if-on`: only where SimpleTerm is on already |
+| `simpleterm-hook status [--json]` | how each agent is connected; asks Codex itself whether it runs our hooks |
+| `simpleterm-hook remove [--json]` | takes SimpleTerm out of every agent |
 | `simpleterm-hook usage read [--json] [--agent <name>]` | the limits known on this host and the context of the open sessions; asks nobody |
 | `simpleterm-hook usage ask --agent <claude\|codex\|agy>` | asks the agent now, under the same conditions as at a turn's end |
 | `simpleterm-hook usage vendor --agent <claude\|codex\|grok\|agy>` | asks the vendor's usage address with the agent's sign-in on this host (agy: asks agy) |
 | `simpleterm-hook self-update [--check\|--rollback]` | installs the newest release, only tells, or goes back to the version before |
 | `simpleterm-hook image preview [--max <px>] [<file>]` | a smaller copy of an image file, made in memory: what the app shows of a picture before the file itself ([below](#image-preview)) |
 | `simpleterm-hook version [--json]` | the version; `--json` also lists the caps of the admin commands |
-| `simpleterm-hook state`, `setup`, `link put\|set\|rm`, `conf set`, `alerts set`, `reinstall set` | what the app reads and changes under `~/.simpleterm`, in JSON: [Admin commands](#admin-commands) |
+| `simpleterm-hook state`, `setup`, `link put\|set\|rm`, `conf set`, `alerts set` | what the app reads and changes under `~/.simpleterm`, in JSON: [Admin commands](#admin-commands) |
 | `simpleterm-hook ctl <command> --agent opencode --b64 <request>` | lets the app drive OpenCode's background service for a session: see [OpenCode control](#opencode-control-ctl) |
 
 ## Admin commands
@@ -924,28 +869,28 @@ by comparing versions:
 
 ```
 $ simpleterm-hook version --json
-{"v":1,"version":"0.19.1","caps":["admin-v1","state","link","conf","alerts","reinstall","setup"]}
+{"v":1,"version":"0.19.1","caps":["admin-v1","state","agents","link","conf","alerts"]}
 ```
 
 | Cap | Commands |
 |---|---|
 | `admin-v1` | the frame above |
 | `state` | `state [--json]` |
-| `setup` | `setup [--json]` |
+| `agents` | `setup`, `status`, `remove`, each with `--json`; `agents` and `setup` in `state` |
 | `link` | `link put`, `link set`, `link rm` |
 | `conf` | `conf set` |
 | `alerts` | `alerts set` |
-| `reinstall` | `reinstall set` |
 
 | Command | Standard input | Answer (besides `v`, `ok`) |
 |---|---|---|
-| `state` | none | `version`, `caps`, `os`; `binary`: the version `~/.simpleterm/bin/simpleterm-hook` runs (`""`: none); `dir`, `private`: `~/.simpleterm` is there, the user's alone; `source`, `agents`: as `scan --json`, an agent's `ref` being the commit, tag or branch its plugin follows by the agent's own record (`HEAD`: the default branch; absent: none, as for Antigravity's copy), and `not_ours` `true` when that record names another address than this repository's (a fork, a folder); `conf`, `alerts`, `reinstall`: a file each (below); `reinstallAgents`: the agents `reinstall` names, in the order of `scan` (`[]`: none, also for a file of a later format or over 4096 bytes); `values`: each key of `agent-hook.conf` that has a line, the value as read (`""`: an empty value; a byte that is not UTF-8 comes as U+FFFD, `conf` has the bytes); `settings`: `agent-hook.conf` as the hooks take it; `links`: `[{"id","state":"ok\|revoked\|invalid","why","kind":"relay\|tunnel","tunnelRouting","relay","symlink","private"}]`; `bells`: the sessions that alert now (as in a state), those that hold a place first, then the ones chosen last, 64 at most; `live`: the sessions known to live here, 64 at most, each `"<agent> <session> <waiting, running, idle or -> <terminal, ssh or -> <marker or ->"`: what it does now, with `+` and for how many seconds where that is known (`waiting`: a request stands at its window, also one no device was there to hear of; `-`: no more than its record says), where it began outside a tab of the app and a multiplexer, and where it runs. Nothing that was said in them, and none that has ended |
-| `setup` | none | `created`: `{"dir","alerts"}`. Makes `~/.simpleterm` (700, an existing one too) and `session-alerts` (`v=1` alone) when there is none |
+| `state` | none | `version`, `caps`, `os`; `binary`: the version `~/.simpleterm/bin/simpleterm-hook` runs (`""`: none); `dir`, `private`: `~/.simpleterm` is there, the user's alone; `setup`: `{"on":true}`, or `false` after `remove`, no `on` when nobody was asked here; `agents` (below), by reads alone; `conf`, `alerts`: a file each (below); `values`: each key of `agent-hook.conf` that has a line, the value as read (`""`: an empty value; a byte that is not UTF-8 comes as U+FFFD, `conf` has the bytes); `settings`: `agent-hook.conf` as the hooks take it; `links`: `[{"id","state":"ok\|revoked\|invalid","why","kind":"relay\|tunnel","tunnelRouting","relay","symlink","private"}]`; `bells`: the sessions that alert now (as in a state), those that hold a place first, then the ones chosen last, 64 at most; `live`: the sessions known to live here, 64 at most, each `"<agent> <session> <waiting, running, idle or -> <terminal, ssh or -> <marker or ->"`: what it does now, with `+` and for how many seconds where that is known (`waiting`: a request stands at its window, also one no device was there to hear of; `-`: no more than its record says), where it began outside a tab of the app and a multiplexer, and where it runs. Nothing that was said in them, and none that has ended |
+| `setup` | none | `version`, `on`, `agents` (below). Makes `~/.simpleterm` (700, an existing one too) and `session-alerts` (`v=1` alone) when there is none, remembers in `~/.simpleterm/setup.json` that SimpleTerm is on here and what it put where, and puts our files into each agent. `--if-on`: unless it is on already, it changes nothing and makes no file or folder |
+| `status` | none | the same, changing nothing; it starts Codex's, Claude Code's and OpenCode's commands |
+| `remove` | none | the same, after taking our files out of every agent and remembering that SimpleTerm is off here: a hook that an agent still runs does nothing from then on. `~/.simpleterm`, the program and the links stay |
 | `link put` | `{"linkId":"<32 hex>","conf":"<the file's text>"}` | `linkId`. Writes `links/<linkId>.conf` (600; `links` 700, made with `~/.simpleterm` when needed) and reads it back. The text must be a link file the hooks read, for that `linkId`: LF line ends and a final one, UTF-8, at most 4096 bytes and 512 per line |
 | `link set` | `{"linkId","tunnelRouting":true\|false}` | `linkId`, `changed`. The line the app changes after writing a link: whether the device takes the tunnel's route. It goes wherever it was and comes last, `tunnel_routing=1` (none for `false`). The file is 600 |
 | `link rm` | `{"linkId"}` or `{"linkIds":[...]}` (64 at most) | `removed`, `absent`: ids. Every id is checked before one file goes |
 | `conf set` | `{"set":{"<key>":"<value>",...}}`: a value as the app writes it, `null` or `""` for the default | `changed`, `file`, `values`, `settings`. Changes keys of `agent-hook.conf` (below) |
-| `reinstall set` | `{"add":["<agent>",...],"remove":["<agent>",...]}`, either or both, never one agent in both: `claude-code`, `codex`, `antigravity`, `grok-build`, `opencode` or `copilot-cli` | `changed`, `agents` (as `reinstallAgents`), `file`. Edits `reinstall` (below) |
 | `alerts set` | `{"agents":["<agent>",...],"set":[{"agent","sid","marker","level","at","by","byAt"},...],"places":0-3}`, at least one of them (32 agents, 16 sessions at most) | `changed`, `file`, `bells` (as in a state). The app's write of `session-alerts` (SimpleTerm `if/session-alerts-file#writing-app`): the agent lines that are missing, the level of each session with its pane's and sid's other lines removed (`at` defaults to now; a `marker` of `-` leaves the one the line has; `by` is `hand` or `written` with its time `byAt`, in seconds, for the app alone; one that is turned off stays so when it was only `written` to), and how many sessions of this server may alert in all. The level `default` removes the session's lines |
 
 A file in an answer is `{"exists","symlink","error","size","mode","data","cut"}`: its bytes in base64 (at most the
@@ -954,39 +899,41 @@ they are.
 
 **`conf set`.** The program changes `agent-hook.conf` itself, on the file as it is under the lock below, so
 the app sends only the keys it changes and never the file's bytes. Each key is one of
-[Configuration](#configuration) or `auto_update` (the app's own: `on` or `off`), its value what the app
+[Configuration](#configuration), its value what the app
 writes: `usage` `0` or `1`, a word key `on` or `off`, seconds without leading zeros within the app's range
 (`claude_wait`, `codex_wait`, `opencode_wait` 0-540, `agy_wait` 0-110, the others 0-86400). `poll_wait` is no
 key since 0.19.0 (`invalid-key`): a long poll is 25 seconds, and a line of it stays as any line the hooks do not read.
 The keys change one after another in the order of the program's key table (`usage`, `usage_ask`,
-`usage_ask_codex`, `claude_wait`, `codex_wait`, `opencode_wait`, `agy_wait`, `bg_done_after`,
-`codex_goal_check`, `done_delay`, `ask_delay`, `relay_cooldown`, `auto_update`), all or none, as the app's rules say
-(SimpleTerm `if/hook-conf-file#writing`, its write vectors W1-W29 in
+`claude_wait`, `codex_wait`, `opencode_wait`, `agy_wait`, `bg_done_after`,
+`codex_goal_check`, `done_delay`, `ask_delay`, `relay_cooldown`), all or none, as the app's rules say
+(SimpleTerm `if/hook-conf-file#writing`, its write vectors W1-W26 in
 [tests/fixtures/conf/write-vectors.json](tests/fixtures/conf/write-vectors.json)): a key's first line in
 the first 4096 bytes (the part the hooks read) becomes `key=value` with an LF, a comment on it moving to a
 line above; a key with no line gets one at the end when that stays within those bytes, else at the start
 (after a UTF-8 BOM). `null` removes the key's lines there, their comments staying, or writes its default when
-removing would move another key's line into or out of those bytes; never for `auto_update` (`invalid-value`):
-"not asked" is no answer, only a person removes that line. Every other byte stays: other lines'
+removing would move another key's line into or out of those bytes. Every other byte stays: other lines'
 CRLF, comments in another code page, keys it does not know, a missing final line end. A change that would
 move another key's line, or a reset of `done_delay` (no default to write) that would, is refused (`window`), and so is a file over 65536 bytes, before or after (`too-large`); a change of nothing
 writes nothing (`changed`: `false`).
 
-**`reinstall set`.** `~/.simpleterm/reinstall` names the agents whose plugin a run of the app removed and did not
-install again (SimpleTerm `if/link-files#reinstall-mark`); the hooks never open it. The program edits it as the app
-did, on the file as it is under the lock below, so the app sends only the agents it adds or removes: `v=1`, a line
-`agent=<agent>` for each agent named, in the order of `scan`, then the lines it does not know (another agent, another
-key) as they were, each once. A file whose first line is no `v=` line names nothing and is replaced at the next
-change; one of a later `v=` is never written (`later-format`), nor one over 4096 bytes, before or after
-(`too-large`). With no `agent=` line left the file goes (a symbolic link there goes itself, not the file it names).
-When the agents named stay the same nothing is written (`changed`: `false`).
+**`agents`.** One item for each agent of this host: `{"agent","state","why","daemon_off","bin"}`. `agent`: `claude-code`,
+`codex`, `antigravity`, `grok-build`, `opencode` or `copilot-cli`. `state`: `on` (all of ours is there as this program has
+it, and Codex runs it), `half` (some of it, or another form of it: `setup` mends that), `missing`, `off` (the user turned
+our hooks, or all hooks, off in the agent: `setup` writes nothing there and asks the agent nothing, and it is no failure) or
+`unknown` (its files could not be read). With `on`, `why` is absent or `partly-off` (some of our hooks are turned off in
+Codex or Grok Build). With the others it is what keeps the agent from `on`: `incomplete`, `not-approved` (Codex does not run our hooks),
+`no-command` (its command was not found, also not by the user's own shell), `command-failed`, `agent-too-old`,
+`not-ours` (something of the user's is at our path or has our name: it is left alone), `old-plugin`, a word of **Errors** (`permission`, `no-space`,
+`read-only`, `symlink`, `not-a-file`, `not-own`). An agent with more than one folder on record is `on` when it is in each.
+`setup` and `remove` do every agent they can and exit 1 when one is left; a run that broke off is mended by the next,
+and of two at once the second waits. New files are written before old ones go.
 
 **Files.** Every write is a new file in the same folder, synced, given its mode and renamed over the old one, so a
 hook reads the file before or after it, never a part. A file that is there keeps its mode (`session-alerts` and link
-files are always 600); a new one is 600. A symbolic link at `agent-hook.conf`, `session-alerts` or `reinstall` (a
+files are always 600); a new one is 600. A symbolic link at `agent-hook.conf` or `session-alerts` (a
 dotfiles checkout) is followed: the file it names is written and the link stays; a link to nothing, a
 folder or another user's file is refused (`dangling`, `not-a-file`, `not-own`). A link file and the `links`
-folder are never written through a symbolic link (`symlink`). `conf set`, `reinstall set`, `alerts set` and `setup`
+folder are never written through a symbolic link (`symlink`). `conf set`, `alerts set` and `setup`
 take `~/.simpleterm/run/write.lock` while they read, change and rename, and so does a hook that rewrites
 `session-alerts`, so neither loses the other's change; a hook waits 0.3 s for it at most. Only `setup` and `link put`
 make `~/.simpleterm`; the others answer `not-set-up` without it. On Windows a rename is `MoveFileEx` with
@@ -997,8 +944,7 @@ set: the new file takes the access list of its folder, the user's profile, as ev
 **Errors.** `bad-json` (no JSON object), `bad-request` (`field` names what is missing or wrong), `too-large`,
 `invalid-key`, `invalid-value` and `window` (`conf set`; `key` names the key),
 `invalid-linkId` (not 32 lowercase hex characters: never a path), `invalid-conf` (`why`: `too-large`,
-`encoding`, `final-lf`, `line`, `version`, `fields`, `relay`, `link`), `invalid-agent` (`reinstall set`: `agent`
-names it), `invalid-sid`, `invalid-marker`, `invalid-level`, `invalid-by`, `invalid-places` (`alerts set`), `later-format` (`session-alerts` or `reinstall` of a
+`encoding`, `final-lf`, `line`, `version`, `fields`, `relay`, `link`), `invalid-sid`, `invalid-marker`, `invalid-level`, `invalid-by`, `invalid-places` (`alerts set`), `later-format` (`session-alerts` of a
 later `v=`), `not-set-up`, `no-home`, `absent`, `not-a-link`, `symlink`, `dangling`, `not-a-file`, `not-own`, `busy` (the lock was held for
 2 s), `verify-failed` (the file did not read back as written) and `io` (`detail`: `permission`, `no-space`
 (the disk or your quota is full), `read-only`, `not-found`, `exists` or `failed`). `path` names a file under `~`.
@@ -1179,8 +1125,7 @@ to have it asked again. A keychain that is locked to the SSH session is `login_l
 agent that runs on the Mac's own screen asks again (above), within 5 minutes.
 
 **To turn asking off**, set `usage_ask=off` (or `0`, `no`, `false`, in any case) in
-`~/.simpleterm/agent-hook.conf`; to turn off only Codex's, set `usage_ask_codex=off`. Its limits still come
-from its rollout. To have a stopped version asked again, delete its line from
+`~/.simpleterm/agent-hook.conf`. Codex's limits still come from its rollout. To have a stopped version asked again, delete its line from
 `~/.simpleterm/run/ask.<agent>.off` (and `ask.<agent>.fail` if it names that version).
 
 ### Asking the vendor
@@ -1203,7 +1148,6 @@ opencode_wait=540 # the same for OpenCode
 agy_wait=0        # the same for Antigravity (commands, file writes and edits, reads outside the workspace, MCP calls); 0 (off) by default, at most 110
 usage=1           # 0: send no context or rate limits
 usage_ask=on      # off: never ask an agent for its limits
-usage_ask_codex=on # off: do not ask Codex (its app-server; see "Asking the agent for its limits")
 bg_done_after=600 # a pause with only shells/monitors left: done after this many seconds; 0: never
 codex_goal_check=5 # seconds to wait for a Codex /goal's next turn before sending done
 done_delay=3      # seconds a done waits for a newer event of the session (another Stop hook); 0: at once (default 3 on Claude Code and Grok Build, 0 on the others)
@@ -1289,43 +1233,21 @@ back to the default) and leaves the rest of the file as it is ([`conf set`](#adm
 
 ## Update
 
-The program: `~/.simpleterm/bin/simpleterm-hook self-update` (or the install command again). Hooks that
-are waiting keep running the version they started with. The version before stays for
-`self-update --rollback`.
-
-The plugins only change when a release changes the hooks they register. An agent's own update command
-stays on the release you installed, so take the install commands of the new release's README:
-
-| Agent | From one release to another |
-|---|---|
-| Claude Code | the three install lines: the first also uninstalls the old plugin |
-| Codex | the three install lines, then trust the changed hooks again in `codex` |
-| GitHub Copilot CLI | the three install lines: the first, with `--force`, also uninstalls the old plugin |
-| Antigravity | the install line: agy replaces its copy. From a copy of your own: `rm -rf ~/.simpleterm/src` first |
-| Grok Build | `grok plugin uninstall simpleterm --confirm`, then the install line (nothing to do when it uses the Claude Code plugin) |
-| OpenCode 2.x | `opencode plugin remove` with the package as you added it, its old tag included, then the install line |
-
-A plugin you turned off in Codex or Copilot CLI is on again after that.
-
-A plugin whose hooks need a newer program names that version in its hook commands
-(`simpleterm-hook hook <agent>@<version>`). A program below it reads each event and does nothing (no
-alert, no decision, exit 0; Antigravity gets `allow`) until `self-update` brings it up.
+`~/.simpleterm/bin/simpleterm-hook self-update`, or the install command again. Hooks that are waiting keep running
+the version they started with. The version before stays for `self-update --rollback`. The files in the agents'
+folders name no version and only change when a release changes the hooks; `self-update` then puts the new ones
+there.
 
 ## Uninstall
 
 ```sh
-claude plugin uninstall simpleterm@simpleterm-agent-hooks
-claude plugin marketplace remove simpleterm-agent-hooks
-codex plugin remove simpleterm@simpleterm-agent-hooks
-codex plugin marketplace remove simpleterm-agent-hooks
-agy plugin uninstall simpleterm-antigravity
-copilot plugin uninstall simpleterm-copilot@simpleterm-agent-hooks
-copilot plugin marketplace remove simpleterm-agent-hooks
-grok plugin uninstall simpleterm --confirm
-opencode plugin remove "github:AhMunGa/simpleterm-agent-hooks#v0.19.1::path:plugins/opencode"
+~/.simpleterm/bin/simpleterm-hook remove
+rm -rf ~/.simpleterm
 ```
 
-Run the lines for the agents you installed. To remove the program, the link files and the state too: `rm -rf ~/.simpleterm`, and revoke the link in the app.
+The first line takes SimpleTerm out of every agent. The second also deletes the program, the link files and the
+state; revoke the link in the app. What the agents keep themselves stays: Codex the approvals in its
+`config.toml` (`[hooks.state."simpleterm@simpleterm:…"]`), which count for nothing without the plugin.
 
 ## Windows
 
@@ -1453,21 +1375,17 @@ Windows: which tab looks at a tmux, herdr or Zellij pane, and the watch on the C
 ## Layout
 
 ```
-.claude-plugin/marketplace.json        marketplace (read by both Claude Code and Codex)
-.github/plugin/marketplace.json        Copilot CLI catalog (simpleterm-copilot only)
 .github/workflows/                     tests; a tag's release with the program for every system
 .githooks/pre-push                     opt-in: scripts/pre-pr-check.sh before every push (Development)
-plugins/simpleterm/                    Claude Code, Codex and Grok Build (manifests and hooks files)
-plugins/antigravity/                   Antigravity CLI (plugin.json, hooks.json)
-plugins/copilot/                       GitHub Copilot CLI (plugin.json, hooks.json)
-plugins/opencode/                      OpenCode 2.x (package.json, index.js, tui.js)
+plugins/                               what each agent is given, one folder per agent, built into the program (plugins.go)
 cmd/simpleterm-hook/                   the program's commands
 internal/hook/                         what a hook does; usage asks; simpleterm ask. agents.go: what an agent's file
                                        (agent_*.go) answers; subwait.go: a sub-agent's request, for all of them
 internal/wire/, jsonx/, text/          the event format and its encryption; JSON; reading a message's text
 internal/links/, tabid/, usage/        link files and HTTP; the terminal tab; limits and their cache
 internal/ctl/                          ctl: OpenCode's background service for the app
-internal/admin/, sys/, version/        scan, doctor, self-update, the admin commands; the system; the version
+internal/setup/                        setup, status, remove: one type per agent (agents.go), Codex's registration and approval (codex.go)
+internal/admin/, sys/, version/        doctor, self-update, the admin commands; the system; the version
 scripts/                               build-release.sh, release-notes.py, release-check.py, ci.py, pre-pr-check.sh, install.*
 tests/                                 tests of the program, the hook commands and the OpenCode plugin
 ```
@@ -1540,20 +1458,18 @@ gets, byte for byte. After a deliberate change, `python3 -I tests/run_tests.py -
 publishes the program for every system with `SHA256SUMS`, and the section becomes the release's notes
 (`scripts/release-notes.py`: links to README.md point at the tag, "Full history" at `CHANGELOG.md` on `main`).
 Before pushing the tag, run `scripts/mac-check.sh` at its commit: a release refuses a commit without a pass on a Mac.
-It first runs `scripts/release-check.py` on the tag: a tag that does not name the version of `version.go`, a
-manifest ahead of it, plugins that changed under their old version, or no notes for it in `CHANGELOG.md` fail there,
-before anything is built, and no release goes out. Run `python3 -I scripts/release-check.py v<version>` before pushing the tag: a pushed tag stays, as the repository's
+It first runs `scripts/release-check.py` on the tag: a tag that does not name the version of `version.go`, install
+commands in this README that name another release, or no notes for it in `CHANGELOG.md` fail there, before anything is
+built, and no release goes out. Run `python3 -I scripts/release-check.py v<version>` before pushing the tag: a pushed tag stays, as the repository's
 rules let no `v*` tag move or go. After a failed one, fix `main`, raise the version to the next patch number everywhere
-the failed one stands (`version.go`, the `CHANGELOG.md` heading and, in a release of the plugins, the manifests and the
-commands of this README) and tag that; the number without a release is skipped. The tag has to be on `main`. A release
-is one of two kinds:
+the failed one stands (`version.go`, the `CHANGELOG.md` heading, the install commands of this README) and tag that; the
+number without a release is skipped. The tag has to be on `main`.
 
-- **The program alone**, when only the program changed and the hooks the plugins register stay as they are: raise
-  `version.go`, write the `CHANGELOG.md` section, push the tag. The manifests keep their version and this README its
-  tag, so no agent's plugin is updated for it and Codex asks for no new trust; `self-update`, the install command and
-  the SimpleTerm app (once it pins the release) bring the new program.
-- **The plugins**, when what they register or ship changed: raise `version.go`, `version` in every manifest and the
-  tag in the commands of this README to the same version, write the `CHANGELOG.md` section, push the tag.
+**What the agents are given (`plugins/`)** is part of the program and names no version, so a release that does not
+change the hooks changes no file on any server. Codex's plugin keeps the version 1.0.0 for good: Codex asks for
+approval again when a byte of it changes. `scripts/release-check.py` fails on either. From the second public release
+whose hooks differ, the program also needs the SHA-256 of the files of the one before (`wasOurs` in `internal/setup`):
+a host that lost `~/.simpleterm/setup.json` has them, and without it they count as the user's.
 
 **The `CHANGELOG.md` section** is the release's notes, so it is written for the people who use the hooks: one bullet
 per feature or fix, on one line, that alone tells what was added or fixed. Lead with the change in bold and say
@@ -1566,10 +1482,7 @@ request, `CHANGELOG.md`-only ones too; a correction goes under `## Unreleased`. 
 `python3 -I scripts/release-check.py --pin <version>` prints the line that pins it (`tests/run_tests.py` fails while a
 release before the version of `version.go` has none). Changes not released yet go under `## Unreleased`, at the top.
 
-The manifests always name one version, never above `version.go` in SemVer order and one that has a section in
-`CHANGELOG.md`, and the commands of this README name its tag (`scripts/release-check.py` fails otherwise). The
-SimpleTerm app pins one release: the program by the SHA-256 of its files, the plugins by the last commit that changed
-them (SimpleTerm `if/hook-binary#deploy`).
+The SimpleTerm app pins one release: the program by the SHA-256 of its files (SimpleTerm `if/hook-binary#deploy`).
 
 ## License
 

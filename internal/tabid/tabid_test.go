@@ -833,6 +833,8 @@ func TestOrigin(t *testing.T) {
 // (AhMunGa/simple-term#1590).
 func TestMuxInherited(t *testing.T) {
 	t.Setenv("PATH", t.TempDir()) // no tmux or Zellij of this machine answers for the made-up panes
+	// (zellij itself is asked for its clients: never those of a session that runs on this host.)
+	t.Setenv("ZELLIJ_SOCKET_DIR", t.TempDir())
 	p := func(pid, ppid int, comm, args string) fake {
 		return fake{sys.Proc{Pid: pid, Ppid: ppid, Comm: comm}, args, "", nil}
 	}

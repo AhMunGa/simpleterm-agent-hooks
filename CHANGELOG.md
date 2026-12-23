@@ -12,6 +12,15 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 
 ## Unreleased
 
+- **One command connects every coding agent:** `simpleterm-hook setup`, which the install script runs for you ([README](README.md#what-setup-does)).
+- **`simpleterm-hook status` says how each agent is connected,** and `remove` takes SimpleTerm out of all of them; only its own files go.
+- **What you turn off in an agent stays off:** its plugin, one hook or all hooks; setup and updates leave it so, and `status` says so.
+- **A hook, skill or marketplace of your own with SimpleTerm's name is never touched:** setup goes by a record of what it put there.
+- **Codex needs no separate step:** its approval of our hooks is part of setup, and an update asks for it no more.
+- **Grok Build has a file of its own:** no more error lines about Claude Code's events in its hook list.
+- **Copilot CLI and Codex tell a finished turn once:** with the plugin and a hooks file both there, it came twice.
+- **One key turns every usage ask off:** `usage_ask=off`, for Codex too; `usage_ask_codex` is gone.
+- **The plugin commands of each agent, `scan` and `reinstall set` are gone:** `setup` replaces them, and takes the old plugins away.
 - **A push for an MCP tool says that it has arguments:** it named the tool alone, and now gives how many characters they are.
 - **A subagent's approval shows in the app,** with its whole command; however many ask, their session alerts once ([README](README.md#what-it-sends)).
 - **A worker session can alert you when you want it to:** switch its bell on in the app or write to it there; without that it stays silent.
