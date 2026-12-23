@@ -1479,8 +1479,10 @@ tests/win-remote.sh <ssh target>               # the cases on a Windows PC
 ```
 
 **Before a pull request**, run what CI runs, once:
-`go vet ./... && go test -race ./... && python3 -I tests/run_tests.py --jobs 4`. CI runs it on Linux, macOS and
-Windows (one `test` job each, about 10 minutes), so a fault found there costs a push and a wait. `tests/run_tests.py` checks
+`go vet ./... && go test -race ./... && python3 -I tests/run_tests.py --jobs 4`. CI runs it on Linux and
+Windows (one `test` job each, about 10 minutes), so a fault found there costs a push and a wait. On a Mac,
+`scripts/mac-check.sh` runs it at a commit and tells GitHub (the commit status `macos`), which `ci-ok` asks of a pull
+request's last commit; `--tell` tells of a commit that passed before it was pushed. `tests/run_tests.py` checks
 `CHANGELOG.md` (below) and the versions too, after a build and minutes of cases; `scripts/release-check.py` checks
 them alone in under a second, and `scripts/pre-pr-check.sh` runs it, then `go vet` and `go test -race` unless the
 change is docs only, as CI decides it (`scripts/ci.py local`: from where the branch left `origin/main` to the
@@ -1492,11 +1494,11 @@ agents.
 changes only `README.md`, `AGENTS.md`, `CLAUDE.md`, `CHANGELOG.md` or files under `docs/` skips the test and
 build jobs and runs only the release rules, in under a minute; one other file, a push to `main` or a run by hand
 runs every job (`scripts/ci.py changes` reads the files from the pull request's merge commit). The job `test` runs
-`go vet`, `go test -race` and `tests/run_tests.py`, one after the other, once on each system, so a run asks for one
-macOS runner at most: GitHub gives an account few at a time, and a second one asked for at once was left waiting past
-its limit and failed `main` with nothing broken (`t_ci_gate` fails a workflow that would ask for two). The job `ci-ok`
-sums the run up: it passes when every job passed or was skipped for a docs-only pull request, and fails on a
-failed or cancelled job or any other skip. Being there and decided on every run, it is the one status check to
+`go vet`, `go test -race` and `tests/run_tests.py`, one after the other, on Linux and on Windows. On `main` and in a run
+by hand `test-macos` does the same on a clean Mac of GitHub's, when there is one: nothing waits for it, as GitHub had none
+for 56 of 115 jobs in three days (`t_ci_gate` holds a run to asking for one at most). The job `ci-ok`
+sums the run up: it passes when every job passed or was skipped for a docs-only pull request and the request's last
+commit passed on a Mac (above), and fails on a failed or cancelled job or any other skip. Being there and decided on every run, it is the one status check to
 require on `main` (branch protection), docs-only pull requests included. A newer push to a pull request cancels the
 run it replaces; no run on `main` is cancelled or left waiting, so every commit there gets its own verdict.
 
@@ -1524,6 +1526,7 @@ gets, byte for byte. After a deliberate change, `python3 -I tests/run_tests.py -
 `internal/version/version.go` and a section for it in `CHANGELOG.md`: `release-binaries.yml` tests, builds and
 publishes the program for every system with `SHA256SUMS`, and the section becomes the release's notes
 (`scripts/release-notes.py`: links to README.md point at the tag, "Full history" at `CHANGELOG.md` on `main`).
+Before pushing the tag, run `scripts/mac-check.sh` at its commit: a release refuses a commit without a pass on a Mac.
 It first runs `scripts/release-check.py` on the tag: a tag that does not name the version of `version.go`, a
 manifest ahead of it, plugins that changed under their old version, or no notes for it in `CHANGELOG.md` fail there,
 before anything is built, and no release goes out. Run `python3 -I scripts/release-check.py v<version>` before pushing the tag: a pushed tag stays, as the repository's

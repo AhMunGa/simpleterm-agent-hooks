@@ -11311,8 +11311,9 @@ def t_ci_gate(s):
     """CI (test.yml, scripts/ci.py): a pull request that changes only docs (README.md, AGENTS.md, CLAUDE.md,
     CHANGELOG.md, docs/) skips the test and build jobs and still runs the release rules; anything else runs every job;
     ci-ok passes only when every job passed or was skipped that way, so it is the one check to require on main. A
-    newer push to a pull request cancels its run, and no run on main is cancelled. test runs go vet, go test -race and
-    the hook cases in one job per system, so a run asks for one macOS runner at most. Before a push,
+    newer push to a pull request cancels its run, and no run on main is cancelled. GitHub's macOS job runs on main and by
+    hand, one machine at most, and ci-ok does not need it: it asks for a commit's pass on a Mac (ci.py mac), as a release
+    does of its tag's. Before a push,
     scripts/pre-pr-check.sh decides the same way (ci.py local): the release rules always, go vet and go test unless only
     docs changed."""
     for files, want, name in [
@@ -11367,6 +11368,22 @@ def t_ci_gate(s):
     ]:
         got = CI.gate_faults(n, skippable)
         s.check("ci-ok: %s" % name, sorted(f.split(":")[0] for f in got) == sorted(want), "\n".join(got))
+
+    def told(*statuses):
+        return {"state": "pending", "statuses": [{"context": c, "state": st} for c, st in statuses]}
+
+    for status, want, name in [
+        (told(("macos", "success")), None, "a pass on a Mac"),
+        (told(("other", "failure"), ("macos", "success")), None, "a pass beside another status"),
+        (told(("macos", "failure")), "is failure", "a failure"),
+        (told(("macos", "pending")), "is pending", "not done yet"),
+        (told(("macos-14", "success")), "no status", "another context"),
+        (told(), "no status", "none"),
+        ({"message": "Not Found"}, "did not tell", "an error for an answer"),
+        (None, "did not tell", "no answer"),
+    ]:
+        got = CI.mac_fault(status)
+        s.check("ci mac: %s" % name, got is None if want is None else want in (got or ""), str(got))
 
     git_bin = shutil.which("git")
     if not git_bin:
@@ -11589,7 +11606,7 @@ def t_ci_gate(s):
     at = [test.index(l) if l in test else -1 for l in ("- name: Go vet", "run: go vet ./...", "- name: Go test (-race)",
                                                         "run: go test -race ./...", "- name: Hook tests")]
     s.check("ci workflow: test, one job per system: go vet, go test -race, then the hook cases, each a step by its name",
-            "os: [ubuntu-latest, macos-latest, windows-latest]" in test and "fail-fast: false" in test
+            "os: [ubuntu-latest, windows-latest]" in test and "fail-fast: false" in test
             and job_key(jobs.get("test", []), "runs-on") == "${{ matrix.os }}" and -1 not in at and at == sorted(at)
             and any("tests/run_tests.py --jobs 4" in l for l in test[at[-1]:]), "\n".join(test))
     s.check("ci workflow: at most one macOS runner per run (a second one, left waiting, failed main with nothing broken)",
@@ -11616,14 +11633,28 @@ def t_ci_gate(s):
     s.check("ci workflow: changes decides from the merge commit and its parents",
             "fetch-depth: 2" in changes and "run: python3 -I scripts/ci.py changes" in changes
             and "code: ${{ steps.changes.outputs.code }}" in changes and "id: changes" in changes, changes)
-    s.check("ci workflow: no job but those and ci-ok", sorted(jobs) == sorted(["changes", "release-check", "ci-ok"] + gated), str(sorted(jobs)))
+    mac = jobs.get("test-macos", [])
+    s.check("ci workflow: GitHub's Mac never on a pull request, and nothing waits for it",
+            job_key(mac, "if") == "github.event_name != 'pull_request' && needs.changes.outputs.code == 'true'"
+            and job_key(mac, "runs-on") == "macos-latest" and job_key(mac, "continue-on-error") == "true"
+            and not any("test-macos" in (job_key(l, "needs") or "") for l in jobs.values()), "\n".join(mac))
+    s.check("ci workflow: no job but those and ci-ok", sorted(jobs) == sorted(["changes", "release-check", "ci-ok", "test-macos"] + gated), str(sorted(jobs)))
     ok = jobs.get("ci-ok", [])
-    s.check("ci workflow: ci-ok needs every other job and always runs (a required check that is skipped counts as passed)",
-            job_key(ok, "if") == "always()" and sorted(re.findall(r"[\w-]+", job_key(ok, "needs") or "")) == sorted(j for j in jobs if j != "ci-ok")
+    s.check("ci workflow: ci-ok needs every other job but GitHub's Mac and always runs (a required check that is skipped counts as passed)",
+            job_key(ok, "if") == "always()" and sorted(re.findall(r"[\w-]+", job_key(ok, "needs") or ""))
+            == sorted(j for j in jobs if j not in ("ci-ok", "test-macos"))
             and job_key(ok, "strategy") is None and job_key(ok, "name") is None, str(ok))
     line = next((l for l in ok if "scripts/ci.py ok" in l), "")
     s.check("ci workflow: ci-ok judges by scripts/ci.py, the jobs it may find skipped those that run only for code",
             sorted(line.split("scripts/ci.py ok", 1)[-1].split()) == gated and any(l.strip() == "NEEDS: ${{ toJSON(needs) }}" for l in ok), str(ok))
+    steps = "\n".join(ok)
+    s.check("ci workflow: ci-ok asks a code pull request's last commit for a pass on a Mac, whatever the other jobs said",
+            "if: always() && github.event_name == 'pull_request' && needs.changes.outputs.code == 'true'" in steps
+            and "COMMIT: ${{ github.event.pull_request.head.sha }}" in steps
+            and 'commits/$COMMIT/status" | python3 -I scripts/ci.py mac' in steps, steps)
+    release = (ROOT / ".github" / "workflows" / "release-binaries.yml").read_text(encoding="utf-8")
+    s.check("ci workflow: a release asks its tag's commit for a pass on a Mac",
+            'commits/$(git rev-parse HEAD)/status" | python3 -I scripts/ci.py mac' in release and "statuses: read" in release, release)
     dev = (ROOT / "README.md").read_text(encoding="utf-8").split("## Development", 1)[-1]
     s.check("ci workflow: README.md's Development names the docs a pull request may change and skip the jobs",
             all("`%s`" % d in dev for d in CI.DOC_FILES + CI.DOC_DIRS) and "`ci-ok`" in dev, dev[:200])
