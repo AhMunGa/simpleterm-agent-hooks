@@ -8652,6 +8652,12 @@ def t_sub_asks(s):
     def ends(ctl=None):
         return [((r.get("plain_json") or {}).get("res") or {}).get("out") for r in ingests(s, "resolved", ctl)]
 
+    def over(relay, tunnel):
+        """So many ends came to each, and a moment later no more."""
+        wait_for(lambda: len(ends()) >= relay and len(ends(tctl)) >= tunnel, 10)
+        time.sleep(0.5)
+        return len(ends()) == relay and len(ends(tctl)) == tunnel
+
     def both():
         return "relay %s %s, tunnel %s %s, log %s" % (asked(), ends(), asked(tctl), ends(tctl), s.log_text()[-500:])
 
@@ -8697,7 +8703,7 @@ def t_sub_asks(s):
         wait_for(lambda: ends() and len(ends(tctl)) >= 2, 10)
         s.settle("copilot: the prompt was answered")
         s.check("sub asks: copilot, both are taken back once it is answered, the sub-agent still at work",
-                len(ends()) == 1 and len(ends(tctl)) == 2, both())
+                over(1, 2), both())
         a, k = cp("agentStop", kid, stopReason="end_turn")
         s.run(*a, **k)
         setup()
@@ -8745,7 +8751,7 @@ def t_sub_asks(s):
         s.check("sub asks: grok, the session goes on beside it", not ends(), both())
         tool(gkid, "PostToolUse", "post_tool_use", "call_sub2", "rm -rf build")
         s.settle("grok: the call ran")
-        s.check("sub asks: grok, both are taken back once the call ran", len(ends()) == 1 and len(ends(tctl)) == 2, both())
+        s.check("sub asks: grok, both are taken back once the call ran", over(1, 2), both())
 
         # --- Codex: the hook waits on the app, and the session's turn ends beside the sub-agent.
         setup(conf={"codex_wait": 60})
@@ -8766,7 +8772,7 @@ def t_sub_asks(s):
         except subprocess.TimeoutExpired:
             p.kill()
         s.settle("codex: the sub-agent's end")
-        s.check("sub asks: codex, both are taken back at its end", len(ends()) == 1 and len(ends(tctl)) == 2, both())
+        s.check("sub asks: codex, both are taken back at its end", over(1, 2), both())
 
         # --- Antigravity CLI: every call is followed, and the pane shows whose window stands.
         chain = {100: {"ppid": 90, "comm": "sh"}, 90: {"ppid": 80, "comm": "agy", "args": "agy"}, 80: {"ppid": 70, "comm": "-zsh"},
@@ -8798,7 +8804,7 @@ def t_sub_asks(s):
         write(root / "screens" / "last", AGY_WORK)
         s.run("agy", json.dumps({"conversationId": "sa-main", "workspacePaths": ["/w/p"], "invocationNum": 1}), env, args=("PreInvocation",))
         s.settle("agy: the windows closed")
-        s.check("sub asks: agy, both are taken back", len(ends()) == 1 and len(ends(tctl)) == 2, both())
+        s.check("sub asks: agy, both are taken back", over(1, 2), both())
         env, root = agy("own", AGY_WINDOW)
         s.check("sub asks: agy, the session's own window rings with its command", asked() == [("npm test", None)]
                 and asked(tctl) == [("npm test", None)], both())
@@ -8871,7 +8877,7 @@ def t_sub_asks(s):
         state(agent.pid, "busy")
         wait_for(lambda: ends() and len(ends(tctl)) >= 3, 10)
         time.sleep(1)  # (another end would have come)
-        s.check("sub asks: claude, it is taken back once", ends() == ["terminal"] and len(ends(tctl)) == 3, both())
+        s.check("sub asks: claude, it is taken back once", over(1, 3) and ends() == ["terminal"], both())
         # A window that comes up as the one before goes is the same wait.
         sub_ask(agent, "a42a3936ffcdae563", "npm run a")
         state(agent.pid)
