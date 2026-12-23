@@ -200,3 +200,33 @@ func (openCode) give(_ *Hook, c choice) string {
 	}
 	return ""
 }
+
+// --- what is known of its sessions ---------------------------------------------------------------
+
+func (openCode) version(h *Hook) (v, src string)                                  { return h.cachedVersion(h.Agent), "cache" }
+func (openCode) config() (name, usual string)                                     { return "", "" }
+func (openCode) mode(h *Hook) string                                              { return h.PMode }
+func (openCode) model(*Hook) (model, effort string)                               { return "", "" }
+func (openCode) title(h *Hook) string                                             { return h.OCTitle }
+func (openCode) used(*Hook) (u *usageLine, cost string)                           { return nil, "" }
+func (openCode) since() func(h *Hook, dir, sid, file string) (*usageLine, string) { return nil }
+func (openCode) startedBy(h *Hook) (report string)                                { return h.startedUsual() }
+func (openCode) joins(_, _ string) bool                                           { return false }
+func (openCode) endedBy(*Hook)                                                    {}
+func (openCode) titles() bool                                                     { return false }
+func (openCode) lists() (tasks, schedules string)                                 { return "background_tasks", "session_crons" }
+func (openCode) doneWait() int64                                                  { return 0 }
+func (openCode) starts(string) (turn string, is bool)                             { return "", false }
+func (openCode) verdict(string, string, int64, int64) turnVerdict                 { return turnVerdict{} }
+func (openCode) probe() *probe                                                    { return nil }
+func (openCode) served() bool                                                     { return true }
+
+// speaks: the plugin gives the session's title in the place of its last words.
+func (openCode) speaks() bool { return false }
+
+// records: only with the tab claims, and only a root session (if/session-record#opencode2). The service's
+// SIMPLETERM is not the session's: a new record is made at a prompt when a TUI with SIMPLETERM=1 names the
+// session.
+func (openCode) records(h *Hook, f string) bool {
+	return h.OC.Claims != "" && h.SubParSession == "" && (hasRecord(f) || (h.Ev == evPrompt && h.OC.St))
+}

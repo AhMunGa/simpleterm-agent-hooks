@@ -77,22 +77,24 @@ func UsageRead(agent string, asJSON bool) int {
 // context of Claude Code and Codex, the cost of Grok Build. The session records name the files.
 func (h *Hook) openSessions(agent string) []usage.Session {
 	type rec struct {
+		since       func(h *Hook, dir, sid, file string) (*usageLine, string)
 		agent, file string
 		at          time.Time
 	}
 	var all []rec
-	for app, n := range map[string]string{"claude-code": "claude", "codex": "codex", "grok-build": "grok"} {
-		if agent != "all" && agent != n {
+	for n, a := range agents {
+		since := a.since()
+		if since == nil || (agent != "all" && agent != n) {
 			continue
 		}
-		dir := filepath.Join(h.StDir, "sessions", app)
+		dir := filepath.Join(h.StDir, "sessions", a.app())
 		es, _ := os.ReadDir(dir)
 		for _, e := range es {
 			b, ok := strings.CutSuffix(e.Name(), ".json")
 			if !ok {
 				continue
 			}
-			r := rec{agent: n, file: filepath.Join(dir, b)}
+			r := rec{since: since, agent: n, file: filepath.Join(dir, b)}
 			for _, x := range [...]string{".json", ".beat"} {
 				if st, err := sys.Stat(r.file + x); err == nil && st.ModTime().After(r.at) {
 					r.at = st.ModTime()
@@ -116,19 +118,9 @@ func (h *Hook) openSessions(agent string) []usage.Session {
 			a.Dir, a.Var = filepath.Clean(p), g["cfg.var"]
 		}
 		e := usage.NewSession(a, g["sid"])
-		u := (*usageLine)(nil)
-		switch f := inputFile(g["tpath"]); r.agent {
-		case "claude":
-			if n, model, ok := usage.Claude(f); ok {
-				u = &usageLine{ctx: n, src: "transcript"}
-				u.claudeWin(model, sys.Line(h.run(sidKey(g["sid"])+".win"), 1))
-			}
-		case "codex":
-			if c, _, ok, _ := usage.Codex(f); ok {
-				u = &usageLine{ctx: c.Used, win: c.Win, src: "rollout", baseline: 12000}
-			}
-		case "grok":
-			e.Cost = []byte(strings.TrimPrefix(usage.GrokCost(a.Dir, g["sid"]), ",\"cost\":"))
+		u, cost := r.since(h, a.Dir, g["sid"], inputFile(g["tpath"]))
+		if cost != "" {
+			e.Cost = []byte(strings.TrimPrefix(cost, ",\"cost\":"))
 		}
 		if u != nil {
 			e.Ctx = []byte(u.context())
@@ -215,7 +207,7 @@ func UsageAsk(agent string, asJSON bool) int {
 	}
 	t := tried{}
 	p, why := askPlan{acct: usage.AccountOf(agent)}, "off"
-	if h.usageOn() && h.confOn("usage_ask") && (agent != "codex" || h.confOn("usage_ask_codex")) {
+	if h.usageOn() && h.askOn() {
 		if exe := FindAgent(agent); exe == "" {
 			why = "no_command"
 		} else {
@@ -247,7 +239,7 @@ func UsageAsk(agent string, asJSON bool) int {
 // within 5 minutes of the last try or the time the vendor said to wait, and a login the
 // vendor refused is not sent again (run/vendor.<agent>.<hash>: "<not before> <refused|->").
 func UsageVendor(agent string, asJSON bool) int {
-	if agent == "agy" {
+	if a := agents[agent]; a != nil && a.probe() != nil && a.probe().only {
 		return UsageAsk(agent, asJSON)
 	}
 	h := New(agent, "")

@@ -8673,7 +8673,7 @@ class SubAgent:
         self.dir.mkdir(parents=True)
         self.extra = dict(NEEDS_REPLY, SIMPLETERM="1", LC_SIMPLETERM_TAB="st1-00000000000000a1", SIMPLETERM_HOOK_TEST="1",
                           SIMPLETERM_HOOK_TEST_SUB_GRACE="1.2", SIMPLETERM_HOOK_TEST_HW_EVERY="0.1", SIMPLETERM_HOOK_TEST_HW_FIRST="4",
-                          SIMPLETERM_HOOK_TEST_HW_BEHIND="1", SIMPLETERM_HOOK_TEST_HW_STUCK="8", SIMPLETERM_HOOK_TEST_PW_EVERY="0.2", SIMPLETERM_HOOK_TEST_PW_FIRST="4")
+                          SIMPLETERM_HOOK_TEST_HW_BEHIND="1", SIMPLETERM_HOOK_TEST_PW_EVERY="0.2", SIMPLETERM_HOOK_TEST_PW_FIRST="4")
         self.begin()
         self.p = s.popen([sys.executable, "-I", "-c", SUB_STAND], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=s.env(self.extra), cwd=str(s.tmp))
         self.began()
@@ -9381,8 +9381,11 @@ def sub_claude_windows(a, w, check):
     a.request(B, "rm -rf cache")
     time.sleep(4)
     check("a request behind another's window is not told yet", ("rm -rf cache", B) not in w.app()[n:])
-    wait_for(lambda: ("rm -rf cache", B) in w.app()[n:], 12)
-    check("but it is when that one goes on and on", ("rm -rf cache", B) in w.app()[n:])
+    a.extra["SIMPLETERM_HOOK_TEST_HW_STUCK"] = "1"  # (60 s, for the request that comes now)
+    a.request(B, "rm -rf build")
+    wait_for(lambda: ("rm -rf build", B) in w.app()[n:], 8)
+    check("but one is when that one goes on and on", ("rm -rf build", B) in w.app()[n:])
+    del a.extra["SIMPLETERM_HOOK_TEST_HW_STUCK"]
     a.state("busy")
     wait_for(lambda: w.stand() == 0, 8)
     # One tool of two calls, told apart by what they are given alone.

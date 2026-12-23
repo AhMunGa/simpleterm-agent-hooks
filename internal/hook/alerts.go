@@ -135,7 +135,7 @@ func alertRun(in alertIn) alertOut {
 		}
 	}
 	mine := func(l *alertLine) bool { return l.session && l.agent == in.agent }
-	tied := in.mk != "-" && in.agent != "opencode" && !in.bg
+	tied := in.mk != "-" && !servedApp(in.agent) && !in.bg
 	s, next, pane := -1, -1, -1
 	if in.sid != "" {
 		for i, l := range ls {
@@ -401,7 +401,7 @@ func (h *Hook) alertSync() {
 	}
 	h.Al.Synced = true
 	h.Al.Mk = h.alertMarker()
-	move, refresh, clean := h.App != "opencode" && !h.Al.Bg && h.Al.Sid != "", true, false
+	move, refresh, clean := !h.agent().served() && !h.Al.Bg && h.Al.Sid != "", true, false
 	switch h.Ev {
 	case evStart:
 		clean = true

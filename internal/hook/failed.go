@@ -1,9 +1,6 @@
 package hook
 
 import (
-	"encoding/json"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -79,22 +76,6 @@ func (h *Hook) told() fault.Told {
 
 const recordMax = 1 << 20
 
-var (
-	reOrigin    = regexp.MustCompile("\"originatingMessageId\":\"([^\"\\\\]*)\"")
-	reMessageID = regexp.MustCompile("\"messageId\":\"([A-Za-z0-9._:-]{1,128})\"")
-	// Copilot's own words for an error and its provider's, the provider's first: they say more.
-	reCopNames = [...]*regexp.Regexp{
-		regexp.MustCompile("\"providerErrorCode\":\"([^\"\\\\]*)\""),
-		regexp.MustCompile("\"providerErrorType\":\"([^\"\\\\]*)\""),
-		regexp.MustCompile("\"errorType\":\"([^\"\\\\]*)\""),
-	}
-	reCopStatus = regexp.MustCompile("\"statusCode\":([0-9]{3})[^0-9]")
-	// Codex: a word, or an object of one word with the status in it.
-	reCxName   = regexp.MustCompile("\"codex_error_info\":[{]?\"([a-z_]+)\"")
-	reCxStatus = regexp.MustCompile("\"http_status_code\":([0-9]{3})[^0-9]")
-	reCxError  = regexp.MustCompile("\"error\":[{]")
-)
-
 func submatch(re *regexp.Regexp, s string) string {
 	if m := re.FindStringSubmatch(s); m != nil {
 		return m[1]
@@ -123,9 +104,17 @@ func wholeLines(s string, fn func(l string, at int) bool) int {
 	}
 }
 
-// recordStart is where a watch of a record reads from: its last MiB; for Copilot after the
-// last user.message there, whose messageId is the turn.
-func recordStart(mode, file string, size int64) (off int64, turn string, ok bool) {
+// turnVerdict is what a record says of a turn: fail with what the agent told, over (it ended
+// without an error, or was stopped), end (the session went on), "" nothing yet.
+type turnVerdict struct {
+	V    string
+	Told fault.Told
+	Say  string
+}
+
+// recordStart is where a watch of a record reads from: its last MiB, after the last
+// line there that starts a turn (starts).
+func (h *Hook) recordStart(file string, size int64) (off int64, turn string, ok bool) {
 	base := max(size-recordMax, 0)
 	s, err := sys.From(file, base, size-base)
 	if err != nil {
@@ -144,94 +133,17 @@ func recordStart(mode, file string, size int64) (off int64, turn string, ok bool
 			skip = false
 			return true
 		}
-		if mode == "cop" && strings.Contains(l, "\"type\":\"user.message\"") {
-			off, turn = int64(at+len(l)+1), ""
-			if m := reMessageID.FindStringSubmatch(l); m != nil {
-				turn = m[1]
-			}
+		if t, is := h.agent().starts(l); is {
+			off, turn = int64(at+len(l)+1), t
 		}
 		return true
 	})
 	return base + off, turn, true
 }
 
-// copilotTold is what a session.error of Copilot's record tells; say its text (escaped).
-func copilotTold(l string) (t fault.Told, say string) {
-	say = jsonx.Str(l, "message")
-	t = fault.Told{Text: jsonx.Decode(say), Status: status(submatch(reCopStatus, l))}
-	if strings.Contains(l, "\"remediation\":\"sign_in\"") {
-		t.Names = append(t.Names, "unauthorized")
-	}
-	for _, re := range reCopNames {
-		if n := submatch(re, l); n != "" {
-			t.Names = append(t.Names, n)
-		}
-	}
-	return t, say
-}
-
-// codexTold is what the task_complete of a failed Codex turn tells.
-func codexTold(l string) (t fault.Told, say string) {
-	say = jsonx.Str(l, "message")
-	t = fault.Told{Text: jsonx.Decode(say), Status: status(submatch(reCxStatus, l))}
-	if n := submatch(reCxName, l); n != "" {
-		t.Names = []string{n}
-	}
-	// A request the service calls wrong (HTTP 400) comes as its whole answer.
-	var body struct {
-		Error struct{ Message, Type, Code string }
-	}
-	if strings.HasPrefix(t.Text, "{") && json.Unmarshal([]byte(t.Text), &body) == nil && body.Error.Message != "" {
-		t.Text, say = body.Error.Message, jsonx.TextAll(body.Error.Message)
-		t.Names = append(t.Names, body.Error.Code, body.Error.Type)
-	}
-	return t, say
-}
-
-// turnVerdict is what a record says of a turn: fail with what the agent told, over (it ended
-// without an error, or was stopped), end (the session went on), "" nothing yet.
-type turnVerdict struct {
-	V    string
-	Told fault.Told
-	Say  string
-}
-
-// copilotLine judges a line of Copilot's record for a turn: fail, or end (another turn, or a
-// reply from byte cut on, as one before is the turn's own).
-func copilotLine(l, turn string, at, cut int64) (r turnVerdict) {
-	switch {
-	case strings.Contains(l, "\"type\":\"session.error\""):
-		if m := reOrigin.FindStringSubmatch(l); m != nil && turn != "" && turn != "-" && m[1] != turn {
-			return r
-		}
-		r.V = "fail"
-		r.Told, r.Say = copilotTold(l)
-	case strings.Contains(l, "\"type\":\"user.message\""),
-		strings.Contains(l, "\"type\":\"assistant.message\"") && at >= cut:
-		r.V = "end"
-	}
-	return r
-}
-
-// codexLine judges a line of a Codex rollout for a turn: fail or over.
-func codexLine(l, turn string) (r turnVerdict) {
-	switch {
-	case !strings.Contains(l, "\"turn_id\":\""+turn+"\""):
-	case strings.Contains(l, "\"type\":\"task_complete\""):
-		r.V = "over"
-		if reCxError.MatchString(l) {
-			r.V = "fail"
-			r.Told, r.Say = codexTold(l)
-		}
-	case strings.Contains(l, "\"type\":\"turn_aborted\""):
-		r.V = "over"
-	}
-	return r
-}
-
 // recordScan reads a record from an offset and gives the turn's verdict and where to read on.
-// mode cx: Codex; cop: Copilot, the first verdict; copend: Copilot, how the last turn read ended.
-func recordScan(mode, file string, off int64, turn string, cut int64) (r turnVerdict, next int64, ok bool) {
+// last: how the last turn read ended, else the first verdict.
+func (h *Hook) recordScan(file string, off int64, turn string, cut int64, last bool) (r turnVerdict, next int64, ok bool) {
 	size := sys.Size(file)
 	if size < off {
 		return r, off, false
@@ -241,12 +153,8 @@ func recordScan(mode, file string, off int64, turn string, cut int64) (r turnVer
 		return r, off, false
 	}
 	n := wholeLines(s, func(l string, at int) bool {
-		if mode == "cx" {
-			r = codexLine(l, turn)
-			return r.V == ""
-		}
-		v := copilotLine(l, turn, off+int64(at), cut)
-		if mode == "copend" {
+		v := h.agent().verdict(l, turn, off+int64(at), cut)
+		if last {
 			if v.V == "end" {
 				r = turnVerdict{}
 			} else if v.V != "" {
@@ -260,39 +168,17 @@ func recordScan(mode, file string, off int64, turn string, cut int64) (r turnVer
 	return r, off + int64(n), true
 }
 
-func copilotHome() string {
-	if d := os.Getenv("COPILOT_HOME"); d != "" {
-		return d
-	}
-	return filepath.Join(sys.Home(), ".copilot")
-}
-
-// copilotRecord is Copilot CLI's record of this session (measured on 1.0.114), only for
-// an id that is a plain folder name.
-func (h *Hook) copilotRecord() string {
-	if h.RawSid == "" || h.RawSid != h.Sid {
-		return ""
-	}
-	f := filepath.Join(copilotHome(), "session-state", h.Sid, "events.jsonl")
-	if !sys.IsFile(f) {
-		return ""
-	}
-	return f
-}
-
-// failWatch starts the watch of a record (mode cop or cx; turn: Codex's turn id).
-func (h *Hook) failWatch(mode, file, turn string) {
+// failWatch starts the watch of a record; turn: "" where the record alone names it (starts).
+func (h *Hook) failWatch(file, turn string) {
 	size := sys.Size(file)
 	if len(h.Links) == 0 || size < 0 {
 		return
 	}
-	off, id, ok := recordStart(mode, file, size)
+	off, id, ok := h.recordStart(file, size)
 	if !ok {
 		return
 	}
-	if mode == "cop" {
-		turn = id
-	}
+	first(&turn, id)
 	if turn == "" {
 		turn = "-"
 	}
@@ -313,12 +199,12 @@ func (h *Hook) failWatch(mode, file, turn string) {
 		return
 	}
 	// size: a reply written before it is the turn's own, not a retry that worked.
-	h.later(Job{Kind: "fail", A: []string{mode, file, turn, sys.Line(h.run(h.Sid+".st"), 1), itoa(off)}, N: size})
+	h.later(Job{Kind: "fail", A: []string{file, turn, sys.Line(h.run(h.Sid+".st"), 1), itoa(off)}, N: size})
 }
 
 func (h *Hook) runFailWatch(j *Job) {
-	mode, file, turn, state := j.A[0], j.A[1], j.A[2], j.A[3]
-	off, _ := sys.Uint(j.A[4])
+	file, turn, state := j.A[0], j.A[1], j.A[2]
+	off, _ := sys.Uint(j.A[3])
 	mark := h.run(h.Sid + ".aw")
 	mine := func() bool {
 		f := strings.Fields(sys.Line(mark, 1))
@@ -330,7 +216,7 @@ func (h *Hook) runFailWatch(j *Job) {
 		if !mine() {
 			return
 		}
-		r, off, ok = recordScan(mode, file, off, turn, j.N)
+		r, off, ok = h.recordScan(file, off, turn, j.N, false)
 	}
 	if !mine() {
 		return
@@ -350,45 +236,4 @@ func (h *Hook) runFailWatch(j *Job) {
 	if (r.V == "fail" || r.V == "over") && sys.Line(h.run(h.Sid+".st"), 1) == state {
 		h.turnEnded()
 	}
-}
-
-// copilotEnd: copilot -p ends a failed session with sessionEnd reason error. It gives what the
-// turn's record says of the error, ok false when the watch sent that already. Copilot writes the
-// record just after it starts this hook (0.07 s on 1.0.114): it is waited for 2 seconds at most.
-func (h *Hook) copilotEnd() (t fault.Told, say string, ok bool) {
-	mark := h.run(h.Sid + ".aw")
-	turn, off := "", int64(-1)
-	if f := strings.Fields(sys.Line(mark, 1)); len(f) > 3 && sys.Remove(mark) == nil {
-		turn = f[1]
-		if n, ok := sys.Uint(f[3]); ok {
-			off = n
-		}
-	} else if sys.IsFile(mark + ".sent") {
-		return t, "", false
-	}
-	// The last try's error, when the record says nothing.
-	say = sys.Line(h.run(h.Sid+".cerr"), 1)
-	t.Text = jsonx.Decode(say)
-	first(&say, "error: the session ended on an error")
-	rec := h.copilotRecord()
-	if rec == "" {
-		return t, say, true
-	}
-	if off < 0 {
-		var found bool
-		if off, turn, found = recordStart("cop", rec, sys.Size(rec)); !found {
-			return t, say, true
-		}
-	}
-	for n := 0; n < 10; n++ {
-		r, _, read := recordScan("copend", rec, off, turn, 0)
-		if r.V == "fail" {
-			return r.Told, r.Say, true
-		}
-		if !read {
-			break
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	return t, say, true
 }

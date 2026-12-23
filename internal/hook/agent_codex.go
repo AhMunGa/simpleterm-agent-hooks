@@ -1,10 +1,19 @@
 package hook
 
 import (
+	"encoding/json"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
 
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/fault"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/version"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
@@ -103,7 +112,7 @@ func (codex) on(h *Hook) {
 		h.newTurn(h.Prompt)
 	case evModelEnd:
 		if rollout != "" && wire.IsID(h.Tid) {
-			h.failWatch("cx", rollout, h.Tid)
+			h.failWatch(rollout, h.Tid)
 		}
 	case evStop:
 		h.noteTurn()
@@ -186,3 +195,220 @@ func (codex) give(h *Hook, c choice) string {
 	}
 	return ""
 }
+
+// --- what is known of its sessions ---------------------------------------------------------------
+
+func (codex) config() (name, usual string)                   { return "CODEX_HOME", ".codex" }
+func (codex) mode(h *Hook) string                            { return h.codexMode() }
+func (codex) startedBy(h *Hook) (report string)              { return h.startedUsual() }
+func (codex) joins(_, _ string) bool                         { return false }
+func (codex) endedBy(*Hook)                                  {}
+func (codex) speaks() bool                                   { return true }
+func (codex) titles() bool                                   { return true }
+func (codex) lists() (tasks, schedules string)               { return "background_tasks", "session_crons" }
+func (codex) doneWait() int64                                { return 0 }
+func (codex) starts(string) (turn string, is bool)           { return "", false }
+func (codex) verdict(l, turn string, _, _ int64) turnVerdict { return codexLine(l, turn) }
+func (codex) served() bool                                   { return false }
+
+func (codex) version(h *Hook) (v, src string) {
+	if f := inputFile(h.TPath); f != "" {
+		s, _ := sys.Head(f, 65536)
+		v = submatch(reCliVersion, s)
+	}
+	return v, "rollout"
+}
+
+func (codex) model(h *Hook) (m, e string) {
+	pick(&m, &e, h.In.Model, "")
+	tm, te := codexModel(h.recTail())
+	first(&m, tm)
+	if e = te; e == "" {
+		e = codexEffort()
+	}
+	return m, e
+}
+
+func (codex) title(h *Hook) string {
+	home := os.Getenv("CODEX_HOME")
+	if home == "" {
+		home = filepath.Join(sys.Home(), ".codex")
+	}
+	return lastNamed(filepath.Join(home, "session_index.jsonl"), "\"id\":\""+h.RawSid+"\"", "thread_name")
+}
+
+func (codex) used(h *Hook) (u *usageLine, cost string) {
+	c, r, ok, lims := usage.Codex(inputFile(h.TPath))
+	if lims {
+		usage.CacheIn(h.StDir).Seen(usage.AccountOf(h.Agent), r)
+	}
+	if ok {
+		return &usageLine{ctx: c.Used, win: c.Win, src: "rollout", baseline: 12000, Report: r}, ""
+	}
+	return nil, ""
+}
+
+func (codex) since() func(h *Hook, dir, sid, file string) (*usageLine, string) {
+	return func(_ *Hook, _, _, file string) (*usageLine, string) {
+		if c, _, ok, _ := usage.Codex(file); ok {
+			return &usageLine{ctx: c.Used, win: c.Win, src: "rollout", baseline: 12000}, ""
+		}
+		return nil, ""
+	}
+}
+
+func (codex) probe() *probe {
+	return &probe{
+		login: "auth.json", off: "usage_ask_codex",
+		at: func(e event) (ask, heal bool) { return e == evStop, false },
+		start: func(h *Hook, exe string, t *talk) (*exec.Cmd, error) {
+			t.say = "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"simpleterm\",\"version\":\"" + version.Version + "\"}}}\n"
+			t.after = "\"id\":1,"
+			t.then = "{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"account/rateLimits/read\"}\n"
+			// A response, never a notification that nests an object with that id.
+			t.is = func(l string) bool {
+				return (strings.Contains(l, "\"id\":2,") || strings.Contains(l, "\"id\":2}")) && !strings.Contains(l, "\"method\":")
+			}
+			return probeCmd(h, exe, "app-server")
+		},
+		read: func(h *Hook, t *talk, ended bool) (usage.Report, string) { return t.line(h, ended, usage.CodexAnswer) },
+	}
+}
+
+func (codex) records(h *Hook, f string) bool {
+	// A hook in Codex's daemon has the environment of the TUI that started the
+	// daemon, so its SIMPLETERM says nothing about this session
+	// (if/session-record#scope). A record that is there is kept up without a look
+	// at any process. A new one is made only when a session starts or takes a
+	// prompt, and in the daemon only for a TUI whose own environment has the marker.
+	// Another app's app-server (an IDE's) is in no tab: its SIMPLETERM is that of a tab
+	// that started the app, if one did (AhMunGa/simple-term#1603).
+	if hasRecord(f) {
+		return true
+	}
+	if h.Ev != evStart && h.Ev != evPrompt {
+		return false
+	}
+	t := h.tab()
+	if t.Daemon {
+		if t.Bound {
+			return true
+		}
+		return false
+	}
+	if t.St == "b" {
+		return false
+	}
+	return inTerminal()
+}
+
+// codexMode is the last turn's approval and sandbox policy from the rollout, as
+// Codex's permission mode (on-request/read-only).
+func (h *Hook) codexMode() string {
+	pm := ""
+	sys.Lines(h.recTail(), func(l string) {
+		if !strings.Contains(l, "\"type\":\"turn_context\"") {
+			return
+		}
+		a := reApproval.FindStringSubmatch(l)
+		if a == nil || a[1] == "" {
+			return
+		}
+		pm = a[1]
+		if b := reSandbox.FindStringSubmatch(l); b != nil && b[1] != "" {
+			pm += "/" + b[1]
+		}
+	})
+	return pm
+}
+
+// codexModel is the model and effort of the last turn in rollout tail s: a turn_context, or
+// the thread settings applied at a start and after /model (SimpleTerm if/transcript-codex).
+func codexModel(s string) (model, eff string) {
+	sys.Lines(s, func(l string) {
+		switch {
+		case strings.Contains(l, "\"type\":\"turn_context\""):
+			g := jsonx.GetMap(l, "type", "payload.model", "payload.effort", "payload.collaboration_mode.settings.reasoning_effort")
+			if g["type"] == "turn_context" {
+				e := g["payload.effort"]
+				first(&e, g["payload.collaboration_mode.settings.reasoning_effort"])
+				pick(&model, &eff, g["payload.model"], e)
+			}
+		case strings.Contains(l, "\"thread_settings_applied\""):
+			g := jsonx.GetMap(l, "payload.type", "payload.thread_settings.model", "payload.thread_settings.reasoning_effort")
+			if g["payload.type"] == "thread_settings_applied" {
+				pick(&model, &eff, g["payload.thread_settings.model"], g["payload.thread_settings.reasoning_effort"])
+			}
+		}
+	})
+	return model, eff
+}
+
+var reTomlEffort = regexp.MustCompile(`^model_reasoning_effort\s*=\s*"([A-Za-z]+)"`)
+
+// codexEffort is the model_reasoning_effort of Codex's config.toml, before its first table:
+// what a session starts with when nothing else set one.
+func codexEffort() string {
+	home := os.Getenv("CODEX_HOME")
+	if home == "" {
+		home = filepath.Join(sys.Home(), ".codex")
+	}
+	s, _ := sys.Head(filepath.Join(home, "config.toml"), 65536)
+	for _, l := range strings.Split(s, "\n") {
+		l = strings.TrimSpace(l)
+		if strings.HasPrefix(l, "[") {
+			break
+		}
+		if m := reTomlEffort.FindStringSubmatch(l); m != nil {
+			return effOf(m[1])
+		}
+	}
+	return ""
+}
+
+// codexTold is what the task_complete of a failed Codex turn tells.
+func codexTold(l string) (t fault.Told, say string) {
+	say = jsonx.Str(l, "message")
+	t = fault.Told{Text: jsonx.Decode(say), Status: status(submatch(reCxStatus, l))}
+	if n := submatch(reCxName, l); n != "" {
+		t.Names = []string{n}
+	}
+	// A request the service calls wrong (HTTP 400) comes as its whole answer.
+	var body struct {
+		Error struct{ Message, Type, Code string }
+	}
+	if strings.HasPrefix(t.Text, "{") && json.Unmarshal([]byte(t.Text), &body) == nil && body.Error.Message != "" {
+		t.Text, say = body.Error.Message, jsonx.TextAll(body.Error.Message)
+		t.Names = append(t.Names, body.Error.Code, body.Error.Type)
+	}
+	return t, say
+}
+
+// codexLine judges a line of a Codex rollout for a turn: fail or over.
+func codexLine(l, turn string) (r turnVerdict) {
+	switch {
+	case !strings.Contains(l, "\"turn_id\":\""+turn+"\""):
+	case strings.Contains(l, "\"type\":\"task_complete\""):
+		r.V = "over"
+		if reCxError.MatchString(l) {
+			r.V = "fail"
+			r.Told, r.Say = codexTold(l)
+		}
+	case strings.Contains(l, "\"type\":\"turn_aborted\""):
+		r.V = "over"
+	}
+	return r
+}
+
+var (
+	// Codex: a word, or an object of one word with the status in it.
+	reCxName   = regexp.MustCompile("\"codex_error_info\":[{]?\"([a-z_]+)\"")
+	reCxStatus = regexp.MustCompile("\"http_status_code\":([0-9]{3})[^0-9]")
+	reCxError  = regexp.MustCompile("\"error\":[{]")
+)
+
+var (
+	reCliVersion = regexp.MustCompile("\"cli_version\" *: *\"([^\"]*)\"")
+	reApproval   = regexp.MustCompile("\"approval_policy\":\"([A-Za-z0-9._-]*)\"")
+	reSandbox    = regexp.MustCompile("\"sandbox_policy\":[{]\"type\":\"([A-Za-z0-9._-]*)\"")
+)

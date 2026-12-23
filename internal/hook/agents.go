@@ -12,6 +12,7 @@ type agent interface {
 	events
 	requests
 	answers
+	sessions
 }
 
 // events: what its hooks tell, and what the engine does then.
@@ -138,6 +139,46 @@ type answers interface {
 	sequences() bool
 }
 
+// sessions: what is known of the agent's sessions and their turns, from its events and its own records.
+type sessions interface {
+	// records tells whether a session has, or gets, a record in file f (sessFile).
+	records(h *Hook, f string) bool
+	// served: one service runs all its sessions, whichever tab shows them.
+	served() bool
+	// version is the agent's, and where it came from ("cache": measured, cachedVersion).
+	version(h *Hook) (v, src string)
+	// config is the variable that moves its own folder, and the folder below home that is no move.
+	config() (name, usual string)
+	// model is the model and effort the session uses, title its name (JSON-escaped), mode how it asks.
+	model(h *Hook) (model, effort string)
+	title(h *Hook) string
+	mode(h *Hook) string
+	// used is the session's context with the limits its files name, or its cost.
+	used(h *Hook) (u *usageLine, cost string)
+	// since reads the same of any session from its files, nil: they do not tell (openSessions).
+	since() func(h *Hook, dir, sid, file string) (*usageLine, string)
+	// probe is how it is asked for its limits, nil: it cannot be.
+	probe() *probe
+
+	// startedBy tells who started a turn (promptOrigin), and which work its prompt reports on.
+	startedBy(h *Hook) (report string)
+	// joins: a report's prompt (id) belongs to the turn (was) that is open.
+	joins(id, was string) bool
+	// endedBy is what only the turn's end tells of who started it (TurnBy).
+	endedBy(h *Hook)
+	// speaks: its events have the last message.
+	speaks() bool
+	// titles: a turn's end may be that of a hidden one that names the thread.
+	titles() bool
+	// lists are the names of its background tasks and its schedules in a turn's end.
+	lists() (tasks, schedules string)
+	// doneWait is for how many seconds another event may still take a done back.
+	doneWait() int64
+	// starts tells whether a line of its record starts a turn, and verdict what one says of a turn (failWatch).
+	starts(line string) (turn string, is bool)
+	verdict(line, turn string, at, cut int64) turnVerdict
+}
+
 // standing is the agent's own window of a request beside the hook that waits.
 type standing interface {
 	// answered tells how it is known that the user answered there, "": it is not.
@@ -159,6 +200,16 @@ var agents = map[string]agent{
 	"codex-notify": codexNotify{},
 	// A script's request (simpleterm ask) has no agent.
 	"ask": script{}, "notify": script{},
+}
+
+// servedApp tells whether the agent that is app in what is sent runs all sessions in one service.
+func servedApp(app string) bool {
+	for _, a := range agents {
+		if a.served() && a.app() == app {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *Hook) agent() agent {
@@ -304,3 +355,23 @@ func (script) others(*Hook, string) (ids []string, told bool) { return nil, fals
 func (script) cut() string                                    { return "gone" }
 func (script) stands(*Hook, int, string) standing             { return untold{} }
 func (script) give(*Hook, choice) string                      { return "" }
+
+func (script) version(*Hook) (v, src string)                                    { return "", "" }
+func (script) config() (name, usual string)                                     { return "", "" }
+func (script) mode(h *Hook) string                                              { return h.PMode }
+func (script) model(*Hook) (model, effort string)                               { return "", "" }
+func (script) title(*Hook) string                                               { return "" }
+func (script) used(*Hook) (u *usageLine, cost string)                           { return nil, "" }
+func (script) since() func(h *Hook, dir, sid, file string) (*usageLine, string) { return nil }
+func (script) startedBy(h *Hook) (report string)                                { return h.startedUsual() }
+func (script) joins(_, _ string) bool                                           { return false }
+func (script) endedBy(*Hook)                                                    {}
+func (script) speaks() bool                                                     { return true }
+func (script) titles() bool                                                     { return false }
+func (script) lists() (tasks, schedules string)                                 { return "background_tasks", "session_crons" }
+func (script) doneWait() int64                                                  { return 3 }
+func (script) starts(string) (turn string, is bool)                             { return "", false }
+func (script) verdict(string, string, int64, int64) turnVerdict                 { return turnVerdict{} }
+func (script) probe() *probe                                                    { return nil }
+func (script) records(*Hook, string) bool                                       { return false }
+func (script) served() bool                                                     { return false }

@@ -3,11 +3,15 @@ package hook
 import (
 	"io"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/fault"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
@@ -273,7 +277,7 @@ func (copilot) on(h *Hook) {
 		if in.Recoverable == "true" {
 			_ = sys.Write(h.run(h.Sid+".cerr"), jsonx.Trim(msg, 200, 800)+"\n")
 			if rec := h.copilotRecord(); in.ErrContext == "model_call" && rec != "" {
-				h.failWatch("cop", rec, "")
+				h.failWatch(rec, "")
 			}
 			return
 		}
@@ -294,3 +298,229 @@ func (copilot) others(*Hook, string) (ids []string, told bool) { return nil, fal
 func (copilot) cut() string                                    { return "gone" }
 func (copilot) stands(*Hook, int, string) standing             { return untold{} }
 func (copilot) give(*Hook, choice) string                      { return "" }
+
+// --- what is known of its sessions ---------------------------------------------------------------
+
+func (copilot) version(*Hook) (v, src string)                                    { return os.Getenv("COPILOT_CLI_BINARY_VERSION"), "env" }
+func (copilot) config() (name, usual string)                                     { return "COPILOT_HOME", "" }
+func (copilot) mode(h *Hook) string                                              { return h.PMode }
+func (copilot) since() func(h *Hook, dir, sid, file string) (*usageLine, string) { return nil }
+func (copilot) joins(_, _ string) bool                                           { return false }
+func (copilot) speaks() bool                                                     { return true }
+func (copilot) titles() bool                                                     { return false }
+func (copilot) lists() (tasks, schedules string)                                 { return "background_tasks", "session_crons" }
+func (copilot) doneWait() int64                                                  { return 0 }
+func (copilot) verdict(l, turn string, at, cut int64) turnVerdict {
+	return copilotLine(l, turn, at, cut)
+}
+func (copilot) probe() *probe              { return nil }
+func (copilot) records(*Hook, string) bool { return inTerminal() }
+func (copilot) served() bool               { return false }
+
+func (copilot) model(h *Hook) (m, e string) {
+	m, e = copilotModel(h.recTail())
+	if m == "" {
+		// The start names the model chosen for the session; a long record has it only at its
+		// head.
+		if f := inputFile(h.TPath); f != "" {
+			s, _ := sys.Head(f, 65536)
+			hm, he := copilotModel(s)
+			m = hm
+			first(&e, he)
+		}
+	}
+	return m, e
+}
+
+func (copilot) title(h *Hook) string {
+	f := inputFile(h.TPath)
+	// The session's name: a model-made title (interactive), else the first prompt.
+	if f == "" {
+		return ""
+	}
+	s, _ := sys.Head(filepath.Join(filepath.Dir(f), "workspace.yaml"), 65536)
+	for _, l := range strings.Split(s, "\n") {
+		if v, ok := strings.CutPrefix(l, "name:"); ok {
+			v = strings.Trim(v, " \r")
+			if v != "" && (v[0] == '"' || v[0] == '\'') {
+				v = v[1:]
+			}
+			if n := len(v); n > 0 && (v[n-1] == '"' || v[n-1] == '\'') {
+				v = v[:n-1]
+			}
+			return jsonx.Text(v, 120, 400)
+		}
+	}
+	return ""
+}
+
+func (copilot) used(h *Hook) (u *usageLine, cost string) {
+	a := usage.AccountOf(h.Agent)
+	r := usage.CopilotEvents(inputFile(h.TPath))
+	r.Merge(a.CopilotCache())
+	if len(r.Windows) == 0 {
+		return nil, ""
+	}
+	usage.CacheIn(h.StDir).Seen(a, usage.Report{Windows: append([]usage.Window{}, r.Windows...)})
+	return &usageLine{Report: r}, ""
+}
+
+// startedBy: a scheduled prompt starts with [Scheduled prompt #<id>] (measured 1.0.109).
+func (copilot) startedBy(h *Hook) (report string) {
+	if hasAny(h.Prompt, "<system_notification>") {
+		h.PromptBy = "task"
+	} else if hasAny(h.Prompt, "[Scheduled prompt #") {
+		h.PromptBy = "schedule"
+	}
+	return ""
+}
+
+func (copilot) endedBy(h *Hook) {
+	// A prompt that starts like a scheduled one is a person's when the session's last
+	// user.message has no schedule-<id> source.
+	if r, ok := strings.CutPrefix(strings.TrimPrefix(h.Cop.Src, ":"), "schedule-"); h.TurnBy == "schedule" && h.Cop.Src != "" &&
+		(!ok || r == "" || !jsonx.IsDigits(r[:1])) {
+		h.TurnBy = "user"
+	}
+	// The work a notification reports on may be a scheduled turn's.
+	if h.TurnBy == "task" && h.listed(".schedtasks", h.Cop.Rep) {
+		h.TurnBy = "schedule"
+	}
+}
+
+func (copilot) starts(l string) (turn string, is bool) {
+	if !strings.Contains(l, "\"type\":\"user.message\"") {
+		return "", false
+	}
+	return submatch(reMessageID, l), true
+}
+
+// copilotModel is the model and effort last named in events.jsonl text s by the session, not a
+// sub-agent: its start or resume, a model change, an answer's model, a prompt's effort
+// (SimpleTerm if/transcript-copilot#model).
+func copilotModel(s string) (model, eff string) {
+	sys.Lines(s, func(l string) {
+		if strings.Contains(l, "\"agentId\"") {
+			return
+		}
+		g := jsonx.GetMap(l, "type")
+		switch g["type"] {
+		case "session.start", "session.resume":
+			g = jsonx.GetMap(l, "data.selectedModel", "data.reasoningEffort")
+			pick(&model, &eff, g["data.selectedModel"], g["data.reasoningEffort"])
+		case "session.model_change":
+			g = jsonx.GetMap(l, "data.newModel", "data.reasoningEffort")
+			pick(&model, &eff, g["data.newModel"], g["data.reasoningEffort"])
+		case "assistant.message":
+			pick(&model, &eff, jsonx.GetMap(l, "data.model")["data.model"], "")
+		case "user.message":
+			pick(&model, &eff, "", jsonx.GetMap(l, "data.responsesReasoning.effort")["data.responsesReasoning.effort"])
+		}
+	})
+	return model, eff
+}
+
+// copilotTold is what a session.error of Copilot's record tells; say its text (escaped).
+func copilotTold(l string) (t fault.Told, say string) {
+	say = jsonx.Str(l, "message")
+	t = fault.Told{Text: jsonx.Decode(say), Status: status(submatch(reCopStatus, l))}
+	if strings.Contains(l, "\"remediation\":\"sign_in\"") {
+		t.Names = append(t.Names, "unauthorized")
+	}
+	for _, re := range reCopNames {
+		if n := submatch(re, l); n != "" {
+			t.Names = append(t.Names, n)
+		}
+	}
+	return t, say
+}
+
+// copilotLine judges a line of Copilot's record for a turn: fail, or end (another turn, or a
+// reply from byte cut on, as one before is the turn's own).
+func copilotLine(l, turn string, at, cut int64) (r turnVerdict) {
+	switch {
+	case strings.Contains(l, "\"type\":\"session.error\""):
+		if m := reOrigin.FindStringSubmatch(l); m != nil && turn != "" && turn != "-" && m[1] != turn {
+			return r
+		}
+		r.V = "fail"
+		r.Told, r.Say = copilotTold(l)
+	case strings.Contains(l, "\"type\":\"user.message\""),
+		strings.Contains(l, "\"type\":\"assistant.message\"") && at >= cut:
+		r.V = "end"
+	}
+	return r
+}
+
+func copilotHome() string {
+	if d := os.Getenv("COPILOT_HOME"); d != "" {
+		return d
+	}
+	return filepath.Join(sys.Home(), ".copilot")
+}
+
+// copilotRecord is Copilot CLI's record of this session (measured on 1.0.114), only for
+// an id that is a plain folder name.
+func (h *Hook) copilotRecord() string {
+	if h.RawSid == "" || h.RawSid != h.Sid {
+		return ""
+	}
+	f := filepath.Join(copilotHome(), "session-state", h.Sid, "events.jsonl")
+	if !sys.IsFile(f) {
+		return ""
+	}
+	return f
+}
+
+// copilotEnd: copilot -p ends a failed session with sessionEnd reason error. It gives what the
+// turn's record says of the error, ok false when the watch sent that already. Copilot writes the
+// record just after it starts this hook (0.07 s on 1.0.114): it is waited for 2 seconds at most.
+func (h *Hook) copilotEnd() (t fault.Told, say string, ok bool) {
+	mark := h.run(h.Sid + ".aw")
+	turn, off := "", int64(-1)
+	if f := strings.Fields(sys.Line(mark, 1)); len(f) > 3 && sys.Remove(mark) == nil {
+		turn = f[1]
+		if n, ok := sys.Uint(f[3]); ok {
+			off = n
+		}
+	} else if sys.IsFile(mark + ".sent") {
+		return t, "", false
+	}
+	// The last try's error, when the record says nothing.
+	say = sys.Line(h.run(h.Sid+".cerr"), 1)
+	t.Text = jsonx.Decode(say)
+	first(&say, "error: the session ended on an error")
+	rec := h.copilotRecord()
+	if rec == "" {
+		return t, say, true
+	}
+	if off < 0 {
+		var found bool
+		if off, turn, found = h.recordStart(rec, sys.Size(rec)); !found {
+			return t, say, true
+		}
+	}
+	for n := 0; n < 10; n++ {
+		r, _, read := h.recordScan(rec, off, turn, 0, true)
+		if r.V == "fail" {
+			return r.Told, r.Say, true
+		}
+		if !read {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return t, say, true
+}
+
+var (
+	reOrigin    = regexp.MustCompile("\"originatingMessageId\":\"([^\"\\\\]*)\"")
+	reMessageID = regexp.MustCompile("\"messageId\":\"([A-Za-z0-9._:-]{1,128})\"")
+	// Copilot's own words for an error and its provider's, the provider's first: they say more.
+	reCopNames = [...]*regexp.Regexp{
+		regexp.MustCompile("\"providerErrorCode\":\"([^\"\\\\]*)\""),
+		regexp.MustCompile("\"providerErrorType\":\"([^\"\\\\]*)\""),
+		regexp.MustCompile("\"errorType\":\"([^\"\\\\]*)\""),
+	}
+	reCopStatus = regexp.MustCompile("\"statusCode\":([0-9]{3})[^0-9]")
+)

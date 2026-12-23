@@ -19,59 +19,16 @@ import (
 // sessFile is the session's record without its extension, "" when the session has
 // none and gets none.
 func (h *Hook) sessFile() string {
-	switch h.Agent {
-	case "claude", "codex", "grok", "agy", "copilot":
-	case "opencode":
-		// Only with the tab claims, and only a root session
-		// (if/session-record#opencode2).
-		if h.OC.Claims == "" || h.SubParSession != "" {
-			return ""
-		}
-	default:
-		return ""
-	}
 	if !wire.IsID(h.RawSid) {
 		return ""
 	}
-	f := filepath.Join(h.StDir, "sessions", h.App, recName(h.RawSid))
-	switch h.Agent {
-	case "codex":
-		// A hook in Codex's daemon has the environment of the TUI that started the
-		// daemon, so its SIMPLETERM says nothing about this session
-		// (if/session-record#scope). A record that is there is kept up without a look
-		// at any process. A new one is made only when a session starts or takes a
-		// prompt, and in the daemon only for a TUI whose own environment has the marker.
-		// Another app's app-server (an IDE's) is in no tab: its SIMPLETERM is that of a tab
-		// that started the app, if one did (AhMunGa/simple-term#1603).
-		if hasRecord(f) {
-			return f
-		}
-		if h.Ev != evStart && h.Ev != evPrompt {
-			return ""
-		}
-		t := h.tab()
-		if t.Daemon {
-			if t.Bound {
-				return f
-			}
-			return ""
-		}
-		if t.St == "b" {
-			return ""
-		}
-	case "opencode":
-		// The service's SIMPLETERM is not the session's: a new record is made at a
-		// prompt when a TUI with SIMPLETERM=1 names the session.
-		if hasRecord(f) || (h.Ev == evPrompt && h.OC.St) {
-			return f
-		}
-		return ""
+	if f := filepath.Join(h.StDir, "sessions", h.App, recName(h.RawSid)); h.agent().records(h, f) {
+		return f
 	}
-	if os.Getenv("SIMPLETERM") != "1" {
-		return ""
-	}
-	return f
+	return ""
 }
+
+func inTerminal() bool { return os.Getenv("SIMPLETERM") == "1" }
 
 func hasRecord(f string) bool { return sys.IsFile(f+".json") || sys.IsFile(f+".beat") }
 
@@ -99,60 +56,20 @@ func (h *Hook) sessBeat(force bool) {
 	}
 }
 
-// sessTitle is the session's title as the agent made it, JSON-escaped
-// (if/hook-events-turn#session-fields).
-func (h *Hook) sessTitle() string {
-	f := inputFile(h.TPath)
-	last := func(file, has, key string) (t string) {
-		if file == "" {
-			return ""
-		}
-		s, _, _ := sys.Tail(file, tailMax)
-		sys.Lines(s, func(l string) {
-			if strings.Contains(l, has) {
-				if v := jsonx.Str(l, key); v != "" {
-					t = v
-				}
-			}
-		})
-		return t
+// lastNamed is the last text of field key in the lines of a file that have has.
+func lastNamed(file, has, key string) (t string) {
+	if file == "" {
+		return ""
 	}
-	switch h.Agent {
-	case "claude":
-		return last(f, "\"type\":\"ai-title\"", "aiTitle")
-	case "codex":
-		home := os.Getenv("CODEX_HOME")
-		if home == "" {
-			home = filepath.Join(sys.Home(), ".codex")
-		}
-		return last(filepath.Join(home, "session_index.jsonl"), "\"id\":\""+h.RawSid+"\"", "thread_name")
-	case "grok":
-		if f != "" {
-			s, _ := sys.Head(filepath.Join(filepath.Dir(f), "summary.json"), 65536)
-			return jsonx.GetMap(s, "generated_title")["generated_title"]
-		}
-	case "copilot":
-		// The session's name: a model-made title (interactive), else the first prompt.
-		if f == "" {
-			return ""
-		}
-		s, _ := sys.Head(filepath.Join(filepath.Dir(f), "workspace.yaml"), 65536)
-		for _, l := range strings.Split(s, "\n") {
-			if v, ok := strings.CutPrefix(l, "name:"); ok {
-				v = strings.Trim(v, " \r")
-				if v != "" && (v[0] == '"' || v[0] == '\'') {
-					v = v[1:]
-				}
-				if n := len(v); n > 0 && (v[n-1] == '"' || v[n-1] == '\'') {
-					v = v[:n-1]
-				}
-				return jsonx.Text(v, 120, 400)
+	s, _, _ := sys.Tail(file, tailMax)
+	sys.Lines(s, func(l string) {
+		if strings.Contains(l, has) {
+			if v := jsonx.Str(l, key); v != "" {
+				t = v
 			}
 		}
-	case "opencode":
-		return h.OCTitle
-	}
-	return ""
+	})
+	return t
 }
 
 // sessWrite writes the session's record (state running or idle, "" for the one it had;
@@ -187,7 +104,7 @@ func (h *Hook) sessWrite(state, prompt string) {
 	if last == "" {
 		last = was["last_prompt"]
 	}
-	title, src := jsonx.Trim(h.sessTitle(), 120, 400), "ai"
+	title, src := jsonx.Trim(h.agent().title(h), 120, 400), "ai"
 	if title == "" {
 		title, src = was["title"], was["title_src"]
 	}
@@ -240,7 +157,7 @@ func (h *Hook) sessWrite(state, prompt string) {
 			mux = t.BMux
 		}
 	}
-	if h.Agent == "opencode" {
+	if h.agent().served() {
 		// That of the TUI the session is bound to when the record is made (unknown for
 		// many); afterwards only an event bound to one TUI without bg changes it.
 		switch {
@@ -266,10 +183,9 @@ func (h *Hook) sessWrite(state, prompt string) {
 }
 
 // lastWords are the last words of the turn that ends, JSON-escaped: the beginning of the agent's
-// last message, for the app's list of sessions (if/session-record#fields). OpenCode's plugin gives
-// the session's title in that place.
+// last message, for the app's list of sessions (if/session-record#fields).
 func (h *Hook) lastWords() string {
-	if h.Agent == "opencode" {
+	if !h.agent().speaks() {
 		return ""
 	}
 	w := h.TLast

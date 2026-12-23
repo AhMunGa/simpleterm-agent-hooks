@@ -222,15 +222,10 @@ func (h *Hook) pollWait() int64 {
 	return pollStep
 }
 
-// doneDelay is the seconds a done waits: 3 where a newer event of the session may come within
-// moments.
+// doneDelay is the seconds a done waits: some where a newer event of the session may come within
+// moments (doneWait).
 func (h *Hook) doneDelay() int64 {
-	def := int64(3)
-	switch h.Agent {
-	case "codex", "opencode", "copilot", "agy":
-		def = 0
-	}
-	return keyOf("done_delay").secs(h.confVal("done_delay"), def)
+	return keyOf("done_delay").secs(h.confVal("done_delay"), h.agent().doneWait())
 }
 
 // usageOn: usage=0 reports no context and limits.

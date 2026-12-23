@@ -3,8 +3,10 @@ package hook
 import (
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
@@ -446,4 +449,178 @@ func (agy) give(_ *Hook, c choice) string {
 		return "{\"decision\":\"continue\"," + field("reason", agyPlanOK) + "}"
 	}
 	return ""
+}
+
+// --- what is known of its sessions ---------------------------------------------------------------
+
+func (agy) version(h *Hook) (v, src string)                                  { return h.cachedVersion(h.Agent), "cache" }
+func (agy) config() (name, usual string)                                     { return "", "" }
+func (agy) mode(h *Hook) string                                              { return h.PMode }
+func (agy) title(*Hook) string                                               { return "" }
+func (agy) used(*Hook) (u *usageLine, cost string)                           { return nil, "" }
+func (agy) since() func(h *Hook, dir, sid, file string) (*usageLine, string) { return nil }
+func (agy) startedBy(h *Hook) (report string)                                { return h.startedUsual() }
+func (agy) joins(_, _ string) bool                                           { return false }
+func (agy) endedBy(*Hook)                                                    {}
+func (agy) speaks() bool                                                     { return true }
+func (agy) titles() bool                                                     { return false }
+func (agy) lists() (tasks, schedules string)                                 { return "background_tasks", "session_crons" }
+func (agy) doneWait() int64                                                  { return 0 }
+func (agy) starts(string) (turn string, is bool)                             { return "", false }
+func (agy) verdict(string, string, int64, int64) turnVerdict                 { return turnVerdict{} }
+func (agy) records(*Hook, string) bool                                       { return inTerminal() }
+func (agy) served() bool                                                     { return false }
+
+func (agy) model(h *Hook) (m, e string) {
+	// Every hook's input names it (1.6.1); before that only the record.
+	if m, e = agyID(jsonx.Decode(h.In.Model)); m == "" {
+		m, e = agyModel(h.recTail())
+	}
+	return m, e
+}
+
+// probe: its login cannot be used from outside it, so nobody else asks.
+func (agy) probe() *probe {
+	return &probe{
+		only: true, able: agyAsks,
+		at: func(e event) (ask, heal bool) { return e == evStop || e == evModelStart, e == evModelStart },
+		// On macOS it has no file that could tell, so its mark ends after an hour.
+		again: func(mark string) bool {
+			a, _ := sys.Age(mark)
+			again := a > time.Hour
+			for _, f := range agyTokens() {
+				again = again || sys.Newer(f, mark)
+			}
+			return again
+		},
+		start: func(h *Hook, exe string, _ *talk) (*exec.Cmd, error) {
+			c, err := probeCmd(h, exe, "usage", "--json")
+			if err == nil {
+				err = h.agyEnv(c)
+			}
+			return c, err
+		},
+		read: func(h *Hook, t *talk, ended bool) (r usage.Report, fail string) {
+			if !ended {
+				return r, usage.Timeout
+			}
+			out, errOut := string(t.out.b), string(t.err.b)
+			return usage.AgyAnswer(out, errOut, !strings.Contains(out, "\"SUCCESS\"") && keychainLocked(), h.TS)
+		},
+	}
+}
+
+var (
+	// An agy model id ends with its effort (gemini-4-neon-xhigh).
+	reAgyID = regexp.MustCompile(`^(.+)-(none|low|medium|high|xhigh|max)$`)
+	// A prompt's <USER_SETTINGS_CHANGE>: "… setting 'Model Selection' (in backquotes) from None
+	// to Gemini 4 Neon (High). No need …", the name agy models gives it, its effort in brackets.
+	reAgySet   = regexp.MustCompile("setting `Model Selection` from .*? to (.+?)\\.(?:\\s|$)")
+	reAgyLabel = regexp.MustCompile(`(?i)^(.+?)\s*\((none|low|medium|high|xhigh|max)\)$`)
+)
+
+// agyID takes an agy model id apart: the model and the effort it ends with ("" without one).
+func agyID(id string) (model, eff string) {
+	if m := reAgyID.FindStringSubmatch(id); m != nil {
+		pick(&model, &eff, m[1], m[2])
+	} else {
+		pick(&model, &eff, id, "")
+	}
+	return model, eff
+}
+
+// agyModel is the model and effort last named in transcript_full.jsonl tail s: a reply's model
+// id, or the model a prompt switched to (SimpleTerm if/transcript-antigravity#model).
+func agyModel(s string) (model, eff string) {
+	sys.Lines(s, func(l string) {
+		switch {
+		case strings.Contains(l, "\"PLANNER_RESPONSE\""):
+			g := jsonx.GetMap(l, "type", "model")
+			if g["type"] != "PLANNER_RESPONSE" {
+				return
+			}
+			if m, e := agyID(jsonx.Decode(g["model"])); m != "" {
+				model = m
+				first(&e, eff)
+				eff = e
+			}
+		case strings.Contains(l, "Model Selection"):
+			g := jsonx.GetMap(l, "type", "content")
+			if g["type"] != "USER_INPUT" {
+				return
+			}
+			m := reAgySet.FindStringSubmatch(jsonx.Decode(g["content"]))
+			if m == nil || strings.TrimSpace(m[1]) == "None" {
+				return
+			}
+			label := strings.TrimSpace(m[1])
+			if b := reAgyLabel.FindStringSubmatch(label); b != nil {
+				pick(&model, &eff, b[1], b[2])
+			} else {
+				pick(&model, &eff, label, "")
+			}
+		}
+	})
+	return model, eff
+}
+
+var reAgyVersion = regexp.MustCompile("^([0-9]+)[.]([0-9]+)[.]([0-9]+)")
+
+// agyAsks: 1.5.22 is the first agy with usage --json. A version that is not known is never
+// started with it.
+func agyAsks(v string) bool {
+	m := reAgyVersion.FindStringSubmatch(v)
+	if m == nil {
+		return false
+	}
+	n := 0
+	for _, p := range m[1:] {
+		k, err := strconv.Atoi(p)
+		if err != nil || k > 999 {
+			return false
+		}
+		n = n*1000 + k
+	}
+	return n >= 1005022
+}
+
+// agyTokens are the files where agy keeps its login, when it keeps it in a file. Only their
+// presence and time are looked at.
+func agyTokens() (out []string) {
+	for _, d := range [...]string{".gemini/antigravity-cli", ".gemini"} {
+		es, _ := os.ReadDir(filepath.Join(sys.Home(), filepath.FromSlash(d)))
+		for _, e := range es {
+			if strings.HasSuffix(e.Name(), "-oauth-token") {
+				out = append(out, filepath.Join(sys.Home(), filepath.FromSlash(d), e.Name()))
+			}
+		}
+	}
+	return out
+}
+
+// agyEnv keeps agy's sign-in from opening a browser on the server: the commands that open one
+// fail. In an SSH session agy reads its login from a file alone; where there is none (not
+// macOS) it is not told of SSH, so that it opens the keyring the user signed in to.
+func (h *Hook) agyEnv(c *exec.Cmd) error {
+	drop, add := []string{"BROWSER", "DISPLAY", "WAYLAND_DISPLAY"}, []string{"BROWSER=false"}
+	if runtime.GOOS != "darwin" && len(agyTokens()) == 0 {
+		drop = append(drop, "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")
+	}
+	if !sys.Windows {
+		bin := filepath.Join(h.StDir, "probe", "bin")
+		if err := sys.MkPrivate(bin); err != nil {
+			return err
+		}
+		for _, n := range [...]string{"open", "xdg-open", "sensible-browser", "x-www-browser", "www-browser", "gnome-open", "wslview"} {
+			const fails = "#!/bin/sh\nexit 1\n"
+			if f := filepath.Join(bin, n); sys.Size(f) != int64(len(fails)) {
+				if err := sys.Replace(f, fails, 0o700); err != nil {
+					return err
+				}
+			}
+		}
+		drop, add = append(drop, "PATH"), append(add, "PATH="+bin+":"+os.Getenv("PATH"))
+	}
+	c.Env = sys.EnvWithout(c.Env, drop, add...)
+	return nil
 }

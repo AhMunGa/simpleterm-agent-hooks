@@ -1,8 +1,6 @@
 package hook
 
 import (
-	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -83,127 +81,6 @@ func (u *usageLine) text(app string) (osc, js string) {
 	return osc, js
 }
 
-// claudeWindowSize is the context window of a Claude model: what Claude Code would use, from
-// the environment it passed on, or a guess from the model's name (est).
-func claudeWindowSize(model string) (win int64, est bool) {
-	if n, ok := sys.Uint(strings.TrimLeft(os.Getenv("CLAUDE_CODE_MAX_CONTEXT_TOKENS"), "0")); ok && n >= 1000 {
-		return n, false
-	}
-	switch os.Getenv("CLAUDE_CODE_DISABLE_1M_CONTEXT") {
-	case "1", "true", "TRUE", "True":
-		return 200000, false
-	}
-	m := strings.ToLower(model)
-	if strings.Contains(m, "[1m]") {
-		return 1000000, false
-	}
-	if strings.Contains(m, "claude-fable-") {
-		return 1000000, true
-	}
-	// The first versions with a 1M window: the family's major and minor.
-	for _, f := range [...]struct {
-		name         string
-		major, minor int
-	}{{"claude-sonnet-", 5, 0}, {"claude-opus-", 4, 7}, {"claude-haiku-", 5, 5}} {
-		k := strings.Index(m, f.name)
-		if k < 0 {
-			continue
-		}
-		part := strings.SplitN(m[k+len(f.name):], "-", 3)
-		major, err := strconv.Atoi(strings.TrimRight(part[0], "[]@:."))
-		minor := 0
-		if len(part) > 1 && len(part[1]) < 3 {
-			minor, _ = strconv.Atoi(part[1])
-		}
-		if err == nil && major < 100 && (major > f.major || (major == f.major && minor >= f.minor)) {
-			return 1000000, true
-		}
-	}
-	return 200000, true
-}
-
-// claudeWin sets the window of a Claude Code session. was is the session's window as last
-// known, "<window|-> <est 0|1>" (run/<sid>.win): transcripts drop the [1m] of a 1M session
-// (only SessionStart names it), so a guess from them alone would flip between 1M and 200K.
-// sure: more than the model's name speaks for it.
-func (u *usageLine) claudeWin(model, was string) (sure bool) {
-	u.win, u.est = claudeWindowSize(model)
-	w := strings.Fields(was + " - 1")
-	known, sure := sys.Uint(w[0])
-	if u.est && sure {
-		u.win, u.est = known, w[1] != "0"
-	}
-	// A guess below the context in use is wrong: the window is 1M.
-	if u.est && u.ctx > u.win {
-		u.win, sure = 1000000, true
-	}
-	return sure
-}
-
-func (h *Hook) claudeUsage() *usageLine {
-	in := &h.In
-	u := &usageLine{src: "transcript"}
-	model := in.Model
-	if n, ok := sys.Uint(in.CtxTok); ok && n > 0 {
-		// SessionStart (resume, fork) and PostModelSwitch say it themselves.
-		u.ctx, u.src = n, "hook"
-	} else if n, m, ok := usage.Claude(inputFile(h.TPath)); ok {
-		u.ctx = n
-		first(&model, m)
-	} else {
-		return nil
-	}
-	u.Reached = h.Ev == evFail && in.Err == "rate_limit"
-	f := h.run(h.Sid + ".win")
-	line := sys.Line(f, 1)
-	was := line
-	// They name the model in use: what was known before no longer holds.
-	if h.Ev == evStart || h.Ev == evSwitch {
-		was = ""
-	}
-	ok := u.claudeWin(model, was)
-	now := "- 1"
-	if !u.est {
-		now = itoa(u.win) + " 0"
-	} else if ok {
-		now = itoa(u.win) + " 1"
-	}
-	if now != line {
-		_ = sys.Write(f, now+"\n")
-	}
-	return u
-}
-
-// usageCompute is the session's context and the limits its agent's files name, and the cost
-// of a Grok session.
-func (h *Hook) usageCompute() (u *usageLine, cost string) {
-	switch h.Agent {
-	case "claude":
-		return h.claudeUsage(), ""
-	case "codex":
-		c, r, ok, lims := usage.Codex(inputFile(h.TPath))
-		if lims {
-			usage.CacheIn(h.StDir).Seen(usage.AccountOf("codex"), r)
-		}
-		if ok {
-			return &usageLine{ctx: c.Used, win: c.Win, src: "rollout", baseline: 12000, Report: r}, ""
-		}
-	case "copilot":
-		a := usage.AccountOf("copilot")
-		r := usage.CopilotEvents(inputFile(h.TPath))
-		r.Merge(a.CopilotCache())
-		if len(r.Windows) > 0 {
-			usage.CacheIn(h.StDir).Seen(a, usage.Report{Windows: append([]usage.Window{}, r.Windows...)})
-			return &usageLine{Report: r}, ""
-		}
-	case "grok":
-		if wire.IsID(h.RawSid) {
-			return nil, usage.GrokCost(usage.AccountOf("grok").Dir, h.RawSid)
-		}
-	}
-	return nil, ""
-}
-
 // usageReport reports context, limits and cost when they changed: an OSC 9 for the terminal
 // (Claude Code in SimpleTerm, UsageSeq; context and windows only) and a usage event for the
 // tunnels. The relay gets none: every push is an alert. At a turn's end it may also ask the
@@ -213,7 +90,7 @@ func (h *Hook) usageReport() bool {
 	if !h.usageOn() {
 		return false
 	}
-	u, cost := h.usageCompute()
+	u, cost := h.agent().used(h)
 	osc, js := "", ""
 	if u != nil {
 		osc, js = u.text(h.App)

@@ -3,6 +3,7 @@ package hook
 import (
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
@@ -299,6 +301,8 @@ func (claude) on(h *Hook) {
 		}
 		h.helperAsks()
 	case evEnd:
+		h.bgHandOut()
+		h.modelHandOut()
 		h.sessionEnd()
 	case evToolStart:
 		if h.Tool != "AskUserQuestion" || h.AgentID != "" {
@@ -444,4 +448,95 @@ func (claude) give(h *Hook, c choice) string {
 		}
 	}
 	return ""
+}
+
+// --- what is known of its sessions ---------------------------------------------------------------
+
+func (claude) version(h *Hook) (v, src string)                  { return lastVersion(h.recTail(), false), "transcript" }
+func (claude) config() (name, usual string)                     { return "CLAUDE_CONFIG_DIR", "" }
+func (claude) mode(h *Hook) string                              { return h.PMode }
+func (claude) used(h *Hook) (u *usageLine, cost string)         { return h.claudeUsage(), "" }
+func (claude) startedBy(h *Hook) (report string)                { return h.startedUsual() }
+func (claude) endedBy(*Hook)                                    {}
+func (claude) speaks() bool                                     { return true }
+func (claude) titles() bool                                     { return true }
+func (claude) lists() (tasks, schedules string)                 { return "background_tasks", "session_crons" }
+func (claude) doneWait() int64                                  { return 3 }
+func (claude) starts(string) (turn string, is bool)             { return "", false }
+func (claude) verdict(string, string, int64, int64) turnVerdict { return turnVerdict{} }
+func (claude) records(*Hook, string) bool                       { return inTerminal() }
+func (claude) served() bool                                     { return false }
+
+func (claude) model(h *Hook) (m, e string) {
+	pick(&m, &e, h.In.Model, h.In.Effort)
+	before, since := h.claudeRecord()
+	om, oe, _ := claudeModel(before)
+	tm, te, set := claudeModel(since)
+	if m == "" && tm == "" && om == "" {
+		// No request and no /model in the record yet: what the session was last told to run.
+		m, set = h.toldModel()
+	}
+	if m == "" {
+		// No model in the input: the transcript's last word on it, and its effort.
+		m = tm
+		first(&e, te)
+		first(&m, om)
+	}
+	// SessionStart and PostModelSwitch name the model just set: an effort set since this
+	// process began goes on with it, else it has the one Claude Code starts it with, then
+	// the transcript's, of the same model only (a session without a transcript is new).
+	first(&e, set)
+	if e == "" && m != "" {
+		e = claudeEffort(m, h.DirV)
+	}
+	if sameModel(m, tm) {
+		first(&e, te)
+	}
+	if sameModel(m, om) {
+		first(&e, oe)
+	}
+	h.keepModel(m, e)
+	return m, e
+}
+
+func (claude) title(h *Hook) string {
+	return lastNamed(inputFile(h.TPath), "\"type\":\"ai-title\"", "aiTitle")
+}
+
+func (claude) since() func(h *Hook, dir, sid, file string) (*usageLine, string) {
+	return func(h *Hook, _, sid, file string) (*usageLine, string) {
+		n, model, ok := usage.Claude(file)
+		if !ok {
+			return nil, ""
+		}
+		u := &usageLine{ctx: n, src: "transcript"}
+		u.claudeWin(model, sys.Line(h.run(sidKey(sid)+".win"), 1))
+		return u, ""
+	}
+}
+
+// joins: a report with another prompt_id starts a turn, because the open one ended without a hook (Esc runs
+// none [measured]).
+func (claude) joins(id, was string) bool { return id == "" || was == "" || id == was }
+
+func (claude) probe() *probe {
+	return &probe{
+		login: ".credentials.json",
+		at: func(e event) (ask, heal bool) {
+			switch e {
+			case evStop, evFail:
+				return true, false
+			case evStart, evPrompt, evToolEnd, evToolFail, evCompact, evSwitch:
+				return true, true
+			}
+			return false, false
+		},
+		start: func(h *Hook, exe string, t *talk) (*exec.Cmd, error) {
+			t.say = "{\"type\":\"control_request\",\"request_id\":\"1\",\"request\":{\"subtype\":\"get_usage\",\"skip_behaviors\":true}}\n"
+			t.is = func(l string) bool { return strings.Contains(l, "\"type\":\"control_response\"") }
+			return probeCmd(h, exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--safe-mode",
+				"--strict-mcp-config", "--no-session-persistence", "--include-hook-events")
+		},
+		read: func(h *Hook, t *talk, ended bool) (usage.Report, string) { return t.line(h, ended, usage.ClaudeAnswer) },
+	}
 }

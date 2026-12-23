@@ -28,7 +28,7 @@ func (h *Hook) look() *tabid.Look {
 // tab is the tab of this event, looked up once a run.
 func (h *Hook) tab() *tabid.Tab {
 	if h.Tab == nil {
-		t := h.look().Detect(tabid.Input{Agent: h.Agent, RawSID: h.RawSid, Script: h.App == "script", OC2: h.Agent == "opencode",
+		t := h.look().Detect(tabid.Input{Agent: h.Agent, RawSID: h.RawSid, Script: h.App == "script", OC2: h.agent().served(),
 			Claims: h.OC.Claims, N: h.OC.N, Cl: h.OC.Cl, Pid: h.OC.Pid})
 		h.Tab = &t
 	}
@@ -37,9 +37,7 @@ func (h *Hook) tab() *tabid.Tab {
 
 // inBackground: an OpenCode session in another tab of the TUI it is bound to
 // (if/hook-tab-opencode#events).
-func (h *Hook) inBackground() bool {
-	return h.Agent == "opencode" && h.OC.Claims == "one" && h.OC.Bg
-}
+func (h *Hook) inBackground() bool { return h.OC.Claims == "one" && h.OC.Bg }
 
 func verOK(v string) bool {
 	for i := 0; i < len(v); i++ {
@@ -52,34 +50,13 @@ func verOK(v string) bool {
 }
 
 var (
-	reCliVersion = regexp.MustCompile("\"cli_version\" *: *\"([^\"]*)\"")
-	reDotted     = regexp.MustCompile("[0-9]+[.][0-9]+[0-9A-Za-z.+_-]*")
-	reApproval   = regexp.MustCompile("\"approval_policy\":\"([A-Za-z0-9._-]*)\"")
-	reSandbox    = regexp.MustCompile("\"sandbox_policy\":[{]\"type\":\"([A-Za-z0-9._-]*)\"")
+	reDotted = regexp.MustCompile("[0-9]+[.][0-9]+[0-9A-Za-z.+_-]*")
 )
 
 // agentVersion fills AV and AVS: the agent's version and where it came from
 // (if/hook-events-identification#identification).
 func (h *Hook) agentVersion() {
-	h.AV, h.AVS = "", ""
-	switch h.Agent {
-	case "claude":
-		h.AVS = "transcript"
-		h.AV = lastVersion(h.recTail(), false)
-	case "codex":
-		h.AVS = "rollout"
-		if f := inputFile(h.TPath); f != "" {
-			s, _ := sys.Head(f, 65536)
-			if m := reCliVersion.FindStringSubmatch(s); m != nil {
-				h.AV = m[1]
-			}
-		}
-	case "copilot":
-		h.AV, h.AVS = os.Getenv("COPILOT_CLI_BINARY_VERSION"), "env"
-	case "opencode", "agy", "grok":
-		h.AV, h.AVS = h.cachedVersion(h.Agent), "cache"
-	}
-	if !verOK(h.AV) {
+	if h.AV, h.AVS = h.agent().version(h); !verOK(h.AV) {
 		h.AV = ""
 	}
 }
@@ -142,26 +119,6 @@ func (h *Hook) takeVersion(agent string) bool {
 	})
 }
 
-// codexMode is the last turn's approval and sandbox policy from the rollout, as
-// Codex's permission mode (on-request/read-only).
-func (h *Hook) codexMode() string {
-	pm := ""
-	sys.Lines(h.recTail(), func(l string) {
-		if !strings.Contains(l, "\"type\":\"turn_context\"") {
-			return
-		}
-		a := reApproval.FindStringSubmatch(l)
-		if a == nil || a[1] == "" {
-			return
-		}
-		pm = a[1]
-		if b := reSandbox.FindStringSubmatch(l); b != nil && b[1] != "" {
-			pm += "/" + b[1]
-		}
-	})
-	return pm
-}
-
 func modeOK(v string) bool {
 	for i := 0; i < len(v); i++ {
 		c := v[i]
@@ -180,23 +137,14 @@ func absEsc(v string) bool {
 
 // configDir is the variable that moved the agent's own folder, and that folder.
 func (h *Hook) configDir() (name, path string) {
-	moved := func(v, def string) bool {
-		p := os.Getenv(v)
-		return p != "" && (def == "" || filepath.Clean(p) != filepath.Join(sys.Home(), def))
-	}
-	switch {
-	case h.Agent == "claude" && moved("CLAUDE_CONFIG_DIR", ""):
-		name = "CLAUDE_CONFIG_DIR"
-	case h.Agent == "codex" && moved("CODEX_HOME", ".codex"):
-		name = "CODEX_HOME"
-	case h.Agent == "grok" && moved("GROK_HOME", ".grok"):
-		name = "GROK_HOME"
-	case h.Agent == "copilot" && moved("COPILOT_HOME", ""):
-		name = "COPILOT_HOME"
-	default:
+	name, usual := h.agent().config()
+	if name == "" {
 		return "", ""
 	}
-	return name, os.Getenv(name)
+	if path = os.Getenv(name); path == "" || (usual != "" && filepath.Clean(path) == filepath.Join(sys.Home(), usual)) {
+		return "", ""
+	}
+	return name, path
 }
 
 // common fills AT with the common fields (if/event-v2#fields), once a run.
@@ -239,9 +187,7 @@ func (h *Hook) common() {
 	if v, p := h.configDir(); v != "" {
 		a = at(at(a, "cfg.var", v), "cfg.path", jsonx.Text(p, 100000, 100000))
 	}
-	if h.Agent == "codex" {
-		h.PMode = h.codexMode()
-	}
+	h.PMode = h.agent().mode(h)
 	if modeOK(h.PMode) {
 		a = at(a, "pm", h.PMode)
 	}

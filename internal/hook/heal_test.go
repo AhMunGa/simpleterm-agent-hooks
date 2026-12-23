@@ -45,7 +45,7 @@ func healHook(t *testing.T, agent, event, ver, conf string) (*Hook, *bool, *int)
 	if err := sys.MkPrivate(h.StDir, h.runDir()); err != nil {
 		t.Fatal(err)
 	}
-	h.Event, h.Sid = event, "s1"
+	h.Ev, h.Sid = usualEvents[event], "s1"
 	if err := sys.Write(h.run("ver."+agent), exe+"\n"+ver+"\n"); err != nil {
 		t.Fatal(err)
 	}

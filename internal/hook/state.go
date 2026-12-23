@@ -147,13 +147,13 @@ type AskState struct {
 }
 
 // AskStates reads the ask files and the cache of the agents.
-func AskStates(agents []string) []AskState {
+func AskStates(names []string) []AskState {
 	out := []AskState{}
 	h := New("notify", "")
 	if h == nil {
 		return out
 	}
-	for _, n := range agents {
+	for _, n := range names {
 		a := usage.AccountOf(n)
 		s := AskState{Agent: n, CfgHash: a.Hash()}
 		slot := h.run("ask." + n + "." + s.CfgHash)
@@ -166,7 +166,7 @@ func AskStates(agents []string) []AskState {
 				s.Err = *e.Err
 			}
 		}
-		if n == "claude" || n == "codex" || n == "agy" {
+		if a := agents[n]; a != nil && a.probe() != nil {
 			if exe := resolve(FindAgent(n)); exe != "" {
 				if v := h.askVersion(n, exe); v != "" {
 					s.Stopped = h.askStopped(n, v) || h.askFails(n, v) >= 3

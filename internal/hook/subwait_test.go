@@ -774,7 +774,11 @@ func TestFilesThroughSys(t *testing.T) {
 
 // The engine knows no agent by name: what one does differently is in its file.
 func TestEngineNamesNoAgent(t *testing.T) {
-	for _, f := range []string{"subwait.go", "waits.go", "hook.go", "run.go", "input.go"} {
+	files, _ := filepath.Glob("*.go")
+	for _, f := range files {
+		if f == "agents.go" || strings.HasPrefix(f, "agent_") || strings.HasSuffix(f, "_test.go") {
+			continue
+		}
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
