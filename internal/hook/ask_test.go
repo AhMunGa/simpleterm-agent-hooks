@@ -162,6 +162,9 @@ func askHome(t *testing.T) string {
 	sys.Testing = true
 	t.Cleanup(func() { sys.Testing = old })
 	t.Setenv("SIMPLETERM_HOOK_TEST", "1")
+	// The tests may be run by an agent that is another's worker: theirs are not (subordinate).
+	t.Setenv("SIMPLETERM_SUBAGENT", "")
+	t.Setenv("SIMPLETERM_TEAM", "")
 	// No session of a test was spoken to; the tests of the levels clear it.
 	t.Setenv("SIMPLETERM_HOOK_TEST_RELAY_LEVEL", "needs-reply")
 	t.Setenv("SIMPLETERM_HOOK_TEST_IDBIN", "none")
