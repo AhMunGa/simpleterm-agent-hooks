@@ -733,11 +733,13 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   active Codex goal. To the SSH tunnel only: `state`
   (running, background, scheduled, idle, ended, a subagent starting or stopping) and `resolved`
   (how a request ended: applied, answered in the terminal, left to the agent's window, ...).
-- **Session records** (SimpleTerm sessions only, `SIMPLETERM=1`): `~/.simpleterm/sessions/<agent>/`
+- **Session records** (every session of your account here, wherever you began it and whether the app
+  is connected or not; no `claude -p` or `codex exec`, no sub-agent, no worker): `~/.simpleterm/sessions/<agent>/`
   keeps one record per session (id, folder, title, last prompt, times, transcript path, permission
   mode, settings folder, state, the first 200 characters of the agent's last message), a `.beat` file whose time is the session's last hook event (touched
   at most every 30 seconds) and an `.ended` file after the session ended, for the app's "resume"
-  list. 30 days, 200 records at most. For OpenCode only a session that a SimpleTerm tab shows.
+  list and its list of agents: the last words and times are there as it connects. 30 days, 200
+  records at most. They stay on this machine.
 - **Which sessions alert** (SimpleTerm `if/session-alerts-hook`, `if/session-alerts-file`, issue
   AhMunGa/simple-term#1997): three sessions of your account at most, one of them at its end too. The
   app chooses them by what you write in it or by the bell of a session, and keeps the choice on each
@@ -1366,14 +1368,10 @@ Windows: which tab looks at a tmux, herdr or Zellij pane, and the watch on the C
   daemon, the session's end half an hour later), when the only screen is another tab's. A hook
   under another app's `codex app-server` (Orca's, VS Code's or another IDE's: one with neither
   `--managed-daemon` nor Codex's default control socket `--listen unix://`) is `b` with `mux`
-  `unknown`, whatever tab started the app, and makes no new session record (one that is there is
-  kept up; SimpleTerm issue #1603). Codex's daemon from a binary that predates `--managed-daemon`
+  `unknown`, whatever tab started the app (SimpleTerm issue #1603). Codex's daemon from a binary that predates `--managed-daemon`
   (it listens on `unix://`) is `c` `daemon` as before, not tied to a screen. A session record
-  is made for a daemon hook at a prompt or a session's start, and only for a screen whose
-  environment has the tab marker (the tied one, else the only one); one that is there is kept up.
-  So with two or more Codex screens of one user open at once (another terminal's too), none
-  started as `resume <session>`, a new daemon session is not in the app's resume list;
-  `SIMPLETERM` of the daemon is no longer read for that (Windows still goes by it). A Codex
+  is made at a prompt or a session's start, whatever screen the session has; its `mux` is that of
+  the tied screen, else of the only one, else `unknown`. A Codex
   session's end comes when the daemon closes the conversation (about 30 minutes after you quit or
   the SSH connection drops). `codex --no-daemon` runs hooks in the session itself; the app adds
   it to the Codex lines it types. Such a screen sends its own `pane`, `msess` and `msock`: the hook

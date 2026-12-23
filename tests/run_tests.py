@@ -1219,7 +1219,7 @@ def t_simpleterm_gating(s):
     _, out5, _, el = s.run("claude", stop, {"SIMPLETERM": "1"})
     s.check("gating: no links + SIMPLETERM=1 still signals", "state=done" in out5, out5)
     _, out6, _, el6 = s.run("claude", stop)
-    s.check("gating: no links + no SIMPLETERM is a quick no-op", out6 == "" and el6 < 1.5, "%.2fs" % el6)
+    s.check("gating: no links + no SIMPLETERM prints nothing, and is quick", out6 == "" and el6 < 1.5, "%.2fs" % el6)
 
 
 def t_hook_needs(s):
@@ -8445,7 +8445,13 @@ def t_v2_sessions(s):
     name = hashlib.sha256(b"s:1").hexdigest()[:32]
     s.check("session: an id with ':' -> sha256 name", (sd / (name + ".json")).exists() and json.loads((sd / (name + ".json")).read_text()).get("sid") == "s:1")
     s.run("claude", json.dumps({"session_id": "no-st", "cwd": "/w", "hook_event_name": "UserPromptSubmit", "prompt": "x"}))
-    s.check("session: none without SIMPLETERM=1", not (sd / "no-st.json").exists())
+    s.check("session: one begun outside SimpleTerm is recorded alike", (sd / "no-st.json").exists())
+    shutil.rmtree(s.home / ".simpleterm" / "links", ignore_errors=True)
+    s.run("claude", json.dumps({"session_id": "no-link", "cwd": "/w", "hook_event_name": "UserPromptSubmit", "prompt": "x"}))
+    s.run("claude", json.dumps({"session_id": "no-link", "cwd": "/w", "hook_event_name": "Stop", "last_assistant_message": "All done."}))
+    rec = json.loads((sd / "no-link.json").read_text()) if (sd / "no-link.json").exists() else {}
+    s.check("session: and while no app is linked: its last words are there as one connects",
+            rec.get("last_words") == "All done." and rec.get("state") == "idle", str(rec))
     if not IS_WIN:
         s.run("opencode", json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "ses_oc2", "cwd": "/w", "oc": "2"}), env)
         s.check("session: none for OpenCode 2.x (D14)", not (s.home / ".simpleterm" / "sessions" / "opencode").exists())
@@ -9885,9 +9891,8 @@ def t_v2_tab(s):
         s.check("tab tb-cx-exec-ask: codex exec's permission request sends nothing and does not wait",
                 "tb-cx-exec-ask" not in plains(tctl("/_ctl/records")["records"]) and "tb-cx-exec-ask" not in plains(s.records()) and took < 4,
                 "%.1f s %s" % (took, s.log_text()[-300:]))
-        # The session record of a Codex hook (if/session-record#scope): in the daemon only for a TUI whose
-        # own environment has the marker (the one tied by its arguments, else the only TUI); SIMPLETERM of
-        # the daemon says nothing. Made at a prompt or a session's start only; one that is there is kept up.
+        # The session record of a Codex hook (if/session-record#scope): of every session, wherever it was
+        # begun, but for codex exec. Made at a prompt or a session's start only; one that is there is kept up.
         sd = s.home / ".simpleterm" / "sessions" / "codex"
         builtin = {80: {"ppid": 1, "comm": "-zsh"}, 500: {"ppid": 510, "comm": "sh"}, 510: tui({}, "codex --no-daemon")}
         marked = {"LC_SIMPLETERM_TAB": MK_A}
@@ -9901,16 +9906,16 @@ def t_v2_tab(s):
             ("cx-rec-sole", {}, daemon("cx-rec-sole", {510: tui(marked)}), True, None),
             ("cx-rec-sole-tmux", {}, daemon("cx-rec-sole-tmux", merged(in_tmux, {510: tui(marked, ppid=86)})), True, "tmux"),
             ("cx-rec-exact", {}, daemon("cx-rec-exact", {510: tui({}), 511: resumed("cx-rec-exact", marked)}), True, None),
-            ("cx-rec-nomark", stale, daemon("cx-rec-nomark", {510: tui({})}), False, None),
-            ("cx-rec-unbound", stale, daemon("cx-rec-unbound", {510: tui(marked), 511: tui({"LC_SIMPLETERM_TAB": MK_B})}), False, None),
-            ("cx-rec-noenv", stale, daemon("cx-rec-noenv", {510: {"ppid": 80, "comm": "codex", "args": "codex"}}), False, None),
+            ("cx-rec-nomark", stale, daemon("cx-rec-nomark", {510: tui({})}), True, None),
+            ("cx-rec-unbound", stale, daemon("cx-rec-unbound", {510: tui(marked), 511: tui({"LC_SIMPLETERM_TAB": MK_B})}), True, "unknown"),
+            ("cx-rec-noenv", stale, daemon("cx-rec-noenv", {510: {"ppid": 80, "comm": "codex", "args": "codex"}}), True, None),
             ("cx-rec-builtin", {"SIMPLETERM": "1"}, builtin, True, None),
-            ("cx-rec-builtin-other", {}, builtin, False, None),
+            ("cx-rec-builtin-other", {}, builtin, True, None),
             ("cx-rec-screen-tmux", dict(cx_tm, SIMPLETERM="1"), on_screen("codex --no-daemon"), True, "tmux"),
-            ("cx-rec-exec-tmux", dict(cx_tm, SIMPLETERM="1"), on_screen("codex exec x y"), True, "tmux"),
-            # Another app's app-server (an IDE's): its SIMPLETERM is that of a tab that started the app (AhMunGa/simple-term#1603).
+            ("cx-rec-exec-tmux", dict(cx_tm, SIMPLETERM="1"), on_screen("codex exec x y"), False, None),
+            # Another app's app-server (an IDE's): a conversation as any other.
             ("cx-rec-appserver", stale, {80: {"ppid": 1, "comm": "-zsh"}, 500: {"ppid": 501, "comm": "sh"},
-                                         501: {"ppid": 80, "comm": "codex", "args": "codex app-server --analytics-default-enabled"}}, False, None),
+                                         501: {"ppid": 80, "comm": "codex", "args": "codex app-server --analytics-default-enabled"}}, True, None),
             # Codex's daemon without --managed-daemon (a binary that predates it): its SIMPLETERM, as before.
             ("cx-rec-daemon-noflag", stale, {80: {"ppid": 1, "comm": "-zsh"}, 500: {"ppid": 501, "comm": "sh"},
                                              501: {"ppid": 1, "comm": "codex", "args": "codex app-server --listen unix://"}}, True, "tmux"),
@@ -10344,10 +10349,10 @@ def t_opencode_tabs(s):
     def of(rows, sid, event="PermissionRequest"):
         return [r for r in rows if r[1].get("session_id") == sid and r[1].get("hook_event_name") == event]
 
-    def one(rows, sid, bg, st=True):
+    def one(rows, sid, bg):
         r = of(rows, sid)
         t = r[0][1].get("oc_tab", {}) if r else {}
-        return len(r) == 1 and t.get("bind") == "one" and isinstance(t.get("pid"), int) and t.get("bg") == bg and t.get("st") is st
+        return len(r) == 1 and t.get("bind") == "one" and isinstance(t.get("pid"), int) and t.get("bg") == bg
 
     tm = {"TMUX": "/tmp/tmux-501/default,77,0", "TMUX_PANE": "%3", "ZELLIJ": "0", "ZELLIJ_PANE_ID": "3"}
     A = claim("$p0", "ses_1", ["ses_2", "ses_4"], env_=tm)
@@ -10358,12 +10363,12 @@ def t_opencode_tabs(s):
             one(rows, "ses_1", 0) and r1[0][0] == dict(tm, LC_SIMPLETERM_TAB=MK_A, SIMPLETERM="1"), str(rows)[:600])
     s.check("opencode tabs: a session only one TUI has as a tab: bound to it with bg 1", one(rows, "ses_4", 1), str(of(rows, "ses_4")))
     r2 = of(rows, "ses_2")
-    s.check("opencode tabs: a tab of two TUIs: many with n, their markers and st; the service's values taken out",
-            len(r2) == 1 and r2[0][1].get("oc_tab") == {"bind": "many", "n": 2, "cl": [MK_A, MK_B], "st": True} and r2[0][0] == {},
+    s.check("opencode tabs: a tab of two TUIs: many with n and their markers; the service's values taken out",
+            len(r2) == 1 and r2[0][1].get("oc_tab") == {"bind": "many", "n": 2, "cl": [MK_A, MK_B]} and r2[0][0] == {},
             str(r2))
     r3 = of(rows, "ses_3")
-    s.check("opencode tabs: a TUI outside SimpleTerm's tab: its marker, no SIMPLETERM, st false",
-            one(rows, "ses_3", 0, st=False) and r3[0][0] == {"LC_SIMPLETERM_TAB": MK_B}, str(r3))
+    s.check("opencode tabs: a TUI outside SimpleTerm's tab: its marker, no SIMPLETERM",
+            one(rows, "ses_3", 0) and r3[0][0] == {"LC_SIMPLETERM_TAB": MK_B}, str(r3))
     s.check("opencode tabs: a subagent's request is its root session's", one(rows, "ses_1c", 0), str(of(rows, "ses_1c")))
     r9 = of(rows, "ses_9")
     s.check("opencode tabs: a session no TUI names: none, nothing of the service's",
@@ -10487,9 +10492,9 @@ def t_opencode_tab_events(s):
         s.check("opencode events: none: c daemon without n, mux unknown", t9 and t9[0].get("tab") == {"st": "c", "why": "daemon"}
                 and t9[0].get("mux") == "unknown", str(t9)[:300])
         r1, r2, r3, r9 = record("ses_1"), record("ses_2"), record("ses_3"), record("ses_9")
-        s.check("opencode records: made for the sessions a SimpleTerm TUI names, with the bound TUI's multiplexer",
+        s.check("opencode records: made for every session, with the bound TUI's multiplexer",
                 r1 and r1.get("mux") == "tmux" and r1.get("dir") == d and r1.get("state") == "idle"
-                and r2 and r2.get("mux") == "unknown" and record("ses_4") and r3 is None, str((r1, r2, r3)))
+                and r2 and r2.get("mux") == "unknown" and record("ses_4") and r3 and "mux" not in r3, str((r1, r2, r3)))
         s.check("opencode records: a record from before is kept up though no TUI names its session",
                 r9 and r9.get("state") == "idle" and r9.get("last_at", 0) > 1 and r9.get("mux") == "tmux", str(r9))
         # The mux of a record: not changed by an event bound to many or with bg, changed by one bound to one TUI.

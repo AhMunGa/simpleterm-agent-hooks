@@ -97,23 +97,6 @@ func Run(agent, mode string, args []string, stdin io.Reader) {
 		return
 	}
 	h.refreshLinks()
-	// Nothing to do without a link or a SimpleTerm session. An OpenCode session that a
-	// SimpleTerm TUI names is recorded with no link either (if/session-record#opencode2).
-	if len(h.Links) == 0 && os.Getenv("SIMPLETERM") != "1" && (h.Agent != "opencode" || !h.OC.St) {
-		// But the app takes its tunnel's file with it, and for a day after it looked at this
-		// host's usage the cache is kept up at turn ends (if/usage-cache#active).
-		switch {
-		case h.AgentID != "" || !h.usageActive():
-		case h.Event == "Stop" || h.Event == "StopFailure":
-			if !h.titleReply() {
-				h.usageReport()
-			}
-		default:
-			// A heal (usageAsk).
-			h.usageAsk()
-		}
-		return
-	}
 	// Where it cannot be made the states still go to the screen.
 	_ = sys.MkPrivate(h.StDir, h.runDir())
 	if h.Agent == "opencode" {

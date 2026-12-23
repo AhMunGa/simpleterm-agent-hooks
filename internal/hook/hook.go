@@ -117,7 +117,7 @@ type Hook struct {
 // (if/hook-tab-opencode#hook-input).
 type ocTab struct {
 	Claims, N, Cl string
-	Bg, St        bool
+	Bg            bool
 	Pid           int // of the one TUI
 }
 

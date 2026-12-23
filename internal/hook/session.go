@@ -13,61 +13,31 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
-// Session records (if/session-record#files): sessions started in SimpleTerm
-// (SIMPLETERM=1) with an id that can be resumed.
+// Session records (if/session-record#files): every session with an id that can be resumed, wherever it
+// was begun and whether the app is connected or not. What the app shows of a session comes from here
+// as it connects.
 
-// sessFile is the session's record without its extension, "" when the session has
-// none and gets none.
+// sessFile is the session's record without its extension, "" when the session has none and gets none:
+// a run of one prompt (claude -p, codex exec) is no conversation, and a sub-agent's is its session's.
+// (A worker's run ends before: ours.)
 func (h *Hook) sessFile() string {
 	switch h.Agent {
 	case "claude", "codex", "grok", "agy", "copilot":
 	case "opencode":
-		// Only with the tab claims, and only a root session
-		// (if/session-record#opencode2).
+		// Only with the tab claims, and only a root session (if/session-record#opencode2).
 		if h.OC.Claims == "" || h.SubParSession != "" {
 			return ""
 		}
 	default:
 		return ""
 	}
-	if !wire.IsID(h.RawSid) {
+	if !wire.IsID(h.RawSid) || h.look().Origin().Headless {
 		return ""
 	}
 	f := filepath.Join(h.StDir, "sessions", h.App, recName(h.RawSid))
-	switch h.Agent {
-	case "codex":
-		// A hook in Codex's daemon has the environment of the TUI that started the
-		// daemon, so its SIMPLETERM says nothing about this session
-		// (if/session-record#scope). A record that is there is kept up without a look
-		// at any process. A new one is made only when a session starts or takes a
-		// prompt, and in the daemon only for a TUI whose own environment has the marker.
-		// Another app's app-server (an IDE's) is in no tab: its SIMPLETERM is that of a tab
-		// that started the app, if one did (AhMunGa/simple-term#1603).
-		if hasRecord(f) {
-			return f
-		}
-		if h.Event != "SessionStart" && h.Event != "UserPromptSubmit" {
-			return ""
-		}
-		t := h.tab()
-		if t.Daemon {
-			if t.Bound {
-				return f
-			}
-			return ""
-		}
-		if t.St == "b" {
-			return ""
-		}
-	case "opencode":
-		// The service's SIMPLETERM is not the session's: a new record is made at a
-		// prompt when a TUI with SIMPLETERM=1 names the session.
-		if hasRecord(f) || (h.Event == "UserPromptSubmit" && h.OC.St) {
-			return f
-		}
-		return ""
-	}
-	if os.Getenv("SIMPLETERM") != "1" {
+	// These two have hooks that tell of a session without its start or a prompt (a title made in
+	// passing, another session of the service): such a one makes no record.
+	if (h.Agent == "codex" && h.Event != "SessionStart" || h.Agent == "opencode") && h.Event != "UserPromptSubmit" && !hasRecord(f) {
 		return ""
 	}
 	return f
@@ -238,6 +208,9 @@ func (h *Hook) sessWrite(state, prompt string) {
 		mux = tabid.MuxName(was["mux"])
 		if t.Judged && (t.Tied || old == "") {
 			mux = t.BMux
+		} else if old == "" {
+			// No TUI to look at: not known, which is not "none".
+			mux = "unknown"
 		}
 	}
 	if h.Agent == "opencode" {
