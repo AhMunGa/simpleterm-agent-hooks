@@ -244,7 +244,8 @@ func (h *Hook) placeSeen(anew bool) {
 	}
 	name := seatName(h.App, id)
 	f := h.run("live." + name)
-	seen, ok := sys.Uint(sys.Line(f, 1)[:strings.IndexByte(sys.Line(f, 1)+" ", ' ')])
+	was, _, _ := strings.Cut(sys.Line(f, 1), " ")
+	seen, ok := sys.Uint(was)
 	if ok && !anew && h.Now >= seen && h.Now-seen < 30 || h.look().Origin().Headless {
 		return
 	}

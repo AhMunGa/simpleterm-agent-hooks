@@ -196,6 +196,38 @@ func TestSpokenTo(t *testing.T) {
 	}
 }
 
+// Antigravity CLI has no hook for a prompt: its record tells whose turn it is that begins, but not yet
+// of a scheduled run.
+func TestAgyPrompt(t *testing.T) {
+	const user, says, told = `{"type":"USER_INPUT"}`, `{"type":"PLANNER_RESPONSE","content":"done"}`, `{"type":"SYSTEM_MESSAGE"}`
+	for _, c := range []struct {
+		name, record string
+		at           bool
+		sign         tabid.Sign
+	}{
+		{"a person's prompt", user, true, tabid.Person},
+		{"a person's next one", user + "\n" + says + "\n" + user, true, tabid.Person},
+		{"nothing of this turn yet", user + "\n" + says, true, tabid.Untold},
+		{"a message woke it", user + "\n" + says + "\n" + told, false, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := seatRun(t)
+			seatProcs(t, func(int) string { return "antigravity" }, func() int { return 41 })
+			f := filepath.Join(t.TempDir(), "transcript_full.jsonl")
+			if err := os.WriteFile(f, []byte(c.record+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			h.Agent, h.App, h.Event, h.In.Invocation = "agy", "antigravity", "PreInvocation", "0"
+			h.TPath = strings.ReplaceAll(f, "\\", "\\\\")
+			h.Began, h.BeganSign, h.T0 = true, tabid.Person, time.Now()
+			h.handle()
+			if at, sign := h.spoken("antigravity.s1"); (at > 0) != c.at || sign != c.sign {
+				t.Errorf("%d by %d", at, sign)
+			}
+		})
+	}
+}
+
 // Every event of a session says that it lives, its start and a prompt with the process it has now; its
 // end takes both files, but not from one that goes on. They stay for 30 days.
 func TestPlaceSeen(t *testing.T) {
