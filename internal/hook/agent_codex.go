@@ -9,7 +9,7 @@ import (
 type codex struct{}
 
 // Every request names who asks.
-func (codex) asks(*Hook) (by subAsker, ok bool) { return by, false }
+func (codex) asks(*Hook) []subAsker { return nil }
 
 func (codex) watch(h *Hook) Watch {
 	pid, _ := agentPid()

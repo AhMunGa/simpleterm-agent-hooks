@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
@@ -31,10 +32,15 @@ import (
 // killed. The record is written as the window stands, or as a hook begins to wait, and its removal is
 // its end, whoever comes first: the process that goes with it (follow) or a hook (waitEnds).
 //
-// run/sh.<session>: the session's alert: line 1 its rid, 2 the session id, 3 "0" once nothing waits.
-// Both change under the lock run/sh.<session>.lock, and settle brings the alert in line.
+// run/sh.<session>: the session's alert: line 1 its rid, 2 the session id, 3 "0" once nothing waits, or
+// while it is being sent the process that does. Both change under the lock run/sh.<session>.lock, and
+// settle brings the alert in line.
 //
 // run/call.<session>.<who>.<slot>: a call that may ask at a window no hook tells of (mayAsk).
+//
+// In doubt a prompt is the session's own: one that rings under the wrong name is seen, one that was
+// taken for another's is not. So it is a sub-agent's only where that one alone may have asked (whoAsks),
+// and when its window stood for subSure: within that the session's hook tells of its own (follow).
 
 const (
 	// subLost: from then on what should have come is taken as killed: the process for a record
@@ -42,12 +48,15 @@ const (
 	subLost = 10 * time.Second
 	// subBlind is how long a request that nothing sees counts as one the user just heard of.
 	subBlind = 10 * time.Second
+	// subLife is how long a process goes with a request at most.
+	subLife = time.Hour
 )
 
 // Variables: a Go test plays the processes.
 var (
 	selfPid = os.Getpid
 	alive   = sys.Alive
+	booted  = sync.OnceValue(sys.Booted)
 	// pause is what the process self does between two looks.
 	pause = func(self int, d time.Duration) { time.Sleep(d) }
 )
@@ -112,10 +121,18 @@ func (s *subWait) change(rec string) error {
 
 // dead: what went with it was killed.
 func (s *subWait) dead() bool {
-	if s.pid > 0 {
+	switch {
+	case s.stale():
+		return true
+	case s.pid > 0:
 		return !alive(s.pid)
 	}
 	return s.age > subLost
+}
+
+// stale: no process of its time is left, whoever has their numbers now.
+func (s *subWait) stale() bool {
+	return s.age > subLife+time.Minute || time.Now().Add(-s.age).Before(booted().Add(-5*time.Second))
 }
 
 // session is the session this event is of, the parent's for a sub-agent's that has one of its own.
@@ -156,10 +173,11 @@ func (h *Hook) subWaits(key string) (ws []subWait) {
 	return ws
 }
 
-// whoAsks makes this the request of the sub-agent that the prompt is of, where it is one's. Its hooks
-// come under its own id: they end the wait, not the session's.
+// whoAsks makes this the request of the sub-agent that the prompt is of, where nobody else may have
+// asked. Its hooks come under its own id: they end the wait, not the session's.
 func (h *Hook) whoAsks() {
-	if by, ok := h.agent().asks(h); ok {
+	if may := h.agent().asks(h); len(may) == 1 && may[0].id != "" {
+		by := may[0]
 		h.SubID, h.SubType, h.SubName = by.id, by.kind, by.name
 		h.AwSid, h.Watch = sidKey(by.id), by.w
 	}
@@ -239,7 +257,7 @@ func (h *Hook) letGo() {
 func (h *Hook) sweep(key string) {
 	var gone []string
 	for _, s := range h.subWaits(key) {
-		if s.dead() && (s.w.Pid == 0 || !alive(s.w.Pid) || !h.takeOver(s)) {
+		if s.dead() && (s.stale() || s.w.Pid == 0 || !alive(s.w.Pid) || !h.takeOver(s)) {
 			gone = append(gone, s.file)
 		}
 	}
@@ -287,13 +305,18 @@ func (h *Hook) settle(key, fresh string) {
 	unlock := h.subLock(key)
 	s, _ := sys.Head(f, 1024)
 	age, _ := sys.Age(f)
-	alert, id, ending := sys.LineOf(s, 1), sys.LineOf(s, 2), sys.LineOf(s, 3) == "0"
+	alert, id, state := sys.LineOf(s, 1), sys.LineOf(s, 2), sys.LineOf(s, 3)
+	ending := state == "0"
+	sender, sending := sys.Uint(state)
+	unsent := sending && !ending && !alive(int(sender))
 	n, known := 0, false
 	for _, w := range h.subWaits(key) {
 		if w.dead() {
 			continue
 		}
 		n, id = n+1, w.id
+		// Another hook came by between the record and this, and alerted for it.
+		known = known || (w.rid == fresh && !sys.Newer(w.file, f))
 		// What the user heard of already, and what still waits as far as can be seen: not a call
 		// that may have been allowed in the terminal long ago.
 		known = known || (w.rid != fresh && (w.how == "held" || !w.w.Blind || w.age < subBlind))
@@ -304,7 +327,7 @@ func (h *Hook) settle(key, fresh string) {
 		_ = sys.Write(f, alert+"\n"+id+"\n0\n")
 		h.later(Job{Kind: "subover", A: []string{key, alert}})
 	case n == 0:
-	case alert == "":
+	case alert == "" || unsent:
 		ring = true
 	case ending && age <= subLost:
 		_ = sys.Write(f, alert+"\n"+id+"\n") // the same wait
@@ -312,8 +335,9 @@ func (h *Hook) settle(key, fresh string) {
 		ring = true
 	}
 	mine := wire.RandHex(8)
+	sent := mine + "\n" + id + "\n"
 	if ring {
-		_ = sys.Write(f, mine+"\n"+id+"\n")
+		_ = sys.Write(f, sent+strconv.Itoa(selfPid())+"\n")
 	}
 	unlock()
 	if !ring {
@@ -330,6 +354,11 @@ func (h *Hook) settle(key, fresh string) {
 	c.alert("question")
 	h.jobs = append(h.jobs, c.jobs...)
 	h.flush()
+	unlock = h.subLock(key)
+	if s, _ := sys.Head(f, 1024); sys.LineOf(s, 1) == mine && sys.LineOf(s, 3) != "0" {
+		_ = sys.Write(f, sent)
+	}
+	unlock()
 }
 
 // subOver takes the session's alert back, unless another window came up in the place of the last.
@@ -390,9 +419,13 @@ type follow struct {
 }
 
 func (h *Hook) follow(f follow) {
-	life := testSeconds("PW_LIFE", 3600)
+	life, sure := testSeconds("PW_LIFE", subLife.Seconds()), testSeconds("SUB_SURE", 0.5)
+	if h.SubID == "" {
+		sure = 0 // the session's own call: nothing to take it from
+	}
 	start := time.Now()
-	from := start // when its own window may have come up
+	from := start        // when its own window may have come up
+	var stands time.Time // since when it seems to stand, before it is told
 	none, lost := 0, 0
 	end := func(out string) {
 		if f.rid != "" {
@@ -407,7 +440,11 @@ func (h *Hook) follow(f follow) {
 		return f.over()
 	}
 	for {
-		pause(f.self, f.every(time.Since(start)))
+		next := f.every(time.Since(start))
+		if !stands.IsZero() {
+			next = min(next, sure/5)
+		}
+		pause(f.self, next)
 		switch {
 		case gone():
 			return
@@ -419,6 +456,7 @@ func (h *Hook) follow(f follow) {
 			end("gone")
 			return
 		}
+		at := time.Now()
 		saw := f.look(f.rid != "")
 		// Answered while it looked: what it saw may be another's.
 		if gone() {
@@ -427,12 +465,21 @@ func (h *Hook) follow(f follow) {
 		if saw != seeLost {
 			lost = 0
 		}
+		if saw != seeMine {
+			stands = time.Time{}
+		}
 		switch {
 		case saw == seeMine:
 			none = 0
-			if f.rid == "" {
+			if f.rid != "" {
+				continue
+			}
+			if stands.IsZero() {
+				stands = at
+			}
+			if at.Sub(stands) >= sure {
 				h.tellWindow(f.kind, f.match)
-				f.rid = h.Rid
+				f.rid, stands = h.Rid, time.Time{}
 			}
 		case saw == seeLost:
 			if lost++; lost >= f.lost {
@@ -469,10 +516,16 @@ func (h *Hook) goOn(rid string) {
 	}
 }
 
-// mayAsk goes with a call that may ask at a window no hook tells of. slot tells the calls of one asker
-// apart, "" where it runs one at a time. Its end takes the file away (waitEnds).
-func (h *Hook) mayAsk(slot string, w Watch) {
-	if h.AwSid == "" || sys.Write(h.callFile(slot), h.Rid+"\n") != nil {
+// mayAsk goes with a call that may ask at a window no hook tells of. match is how its tool end is known
+// (keepAlert), "n" where the asker runs one call at a time and the next says that it is over. Its end
+// takes the file away (waitEnds).
+func (h *Hook) mayAsk(match string, w Watch) {
+	m, fields := h.matchLines(match)
+	slot := ""
+	if match != "n" {
+		slot = wire.Key(h.FP + "\n" + fields)
+	}
+	if h.AwSid == "" || sys.Write(h.callFile(slot), h.Rid+"\n"+m+"\n"+fields) != nil {
 		return
 	}
 	// What the processes above this one tell, which the job does not have.
@@ -500,11 +553,13 @@ func (h *Hook) goWithCall(slot string) {
 	h.follow(follow{window: v, self: h.Follows, pid: h.Watch.Pid, over: func() bool { return !mine() || (v.over != nil && v.over()) }})
 }
 
-// callsOver: the calls of files run/call.<pre>... ask no more.
-func (h *Hook) callsOver(pre string) {
+// callsOver: the calls of files run/call.<pre>... ask no more; toolEnd: the one this event is the end of.
+func (h *Hook) callsOver(pre string, toolEnd bool) {
 	fs, _ := filepath.Glob(h.run("call." + pre + "*"))
 	for _, f := range fs {
-		_ = os.Remove(f)
+		if rec, _ := sys.Head(f, 65536); !toolEnd || h.toolEnds(rec) {
+			_ = os.Remove(f)
+		}
 	}
 }
 

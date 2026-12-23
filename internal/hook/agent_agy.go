@@ -22,7 +22,7 @@ import (
 type agy struct{}
 
 // Every call comes under its own conversation.
-func (agy) asks(*Hook) (by subAsker, ok bool) { return by, false }
+func (agy) asks(*Hook) []subAsker { return nil }
 
 func (agy) ends(h *Hook) ending {
 	switch h.Event {
@@ -58,7 +58,7 @@ func (h *Hook) agyCall() {
 		return
 	}
 	if look, _, _ := h.agyLook(); look != nil {
-		h.mayAsk("", h.agent().watch(h))
+		h.mayAsk("n", h.agent().watch(h))
 	}
 }
 

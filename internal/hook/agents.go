@@ -11,9 +11,9 @@ type agent interface {
 
 // requests: whose a request is, where its window is seen, and what ends it.
 type requests interface {
-	// asks tells whose the prompt is that this event reports, where it names the session alone: the
-	// sub-agent's, or not ok, the session's own.
-	asks(h *Hook) (by subAsker, ok bool)
+	// asks tells who may have brought up the prompt that this event reports, where it names the session
+	// alone: sub-agents, and the session itself without an id. None: the session (whoAsks).
+	asks(h *Hook) (may []subAsker)
 	// watch is what a look at the window of this event's request needs. The request's record keeps it,
 	// so that any later hook can look.
 	watch(h *Hook) Watch
@@ -146,8 +146,8 @@ func recordWindow(w *Watch, over func(string) bool) window {
 // script is the adapter of what is no agent.
 type script struct{}
 
-func (script) asks(*Hook) (by subAsker, ok bool) { return by, false }
-func (script) watch(*Hook) Watch                 { return Watch{} }
-func (script) window(*Hook, *Watch) window       { return noWindow() }
-func (script) ends(*Hook) ending                 { return ending{} }
-func (script) handed(*Hook) string               { return "n" }
+func (script) asks(*Hook) []subAsker       { return nil }
+func (script) watch(*Hook) Watch           { return Watch{} }
+func (script) window(*Hook, *Watch) window { return noWindow() }
+func (script) ends(*Hook) ending           { return ending{} }
+func (script) handed(*Hook) string         { return "n" }

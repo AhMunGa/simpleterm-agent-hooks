@@ -208,7 +208,7 @@ func (h *Hook) resNotes() string {
 // answeredLocally tells whether the agent moved on from a request (answered at the
 // terminal). Notes already there when the wait began (base) do not count: the prompt
 // that started this turn, or an earlier identical call, can carry the same second. The turn of
-// the session goes on and ends beside what a sub-agent asks: that one's own end counts for it.
+// the session goes on and ends beside what a sub-agent asks: that one's own end ends it (heldEnded).
 func (h *Hook) answeredLocally(base string, since int64, fp string) bool {
 	done := false
 	sys.Lines(strings.TrimPrefix(h.resNotes(), base), func(l string) {
@@ -222,7 +222,7 @@ func (h *Hook) answeredLocally(base string, since int64, fp string) bool {
 		case f[1] == "turn":
 			done = done || h.AgentID == ""
 		case len(f) > 2:
-			done = done || (f[1] == "tool" && f[2] == fp) || (f[1] == "sub" && h.AgentID != "" && f[2] == h.AgentID)
+			done = done || (f[1] == "tool" && f[2] == fp)
 		}
 	})
 	return done

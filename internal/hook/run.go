@@ -386,7 +386,7 @@ func (h *Hook) handle() {
 		// entry (usageAsk).
 		late = h.In.Invocation != "" && h.In.Invocation != "0"
 		if late {
-			h.callsOver(h.AwSid + "." + h.AwWho + ".")
+			h.callsOver(h.AwSid+"."+h.AwWho+".", false)
 			h.usageAsk()
 			if !hasWaits(h.runDir(), "agy."+h.AwSid) {
 				return
@@ -447,10 +447,6 @@ func (h *Hook) handle() {
 	case "claude:SubagentStart", "grok:SubagentStart", "copilot:subagentStart", "codex:SubagentStart", "opencode:SubagentStart":
 		h.sendState("sub_start", nil)
 	case "claude:SubagentStop", "grok:SubagentStop", "copilot:subagentStop", "codex:SubagentStop", "opencode:SubagentStop":
-		if h.Agent == "codex" && h.AgentID != "" {
-			// A hook of it that waits sees that it ended (answeredLocally).
-			_ = sys.Append(h.run(h.Sid+".res"), itoa(time.Now().Unix())+" sub "+h.AgentID+"\n")
-		}
 		h.sendState("sub_stop", nil)
 	case "claude:SessionEnd", "grok:SessionEnd", "copilot:sessionEnd", "codex:SessionEnd":
 		h.sessionEnd()

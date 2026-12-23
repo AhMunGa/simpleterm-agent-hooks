@@ -8671,7 +8671,7 @@ class SubAgent:
         shutil.rmtree(self.dir, ignore_errors=True)
         self.dir.mkdir(parents=True)
         self.extra = dict(NEEDS_REPLY, SIMPLETERM="1", LC_SIMPLETERM_TAB="st1-00000000000000a1", SIMPLETERM_HOOK_TEST="1",
-                          SIMPLETERM_HOOK_TEST_SUB_GRACE="0.5", SIMPLETERM_HOOK_TEST_HW_EVERY="0.1", SIMPLETERM_HOOK_TEST_HW_FIRST="4",
+                          SIMPLETERM_HOOK_TEST_SUB_GRACE="1.2", SIMPLETERM_HOOK_TEST_HW_EVERY="0.1", SIMPLETERM_HOOK_TEST_HW_FIRST="4",
                           SIMPLETERM_HOOK_TEST_HW_BEHIND="1", SIMPLETERM_HOOK_TEST_PW_EVERY="0.2", SIMPLETERM_HOOK_TEST_PW_FIRST="4")
         self.begin()
         self.p = s.popen([sys.executable, "-I", "-c", SUB_STAND], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=s.env(self.extra), cwd=str(s.tmp))
@@ -9346,21 +9346,57 @@ def sub_claude_windows(a, w, check):
     check("a teammate's id is one too", w.told()[-1] == ("npm run b", "researcher.my-team"))
     a.state("busy")
     wait_for(lambda: w.stand() == 0, 8)
+    # An allowed call runs as the session's own window comes up: its hook tells of it a moment later.
+    n = len(w.told())
+    for k in range(4):
+        a.request(A, "npm run watch %d" % k)
+        time.sleep(0.3)
+        a.state("waiting")
+        time.sleep(0.12)
+        a.hook(v2_perm("git push", session="win-1", **a.who(None)), wait=False)
+        time.sleep(1.2)
+        a.cmd[None] = "git push"
+        a.state("busy")
+        a.ran(None)
+        a.cmd[A] = "npm run watch %d" % k
+        a.ran(A)
+    check("the session's own window is never taken for a sub-agent's", not [x for x in w.told()[n:] if x[1]])
+    # One tool of two calls, told apart by what they are given alone.
+    n = len(w.app())
+    for k in (1, 2):
+        d = json.loads(v2_perm("x", session="win-1", **a.who(B)))
+        a.hook(dict(d, tool_name="mcp__gh__get_issue", tool_input={"repo": "a/b", "number": k}))
+    a.state("waiting")
+    wait_for(lambda: len([x for x in w.app()[n:] if x != SUB_HELD]) >= 2, 8)
+    check("two calls of one tool are two requests", len([x for x in w.app()[n:] if x != SUB_HELD]) == 2)
+    a.state("busy")
+    wait_for(lambda: w.stand() == 0, 8)
     a.event("StopFailure", error="server_error", last_assistant_message="API Error: 500", agent_id=B, agent_type="Explore")
     time.sleep(0.5)
     check("a sub-agent's failed turn tells no error of the session", not ingests(a.s, "error") and not ingests(a.s, "error", w.tctl))
 
 
 def sub_grok_starts(a, w, check):
-    """Grok 2 asks whether to start a sub-agent, with no hook before it, while another has a call that runs."""
+    """Grok 2 asks for the session as a sub-agent's allowed call begins, and whether to start a sub-agent, with no hook before it, while
+    another has a call that runs."""
     A = a.subs[0]
     a.sub(A)
+    a.works(None, "git push")
+    a.works(A, "npm test")
+    a.h(None, "Notification", "notification", notificationType="permission_prompt", message="Tool permission requested", level="info")
+    wait_for(w.asked, 8)
+    a.ran(A)
+    time.sleep(1.5)
+    check("who of two asks is not to be seen: it is the session's own, and stands on", w.asked() == [("git push", None)] == w.told() and not w.ends())
+    a.ran(None)
+    wait_for(w.ends, 8)
+    n = len(w.asked())
     a.works(A, "npm test")
     time.sleep(2.2)
     a.h(None, "Notification", "notification", notificationType="permission_prompt", message="Tool permission requested", level="info")
-    wait_for(w.asked, 8)
+    wait_for(lambda: len(w.asked()) > n, 8)
     time.sleep(0.5)
-    check("the prompt is the session's own", len(w.asked()) == 1 and w.asked()[0][1] is None and w.asked() != [SUB_HELD] and w.told()[0][0] is None)
+    check("the prompt is the session's own", w.asked()[n:] == [(None, None)])
     a.ran(A)
     a.ends(A)
     a.turn()

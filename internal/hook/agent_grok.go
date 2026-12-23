@@ -14,13 +14,13 @@ import (
 //
 // 1.0.104: the session and each of its sub-agents have a folder side by side, and events.jsonl there says
 // when a prompt came up and when it was answered (permission_requested, permission_resolved) [measured].
-// 2.0.25 keeps a database instead (~/.grok/agent-host): there the hooks alone tell (grokLatest).
+// 2.0.25 keeps a database instead (~/.grok/agent-host): there the hooks alone tell (grokCalls).
 type grok struct{}
 
-func (grok) asks(h *Hook) (by subAsker, ok bool) {
+func (grok) asks(h *Hook) (may []subAsker) {
 	rec, subs := inputFile(h.TPath), h.subIDs()
 	if len(subs) == 0 {
-		return by, false
+		return nil
 	}
 	file := func(id string) string {
 		return filepath.Join(filepath.Dir(filepath.Dir(rec)), id, "events.jsonl")
@@ -28,7 +28,7 @@ func (grok) asks(h *Hook) (by subAsker, ok bool) {
 	told := h.askedIDs()
 	pid, _ := agentPid()
 	if rec == "" || !sys.IsFile(file(h.RawSid)) {
-		return h.grokLatest(subs, told, pid)
+		return h.grokCalls(subs, told, pid)
 	}
 	tellsSoon(func(bool) bool {
 		// The one that came up last.
@@ -39,33 +39,31 @@ func (grok) asks(h *Hook) (by subAsker, ok bool) {
 				who, at, off = id, t, size
 			}
 		}
-		if ok = who != "" && who != h.RawSid; ok {
-			s, _ := sys.Head(h.run(sidKey(who)+".subof"), 1024)
-			by = subAsker{id: who, name: sys.LineOf(s, 3), kind: sys.LineOf(s, 4),
-				w: Watch{Pid: pid, At: h.Start, File: file(who), Off: off, Asked: who + at}}
+		if who != "" && who != h.RawSid {
+			may = []subAsker{h.grokSub(who, Watch{Pid: pid, At: h.Start, File: file(who), Off: off, Asked: who + at})}
 		}
 		return who != ""
 	})
-	return by, ok
+	return may
 }
 
-// grokLatest is the sub-agent whose call began last, and just now. Where that is the session's, or no
-// call has, the prompt is its own: the one to start a sub-agent has no hook before it [measured
-// 2.0.25]. That it was allowed is not to be seen: the call's own hook tells the end, or that of a turn
-// that a refusal ended (StopCancelled).
-func (h *Hook) grokLatest(subs []string, told map[string]bool, pid int) (by subAsker, ok bool) {
-	newest, call := 2*time.Second, ""
+func (h *Hook) grokSub(id string, w Watch) subAsker {
+	s, _ := sys.Head(h.run(sidKey(id)+".subof"), 1024)
+	return subAsker{id: id, name: sys.LineOf(s, 3), kind: sys.LineOf(s, 4), w: w}
+}
+
+// grokCalls are those with a call that began just now and has not ended: one of them asks, and which
+// of several is not to be seen. The prompt to start a sub-agent has no hook before it [measured 2.0.25].
+// Nor is it to be seen that a call was allowed: its own hook tells the end, or that of a turn that a
+// refusal ended (StopCancelled).
+func (h *Hook) grokCalls(subs []string, told map[string]bool, pid int) (may []subAsker) {
 	for _, id := range append([]string{""}, subs...) {
-		age, found := sys.Age(h.run(h.Sid + "." + grokPre(id)))
-		c := cleanID(jsonx.Map(h.keptFacts(grokPre(id), newest))["pre.toolUseId"].V)
-		if found && age < newest && c != "" && !told[c] {
-			newest, call, by.id = age, c, id
+		call := cleanID(jsonx.Map(h.keptFacts(grokPre(id), 2*time.Second))["pre.toolUseId"].V)
+		if call != "" && !told[call] {
+			may = append(may, h.grokSub(id, Watch{Pid: pid, At: h.Start, Asked: call, Blind: true}))
 		}
 	}
-	s, _ := sys.Head(h.run(sidKey(by.id)+".subof"), 1024)
-	by.name, by.kind = sys.LineOf(s, 3), sys.LineOf(s, 4)
-	by.w = Watch{Pid: pid, At: h.Start, Asked: call, Blind: true}
-	return by, by.id != ""
+	return may
 }
 
 // grokOpen is when the prompt that is open at the end of events s came up, "" for none.
@@ -94,7 +92,7 @@ func (grok) ends(h *Hook) ending { return endsUsual(h) }
 
 func (grok) handed(h *Hook) string {
 	if h.Watch.Blind && h.Watch.Asked != "" {
-		return "c " + h.Watch.Asked // (grokLatest)
+		return "c " + h.Watch.Asked // (grokCalls)
 	}
 	return "n"
 }
