@@ -128,6 +128,23 @@ func TestBells(t *testing.T) {
 	}
 }
 
+// A session chosen just now is told of behind a month of lines of sessions that are gone.
+func TestBellsOfAMonth(t *testing.T) {
+	h := seatRun(t)
+	seatProcs(t, func(int) string { return "codex" }, func() int { return 0 })
+	text := "v=1\nplaces\t3\tv=1\n"
+	for i := range 150 {
+		text += fmt.Sprintf("codex\tgone%d\ttab %d\tneeds-reply\t5\twritten\t%d\n", i, i, 1000+i)
+	}
+	costAlerts(t, h, text+"codex\ts2\t-\tneeds-reply\t5\twritten\t900\n")
+	putSeat(h, seat{agent: "codex", sid: "s2", pid: 7, marker: "-", seen: h.Now})
+	h.alertLevel(false, false, false)
+	got := bellTexts(h.bells())
+	if len(got) != maxBells || got[0] != "codex s2 needs-reply written 900 1" || got[1] != "codex gone149 needs-reply written 1149 0" {
+		t.Errorf("%d: %q ...", len(got), got[:2])
+	}
+}
+
 // One that its own line names, by its id, and another line by the pane it runs in now, has one place.
 func TestTwoLinesOnePlace(t *testing.T) {
 	h := seatRun(t)
@@ -645,11 +662,15 @@ func TestPlacesAnyOrder(t *testing.T) {
 			}
 			write := func(s *seatOne, level string) {
 				text, _ := os.ReadFile(w.h.alertFile())
-				out, _, err := EditAlerts(string(text), AlertEdit{Set: []AlertSet{{Agent: s.agent, Sid: s.sid, Marker: s.marker, Level: level, At: w.h.Now, By: "written", ByAt: w.h.Now}}})
+				by := map[bool]string{true: "written", false: "hand"}[level == "needs-reply"]
+				out, _, err := EditAlerts(string(text), AlertEdit{Set: []AlertSet{{Agent: s.agent, Sid: s.sid, Marker: s.marker, Level: level, At: w.h.Now, By: by, ByAt: w.h.Now}}})
 				if err != nil {
 					t.Fatal(err)
 				}
 				costAlerts(t, w.h, out)
+				if s.line == "none" && by == "written" {
+					return // it stays off
+				}
 				s.line = map[bool]string{true: "", false: level}[level == "default"]
 				// (Of one pane it keeps one line.)
 				for _, o := range w.all {

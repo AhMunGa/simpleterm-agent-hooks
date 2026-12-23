@@ -100,7 +100,8 @@ func (e AlertEdit) Check() error {
 // For each session in turn:
 //
 //  1. Nothing is written when the line that #match finds says the same already and no other line
-//     would go.
+//     would go, nor for a session that is turned off and was only written to: the device where that
+//     was done may not know yet that another turned it off.
 //  2. Of the session lines that are read, those with the agent and the marker go (whatever their
 //     sid; for opencode only those with sid -), and with a known sid those with the agent and sid.
 //  3. The session's line comes last, with the level, the time and why it was chosen. Level default
@@ -191,7 +192,9 @@ func EditAlerts(text string, e AlertEdit) (out string, changed bool, err error) 
 				drop = append(drop, l)
 			}
 		}
-		if found != nil && found.level == s.Level && found.rest == s.rest() && len(drop) == 1 && drop[0] == found {
+		same := found != nil && (found.sid == s.Sid || found.sid == "-" || s.Sid == "-")
+		if found != nil && (same && found.level == "none" && s.By == "written" ||
+			found.level == s.Level && found.rest == s.rest() && len(drop) == 1 && drop[0] == found) {
 			continue
 		}
 		for _, l := range drop {

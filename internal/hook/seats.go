@@ -24,8 +24,9 @@ import (
 // live (living), chosen by the app or not. In doubt it is not counted, and the one that asks alerts:
 // more than three for a while are too many, an approval that nobody hears of is lost.
 
-// maxPlaces is how many sessions alert where no app has said how many.
-const maxPlaces = 3
+// maxPlaces is how many sessions alert where no app has said how many; maxBells, how many the app is told
+// of: the lines of sessions long gone stay for a month (#continuity).
+const maxPlaces, maxBells = 3, 64
 
 // untoldBefore is by how much a prompt that nothing says a person gave counts as an earlier one: the
 // hooks of Codex's shared server and of OpenCode 2.x's service are never told. heardFor is how long
@@ -86,7 +87,17 @@ func (h *Hook) bells() (out []Chosen) {
 			left--
 		}
 	}
-	return out
+	// Those that hold a place, then the ones chosen last.
+	slices.SortStableFunc(out, func(a, b Chosen) int {
+		switch {
+		case a.Holds && b.Holds:
+			return 0
+		case a.Holds != b.Holds:
+			return map[bool]int{true: -1, false: 1}[a.Holds]
+		}
+		return cmp.Compare(b.ByAt, a.ByAt)
+	})
+	return out[:min(len(out), maxBells)]
 }
 
 // Bells are they for simpleterm-hook state.
