@@ -28,8 +28,10 @@ scripts/pre-pr-check.sh               # that, go vet, go test -race (not for doc
 git config core.hooksPath .githooks   # once per clone: every push runs scripts/pre-pr-check.sh (--no-verify skips it)
 ```
 
-After the push, `gh pr checks <number> --watch --fail-fast` returns at the first failing job (the release-check job
-checks the release rules within a minute), and `gh run view <run id> --log-failed` shows only what failed.
+After the push, `gh run list --branch <branch> --workflow test.yml --limit 1` names the run (the release-check job checks
+the release rules within a minute), `gh run view <run id> --json status,conclusion,jobs` says how it stands and
+`gh run view <run id> --log-failed` shows only what failed. `gh pr checks` and `gh run watch` need a permission that a
+fine-grained token cannot have. A release is started with `release.yml`, never by pushing a tag (README.md, "Releasing").
 
 `ci-ok` is the run's one verdict, the check to require on `main`: it passes when every job passed, or was skipped
 because the pull request changes only `README.md`, `AGENTS.md`, `CLAUDE.md`, `CHANGELOG.md` or `docs/`. Such a
