@@ -1,0 +1,7 @@
+{
+  "name": "simpleterm",
+  "displayName": "SimpleTerm",
+  "description": "Tells the SimpleTerm app on your phone or tablet when Claude Code waits for you, finishes or fails, and takes your answers",
+  "homepage": "https://github.com/AhMunGa/simpleterm-agent-hooks",
+  "license": "MIT"
+}

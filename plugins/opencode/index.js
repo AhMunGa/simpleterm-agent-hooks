@@ -1,8 +1,7 @@
 // SimpleTerm agent hooks for OpenCode 2.x: permission approvals from a
 // SimpleTerm device, and done / error alerts. This is the server part; the
-// TUI part (tui.js) tells it which tab shows a session. Install with
-//   opencode plugin add 'github:AhMunGa/simpleterm-agent-hooks#<release tag>::path:plugins/opencode'
-// or copy this directory to ~/.config/opencode/plugins/simpleterm/.
+// TUI part (tui.js) tells it which tab shows a session. `simpleterm-hook setup`
+// puts this directory at ~/.config/opencode/plugins/simpleterm/.
 //
 // The work is done by ~/.simpleterm/bin/simpleterm-hook (the same program as for
 // the other agents), run as `simpleterm-hook hook opencode` with a Claude-shaped

@@ -1,8 +1,8 @@
-package admin
+package setup
 
 import "strings"
 
-// toml reads the values of a TOML file that scan needs: every key as its path joined by \x00,
+// toml reads the values of a TOML file that setup needs: every key as its path joined by \x00,
 // with the raw text of its value. Inline tables are opened. Anything odd ends the reading of
 // that line only: the file is the agent's.
 func toml(s string) map[string]string {

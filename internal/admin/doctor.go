@@ -1,12 +1,14 @@
 package admin
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/hook"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/setup"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
@@ -31,7 +33,7 @@ type Doctor struct {
 	OK      bool            `json:"ok"`
 	Checks  []Check         `json:"checks"`
 	Links   []hook.LinkTest `json:"links"`
-	Agents  []Agent         `json:"agents"`
+	Agents  []setup.Agent   `json:"agents"`
 	Asks    []hook.AskState `json:"asks"`
 	Tab     hook.TabState   `json:"tab"`
 	Alerts  hook.AlertState `json:"alerts"`
@@ -47,8 +49,8 @@ func tilde(p string) string {
 
 // Examine runs the checks. sendTest also sends a test alert to every link.
 func Examine(sendTest bool) Doctor {
-	s := ScanHost()
-	d := Doctor{V: 1, Version: version.Version, OS: platform(), OK: true, Agents: s.Agents, Conf: s.Conf}
+	s := setup.Status()
+	d := Doctor{V: 1, Version: version.Version, OS: platform(), OK: true, Agents: s.Agents, Conf: hook.Settings()}
 	for k := range d.Agents {
 		d.Agents[k].Bin = tilde(d.Agents[k].Bin)
 	}
@@ -73,20 +75,20 @@ func Examine(sendTest bool) Doctor {
 	} else {
 		add("folder", "ok", "", "")
 	}
-	n := 0
 	for _, a := range d.Agents {
 		id := "agent." + a.Agent
 		switch {
-		case a.State == "unknown":
+		case a.State == setup.Unknown:
 			add(id, "warn", "unreadable", "")
-		case a.State != "installed":
-			add(id, "warn", "plugin_missing", "install the SimpleTerm plugin in this agent")
-		case a.Off:
-			add(id, "warn", "plugin_off", "turn the plugin on in this agent")
-		case a.Untrusted:
-			add(id, "fail", "untrusted", "start codex and choose Trust all and continue, or run /hooks")
+		case s.On == nil || !*s.On:
+			add(id, "warn", "not_set_up", "simpleterm-hook setup")
+		case a.State == setup.Off:
+			add(id, "warn", "turned_off", "turn SimpleTerm's hooks on in this agent")
+		case a.State != setup.On:
+			add(id, "fail", strings.ReplaceAll(cmp.Or(a.Why, "missing"), "-", "_"), "simpleterm-hook setup")
+		case a.Why != "":
+			add(id, "warn", strings.ReplaceAll(a.Why, "-", "_"), "turn all of SimpleTerm's hooks on in this agent")
 		default:
-			n++
 			add(id, "ok", "", "")
 		}
 	}

@@ -173,13 +173,13 @@ func writeVectors(t *testing.T) []writeVector {
 		t.Fatal(err)
 	}
 	var f struct{ Vectors []writeVector }
-	if err := json.Unmarshal(b, &f); err != nil || len(f.Vectors) != 29 {
+	if err := json.Unmarshal(b, &f); err != nil || len(f.Vectors) != 26 {
 		t.Fatal(err, len(f.Vectors))
 	}
 	return f.Vectors
 }
 
-// The write vectors of SimpleTerm if/hook-conf-vectors#write-vectors, W1-W29: what conf set
+// The write vectors of SimpleTerm if/hook-conf-vectors#write-vectors, W1-W26: what conf set
 // writes is what the app wrote, byte for byte.
 func TestConfWriteVectors(t *testing.T) {
 	for _, v := range writeVectors(t) {
@@ -227,8 +227,8 @@ func TestConfEdit(t *testing.T) {
 		want, code string // code: refused, the file as it was
 	}{
 		{"several keys, in the table's order", "a=1\r\n",
-			map[string]*string{"claude_wait": p("90"), "usage": p("0"), "auto_update": p("on")},
-			"a=1\r\nusage=0\nclaude_wait=90\nauto_update=on\n", ""},
+			map[string]*string{"claude_wait": p("90"), "usage": p("0")},
+			"a=1\r\nusage=0\nclaude_wait=90\n", ""},
 		{"set and reset at once", "codex_wait=30 # half\nusage_ask=off\n",
 			map[string]*string{"codex_wait": nil, "usage_ask": p("on")}, "# half\nusage_ask=on\n", ""},
 		{"all or nothing: one refused, none written", "claude_wait=1\n",
@@ -244,10 +244,10 @@ func TestConfEdit(t *testing.T) {
 		{"a word of another case", "", map[string]*string{"usage_ask": p("OFF")}, "", "invalid-value"},
 		{"usage is 0 or 1", "", map[string]*string{"usage": p("2")}, "", "invalid-value"},
 		{"blanks", "", map[string]*string{"claude_wait": p(" 9")}, "", "invalid-value"},
-		{"a line break", "", map[string]*string{"auto_update": p("on\nclaude_wait=0")}, "", "invalid-value"},
+		{"a line break", "", map[string]*string{"usage_ask": p("on\nclaude_wait=0")}, "", "invalid-value"},
 		{"done_delay has no default to write", "done_delay=9\n" + strings.Repeat("#", 4080) + "\nask_delay=5\n",
 			map[string]*string{"done_delay": nil}, "", "window"},
-		{"auto_update is never reset: only a person removes its line", "auto_update=on\n", map[string]*string{"auto_update": nil}, "", "invalid-value"},
+		{"auto_update went with 0.20.0", "auto_update=on\n", map[string]*string{"auto_update": p("off")}, "", "invalid-key"},
 		{"all or nothing: a later key that does not fit undoes an earlier one", strings.Repeat("#", 4080) + "\n",
 			map[string]*string{"usage": p("0"), "claude_wait": p("90")}, "", "window"},
 		{"the earlier key alone fits", strings.Repeat("#", 4080) + "\n",
@@ -268,7 +268,7 @@ func TestConfEdit(t *testing.T) {
 func TestConfValues(t *testing.T) {
 	text := "\xef\xbb\xbfclaude_wait = '90' # x\r\nfoo=1\nusage_ask=\nusage_ask=off\npoll_wait=3\nauto_update=yes\n"
 	got := ConfValues(text)
-	want := map[string]string{"claude_wait": "90", "usage_ask": "", "auto_update": "yes"}
+	want := map[string]string{"claude_wait": "90", "usage_ask": ""}
 	if len(got) != len(want) {
 		t.Errorf("%v", got)
 	}

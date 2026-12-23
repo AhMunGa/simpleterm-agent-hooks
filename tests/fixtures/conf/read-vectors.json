@@ -247,20 +247,6 @@
    "what": "`#`부터 주석"
   },
   {
-   "id": "R36",
-   "file_hex": "",
-   "key": "usage_ask_codex",
-   "want": "on",
-   "what": "기본(SimpleTerm hist/usage-ask#d22)"
-  },
-  {
-   "id": "R37",
-   "file_hex": "75736167655f61736b5f636f6465783d6f66660a",
-   "key": "usage_ask_codex",
-   "want": "off",
-   "what": "정규 줄"
-  },
-  {
    "id": "R38",
    "file_hex": "",
    "key": "done_delay",
