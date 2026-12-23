@@ -62,7 +62,7 @@ func (codex) event(h *Hook) event { return usualEvents[h.Event] }
 func (codex) begins(*Hook) bool                        { return true }
 func (codex) input(_ []string, stdin io.Reader) string { return readInput(stdin) }
 
-func (codex) runBy(mode string) (agent, as string) { return "", mode }
+func (codex) foreign() bool { return false }
 
 func (codex) prompts(h *Hook) prompting { return promptIf(h.Ev == evAsk) }
 
@@ -259,8 +259,8 @@ func (codex) usedIn() func(h *Hook, dir, sid, file string) (*usageLine, string) 
 
 func (codex) probe() *probe {
 	return &probe{
-		login: "auth.json", off: "usage_ask_codex",
-		at: func(e event) (ask, heal bool) { return e == evStop, false },
+		login: "auth.json",
+		at:    func(e event) (ask, heal bool) { return e == evStop, false },
 		start: func(h *Hook, exe string, t *talk) (*exec.Cmd, error) {
 			t.say = "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"simpleterm\",\"version\":\"" + version.Version + "\"}}}\n"
 			t.after = "\"id\":1,"

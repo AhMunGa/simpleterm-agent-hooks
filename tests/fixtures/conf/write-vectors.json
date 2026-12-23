@@ -1,5 +1,5 @@
 {
- "source": "SimpleTerm if/hook-conf-vectors#write-vectors, write vectors W1-W29 (simple_terminal test/fixtures/vectors/hook-conf-vectors.md, 03266c45f)",
+ "source": "SimpleTerm if/hook-conf-vectors#write-vectors, write vectors W1-W26 (simple_terminal test/fixtures/vectors/hook-conf-vectors.md, 03266c45f)",
  "notation": "file and want as the spec writes them: \\n LF, \\r CR, \\t tab, \\\\ a backslash, \\xHH that byte, {c×N} c repeated N times; op set writes value, remove drops the key's lines only, reset is conf set's null (remove, else the canonical default); result written (want), unchanged (nothing written) or refused",
  "vectors": [
   {"id":"W1","file":"","key":"usage_ask","op":"set","value":"off","result":"written","want":"usage_ask=off\\n","what":"add to a missing or empty file"},
@@ -27,9 +27,6 @@
   {"id":"W23","file":"{#×4085}\\n# a=b\\n","key":"usage_ask","op":"set","value":"off","result":"written","want":"usage_ask=off\\n{#×4085}\\n# a=b\\n","what":"a comment line pushed out of the window is not another key"},
   {"id":"W24","file":"claude_wait=300\\n{#×4075}\\ncodex_wait=90\\n","key":"claude_wait","op":"reset","result":"written","want":"claude_wait=540\\n{#×4075}\\ncodex_wait=90\\n","what":"removing the line would pull codex_wait into the window: write the default (exception of the reset rule)"},
   {"id":"W25","file":"\\xEF\\xBB\\xBFusage_ask=off\\ncodex_wait=30\\n","key":"usage_ask","op":"set","value":"on","result":"written","want":"\\xEF\\xBB\\xBFusage_ask=on\\ncodex_wait=30\\n","what":"a BOM at the start stays; the key of the first line is the name without the BOM"},
-  {"id":"W26","file":"\\xEF\\xBB\\xBF{#×4090}\\n","key":"usage_ask","op":"set","value":"off","result":"written","want":"\\xEF\\xBB\\xBFusage_ask=off\\n{#×4090}\\n","what":"a line added at the start goes after the BOM"},
-  {"id":"W27","file":"","key":"auto_update","op":"set","value":"off","result":"written","want":"auto_update=off\\n","what":"the answer \"off\" is written as a line: it is the answer, not the default (no reset)"},
-  {"id":"W28","file":"auto_update=on\\ncodex_wait=30\\n","key":"auto_update","op":"set","value":"off","result":"written","want":"auto_update=off\\ncodex_wait=30\\n","what":"replace the line"},
-  {"id":"W29","file":"auto_update=yes # ?\\n","key":"auto_update","op":"set","value":"on","result":"written","want":"# ?\\nauto_update=on\\n","what":"a value that read as not asked becomes the canonical answer, the comment moves up"}
+  {"id":"W26","file":"\\xEF\\xBB\\xBF{#×4090}\\n","key":"usage_ask","op":"set","value":"off","result":"written","want":"\\xEF\\xBB\\xBFusage_ask=off\\n{#×4090}\\n","what":"a line added at the start goes after the BOM"}
  ]
 }

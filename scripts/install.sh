@@ -1,7 +1,8 @@
 #!/bin/sh
-# Installs simpleterm-hook, the program the SimpleTerm agent hooks run, for this user: takes the
-# file for this system from the GitHub release, checks its SHA-256 against the release's
-# SHA256SUMS and has it put itself into ~/.simpleterm/bin. Nothing else is changed.
+# Connects this user's coding agents with SimpleTerm: takes simpleterm-hook for this system from the
+# GitHub release, checks its SHA-256 against the release's SHA256SUMS, has it put itself into
+# ~/.simpleterm/bin and runs its setup, which puts SimpleTerm's own files into the folders of the
+# agents that are here. `simpleterm-hook remove` takes them out again.
 #   sh install.sh [version]      (default: the newest release)
 set -eu
 
@@ -29,6 +30,7 @@ main() {
   [ "$(sum "$tmp/$name")" = "$want" ] || fail "the SHA-256 of $name does not match the release: not installed"
   chmod 700 "$tmp/$name"
   "$tmp/$name" self-update --install
+  "$HOME/.simpleterm/bin/simpleterm-hook" setup
 }
 
 fail() {

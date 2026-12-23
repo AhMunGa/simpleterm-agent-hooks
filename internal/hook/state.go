@@ -18,8 +18,7 @@ import (
 // the user's.
 
 // Settings are the values of agent-hook.conf as the hooks take them: seconds, and true for a
-// switch that is on (done_delay is the default of Claude Code and Grok Build). auto_update, read
-// by the app alone, is not among them.
+// switch that is on (done_delay is the default of Claude Code and Grok Build).
 func Settings() map[string]any {
 	h := New("notify", "")
 	out := map[string]any{}

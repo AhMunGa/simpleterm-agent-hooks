@@ -17,8 +17,8 @@ type agent interface {
 
 // events: what its hooks tell, and what the engine does then.
 type events interface {
-	// runBy is the agent whose hook this is in truth, and its mode; "": this one's.
-	runBy(mode string) (agent, as string)
+	// foreign tells whether another agent runs this one's hook: it has its own, and this does nothing.
+	foreign() bool
 	// begins does what cannot wait until the event is read; false: it need not be read, nothing is to be done.
 	begins(h *Hook) bool
 	// input is the event's text (alone too, where nothing is done with it: Skip).
@@ -337,7 +337,7 @@ func (script) handed(*Hook) string         { return "n" }
 
 func (script) app() string { return "script" }
 
-func (script) runBy(mode string) (agent, as string)     { return "", mode }
+func (script) foreign() bool                            { return false }
 func (script) begins(*Hook) bool                        { return true }
 func (script) input(_ []string, stdin io.Reader) string { return readInput(stdin) }
 func (script) reads() []string                          { return nil }

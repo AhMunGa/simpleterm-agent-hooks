@@ -17,6 +17,7 @@ import (
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/hook"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/links"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/setup"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/version"
@@ -31,8 +32,8 @@ import (
 
 // Caps are what this program offers the app besides its hooks (version --json), so that the app
 // asks by capability, never by comparing versions: admin-v1 is the frame above, the others name
-// their commands (link: link put, set and rm).
-var Caps = []string{"admin-v1", "state", "link", "conf", "alerts", "alerts-default", "reinstall", "setup"}
+// their commands (link: link put, set and rm; agents: setup, status and remove).
+var Caps = []string{"admin-v1", "state", "agents", "link", "conf", "alerts", "alerts-default"}
 
 // VersionJSON is the answer of version --json.
 func VersionJSON() string {
@@ -49,8 +50,7 @@ const (
 	maxConf   = 65536     // agent-hook.conf, session-alerts (if/hook-conf-file#read-only)
 	maxLink   = 4096      // a link file (if/link-files#bytes)
 	maxLinkLn = 512
-	maxMarks  = 4096 // reinstall (if/link-files#reinstall-mark): a longer file is no mark
-	maxIDs    = 64   // link rm
+	maxIDs    = 64 // link rm
 	lockWait  = 2 * time.Second
 )
 
@@ -100,24 +100,7 @@ func fileError(err error, path string) Reply {
 	case errors.Is(err, sys.ErrBusy):
 		return refuse("busy", "path", p)
 	}
-	return refuse("io", "path", p, "detail", ioWhy(err))
-}
-
-// ioWhy names an error without its text, which may hold a path of another user's.
-func ioWhy(err error) string {
-	switch {
-	case errors.Is(err, fs.ErrPermission):
-		return "permission"
-	case sys.NoSpace(err):
-		return "no-space"
-	case sys.ReadOnly(err):
-		return "read-only"
-	case errors.Is(err, fs.ErrNotExist):
-		return "not-found"
-	case errors.Is(err, fs.ErrExist):
-		return "exists"
-	}
-	return "failed"
+	return refuse("io", "path", p, "detail", sys.Why(err))
 }
 
 // request reads the one JSON object on standard input into v. Its "v", when given, must be 1.
@@ -249,32 +232,35 @@ type LinkState struct {
 	Private       bool   `json:"private"` // the user's alone (mode 600 on Unix)
 }
 
-// State is the answer of state: what the app reads of this host at connect, in one call.
-type State struct {
-	V               int               `json:"v"`
-	OK              bool              `json:"ok"`
-	Version         string            `json:"version"`
-	Caps            []string          `json:"caps"`
-	OS              string            `json:"os"`
-	Binary          string            `json:"binary"` // the version that ~/.simpleterm/bin/simpleterm-hook runs, "" none
-	Dir             bool              `json:"dir"`    // ~/.simpleterm is there
-	Private         bool              `json:"private"`
-	Source          bool              `json:"source"`
-	Agents          []Agent           `json:"agents"`
-	Reinstall       File              `json:"reinstall"`
-	ReinstallAgents []string          `json:"reinstallAgents"` // the agents the reinstall mark names, in scan's order
-	Conf            File              `json:"conf"`
-	Values          map[string]string `json:"values"`   // agent-hook.conf's keys that have a line, the value as read
-	Settings        map[string]any    `json:"settings"` // agent-hook.conf as the hooks take it
-	Alerts          File              `json:"alerts"`
-	Links           []LinkState       `json:"links"`
+// SetupState is whether SimpleTerm was turned on on this host (setup) or off (remove); no "on":
+// neither, nobody has been asked here.
+type SetupState struct {
+	On *bool `json:"on,omitempty"`
 }
 
-// HostState reads what the app needs at connect: what scan says, and the app's files.
+// State is the answer of state: what the app reads of this host at connect, in one call.
+type State struct {
+	V        int               `json:"v"`
+	OK       bool              `json:"ok"`
+	Version  string            `json:"version"`
+	Caps     []string          `json:"caps"`
+	OS       string            `json:"os"`
+	Binary   string            `json:"binary"` // the version that ~/.simpleterm/bin/simpleterm-hook runs, "" none
+	Dir      bool              `json:"dir"`    // ~/.simpleterm is there
+	Private  bool              `json:"private"`
+	Setup    SetupState        `json:"setup"`
+	Agents   []setup.Agent     `json:"agents"`
+	Conf     File              `json:"conf"`
+	Values   map[string]string `json:"values"`   // agent-hook.conf's keys that have a line, the value as read
+	Settings map[string]any    `json:"settings"` // agent-hook.conf as the hooks take it
+	Alerts   File              `json:"alerts"`
+	Links    []LinkState       `json:"links"`
+}
+
+// HostState reads what the app needs at connect: how the agents are, and the app's files.
 func HostState() State {
-	s := ScanHost()
-	out := State{V: 1, OK: true, Version: version.Version, Caps: Caps, OS: platform(), Source: s.Source, Agents: s.Agents,
-		ReinstallAgents: []string{}, Settings: s.Conf, Values: map[string]string{}, Links: []LinkState{}}
+	out := State{V: 1, OK: true, Version: version.Version, Caps: Caps, OS: platform(), Setup: SetupState{setup.Switch()}, Agents: setup.Look(),
+		Settings: hook.Settings(), Values: map[string]string{}, Links: []LinkState{}}
 	out.Binary, _ = current(installDir())
 	d := stDir()
 	if d == "" {
@@ -283,9 +269,6 @@ func HostState() State {
 	if st, err := os.Stat(d); err == nil && st.IsDir() {
 		out.Dir, out.Private = true, sys.Private(st)
 	}
-	var marks []byte
-	out.Reinstall, marks = readFile(filepath.Join(d, "reinstall"), maxMarks)
-	out.ReinstallAgents = markedAgents(out.Reinstall, marks)
 	var conf []byte
 	out.Conf, conf = readFile(filepath.Join(d, "agent-hook.conf"), maxConf)
 	out.Values = hook.ConfValues(string(conf))
@@ -350,10 +333,10 @@ func linkStates(dir, runDir string) []LinkState {
 
 // --- setup ----------------------------------------------------------------------------------
 
-// Setup makes what the app's other files need: ~/.simpleterm (mode 700; an existing one is made
+// Prepare makes what the app's other files need: ~/.simpleterm (mode 700; an existing one is made
 // 700 too, as every hook run does) and session-alerts, header alone, when there is none
 // (if/session-alerts-file#presence).
-func Setup() Reply {
+func Prepare() Reply {
 	d := stDir()
 	if d == "" {
 		return refuse("no-home")
@@ -694,174 +677,6 @@ func ConfSet(in io.Reader) Reply {
 		return refuse("verify-failed", "path", tilde(p))
 	}
 	return done(map[string]any{"changed": changed, "file": f, "values": hook.ConfValues(string(b)), "settings": hook.Settings()})
-}
-
-// --- reinstall: the agents whose plugin a run of the app removed -----------------------------
-
-// reinstallAgents are the agents a reinstall mark names (if/link-files#reinstall-mark: the app
-// values of if/event-v2#fields), in the order of scan, which is the order of the file's lines.
-var reinstallAgents = []string{"claude-code", "codex", "antigravity", "grok-build", "opencode", "copilot-cli"}
-
-// marks is a reinstall mark as read: the agents it names, the lines it keeps (an agent this
-// program does not know, another key), and whether it is of a later format (v= other than 1),
-// which is never written.
-type marks struct {
-	agents map[string]bool
-	kept   []string
-	later  bool
-}
-
-// readMarks reads the text of a reinstall mark as the app did: a text whose first line is no v=
-// line names nothing (and is replaced at the next write); an empty line goes, a line kept twice
-// is kept once.
-func readMarks(text string) marks {
-	m := marks{agents: map[string]bool{}}
-	lines := strings.Split(text, "\n")
-	if lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
-	}
-	if len(lines) == 0 || !strings.HasPrefix(lines[0], "v=") {
-		return m
-	}
-	if lines[0] != "v=1" {
-		m.later = true
-		return m
-	}
-	for _, l := range lines[1:] {
-		a, isAgent := strings.CutPrefix(l, "agent=")
-		switch {
-		case l == "":
-		case isAgent && slices.Contains(reinstallAgents, a):
-			m.agents[a] = true
-		case !slices.Contains(m.kept, l):
-			m.kept = append(m.kept, l)
-		}
-	}
-	return m
-}
-
-// list is the agents named, in the order of reinstallAgents.
-func (m marks) list() []string {
-	out := []string{}
-	for _, a := range reinstallAgents {
-		if m.agents[a] {
-			out = append(out, a)
-		}
-	}
-	return out
-}
-
-// text is the file of the marks, "" when no agent line is left (the file goes): v=1, the agents
-// in the order of reinstallAgents, then the lines kept, in theirs.
-func (m marks) text() string {
-	lines := []string{"v=1"}
-	for _, a := range m.list() {
-		lines = append(lines, "agent="+a)
-	}
-	named := len(lines) > 1
-	for _, l := range m.kept {
-		lines = append(lines, l)
-		named = named || strings.HasPrefix(l, "agent=")
-	}
-	if !named {
-		return ""
-	}
-	return strings.Join(lines, "\n") + "\n"
-}
-
-// markedAgents are the agents of the reinstall mark f, b as readFile read it: none for a file
-// that is cut, unread or of a later format.
-func markedAgents(f File, b []byte) []string {
-	if f.Cut || f.Error != "" {
-		return []string{}
-	}
-	return readMarks(string(b)).list()
-}
-
-// ReinstallSet changes the agents of the reinstall mark (if/link-files#reinstall-mark):
-// {"add": [...], "remove": [...]}, each an agent of reinstallAgents, never one in both. Under the
-// writers' lock it edits the file as it is now, as the app did: the lines it does not know stay,
-// a file of a later format is never written (later-format), and one with no agent line left goes
-// (a symbolic link there goes itself, not the file it names). When the agents named stay the
-// same nothing is written. A symbolic link is followed and stays; a file that is there keeps its
-// mode, a new one is 600.
-func ReinstallSet(in io.Reader) Reply {
-	var req struct {
-		Add    []string `json:"add"`
-		Remove []string `json:"remove"`
-	}
-	if r, ok := request(in, &req); !ok {
-		return r
-	}
-	if len(req.Add) == 0 && len(req.Remove) == 0 {
-		return refuse("bad-request", "field", "add")
-	}
-	for _, a := range slices.Concat(req.Add, req.Remove) {
-		if !slices.Contains(reinstallAgents, a) {
-			return refuse("invalid-agent", "agent", a)
-		}
-	}
-	for _, a := range req.Remove {
-		if slices.Contains(req.Add, a) {
-			return refuse("bad-request", "field", "remove")
-		}
-	}
-	d, r, ok := setUp()
-	if !ok {
-		return r
-	}
-	unlock, r, ok := lock(d)
-	defer unlock()
-	if !ok {
-		return r
-	}
-	p := filepath.Join(d, "reinstall")
-	target, st, err := sys.Target(p, true)
-	if err != nil {
-		return fileError(err, p)
-	}
-	var cur []byte
-	if st != nil {
-		if cur, err = readAll(target, maxMarks); err != nil {
-			return fileError(err, p)
-		}
-		if len(cur) > maxMarks {
-			return refuse("too-large", "path", tilde(p))
-		}
-	}
-	m := readMarks(string(cur))
-	if m.later {
-		return refuse("later-format")
-	}
-	before := m.text()
-	for _, a := range req.Add {
-		m.agents[a] = true
-	}
-	for _, a := range req.Remove {
-		delete(m.agents, a)
-	}
-	text := m.text()
-	changed := text != before
-	if changed && len(text) > maxMarks {
-		// Lines it does not know fill the file: the app would read it as no mark at all.
-		return refuse("too-large", "path", tilde(p))
-	}
-	switch {
-	case !changed:
-	case text == "":
-		if err := sys.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fileError(err, p)
-		}
-	default:
-		if _, err := sys.Save(p, []byte(text), sys.SaveOpts{Mode: 0o600, Keep: true, Follow: true}); err != nil {
-			return fileError(err, p)
-		}
-	}
-	f, b := readFile(p, maxMarks)
-	if changed && (f.Cut || f.Error != "" || string(b) != text) {
-		return refuse("verify-failed", "path", tilde(p))
-	}
-	return done(map[string]any{"changed": changed, "agents": markedAgents(f, b), "file": f})
 }
 
 // --- session-alerts ---------------------------------------------------------------------------

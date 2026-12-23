@@ -223,17 +223,10 @@ func (claude) event(h *Hook) event { return usualEvents[h.Event] }
 func (claude) begins(*Hook) bool                        { return true }
 func (claude) input(_ []string, stdin io.Reader) string { return readInput(stdin) }
 
-// runBy: Grok Build runs Claude Code plugins' hooks: it sets GROK_HOOK_EVENT. GitHub Copilot CLI loads a
-// Claude Code plugin given to it (--plugin-dir): it sets COPILOT_CLI=1, and then this is Copilot, never a
-// Claude Code wait.
-func (claude) runBy(mode string) (agent, as string) {
-	if os.Getenv("COPILOT_CLI") == "1" {
-		return "copilot", ""
-	}
-	if os.Getenv("GROK_HOOK_EVENT") != "" {
-		return "grok", mode
-	}
-	return "", mode
+// foreign: another agent that was given Claude Code's hooks, as Grok Build takes them from Claude Code's
+// settings, has its own from us: these do nothing there, or it would tell all twice.
+func (claude) foreign() bool {
+	return os.Getenv("COPILOT_CLI") == "1" || os.Getenv("GROK_HOOK_EVENT") != ""
 }
 
 func (claude) prompts(h *Hook) prompting {

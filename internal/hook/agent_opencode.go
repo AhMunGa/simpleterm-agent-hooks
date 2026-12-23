@@ -56,7 +56,7 @@ func (openCode) event(h *Hook) event { return usualEvents[h.Event] }
 func (openCode) begins(*Hook) bool                        { return true }
 func (openCode) input(_ []string, stdin io.Reader) string { return readInput(stdin) }
 
-func (openCode) runBy(mode string) (agent, as string) { return "", mode }
+func (openCode) foreign() bool { return false }
 
 func (openCode) prompts(h *Hook) prompting {
 	return promptIf(h.Ev == evAsk || h.Ev == evNotice || h.Ev == evForm)

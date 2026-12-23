@@ -1,6 +1,7 @@
-# Installs simpleterm-hook, the program the SimpleTerm agent hooks run, for this user: takes the
-# file for this system from the GitHub release, checks its SHA-256 against the release's
-# SHA256SUMS and has it put itself into %USERPROFILE%\.simpleterm\bin. Nothing else is changed.
+# Connects this user's coding agents with SimpleTerm: takes simpleterm-hook for this system from the
+# GitHub release, checks its SHA-256 against the release's SHA256SUMS, has it put itself into
+# %USERPROFILE%\.simpleterm\bin and runs its setup, which puts SimpleTerm's own files into the folders
+# of the agents that are here. "simpleterm-hook remove" takes them out again.
 #   powershell -ExecutionPolicy Bypass -File install.ps1 [version]      (default: the newest release)
 param([string]$Version = '')
 
@@ -31,7 +32,11 @@ param([string]$Version = '')
     if ($got -ne $want) { throw "the SHA-256 of $name does not match the release: not installed" }
     & $file self-update --install
     if ($LASTEXITCODE -ne 0) { throw 'the program could not install itself' }
+    & (Join-Path $env:USERPROFILE '.simpleterm\bin\simpleterm-hook.exe') setup
   } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
   }
 } $Version
+# Where an agent could not be connected, setup says so and ends with 1, and so does this file. (Not when its
+# text was run in an open shell, which exit would close.)
+if ($PSCommandPath -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

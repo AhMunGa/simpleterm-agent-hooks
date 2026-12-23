@@ -207,7 +207,7 @@ func UsageAsk(agent string, asJSON bool) int {
 	}
 	t := tried{}
 	p, why := askPlan{acct: usage.AccountOf(agent)}, "off"
-	if h.usageOn() && h.askOn() {
+	if h.usageOn() && h.confOn("usage_ask") {
 		if exe := FindAgent(agent); exe == "" {
 			why = "no_command"
 		} else {

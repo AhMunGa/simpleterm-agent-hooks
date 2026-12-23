@@ -40,7 +40,7 @@ var (
 )
 
 // WriteLock is the lock that the hooks' rewrites of session-alerts and the app's writes through
-// the program (alerts set, conf set, reinstall set, setup) take: ~/.simpleterm/run/write.lock.
+// the program (alerts set, conf set, setup) take: ~/.simpleterm/run/write.lock.
 func WriteLock(stDir string) string { return filepath.Join(stDir, "run", "write.lock") }
 
 // maxAlertAgents is how many agent lines one edit may ask for: every agent there is, and room.

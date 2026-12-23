@@ -188,7 +188,7 @@ func (agy) event(h *Hook) event {
 func (agy) begins(*Hook) bool                        { return true }
 func (agy) input(_ []string, stdin io.Reader) string { return readInput(stdin) }
 
-func (agy) runBy(mode string) (agent, as string) { return "", mode }
+func (agy) foreign() bool { return false }
 
 // prompts: every call may ask, for the hook comes before its permission policy.
 func (agy) prompts(h *Hook) prompting {

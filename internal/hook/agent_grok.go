@@ -130,7 +130,7 @@ func (grok) event(h *Hook) event {
 func (grok) begins(*Hook) bool                        { return true }
 func (grok) input(_ []string, stdin io.Reader) string { return readInput(stdin) }
 
-func (grok) runBy(mode string) (agent, as string) { return "", mode }
+func (grok) foreign() bool { return false }
 
 func (grok) prompts(h *Hook) prompting { return promptIf(h.Ev == evNotice) }
 

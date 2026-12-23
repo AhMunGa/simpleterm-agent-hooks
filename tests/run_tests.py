@@ -865,6 +865,8 @@ class Suite:
         return False
 
     def start(self, agent, stdin="", extra=None, args=()):
+        if agent == "claude" and "GROK_HOOK_EVENT" in (extra or {}):
+            agent = "grok"  # Grok Build has a file of its own from us, with its own command
         cmd = list(self.argv) + [agent] + list(args)
         if args and args[0].startswith("__"):  # a test mode: simpleterm-hook __test <mode> <agent> [arguments]
             cmd = [str(BIN), "__test", args[0][2:], agent] + list(args[1:])
@@ -3190,7 +3192,7 @@ def t_usage_codex(s):
     s.check("usage codex: null transcript_path -> no usage", not ingests(s, "usage") and ingests(s, "done"))
 
 
-CODEX_HOOKS = ROOT / "plugins" / "simpleterm" / "hooks" / "codex-hooks.json"
+CODEX_HOOKS = ROOT / "plugins" / "codex" / "simpleterm" / "hooks" / "hooks.json"
 
 
 # The fields of an agent session: a script's event (notify, ask, the doctor's test) carries none (SimpleTerm if/event-v2#script).
@@ -3352,7 +3354,7 @@ def agy_stop(**kw):
     return json.dumps({k: v for k, v in j.items() if v is not None})
 
 
-COPILOT_HOOKS = ROOT / "plugins" / "copilot" / "hooks.json"
+COPILOT_HOOKS = ROOT / "plugins" / "copilot" / "simpleterm.json"
 
 
 TTY_PY = (
@@ -3479,7 +3481,7 @@ def session_end_cases(s, tctl, clear):
     new = s.log_text()[len(log0):]
     s.check("session end: no terminal -> nothing, no log line about it (the sends log as always)",
             out == "" and not re.search(r"tty|7501|clear", new), new[-300:])
-    # Other events and other agents' ends write nothing; a Claude-format hook in Copilot (COPILOT_CLI=1) writes it once.
+    # Other events and other agents' ends write nothing, nor does a Claude Code hook in Copilot (COPILOT_CLI=1).
     _, tty = on_tty(s, "copilot", json.dumps(dict(base, stopReason="end_turn")), env, ("agentStop",))
     s.check("session end: Copilot agentStop -> nothing on the terminal", tty == b"", repr(tty))
     for agent, ev in (("claude", {"session_id": "cse-cc", "hook_event_name": "SessionEnd", "reason": "other"}),
@@ -3489,7 +3491,7 @@ def session_end_cases(s, tctl, clear):
         s.check("session end: %s SessionEnd -> nothing on the terminal" % agent, tty == b"", repr(tty))
     _, tty = on_tty(s, "claude", json.dumps({"sessionId": "cse-cf", "hook_event_name": "SessionEnd", "reason": "user_exit"}),
                     dict(env, COPILOT_CLI="1"))
-    s.check("session end: Copilot through the Claude Code plugin -> the bytes, once", tty == clear, repr(tty))
+    s.check("session end: a Claude Code hook that Copilot runs does nothing (Copilot has its own)", tty == b"", repr(tty))
     s.settle("the hooks' background work")
 
 
@@ -4792,7 +4794,7 @@ def t_v2_usage(s):
             # Copilot (sh only): the newest model call's quota; items unlimited or without requests are left out.
             ev = write(s.tmp / "cop" / "events.jsonl", COPILOT_QUOTA_LINE + "\n")
             got = usage()
-            s.run("copilot", json.dumps({"hookName": "agentStop", "sessionId": "cp1", "cwd": "/w/c", "transcriptPath": str(ev)}))
+            s.run("copilot", json.dumps({"hookName": "agentStop", "sessionId": "cp1", "cwd": "/w/c", "transcriptPath": str(ev)}), args=("agentStop",))
             u = wait_for(got, 20)
             p = json.loads(u[0]) if u else {}
             s.check("usage copilot: chat and completions, pct 100 less remaining, a month's window, file, at",
@@ -5217,7 +5219,7 @@ def t_v2_usage_ask(s):
     """SimpleTerm if/usage-ask#conditions: the usage ask — only while the app is connected (a tunnel's last event an HTTP 200 within 10
     minutes), after a turn, every 5 minutes at most, SIMPLETERM_PROBE=1 and ~/.simpleterm/probe, the answer to the
     tunnel as src ask with uq, no ask again after a failed sign-in until the credentials change, usage_ask=off, any
-    session version, Codex on by default and usage_ask_codex=off."""
+    session version, Codex on by default."""
     tun, tctl = s.spawn_mock()
     try:
         tr = write(s.tmp / "tr.jsonl", json.dumps({"type": "user", "version": "2.1.316", "message": {"role": "user", "content": "x"}}) + "\n")
@@ -5367,14 +5369,14 @@ def t_v2_usage_ask(s):
         # API key login: SimpleTerm if/usage-ask-refresh#fields).
         xp = base64.urlsafe_b64encode(json.dumps({"exp": int(time.time()) + 7200}).encode()).decode().rstrip("=")
         write(s.home / ".codex" / "auth.json", json.dumps({"OPENAI_API_KEY": None, "tokens": {"access_token": "eyJhbGciOiJub25lIn0.%s.c2ln" % xp}}))
-        # On by default; usage_ask_codex=off turns off Codex's asks only.
+        # On by default; usage_ask=off turns it off.
         for v in ("off", "No", "OFF   # not Codex", '"false"', "0"):
-            setup({"id": 1, "result": {"userAgent": "x"}}, conf={"usage_ask_codex": v})
+            setup({"id": 1, "result": {"userAgent": "x"}}, conf={"usage_ask": v})
             cseed()
             (s.tmp / "reply2").write_text(reply2)
             s.run("codex", cstop, {"SIMPLETERM": "1"})
             s.settle("the Stop hook's ask, if any")
-            s.check("ask codex: usage_ask_codex=%s -> not asked" % v, asks() == 0, str(asks()))
+            s.check("ask codex: usage_ask=%s -> not asked" % v, asks() == 0, str(asks()))
         setup({"id": 1, "result": {"userAgent": "x"}})
         cseed()
         (s.tmp / "reply2").write_text(reply2)
@@ -6542,22 +6544,16 @@ def t_wait_ends_alert(s):
     settle("grok ask PostToolUse")
     end_ok("grok ask with a parallel call -> the ask's PostToolUse", rid[0] if rid else None)
 
-    # The Claude-format PostToolUse Copilot runs from the Claude plugin (COPILOT_CLI=1) keeps its session heartbeat
-    # (PR #29 review L2); only Copilot's own postToolUse ends at once.
+    # Copilot has hooks of its own from us: a Claude Code hook that it runs (COPILOT_CLI=1) does nothing.
     s.setup([relay])
     cps = "3c9cc775-9c99-4e3f-b1b0-62af5f7d1d01"
     ccl = {"COPILOT_CLI": "1", "COPILOT_CLI_BINARY_VERSION": "1.0.117", "SIMPLETERM": "1"}
-    run("claude", {"session_id": cps, "cwd": "/w/proj", "hook_event_name": "UserPromptSubmit", "prompt": "go"}, ccl)
-    beats = list((s.home / ".simpleterm" / "sessions").glob("*/%s.beat" % cps))
-    if beats:
-        old = time.time() - 120
-        os.utime(beats[0], (old, old))
-        for bt in (s.home / ".simpleterm" / "run").glob("*.beatts"):
-            bt.write_text("%d\n" % (int(time.time()) - 120))
-    run("claude", {"session_id": cps, "cwd": "/w/proj", "hook_event_name": "PostToolUse", "tool_name": "bash",
-                   "tool_input": {"command": "ls"}, "tool_response": "ok"}, ccl)
-    s.check("copilot Claude-format PostToolUse: the session heartbeat is touched", beats and beats[0].stat().st_mtime > time.time() - 60,
-            str(beats) + (str(time.time() - beats[0].stat().st_mtime) if beats else ""))
+    logged = s.log_text()
+    for ev in ({"hook_event_name": "UserPromptSubmit", "prompt": "go"},
+               {"hook_event_name": "PostToolUse", "tool_name": "bash", "tool_input": {"command": "ls"}, "tool_response": "ok"}):
+        run("claude", dict(ev, session_id=cps, cwd="/w/proj"), ccl)
+    s.check("a Claude Code hook that Copilot runs does nothing", s.log_text() == logged
+            and not list((s.home / ".simpleterm" / "sessions").glob("*/%s*" % cps)), s.log_text()[len(logged):][-300:])
 
     # Antigravity ask_question -> the next model call (invocationNum 1).
     s.setup([relay])
@@ -8552,7 +8548,7 @@ def t_v2_mux(s):
             # … and a usage report (Copilot's quota file, sh only).
             ev = write(s.tmp / "mxcop" / "events.jsonl", COPILOT_QUOTA_LINE + "\n")
             tctl("/_ctl/reset", {})
-            s.run("copilot", json.dumps({"hookName": "agentStop", "sessionId": "mx-use-herdr", "cwd": "/w/c", "transcriptPath": str(ev)}), herdr)
+            s.run("copilot", json.dumps({"hookName": "agentStop", "sessionId": "mx-use-herdr", "cwd": "/w/c", "transcriptPath": str(ev)}), herdr, args=("agentStop",))
             wait_for(lambda: plains(tctl("/_ctl/records")["records"], "usage"), 20)
             raw = plains(tctl("/_ctl/records")["records"], "usage").get("mx-use-herdr")
             s.check("mux mx-use-herdr: usage has mux herdr, pane w1:p3", raw is not None and '"mux":"herdr","pane":"w1:p3",' in raw, str(raw)[:300])
@@ -8954,7 +8950,7 @@ class SubGrok1(SubAgent):
         sid = who or self.top
         d = {"sessionId": sid, "session_id": sid, "cwd": "/w/g", "workspaceRoot": "/w/g", "hookEventName": snake, "hook_event_name": event,
              "timestamp": "2026-12-01T08:%02d:%02d.0Z" % divmod(self.k, 60), "transcriptPath": self.path(sid)}
-        self.hook(dict(d, **(dict(kw, subagentType="general-purpose") if who else kw)), agent="claude", GROK_HOOK_EVENT=snake)
+        self.hook(dict(d, **(dict(kw, subagentType="general-purpose") if who else kw)), agent="grok", GROK_HOOK_EVENT=snake)
 
     def event(self, who, **kw):
         f = self.dir / (who or self.top) / "events.jsonl"
@@ -10883,40 +10879,27 @@ def script_module(name):
 
 
 RC = script_module("release-check")
-MANIFESTS, semver_key, version_faults = RC.MANIFESTS, RC.semver_key, RC.version_faults
+semver_key = RC.semver_key
 
 
 def engine_version():
     return RC.engine_version(ROOT)
 
 
-def versions_check():
-    """The manifests agree and are at most the program's release: the app pins the program on its own."""
-    return RC.versions_check(ROOT)
-
-
 def t_versions_rule(s):
-    """The release rule of the versions, by SemVer order and not by string order."""
-    one = lambda v: {m: v for m in MANIFESTS}
-    for program, manifests, want, name in [
-        ("0.16.0", one("0.16.0"), [], "a release of the plugins: all equal"),
-        ("0.16.1", one("0.16.0"), [], "a release of the program alone: the program ahead"),
-        ("0.10.0", one("0.9.0"), [], "the program ahead by number (0.10.0 sorts below 0.9.0 as text)"),
-        ("1.0.0", one("1.0.0-rc.1"), [], "the program above a pre-release of its version"),
-        ("1.0.0-rc.10", one("1.0.0-rc.2"), [], "rc.10 above rc.2"),
-        ("0.16.0+build.5", one("0.16.0"), [], "build metadata counts for nothing"),
-        ("0.16.0", one("0.16.1"), ["above"] * len(MANIFESTS), "a manifest ahead of the program"),
-        ("0.9.0", one("0.10.0"), ["above"] * len(MANIFESTS), "a manifest ahead by number"),
-        ("1.0.0-rc.1", one("1.0.0"), ["above"] * len(MANIFESTS), "a release above its pre-release program"),
-        ("0.16.1", {**one("0.16.0"), MANIFESTS[2]: "0.15.0"}, ["differ"], "one manifest left behind"),
-        ("0.16.0", {**one("0.16.0"), MANIFESTS[0]: "0.16.1"}, ["differ", "above"], "one manifest ahead"),
-        ("0.16.0", {**one("0.16.0"), MANIFESTS[4]: None}, ["SemVer", "differ"], "a manifest without a version"),
-        ("0.16", one("0.16"), ["SemVer"] * (1 + len(MANIFESTS)), "no SemVer versions"),
-        ("0.16.0", one("0.016.0"), ["SemVer"] * len(MANIFESTS), "a leading zero"),
-    ]:
-        got = version_faults(program, manifests)
-        s.check("versions rule: %s" % name, len(got) == len(want) and all(w in g for w, g in zip(want, got)), str(got)[:600])
-    s.check("versions rule: this checkout keeps it", versions_check() == [], str(versions_check()))
+    """What the agents are given names no version but Codex's, which never moves; versions sort by SemVer order."""
+    s.check("versions rule: this checkout keeps it", RC.plugins_faults() == [], str(RC.plugins_faults()))
+    order = ["0.9.0", "0.10.0", "0.16.0", "1.0.0-rc.1", "1.0.0-rc.2", "1.0.0-rc.10", "1.0.0"]
+    s.check("versions rule: by number, a pre-release before its release", sorted(reversed(order), key=semver_key) == order)
+    s.check("versions rule: no SemVer version", [semver_key(v) for v in ("0.16", "0.016.0", "", None)] == [None] * 4)
+    root = s.tmp / "versions rule"
+    shutil.copytree(str(ROOT / "plugins"), str(root / "plugins"))
+    for f, a, b, word in ((RC.CODEX_MANIFEST, '"1.0.0"', '"1.0.1"', "asks for approval again"), ("plugins/claude/.claude-plugin/plugin.json", '"name"', '"version": "0.20.0", "name"', "names a version")):
+        text = (root / f).read_text()
+        (root / f).write_text(text.replace(a, b, 1))
+        got = RC.plugins_faults(root)
+        s.check("versions rule: %s changed" % f, len(got) == 1 and word in got[0], str(got))
+        (root / f).write_text(text)
 
 
 def release_notes_module():
@@ -11179,28 +11162,23 @@ def t_release_check(s):
     rc, out = run()
     s.check("release check: this checkout passes", rc == 0 and out.splitlines() == ["release check: ok (%s)" % v], "%s %r" % (rc, out[-1500:]))
     rc, out = run("v" + v)
-    # Between releases the plugins may be ahead of their version, which only the tag has to settle.
-    waits = [l for l in out.splitlines() if l.startswith("  ") and "the plugins changed since" not in l]
-    s.check("release check: the tag of its version passes", waits == [], "%s %r" % (rc, out[-1500:]))
+    s.check("release check: the tag of its version passes", rc == 0, "%s %r" % (rc, out[-1500:]))
 
-    def tree(name, version, plugins, changelog, readme=None):
+    def tree(name, version, changelog, readme=None):
         root = s.tmp / ("release-check-" + name)
         (root / "internal" / "version").mkdir(parents=True, exist_ok=True)
         (root / "internal" / "version" / "version.go").write_text('package version\n\nconst Version = "%s"\n' % version)
-        for m in MANIFESTS:
-            (root / m).parent.mkdir(parents=True, exist_ok=True)
-            (root / m).write_text(json.dumps({"name": "simpleterm", "version": plugins}))
+        if not (root / "plugins").exists():
+            shutil.copytree(str(ROOT / "plugins"), str(root / "plugins"))
         if changelog is not None:
             (root / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
-        (root / "README.md").write_text((readme or commands).replace("$TAG", "v" + plugins), encoding="utf-8")
+        (root / "README.md").write_text((readme or commands).replace("$TAG", "v" + version), encoding="utf-8")
         return str(root)
 
     # Every form a command of README.md names this repository's release in.
     repo = "AhMunGa/simpleterm-agent-hooks"
-    commands = "\n".join(["curl https://raw.githubusercontent.com/%s/$TAG/scripts/install.sh", 'add "https://github.com/%s.git#$TAG"',
-                          "add https://github.com/%s --ref $TAG", "agy https://github.com/%s/tree/$TAG/plugins/antigravity",
-                          "git clone --depth 1 --branch $TAG https://github.com/%s ~/x", 'grok "%s@$TAG#plugins/simpleterm"',
-                          'opencode "github:%s#$TAG::path:plugins/opencode"', "https://github.com/%s/releases"]) % ((repo,) * 8)
+    commands = "\n".join(["curl https://raw.githubusercontent.com/%s/$TAG/scripts/install.sh", "irm https://raw.githubusercontent.com/%s/$TAG/scripts/install.ps1",
+                          "https://github.com/%s/releases"]) % ((repo,) * 3)
 
     real = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
 
@@ -11217,68 +11195,39 @@ def t_release_check(s):
         return good.replace(before, after, 1)
 
     later = "## 9.18.0 - 2099-02-01\n\n%s\n\n## 9.17.0 - 2099-01-02"
-    for name, version, plugins, changelog, tag, want in [
-        ("a release of the plugins", "9.17.0", "9.17.0", good, "v9.17.0", []),
-        ("a release of the program alone", "9.17.0", "0.12.0", good, "v9.17.0", []),
-        ("no tag: the rules alone", "9.17.0", "9.17.0", good, None, []),
-        ("a tag of another version", "9.17.0", "9.17.0", good, "v9.17.1", ["the tag v9.17.1 is not v9.17.0"]),
-        ("no notes for the version", "9.18.0", "9.17.0", good, "v9.18.0", ["no section for 9.18.0"]),
-        ("the release notes' fallback as its notes", "9.18.0", "9.17.0",
+    for name, version, changelog, tag, want in [
+        ("a release", "9.17.0", good, "v9.17.0", []),
+        ("no tag: the rules alone", "9.17.0", good, None, []),
+        ("a tag of another version", "9.17.0", good, "v9.17.1", ["the tag v9.17.1 is not v9.17.0"]),
+        ("no notes for the version", "9.18.0", good, "v9.18.0", ["no section for 9.18.0"]),
+        ("the release notes' fallback as its notes", "9.18.0",
          good_with("## 9.17.0 - 2099-01-02", later % "- See CHANGELOG.md."), "v9.18.0", ["has no bullet that says", "does not say"]),
-        ("an empty section", "9.18.0", "9.17.0", good_with("## 9.17.0 - 2099-01-02", later % ""), "v9.18.0", ["has no bullet that says"]),
-        ("a wrapped bullet", "9.17.0", "9.17.0", good_with("in one line ([more]", "in\n  one line ([more]"), "v9.17.0", ["goes on here"]),
-        ("a manifest ahead of the program", "9.17.0", "9.18.0", good, "v9.17.0", ["above the program's"] * len(MANIFESTS)),
-        ("no CHANGELOG.md", "9.17.0", "9.17.0", None, "v9.17.0", ["CHANGELOG.md"]),
-        ("a released section edited", "9.17.0", "9.17.0", good_with(b16, b16 + " Edited."), None,
+        ("an empty section", "9.18.0", good_with("## 9.17.0 - 2099-01-02", later % ""), "v9.18.0", ["has no bullet that says"]),
+        ("a wrapped bullet", "9.17.0", good_with("in one line ([more]", "in\n  one line ([more]"), "v9.17.0", ["goes on here"]),
+        ("no CHANGELOG.md", "9.17.0", None, "v9.17.0", ["CHANGELOG.md"]),
+        ("a released section edited", "9.17.0", good_with(b16, b16 + " Edited."), None,
          ["the section of 0.16.0 does not read as released"]),
-        ("a released section gone", "9.17.0", "9.17.0", good[:good.index("## 0.15.0 - ")] + good[good.index("## 0.14.2 - "):], None,
+        ("a released section gone", "9.17.0", good[:good.index("## 0.15.0 - ")] + good[good.index("## 0.14.2 - "):], None,
          ["no section for 0.15.0"]),
     ]:
-        rc, out = run(*(["--root", tree(re.sub(r"\W+", "-", name), version, plugins, changelog)] + ([tag] if tag else [])))
+        rc, out = run(*(["--root", tree(re.sub(r"\W+", "-", name), version, changelog)] + ([tag] if tag else [])))
         lines = [l[2:] for l in out.splitlines() if l.startswith("  ")]
         s.check("release check: %s" % name, (rc == 1 and out.startswith("release check: %d fault" % len(want)) and len(lines) == len(want)
                                              and all(w in l for w, l in zip(want, lines))) if want else
                 (rc == 0 and out.startswith("release check: ok (%s" % version)), "%s %r" % (rc, out[-1500:]))
 
-    # A tag whose check failed stays without a release: its number is skipped, by the manifests too.
+    # A tag whose check failed stays without a release: its number is skipped.
     skipped = good.replace("## 9.17.0 - 2099-01-02", "## 9.17.1 - 2099-01-02", 1)
     refs = [c for c in commands.split("\n") if "$TAG" in c]
-    for name, version, plugins, changelog, readme, want in [
-        ("a skipped number", "9.17.1", "9.17.1", skipped, None, []),
-        ("a skipped number the manifests still name", "9.17.1", "9.17.0", skipped, None, ["no such release went out"]),
-        ("README.md names a branch", "9.17.0", "9.17.0", good, commands.replace("$TAG", "release"), ["names release of"] * len(refs)),
-        ("README.md names another release", "9.17.0", "0.12.0", good, commands.replace("$TAG", "v9.17.0"), ["name v0.12.0"] * len(refs)),
+    for name, version, changelog, readme, want in [
+        ("a skipped number", "9.17.1", skipped, None, []),
+        ("README.md names a branch", "9.17.0", good, commands.replace("$TAG", "release"), ["names release of"] * len(refs)),
+        ("README.md names another release", "9.17.0", good, commands.replace("$TAG", "v0.12.0"), ["name v9.17.0"] * len(refs)),
     ]:
-        rc, out = run("--root", tree(re.sub(r"\W+", "-", name), version, plugins, changelog, readme), "v" + version)
+        rc, out = run("--root", tree(re.sub(r"\W+", "-", name), version, changelog, readme), "v" + version)
         lines = [l for l in out.splitlines() if l.startswith("  ")]
         s.check("release check: %s" % name, rc == (1 if want else 0) and len(lines) == len(want) and all(w in l for w, l in zip(want, lines)),
                 "%s %r" % (rc, out[-1500:]))
-
-    # The plugins as their own release shipped them, or a version of their own.
-    root = Path(tree("plugins-changed", "9.17.0", "0.12.0", good))
-
-    def git(*args):
-        p = s.proc_run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
-                       + list(args), timeout=60, stdin=subprocess.DEVNULL)
-        if p.returncode:
-            raise RuntimeError("git %s: %r" % (args[0], p.stderr[-300:]))
-
-    def commit(path, text):
-        (root / path).parent.mkdir(parents=True, exist_ok=True)
-        (root / path).write_text(text)
-        git("add", "-A")
-        git("commit", "-q", "-m", path)
-
-    git("init", "-q")
-    commit("plugins/opencode/index.js", "one")
-    git("tag", "v0.12.0")
-    for path, tag, want in [("internal/hook.go", "v9.17.0", 0), ("plugins/opencode/index.js", None, 0),
-                            ("plugins/opencode/index.js", "v9.17.0", 1), (".github/plugin/marketplace.json", "v9.17.0", 1)]:
-        git("reset", "-q", "--hard", "v0.12.0")
-        commit(path, "two")
-        rc, out = run(*(["--root", str(root)] + ([tag] if tag else [])))
-        s.check("release check: %s changed under the plugins' old version, %s" % (path, tag or "no tag"),
-                rc == want and ("the plugins changed since v0.12.0 (%s)" % path in out) == bool(want), "%s %r" % (rc, out[-600:]))
 
     # The released sections: their release pages show them, so an edit to one fails the check, which every pull request
     # runs; one that changes CHANGELOG.md alone runs no other (scripts/ci.py), so the pins are here and not in a case.
@@ -12502,16 +12451,17 @@ def registered():
     hook in the plugins' files."""
     out = []
     P = ROOT / "plugins"
-    for ev, groups in json.loads((P / "simpleterm" / "hooks" / "hooks.json").read_text())["hooks"].items():
-        for h in (h for g in groups for h in g["hooks"]):
-            out.append(("claude", ev, h["command"], h["command"], ("gitbash", "powershell", "pwsh")))
-    for ev, groups in json.loads((P / "simpleterm" / "hooks" / "codex-hooks.json").read_text())["hooks"].items():
+    for a, f in (("claude", P / "claude" / "hooks" / "hooks.json"), ("grok", P / "grok" / "simpleterm.json")):
+        for ev, groups in json.loads(f.read_text())["hooks"].items():
+            for h in (h for g in groups for h in g["hooks"]):
+                out.append((a, ev, h["command"], h["command"], ("gitbash", "powershell", "pwsh")))
+    for ev, groups in json.loads(CODEX_HOOKS.read_text())["hooks"].items():
         for h in (h for g in groups for h in g["hooks"]):
             out.append(("codex", ev, h["command"], h["commandWindows"], ("codex",)))
     for ev, groups in json.loads((P / "antigravity" / "hooks.json").read_text())["simpleterm-agent-hooks"].items():
         for h in (h for g in groups for h in g.get("hooks", [g])):
             out.append(("agy", ev, h["command"], h["command"], ("cmd",)))
-    for ev, hs in json.loads((P / "copilot" / "hooks.json").read_text())["hooks"].items():
+    for ev, hs in json.loads(COPILOT_HOOKS.read_text())["hooks"].items():
         for h in hs:
             out.append(("copilot", ev, h["bash"], h["powershell"], ("powershell", "pwsh")))
     return out
@@ -12725,13 +12675,13 @@ def t_cli(s):
     s.check("cli version", s.cli("version")[:2] == (0, "simpleterm-hook %s\n" % v), str(s.cli("version")))
     s.check("cli version --json: the version and the caps of the admin commands",
             json.loads(s.cli("version", "--json")[1]) == {"v": 1, "version": v,
-                                                           "caps": ["admin-v1", "state", "link", "conf", "alerts", "alerts-default", "reinstall", "setup"]})
+                                                           "caps": ["admin-v1", "state", "agents", "link", "conf", "alerts", "alerts-default"]})
     s.check("cli help", s.cli("help")[0] == 0 and "usage vendor" in s.cli("help")[1])
     for a in ((), ("bogus",), ("usage",), ("usage", "ask"), ("usage", "ask", "--agent", "copilot"), ("usage", "read", "--agent", "x"),
-              ("scan", "--x"), ("self-update", "--check", "--rollback"), ("image",), ("image", "bogus"), ("image", "preview", "--max", "x"),
+              ("status", "--x"), ("remove", "now"), ("setup", "--x"), ("scan",), ("self-update", "--check", "--rollback"), ("image",), ("image", "bogus"), ("image", "preview", "--max", "x"),
               ("image", "preview", "--max", "9"), ("image", "preview", "a.png", "b.png"), ("image", "preview", "--json"),
               ("state", "--x"), ("setup", "now"), ("link",), ("link", "get"), ("link", "put", "v=1"), ("conf",), ("conf", "get"),
-              ("alerts", "set", "x"), ("reinstall",)):
+              ("alerts", "set", "x"), ("reinstall", "set")):
         s.check("cli misuse %s: 2, nothing on stdout" % " ".join(a), s.cli(*a)[:2] == (2, ""), str(s.cli(*a))[:200])
     rc, out, err = s.cli("ask", "Deploy?")
     s.check("cli ask: nobody can answer here (no link, no terminal): 4 at once, never a yes",
@@ -12748,6 +12698,8 @@ def t_admin(s):
     output, so that the app reads and changes ~/.simpleterm over one SSH exec channel, without SFTP. A link's secret
     goes on standard input only, and no answer holds it; the hooks read what these commands wrote."""
     s.setup([(LINK_A, {})])
+    for d in AGENT_DIRS:
+        shutil.rmtree(s.home / d, ignore_errors=True)
     st = s.home / ".simpleterm"
     conf = (st / "links" / (LINK_A["id"] + ".conf")).read_text()
     shutil.rmtree(st, ignore_errors=True)
@@ -12767,11 +12719,13 @@ def t_admin(s):
 
     rc, a, out = admin("state")
     s.check("admin: state before setup", rc == 0 and a["v"] == 1 and a["ok"] is True and a["dir"] is False and a["links"] == []
-            and "state" in a["caps"] and "group" not in a and a["reinstallAgents"] == [], out[:400])
-    rc, a, out = admin("setup")
-    s.check("admin: setup makes the folder and session-alerts, nothing else",
-            rc == 0 and a == {"v": 1, "ok": True, "created": {"dir": True, "alerts": True}} and not (st / "group").exists()
-            and (st / "session-alerts").read_text() == "v=1\n", out[:400])
+            and "state" in a["caps"] and "group" not in a and a["setup"] == {} and a["agents"] == [], out[:400])
+    rc, a, out = admin("setup", "--if-on", "--json")
+    s.check("admin: setup --if-on where nobody was asked makes no file and no folder", rc == 0 and a["ok"] is True and "on" not in a and not st.exists(), out[:400])
+    rc, a, out = admin("setup", "--json")
+    s.check("admin: setup makes the folder and session-alerts, and remembers that SimpleTerm is on here",
+            rc == 0 and a == {"v": 1, "ok": True, "version": engine_version(), "on": True, "agents": []}
+            and sorted(f.name for f in st.iterdir()) == ["run", "session-alerts", "setup.json"] and (st / "session-alerts").read_text() == "v=1\n", out[:400])
     if not IS_WIN:
         s.check("admin: setup's modes", (st.stat().st_mode & 0o777, (st / "session-alerts").stat().st_mode & 0o777) == (0o700, 0o600))
     rc, a, out = admin("link", "put", body={"v": 1, "linkId": LINK_A["id"], "conf": conf})
@@ -12816,16 +12770,6 @@ def t_admin(s):
             and (st / "session-alerts").read_text() == "v=1\nagent\tcodex\tv=1\n", out[:300])
     rc, a, out = admin("alerts", "set", body={"default": "none"})
     s.check("admin: alerts set takes no default: a device's level is in its link file", rc == 1 and a["error"] == "bad-request", out[:300])
-    (st / "reinstall").write_text("v=1\nagent=opencode\nnote=x\n")
-    rc, a, out = admin("reinstall", "set", body={"v": 1, "add": ["claude-code"], "remove": ["codex"]})
-    s.check("admin: reinstall set adds an agent in the scan's order and keeps a line it does not know",
-            rc == 0 and a["changed"] is True and a["agents"] == ["claude-code", "opencode"]
-            and (st / "reinstall").read_bytes() == b"v=1\nagent=claude-code\nagent=opencode\nnote=x\n", out[:300])
-    for name, body, code in (("the bytes of the file", {"data": "", "expect": ""}, "bad-request"),
-                             ("an agent it does not know", {"add": ["gemini-cli"]}, "invalid-agent")):
-        rc, a, out = admin("reinstall", "set", body=body)
-        s.check("admin: reinstall set: %s: refused, nothing written" % name,
-                rc == 1 and a["error"] == code and (st / "reinstall").read_bytes() == b"v=1\nagent=claude-code\nagent=opencode\nnote=x\n", out[:300])
     rc, a, out = admin("state", "--json")
     ls = {x["id"]: x for x in (a or {}).get("links", [])}
     s.check("admin: state reads it all back, no secret, no label",
@@ -12833,10 +12777,7 @@ def t_admin(s):
             and ls[LINK_A["id"]].get("tunnelRouting") is True and ls[LINK_A["id"]].get("alerts") == "none" and base64.b64decode(a["conf"]["data"]) == raw
             and a["values"] == {"claude_wait": "60", "usage_ask": "off"}
             and "sha256" not in a["conf"] and a["alerts"]["exists"] is True and "alertsDefault" not in a
-            and a["reinstallAgents"] == ["claude-code", "opencode"] and "poll_wait" not in a["settings"], out[:600])
-    rc, a, out = admin("reinstall", "set", body={"remove": ["claude-code", "opencode"]})
-    s.check("admin: reinstall set with no agent left deletes the file",
-            rc == 0 and a["changed"] is True and a["agents"] == [] and a["file"]["exists"] is False and not (st / "reinstall").exists(), out[:300])
+            and a["setup"] == {"on": True} and "poll_wait" not in a["settings"], out[:600])
     rc, a, out = admin("link", "rm", body={"linkIds": [LINK_A["id"], LINK_B["id"]]})
     s.check("admin: link rm", rc == 0 and a["removed"] == [LINK_A["id"]] and a["absent"] == [LINK_B["id"]] and not p.exists(), out[:300])
 
@@ -13092,28 +13033,62 @@ def t_usage_vendor(s):
         srv.shutdown()
 
 
-def t_scan_doctor(s):
-    """scan --json and doctor --json: what is installed and whether the links answer, without a key or a text."""
-    s.setup([])
-    for d in (".claude", ".codex", ".copilot", ".grok", ".gemini", ".config"):
+AGENT_DIRS = (".claude", ".codex", ".copilot", ".grok", ".gemini", ".config")
+
+
+def t_setup(s):
+    """setup, status and remove: ours goes into the folder of each agent that is here and out again, with no file of the
+    user's touched (internal/setup's tests have the rest, Codex among it: its own command puts ours there)."""
+    s.setup([(LINK_A, {"push": "sent"})])
+    for d in AGENT_DIRS:
         shutil.rmtree(s.home / d, ignore_errors=True)
-    scan = lambda **k: json.loads(s.cli("scan", "--json", **k)[1])
-    r = scan()
-    s.check("scan: an empty host", r["v"] == 1 and r["version"] == engine_version() and r["source"] is False and r["agents"] == [] and r["conf"]["usage"] is True, str(r)[:300])
-    write(s.home / ".claude" / "plugins" / "installed_plugins.json", json.dumps({"version": 2, "plugins": {"simpleterm@simpleterm-agent-hooks": [{"version": "0.12.0"}]}}))
-    write(s.home / ".claude" / "settings.json", json.dumps({"enabledPlugins": {"simpleterm@simpleterm-agent-hooks": True},
-          "env": {"KEY": CLI_SECRET}}))
-    write(s.home / ".claude" / "plugins" / "known_marketplaces.json", json.dumps({"simpleterm-agent-hooks": {"source": {"source": "git",
-          "url": "https://user:%s@github.com/AhMunGa/simpleterm-agent-hooks.git" % CLI_SECRET, "ref": "0" * 40}}}))
-    (s.home / ".codex" / "plugins" / "cache" / "simpleterm-agent-hooks" / "simpleterm" / "0.12.0").mkdir(parents=True)
-    write(s.home / ".codex" / "config.toml", '[features]\ndaemon_auto_start = false\n\n[marketplaces.simpleterm-agent-hooks]\nsource_type = "git"\nref = "v0.12.0"\n')
-    (s.home / ".copilot").mkdir()
-    a = {x["agent"]: x for x in scan()["agents"]}
-    s.check("scan: Claude Code", a.get("claude-code") == {"agent": "claude-code", "state": "installed", "version": "0.12.0", "ref": "0" * 40}, str(a.get("claude-code")))
-    s.check("scan: Codex, hooks not trusted yet, no daemon", a.get("codex") == {"agent": "codex", "state": "installed", "version": "0.12.0", "ref": "v0.12.0", "daemon_off": True,
-            "untrusted": True}, str(a.get("codex")))
-    s.check("scan: Copilot without the plugin", a.get("copilot-cli") == {"agent": "copilot-cli", "state": "missing"} and len(a) == 3, str(a)[:400])
-    s.check("scan: nothing else of the settings", CLI_SECRET not in json.dumps(scan()))
+    rc, out, err = s.cli("setup")
+    s.check("setup: no agent here, in words", rc == 0 and "No coding agent was found here" in out, out + err)
+    mine = {".claude/settings.json": '{"env":{"KEY":"%s"}}' % CLI_SECRET, ".grok/config.toml": "[cli]\n", ".grok/hooks/herdr.json": "{}",
+            ".copilot/settings.json": "{}", ".gemini/antigravity-cli/x": "", ".config/opencode/opencode.json": "{}"}
+    for p, text in mine.items():
+        write(s.home / p, text)
+    ours = {".claude/skills/simpleterm/hooks/hooks.json": "claude/hooks/hooks.json", ".claude/skills/simpleterm/.claude-plugin/plugin.json": "claude/.claude-plugin/plugin.json",
+            ".grok/hooks/simpleterm.json": "grok/simpleterm.json", ".copilot/hooks/simpleterm.json": "copilot/simpleterm.json",
+            ".gemini/config/plugins/simpleterm-antigravity/hooks.json": "antigravity/hooks.json", ".gemini/config/plugins/simpleterm-antigravity/plugin.json": "antigravity/plugin.json",
+            ".config/opencode/plugins/simpleterm/index.js": "opencode/index.js", ".config/opencode/plugins/simpleterm/tui.js": "opencode/tui.js",
+            ".config/opencode/plugins/simpleterm/package.json": "opencode/package.json"}
+    files = lambda: {p.relative_to(s.home).as_posix() for d in AGENT_DIRS for p in (s.home / d).rglob("*") if p.is_file()}
+    states = lambda out: {a["agent"]: a["state"] for a in json.loads(out)["agents"]}
+    rc, out, err = s.cli("setup", "--json", "--if-on")
+    s.check("setup --if-on: on since the first setup, so the agents that came get ours", rc == 0 and set(states(out).values()) == {"on"} and len(states(out)) == 5, out + err)
+    s.check("setup: each file as it is built in, none beside", files() == set(mine) | set(ours) and all((s.home / p).read_bytes() == (ROOT / "plugins" / q).read_bytes() for p, q in ours.items()),
+            str(files() ^ (set(mine) | set(ours))))
+    rc, out, err = s.cli("status", "--json")
+    s.check("status: on, nothing of the settings in it", rc == 0 and json.loads(out)["on"] is True and set(states(out).values()) == {"on"} and CLI_SECRET not in out, out + err)
+    rc, out, err = s.cli("setup")
+    s.check("setup: in words", rc == 0 and out.startswith("Connected with SimpleTerm: Claude Code, Antigravity CLI, Grok Build, OpenCode, Copilot CLI.\n"), out + err)
+    (s.home / ".grok/hooks/simpleterm.json").unlink()
+    write(s.home / ".copilot/settings.json", '{"disableAllHooks":true}')
+    rc, out, err = s.cli("doctor", "--json")
+    c = {x["id"]: x for x in json.loads(out)["checks"]}
+    s.check("doctor: an agent whose user turned all hooks off is told, and is no failure", c["agent.copilot-cli"]["state"] == "warn" and c["agent.copilot-cli"]["why"] == "turned_off", str(c)[:600])
+    write(s.home / ".copilot/settings.json", mine[".copilot/settings.json"])
+    s.check("doctor: an agent without ours fails, with what to do", c["agent.grok-build"]["state"] == "fail" and c["agent.grok-build"]["why"] == "missing"
+            and c["agent.grok-build"]["fix"] == "simpleterm-hook setup" and c["agent.claude-code"]["state"] == "ok", str(c)[:600])
+    turn = lambda sid: s.run("claude", json.dumps({"session_id": sid, "hook_event_name": "Stop", "cwd": "/x", "last_assistant_message": "ok"}), {"SIMPLETERM": "1"})[1]
+    out = turn("open-1")
+    s.check("on: a hook tells the terminal and the device", "simpleterm:state=done" in out and wait_for(lambda: ingests(s, "done"), 10), out)
+    s.settle("setup")
+    rc, out, err = s.cli("remove", "--json")
+    s.check("remove: only ours goes", rc == 0 and json.loads(out)["on"] is False and set(states(out).values()) == {"missing"} and files() == set(mine)
+            and all((s.home / p).read_text() == t for p, t in mine.items()), str(files() ^ set(mine)) + out)
+    out = turn("open-2")
+    s.settle("setup, off")
+    s.check("remove: a hook that a session still has does nothing", out == "" and len(ingests(s, "done")) == 1, out + str(ingests(s, "done"))[:300])
+    rc, out, err = s.cli("setup", "--if-on", "--json")
+    s.check("setup --if-on: off here, so nothing comes back", rc == 0 and json.loads(out)["on"] is False and files() == set(mine), out)
+
+
+def t_doctor(s):
+    """doctor --json: whether the links answer, without a key or a text."""
+    for d in AGENT_DIRS:
+        shutil.rmtree(s.home / d, ignore_errors=True)
     # doctor: a link that answers, one that nobody answers, one that was revoked.
     s.setup([(LINK_A, {}), (LINK_B, {"revoked": True}), (LINK_T, {"kind": "tunnel", "relay_url": "http://127.0.0.1:9"})])
     rc, out, err = s.cli("doctor", "--json")
@@ -13209,6 +13184,9 @@ def t_install(s):
     srv = LocalServer(("127.0.0.1", 0), R)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     s.setup([])
+    for d in AGENT_DIRS:
+        shutil.rmtree(s.home / d, ignore_errors=True)
+    (s.home / ".copilot").mkdir()
     bindir = s.home / ".simpleterm" / "bin"
     env = s.env({"SIMPLETERM_HOOK_RELEASES": "http://127.0.0.1:%d/releases" % srv.server_port})
     prog = BIN.read_bytes()
@@ -13240,6 +13218,8 @@ def t_install(s):
                             # (The program's own words come first, PowerShell's after them.)
                             "%s %r %r" % (p.returncode, p.stdout[-200:], p.stderr[:600]))
             got = sorted(f.name for f in bindir.iterdir())
+            s.check("install %s: setup has run, for the agent that is here" % sh, (s.home / ".copilot" / "hooks" / "simpleterm.json").exists()
+                    and b"Connected with SimpleTerm: Copilot CLI." in p.stdout, "%r %r" % (p.stdout[-300:], p.stderr[-300:]))
             s.check("install %s: the version and the name the hooks call" % sh, got == sorted(["simpleterm-hook" + EXE, "simpleterm-hook-%s%s" % (v, EXE)]), str(got))
         # The program in its place makes the short command.
         p = s.proc_run([str(bindir / ("simpleterm-hook" + EXE)), "hook", "claude"], input=cc_event("inst", "SessionStart", source="startup").encode(), env=s.env({"SIMPLETERM": "1"}),
@@ -13576,7 +13556,7 @@ def t_ask_args(s):
     s.setup([])
     p = s.proc_run([str(alias), "ask", "Deploy?", "--require-remote"], env=s.env(), cwd=str(s.tmp), timeout=30, stdin=subprocess.DEVNULL)
     s.check("ask: simpleterm ask is the same command", p.returncode == 4 and b"nobody can answer" in p.stderr, "%s %r" % (p.returncode, p.stderr[-300:]))
-    p = s.proc_run([str(alias), "scan"], env=s.env(), cwd=str(s.tmp), timeout=30, stdin=subprocess.DEVNULL)
+    p = s.proc_run([str(alias), "status"], env=s.env(), cwd=str(s.tmp), timeout=30, stdin=subprocess.DEVNULL)
     s.check("ask: simpleterm takes notify and ask only", p.returncode == 2 and b"simpleterm ask" in p.stderr, "%s %r" % (p.returncode, p.stderr[-300:]))
 
 
@@ -14399,7 +14379,7 @@ def t_watchdog(s):
 
 TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t_timeout, t_multi_link,
          t_tunnel, t_revoked, t_simpleterm_gating, t_hook_needs, t_local_answer, t_same_second_prompt, t_notifications, t_background_work, t_background_work_kinds, t_background_screen_values, t_background_screen_clear, t_question_while_background, t_copilot_session_end, t_usage_ask_deadline, t_service_shells, t_user_prompt_old_tasks, t_schedules, t_schedule_end, t_done_delay, t_background_events_and_badges, t_small_audit_fixes, t_codex_goal, t_agent_gone, t_run_limit, t_events,
-         t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_versions_rule, t_release_notes, t_changelog_rule, t_release_check, t_ci_gate, t_cli, t_image_preview, t_usage_read, t_usage_active, t_usage_vendor, t_scan_doctor, t_admin, t_install, t_opencode_sub,
+         t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_versions_rule, t_release_notes, t_changelog_rule, t_release_check, t_ci_gate, t_cli, t_image_preview, t_usage_read, t_usage_active, t_usage_vendor, t_setup, t_doctor, t_admin, t_install, t_opencode_sub,
          t_usage_claude, t_usage_window, t_usage_claude_big, t_usage_claude_huge, t_usage_relay_policy, t_usage_delivery, t_usage_codex, t_notify,
          t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
@@ -14779,8 +14759,8 @@ def main():
     if fault:
         print("no openssl for the mock relay at %s: %s (--openssl PATH)" % (openssl or "PATH", fault))
         sys.exit(1)
-    versions = versions_check()
-    print("== versions: %s" % ("ok" if not versions else "%d differ" % len(versions)))
+    versions = RC.plugins_faults()
+    print("== versions: %s" % ("ok" if not versions else "%d faults" % len(versions)))
     for p in versions:
         print("   FAIL " + p)
     failed += len(versions)

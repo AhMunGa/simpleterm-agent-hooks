@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""What keeps this checkout from a release: the versions of the program and the manifests, the release README.md's
-commands name, and CHANGELOG.md.
+"""What keeps this checkout from a release: the program's version, a version in what the agents are given, the release
+README.md's commands name, and CHANGELOG.md.
 
   python3 -I scripts/release-check.py               # the rules, for the version of internal/version/version.go
   python3 -I scripts/release-check.py v0.17.0       # and the tag to push names that version
@@ -37,10 +37,7 @@ def script(name):
 RN = script("release-notes")
 
 
-# --- the versions: the manifests name one plugin version, never above the program's ---
-
-MANIFESTS = ["plugins/simpleterm/.claude-plugin/plugin.json", "plugins/simpleterm/.codex-plugin/plugin.json",
-             "plugins/antigravity/plugin.json", "plugins/opencode/package.json", "plugins/copilot/plugin.json"]
+# --- the versions ---
 
 
 def engine_version(root=ROOT):
@@ -67,75 +64,34 @@ def semver_key(v):
     return (int(m.group(1)), int(m.group(2)), int(m.group(3)), tail)
 
 
-def version_faults(program, manifests):
-    """What breaks the release rule (SimpleTerm if/hook-binary#deploy) for the program's version and {manifest: version}:
-    the manifests name one plugin version, never above the program's. A release of the program alone raises only
-    version.go; a release of the plugins raises the manifests to the program's version."""
+# Codex asks for its user's approval again when a byte of its plugin changes, the version in the manifest included. It
+# stays this one for good.
+CODEX_MANIFEST, CODEX_VERSION = "plugins/codex/simpleterm/.codex-plugin/plugin.json", "1.0.0"
+
+
+def plugins_faults(root=ROOT):
+    """What the agents are given (plugins/, built into the program) names no version, so that a release of the program
+    changes none of it on any server."""
+    root = Path(root)
     faults = []
-    top = semver_key(program)
-    if top is None:
-        faults.append("internal/version/version.go has version %r, not a SemVer version" % (program,))
-    faults += ["%s has version %r, not a SemVer version" % (m, v) for m, v in manifests.items() if semver_key(v) is None]
-    if len(set(manifests.values())) > 1:
-        faults.append("the manifests differ: " + ", ".join("%s %s" % (m, v) for m, v in manifests.items()))
-    if top is not None:
-        faults += ["%s has version %s, above the program's %s" % (m, v, program) for m, v in manifests.items()
-                   if semver_key(v) is not None and semver_key(v) > top]
+    v = json.loads((root / CODEX_MANIFEST).read_text(encoding="utf-8")).get("version")
+    if v != CODEX_VERSION:
+        faults.append("%s has version %r: it stays %s, or every Codex asks for approval again" % (CODEX_MANIFEST, v, CODEX_VERSION))
+    for p in sorted((root / "plugins").rglob("*.json")):
+        name = p.relative_to(root).as_posix()
+        if name != CODEX_MANIFEST and '"version": "' in p.read_text(encoding="utf-8"):
+            faults.append("%s names a version: leave it out, or each release writes the file anew on every server" % name)
     return faults
 
 
-def versions_check(root=ROOT):
-    """The manifests agree and are at most the program's release: the app pins the program on its own."""
-    return version_faults(engine_version(root), {m: json.loads((Path(root) / m).read_text(encoding="utf-8")).get("version")
-                                                 for m in MANIFESTS})
+# The refs of this repository in README.md's commands.
+README_REF = re.compile(r"raw\.githubusercontent\.com/AhMunGa/simpleterm-agent-hooks/([^/\s]+)/")
 
 
-def plugins_release_faults(plugins, program, changelog):
-    """The plugins' version is the program's, or that of an earlier release: one CHANGELOG.md has a section for. A tag
-    whose check failed has none, and nobody can install from it."""
-    if plugins == program or RN.section(changelog, plugins) is not None:
-        return []
-    return ["the manifests have version %s, which CHANGELOG.md has no section for: no such release went out; raise them "
-            "to %s" % (plugins, program)]
-
-
-# What an agent installs: the plugins and the catalogs that name them.
-PLUGIN_PATHS = ["plugins", ".claude-plugin", ".github/plugin"]
-
-
-def plugins_changed_faults(root, plugins, program):
-    """A release of the program alone ships the plugins as their own release did: SimpleTerm tells them apart by their
-    version, so a change under an old one reaches no server. Nothing to say without that release's tag here (a shallow
-    checkout; release-binaries.yml fetches the tags first)."""
-    def git(*args):
-        return subprocess.run(["git", "-C", str(root)] + list(args), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL)
-    tag = "refs/tags/v" + plugins
-    if plugins == program or git("rev-parse", "-q", "--verify", tag + "^{commit}").returncode:
-        return []
-    changed = git("diff", "--name-only", tag, "HEAD", "--", *PLUGIN_PATHS).stdout.decode("utf-8", "replace").split("\n")[:-1]
-    if not changed:
-        return []
-    return ["the plugins changed since v%s (%s%s) and the manifests still have version %s: raise them to %s"
-            % (plugins, ", ".join(changed[:3]), ", …" if len(changed) > 3 else "", plugins, program)]
-
-
-# The refs of this repository in README.md's commands and addresses, in the forms the agents and git take.
-README_REF = re.compile(r"AhMunGa/simpleterm-agent-hooks(?:(?:\.git)?[#@]|/tree/| --ref )([0-9A-Za-z._-]+)"
-                        r"|raw\.githubusercontent\.com/AhMunGa/simpleterm-agent-hooks/([^/\s]+)/"
-                        r"|--branch (\S+) https://github\.com/AhMunGa/simpleterm-agent-hooks")
-
-
-def readme_faults(text, plugins):
-    """README.md's commands install the plugins' own release, by its tag: a branch moves."""
-    faults = []
-    for n, line in enumerate(text.splitlines(), 1):
-        for m in README_REF.finditer(line):
-            ref = m.group(1) or m.group(2) or m.group(3)
-            if ref != "v" + plugins:
-                faults.append("README.md line %d: names %s of this repository; name v%s, the release of the plugins"
-                              % (n, ref, plugins))
-    return faults
+def readme_faults(text, version):
+    """README.md's commands take the install script of this release, by its tag: a branch moves."""
+    return ["README.md line %d: names %s of this repository; name v%s" % (n, m.group(1), version)
+            for n, line in enumerate(text.splitlines(), 1) for m in README_REF.finditer(line) if m.group(1) != "v" + version]
 
 
 # --- CHANGELOG.md: a release's notes, one line per change, for the people who use the hooks ---
@@ -358,17 +314,14 @@ def faults(root=ROOT, tag=None):
     """Every fault of the checkout at root for its version, and for tag when one is given (the tag to release it)."""
     root = Path(root)
     version = engine_version(root)
-    found = versions_check(root)
+    found = plugins_faults(root)
+    if semver_key(version) is None:
+        found.append("internal/version/version.go has version %r, not a SemVer version" % (version,))
     if tag is not None and tag != "v" + version:
         found.append("the tag %s is not v%s, the version of internal/version/version.go: tag v%s, or raise version.go "
                      "first (README.md, \"Releasing\")" % (tag, version, version))
     text = (root / "CHANGELOG.md").read_text(encoding="utf-8")
-    if not found:  # the manifests name one version, at most the program's
-        plugins = json.loads((root / MANIFESTS[0]).read_text(encoding="utf-8"))["version"]
-        found += plugins_release_faults(plugins, version, text)
-        found += readme_faults((root / "README.md").read_text(encoding="utf-8"), plugins)
-        if tag is not None:  # on main such a change waits for its release
-            found += plugins_changed_faults(root, plugins, version)
+    found += readme_faults((root / "README.md").read_text(encoding="utf-8"), version)
     return found + changelog_faults(text, version) + released_faults(text)
 
 

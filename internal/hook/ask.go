@@ -32,7 +32,6 @@ type askPlan struct {
 // probe is how an agent is asked.
 type probe struct {
 	only  bool   // no one but the agent can ask with its login (UsageVendor)
-	off   string // a setting that turns it off beside usage_ask, "": none
 	login string // the file of its login in its folder, "": none that tells
 	// able tells whether a version can be asked, nil: every one.
 	able func(ver string) bool
@@ -43,12 +42,6 @@ type probe struct {
 	// start is the program, and what is said to it; read is its answer.
 	start func(h *Hook, exe string, t *talk) (*exec.Cmd, error)
 	read  func(h *Hook, t *talk, ended bool) (usage.Report, string)
-}
-
-// askOn: the settings let this agent be asked.
-func (h *Hook) askOn() bool {
-	p := h.agent().probe()
-	return h.confOn("usage_ask") && (p == nil || p.off == "" || h.confOn(p.off))
 }
 
 // resolve follows the links of an executable to the end.
@@ -211,7 +204,7 @@ func (h *Hook) usageAsk() {
 	if !ask || (heal && !usage.CacheIn(h.StDir).Stale(usage.AccountOf(h.Agent), h.Now)) {
 		return
 	}
-	if !h.usageOn() || !h.askOn() || !(h.tunnelLive() || h.usageActive()) {
+	if !h.usageOn() || !h.confOn("usage_ask") || !(h.tunnelLive() || h.usageActive()) {
 		return
 	}
 	exe := sys.LookPath(h.Agent)

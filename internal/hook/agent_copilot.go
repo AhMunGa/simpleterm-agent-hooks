@@ -112,21 +112,14 @@ func (copilot) reads() []string {
 		"error.message error.name error stop_hook_active timestamp recoverable errorContext error_context toolCallId")
 }
 
-// Its own names; a Claude-format hook has the usual ones. Its permissionRequest is none of them (on).
 var copilotEvents = map[string]event{"preToolUse": evToolStart, "postToolUse": evToolEnd, "notification": evNotice,
 	"agentStop": evStop, "userPromptSubmitted": evPrompt, "sessionStart": evStart, "sessionEnd": evEnd,
-	"subagentStart": evSubStart, "subagentStop": evSubStop, "errorOccurred": evError, "PermissionRequest": evOther}
+	"subagentStart": evSubStart, "subagentStop": evSubStop, "errorOccurred": evError}
 
-// event: our Copilot hooks name it on the command line; a Claude-format hook (the Claude Code plugin given to
-// Copilot) has it in the input.
+// event: its hooks name it on the command line. (permissionRequest is none of these: on.)
 func (copilot) event(h *Hook) event {
-	if h.Mode != "" {
-		h.Event = h.Mode
-	}
-	if e, ok := copilotEvents[h.Event]; ok {
-		return e
-	}
-	return usualEvents[h.Event]
+	h.Event = h.Mode
+	return copilotEvents[h.Event]
 }
 
 // begins: Copilot runs postToolUse after every tool call, for nothing but ending a kept wait. And its
@@ -144,17 +137,14 @@ func (copilot) begins(h *Hook) bool {
 
 func (copilot) input(_ []string, stdin io.Reader) string { return readInput(stdin) }
 
-func (copilot) runBy(mode string) (agent, as string) { return "", mode }
+func (copilot) foreign() bool { return false }
 
 func (copilot) prompts(h *Hook) prompting {
 	return promptIf(h.Ev == evNotice || (h.Ev == evToolStart && (h.Tool == "exit_plan_mode" || h.Tool == "ask_user")))
 }
 
 func (copilot) early(h *Hook) reach {
-	if h.Ev == evEnd && h.Mode == "" {
-		copilotClear()
-	}
-	if h.Mode == "postToolUse" {
+	if h.Ev == evToolEnd {
 		return reachWaits
 	}
 	return reachAll

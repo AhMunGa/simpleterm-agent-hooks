@@ -773,6 +773,29 @@ func TestFilesThroughSys(t *testing.T) {
 	}
 }
 
+// The agents that the engine knows are those that setup puts our files into (internal/setup/agents.go,
+// which starts from this package).
+func TestAgentsOfSetup(t *testing.T) {
+	b, err := os.ReadFile("../setup/agents.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, table, ok := strings.Cut(string(b), "var agents = []agent{\n")
+	table, _, _ = strings.Cut(table, "\n}")
+	apps := map[string]bool{}
+	for name, a := range agents {
+		if _, is := a.(script); is || a.app() == "script" {
+			continue
+		}
+		if apps[a.app()] = true; !strings.Contains(table, strconv.Quote(a.app())) {
+			t.Errorf("setup does not know %s", name)
+		}
+	}
+	if n := strings.Count(table, "\n") + 1; !ok || n != len(apps) {
+		t.Errorf("setup knows %d agents, the engine %d", n, len(apps))
+	}
+}
+
 // The engine knows no agent by name: what one does differently is in its file.
 func TestEngineNamesNoAgent(t *testing.T) {
 	files, _ := filepath.Glob("*.go")

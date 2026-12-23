@@ -17,13 +17,10 @@ import (
 // New is a run for an agent; nil for one that is not known or without a home folder.
 func New(agent, mode string) *Hook {
 	home := sys.Home()
-	if home == "" || agents[agent] == nil {
+	if home == "" || agents[agent] == nil || agents[agent].foreign() {
 		return nil
 	}
 	h := &Hook{Agent: agent, Mode: mode, StDir: filepath.Join(home, ".simpleterm"), T0: time.Now(), Rid: wire.RandHex(8)}
-	if by, as := h.agent().runBy(mode); by != "" {
-		h.Agent, h.Mode = by, as
-	}
 	h.App = h.agent().app()
 	h.Now = h.T0.Unix()
 	h.TS = h.Now
