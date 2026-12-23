@@ -8772,11 +8772,11 @@ class SubClaude(SubAgent):
         self.files.mkdir(parents=True)
         self.state("busy")
 
-    def state(self, status, at=None):
+    def state(self, status, at=None, waits="permission prompt"):
         self.now, at = status, at or int(time.time() * 1000)
         t = self.files / ("%d.tmp" % self.p.pid)
         t.write_text(json.dumps({"pid": self.p.pid, "sessionId": "win-1", "cwd": "/w", "status": status,
-                                 "waitingFor": "permission prompt" if status == "waiting" else None, "statusUpdatedAt": at}))
+                                 "waitingFor": waits if status == "waiting" else None, "statusUpdatedAt": at}))
         replace_q(t, self.files / ("%d.json" % self.p.pid))
         return at
 
@@ -9373,6 +9373,17 @@ def sub_claude_windows(a, w, check):
         a.cmd[A] = "npm run watch %d" % k
         a.ran(A)
     check("the session's own window is never taken for a sub-agent's", not [x for x in w.told()[n:] if x[1]])
+    # The session's question stands, longer than a call is watched for its window (HW_FIRST); a request waits behind it.
+    n = len(w.app())
+    a.state("waiting", waits="input needed")
+    a.request(A, "rm -rf dist")
+    time.sleep(5)
+    check("behind the session's question nothing is told", len(w.app()) == n)
+    a.state("waiting")
+    wait_for(lambda: len(w.app()) >= n + 2, 8)
+    check("once that is answered, the request is", ("rm -rf dist", A) in w.app()[n:] and SUB_HELD in w.app()[n:])
+    a.state("busy")
+    wait_for(lambda: w.stand() == 0, 8)
     # One tool of two calls, told apart by what they are given alone.
     n = len(w.app())
     for k in (1, 2):
@@ -9404,7 +9415,7 @@ def sub_grok_starts(a, w, check):
     wait_for(w.ends, 8)
     n = len(w.asked())
     a.works(A, "npm test")
-    time.sleep(2.2)
+    time.sleep(1.4)
     a.h(None, "Notification", "notification", notificationType="permission_prompt", message="Tool permission requested", level="info")
     wait_for(lambda: len(w.asked()) > n, 8)
     time.sleep(0.5)

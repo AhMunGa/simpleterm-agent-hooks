@@ -58,7 +58,7 @@ func (h *Hook) grokSub(id string, w Watch) subAsker {
 // refusal ended (StopCancelled).
 func (h *Hook) grokCalls(subs []string, told map[string]bool, pid int) (may []subAsker) {
 	for _, id := range append([]string{""}, subs...) {
-		call := cleanID(jsonx.Map(h.keptFacts(grokPre(id), 2*time.Second))["pre.toolUseId"].V)
+		call := cleanID(jsonx.Map(h.keptFacts(grokPre(id), time.Second))["pre.toolUseId"].V)
 		if call != "" && !told[call] {
 			may = append(may, h.grokSub(id, Watch{Pid: pid, At: h.Start, Asked: call, Blind: true}))
 		}
