@@ -102,7 +102,7 @@ func standIn(a []string) int {
 		c.Dir = os.TempDir()
 		sys.Detach(c)
 		_ = c.Start()
-		for k := 0; k < 100 && !sys.IsFile(sitting); k++ {
+		for k := 0; k < 300 && !sys.IsFile(sitting); k++ {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
@@ -189,6 +189,8 @@ func everyone(t *testing.T) *host {
 		"PATH": os.Getenv("PATH")} {
 		t.Setenv(k, v)
 	}
+	// (With go test -race each stand-in of Codex would wait a second at its end.)
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	widened = false
 	h, _ := here()
 	for p, s := range map[string]string{
@@ -819,7 +821,7 @@ func TestServerThatLeavesAChild(t *testing.T) {
 		t.Error("waited until the child ended, or it never ran")
 	}
 	put(t, sitting+".stop", "")
-	for k := 0; k < 100 && sys.IsFile(sitting); k++ {
+	for k := 0; k < 300 && sys.IsFile(sitting); k++ {
 		time.Sleep(50 * time.Millisecond)
 	}
 	if sys.Windows {
