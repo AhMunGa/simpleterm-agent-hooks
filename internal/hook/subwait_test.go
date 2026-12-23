@@ -68,7 +68,8 @@ func newSubWorld(t *testing.T) *subWorld {
 	for k, v := range map[string]string{"PLAIN": w.plain, "SUB_GRACE": "0.25", "RID": "", "TMS": "", "TS": ""} {
 		t.Setenv("SIMPLETERM_HOOK_TEST_"+k, v)
 	}
-	costLevel(t, costLink(t, w.h, idR, newFake(t).URL, false, false), "needs-reply")
+	costLink(t, w.h, idR, newFake(t).URL, false, false)
+	costSession(t, w.h, "needs-reply")
 	w.tun = costLink(t, w.h, idT, newFake(t).URL, false, true)
 	w.h.Agent, w.h.AwSid, w.h.AwWho = "fake", "s1", "m"
 	oldSpawn, oldPid, oldAlive, oldPause := spawnFed, selfPid, alive, pause
