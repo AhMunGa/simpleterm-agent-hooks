@@ -8950,7 +8950,7 @@ class SubGrok1(SubAgent):
         sid = who or self.top
         d = {"sessionId": sid, "session_id": sid, "cwd": "/w/g", "workspaceRoot": "/w/g", "hookEventName": snake, "hook_event_name": event,
              "timestamp": "2026-12-01T08:%02d:%02d.0Z" % divmod(self.k, 60), "transcriptPath": self.path(sid)}
-        self.hook(dict(d, **(dict(kw, subagentType="general-purpose") if who else kw)), agent="claude", GROK_HOOK_EVENT=snake)
+        self.hook(dict(d, **(dict(kw, subagentType="general-purpose") if who else kw)), agent="grok", GROK_HOOK_EVENT=snake)
 
     def event(self, who, **kw):
         f = self.dir / (who or self.top) / "events.jsonl"
