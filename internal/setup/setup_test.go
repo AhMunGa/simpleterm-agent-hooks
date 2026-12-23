@@ -100,7 +100,7 @@ func standIn(a []string) int {
 		c := exec.Command(os.Args[0], "sit")
 		c.Stdout = os.Stdout
 		c.Dir = os.TempDir()
-		sys.Detach(c)
+		sys.OwnGroup(c) // (Detach leaves the job of its parent, which GitHub's Windows machine refuses.)
 		_ = c.Start()
 		for k := 0; k < 300 && !sys.IsFile(sitting); k++ {
 			time.Sleep(50 * time.Millisecond)
