@@ -58,7 +58,8 @@ func (e *streams) close() {
 func soundOf(path string, flags uint32, root string) (sound, bool) {
 	switch {
 	case flags&fsevents.MustScan != 0:
-		return sound{}, true
+		// Too much at once there.
+		return sound{path: strings.TrimSuffix(path, "/"), is: aFolder, lost: true}, true
 	case flags&fsevents.RootChanged != 0:
 		return sound{path: root, kind: gone, is: aFolder}, true
 	case flags&(fsevents.Created|fsevents.Removed|fsevents.InodeMeta|fsevents.Renamed|fsevents.Modified|fsevents.ChangeOwner) == 0:

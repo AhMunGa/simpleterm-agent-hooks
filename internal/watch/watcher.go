@@ -56,9 +56,16 @@ type watcher struct {
 	check bool               // a folder that is listened to went away
 	anew  bool               // the rules changed, or sounds were lost
 
-	next  time.Time // not learned anew before
-	held  time.Time // git is at work: looked at again then
-	quiet time.Time // nothing is asked of git before, after it was asked for nothing
+	next time.Time // not learned anew before
+	held time.Time // git is at work: looked at again then
+
+	old    map[string]bool // paths the app was told of, and git was not at work since
+	repeat bool            // one of them changed again
+	pace   time.Duration   // how long that waits after the last line or look
+	rang   time.Time       // when one last did
+	told   time.Time       // the last line or look
+	hinted bool            // the app knows that something was heard since
+	quiet  time.Time       // nothing is asked of git before, after it was asked for nothing
 }
 
 // doubt is a path git has to be asked about.
@@ -365,15 +372,40 @@ func (w *watcher) run(asks <-chan []byte) int {
 // that there was something: a look that finds a change this program says nothing of shows the app
 // that changes are not heard here.
 func (w *watcher) looks(now time.Time) {
-	w.armed = true
-	if now.Sub(w.last) <= covered || !w.sure && w.maybe == nil {
-		return
+	w.armed, w.hinted, w.told = true, false, now
+	// The look may see what comes right before it, or may not.
+	young := now.Sub(w.last) <= covered
+	if w.repeat || !young && (w.sure || w.asks()) {
+		w.hint()
 	}
-	if w.sure || w.asks() {
+	if !young {
+		w.sure, w.maybe, w.repeat = false, nil, false
+	}
+}
+
+// hint: something was heard that is not told of now. The last look may have seen it.
+func (w *watcher) hint() {
+	if !w.hinted {
+		w.hinted = true
 		w.tell.say(line{Type: "seen"})
 	}
-	w.sure, w.maybe = false, nil
 }
+
+// ring: a path the app was told of changed again.
+func (w *watcher) ring() {
+	now := time.Now()
+	if w.pace == 0 || now.Sub(w.rang) > w.pace+calm {
+		w.pace = again
+	}
+	w.rang, w.repeat = now, true
+	if w.armed {
+		w.hint()
+	}
+	w.touch()
+}
+
+// calm is how long nothing changes again before that counts as over.
+const calm = 5 * time.Second
 
 // hear takes in one change.
 func (w *watcher) hear(s *sound) {
@@ -385,6 +417,12 @@ func (w *watcher) hear(s *sound) {
 	for i := range w.places {
 		p := &w.places[i]
 		if rel, in := under(s.path, p.dir); in {
+			if s.lost {
+				if p.area == tree && rel != "" && slices.ContainsFunc(append(above(rel), rel+"/"), p.r.skips) {
+					return
+				}
+				break
+			}
 			if p.area == tree {
 				w.hearTree(p.r, rel, s)
 			} else {
@@ -393,7 +431,8 @@ func (w *watcher) hear(s *sound) {
 			return
 		}
 	}
-	// By a name of the folder this program does not know.
+	// Changes were lost, or this is a name of the folder the program does not know.
+	w.anew = w.anew || s.lost
 	w.stir()
 }
 
@@ -442,6 +481,8 @@ func (w *watcher) hearGitDir(p *place, rel string, s *sound) {
 		// Something in it did, and that is heard itself.
 		return
 	}
+	// What is in the list may be another now.
+	w.old = nil
 	switch {
 	case rel == "info/exclude":
 		w.anew = true
@@ -522,6 +563,16 @@ func (w *watcher) hearTree(r *repo, rel string, s *sound) {
 		w.touch()
 		return
 	}
+	if v == yes && !w.sure && w.old[s.path] {
+		w.ring()
+		return
+	}
+	if v == yes && len(w.old) < maxAsks {
+		if w.old == nil {
+			w.old = map[string]bool{}
+		}
+		w.old[s.path] = true
+	}
 	if v == yes || w.sure {
 		w.stir()
 		return
@@ -548,6 +599,18 @@ func (w *watcher) due() time.Time {
 			if at.Before(not) {
 				at = not
 			}
+		}
+	}
+	if w.armed && w.repeat {
+		next := w.told.Add(w.pace)
+		if s := w.settled(); s.After(next) {
+			next = s
+		}
+		if w.held.After(next) {
+			next = w.held
+		}
+		if next.Before(at) {
+			at = next
 		}
 	}
 	if w.anew {
@@ -589,14 +652,10 @@ func (w *watcher) act(now time.Time) error {
 		if err := w.open(); err != nil {
 			return err
 		}
-		w.maybe, w.fresh, w.index, w.regit = nil, nil, nil, false
+		w.maybe, w.fresh, w.index, w.regit, w.old = nil, nil, nil, false, nil
 		w.stir()
 	}
 	if !w.armed {
-		return nil
-	}
-	if w.gitWorks(now) {
-		w.held = now.Add(time.Second)
 		return nil
 	}
 	if w.regit {
@@ -621,9 +680,17 @@ func (w *watcher) act(now time.Time) error {
 	if !w.sure {
 		w.sure = w.asks()
 	}
+	if !w.sure && w.repeat && !now.Before(w.told.Add(w.pace)) {
+		w.sure, w.pace = true, min(2*w.pace, againMost)
+	}
 	w.announce()
+	if w.sure && w.gitWorks(now) {
+		w.hint()
+		w.held, w.maybe, w.fresh, w.index = now.Add(time.Second), nil, nil, nil
+		return nil
+	}
 	if w.sure {
-		w.armed = false
+		w.armed, w.hinted, w.repeat, w.told = false, false, false, now
 		w.tell.say(line{Type: "changed"})
 	} else {
 		// Names nobody has seen before, all ignored, may go on for ever.

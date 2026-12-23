@@ -25,6 +25,11 @@ var (
 	// What changed longer than this before the app said that it looks is what it then sees.
 	covered = 50 * time.Millisecond
 
+	// A path that was told of and changes again is still in the app's list. It is told of again after
+	// again, and twice as long after each time while that goes on: a log somebody writes.
+	again     = time.Second
+	againMost = 30 * time.Second
+
 	// patience is how long a git command that runs is waited for.
 	patience = 30 * time.Second
 

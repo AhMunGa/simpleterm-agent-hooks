@@ -49,6 +49,7 @@ type sound struct {
 	path string
 	kind kind
 	is   is
+	lost bool // some of those in this folder were
 }
 
 // folder tells whether the sound is of a folder, and looks where the system did not say.

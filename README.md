@@ -1047,7 +1047,7 @@ input:   {"v":1,"root":"<the work tree's top folder>"}     (empty lines before i
          then any line that is not empty, each time the app looks at the repository
 answer:  {"v":1,"type":"ready","hears":"all"}              or "some", with "why": "files" | "limit"
          {"v":1,"type":"changed"}
-         {"v":1,"type":"seen"}                              what the app looks at now holds changes it was not told of
+         {"v":1,"type":"seen"}                              what the app looks at now may hold changes it was not told of
          {"v":1,"type":"end","why":"..."}                  repository, no-git, gone, limit, system, lease, request
 ```
 
@@ -1055,7 +1055,8 @@ answer:  {"v":1,"type":"ready","hears":"all"}              or "some", with "why"
   on, so an agent that writes a hundred files wakes the phone once. A change is told about 50 ms after the last of its
   files, 300 ms after the first at the latest, but not in the middle of a git command that holds the index lock (a
   switch over thousands of files): then at its end, or after 30 seconds.
-- **`seen`** answers a look the app began by itself, when something had changed. A look that finds a change without either
+- **`seen`** answers a look the app began by itself, when something had changed, and comes when a change waits for the
+  end of a git command. A look that finds a change without either
   line shows the app that this file system does not tell, and it goes back to its intervals.
 - **What it listens to.** The work tree without what git ignores, submodules, and in the git folder what the screen
   shows: `HEAD`, the index, refs, stashes, worktrees, the configuration, a merge or a rebase that began. git itself says
@@ -1068,6 +1069,8 @@ answer:  {"v":1,"type":"ready","hears":"all"}              or "some", with "why"
   tell count. `limit` (Linux): a watch is needed for each folder, and the user's limit
   (`fs.inotify.max_user_watches`) is there for their editors too. All runs of the program together take a quarter of it,
   20,000 at most, and never more than half of what is free; over that, only the git folder is listened to.
+- **A file that changes again and again**, such as a log that is not ignored, is already in the app's list: it is told of
+  after 1, 2, 4 … 30 seconds while that goes on. Another file, or a change in the git folder, is told at once meanwhile.
 - **What it costs.** It reads what the system gathered 40 times a second at most, however many files are written, asks
   git only about names it has not seen, and rests ten times as long as a question took that led to nothing.
 - **It ends** when its input does, as the app leaves the screen or the connection closes, and after 15 minutes without a

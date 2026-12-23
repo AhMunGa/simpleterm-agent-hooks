@@ -291,6 +291,9 @@ func TestWaitsWhileGitWorks(t *testing.T) {
 	if l, ok := a.next(1500 * time.Millisecond); ok {
 		t.Fatalf("told in the middle of a git command: %+v", l)
 	}
+	if n := a.seen.Load(); n != 1 {
+		t.Errorf("a look meanwhile is not told that something was heard: %d", n)
+	}
 	b.must(os.Remove(lock))
 	a.expect("changed")
 
@@ -302,6 +305,59 @@ func TestWaitsWhileGitWorks(t *testing.T) {
 	b.write("a.txt", "last")
 	// expect waits less long than patience.
 	a.expect("changed")
+}
+
+func TestAFileThatChangesAgainAndAgain(t *testing.T) {
+	b := newBox(t)
+	a := watchBox(t, b.dir)
+	a.expect("ready")
+	told, last := 0, time.Now()
+	for began := time.Now(); time.Since(began) < 8*time.Second; time.Sleep(20 * time.Millisecond) {
+		b.write("run.txt", fmt.Sprint(time.Now()))
+		if len(a.lines) > 0 {
+			a.expect("changed")
+			told, last = told+1, time.Now()
+			a.looks()
+		}
+	}
+	// At once, then after 1, 2 and 4 seconds.
+	if told < 2 || told > 5 {
+		t.Errorf("told %d times in 8 s of a file that is written without a pause", told)
+	}
+	if a.seen.Load() == 0 {
+		t.Error("the app does not know that something was heard")
+	}
+	// What is new is told at once meanwhile, and so is the same file after a commit.
+	for _, do := range []func(){
+		func() { b.write("other.txt", "o") },
+		func() { b.git("add", "-A") },
+	} {
+		time.Sleep(time.Until(last.Add(200 * time.Millisecond)))
+		do()
+		if l, ok := a.next(time.Second); !ok || l.Type != "changed" {
+			t.Errorf("another change waits for the one that goes on: %+v", l)
+		}
+		a.looks()
+		last = time.Now()
+	}
+	a.settle()
+	b.write("run.txt", "once more")
+	if l, ok := a.next(time.Second); !ok || l.Type != "changed" {
+		t.Errorf("waited for after the index changed: %+v", l)
+	}
+}
+
+func TestLosesNothingButWhatIsIgnored(t *testing.T) {
+	r := &repo{top: "/r", gitDir: "/r/.git", common: "/r/.git", known: map[string]bool{"node_modules/": true, "src/": false}}
+	for path, news := range map[string]bool{
+		"/r/node_modules": false, "/r/node_modules/a/b": false, "/r/src": true, "/r": true, "/r/.git": true, "/": true, "": true,
+	} {
+		w := &watcher{repos: []*repo{r}, places: []place{{"/r/.git", own, r}, {"/r", tree, r}}}
+		w.hear(&sound{path: path, is: aFolder, lost: true})
+		if w.sure != news || w.anew != news {
+			t.Errorf("lost in %q: tells %v, learns %v", path, w.sure, w.anew)
+		}
+	}
 }
 
 func TestLinkedWorktreeAndSubmodule(t *testing.T) {
@@ -441,6 +497,8 @@ func TestNeverMissesAChange(t *testing.T) {
 }
 
 func randomOrder(t *testing.T, r *rand.Rand) {
+	defer func(d time.Duration) { againMost = d }(againMost)
+	againMost = 2 * time.Second
 	b := newBox(t)
 	a := watchBox(t, b.dir)
 	a.expect("ready")
