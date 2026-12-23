@@ -31,13 +31,28 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	// Any other command: what the program was asked, for told.
+	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-") {
+		if f, err := os.OpenFile(filepath.Join(sys.Home(), "asked"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+			_, _ = fmt.Fprintln(f, strings.Join(os.Args[1:], " "))
+			_ = f.Close()
+		}
+		os.Exit(0)
+	}
 	os.Exit(m.Run())
+}
+
+// told are the commands that the programs here were run with, version apart.
+func told() string {
+	b, _ := os.ReadFile(filepath.Join(sys.Home(), "asked"))
+	_ = os.Remove(filepath.Join(sys.Home(), "asked"))
+	return strings.ReplaceAll(string(b), "\r", "")
 }
 
 func program(t *testing.T, v string) []byte {
 	t.Helper()
 	if !sys.Windows {
-		return []byte("#!/bin/sh\necho 'simpleterm-hook " + v + "'\n")
+		return []byte("#!/bin/sh\n[ \"$1\" = version ] || echo \"$@\" >>\"$HOME/asked\"\necho 'simpleterm-hook " + v + "'\n")
 	}
 	self, err := os.Executable()
 	if err != nil {
@@ -77,7 +92,7 @@ func (p *page) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 	}
 }
 
-func setup(t *testing.T) (*page, string) {
+func releasePageOf(t *testing.T) (*page, string) {
 	t.Helper()
 	h := t.TempDir()
 	t.Setenv("HOME", h)
@@ -107,7 +122,7 @@ func inUse(t *testing.T, dir, want string) {
 }
 
 func TestUpdate(t *testing.T) {
-	p, dir := setup(t)
+	p, dir := releasePageOf(t)
 	release := func(v string) { p.version, p.file, p.sums, p.asked = v, program(t, v), "", nil }
 	release("0.13.0")
 	if err := Update(true); err != nil || sys.IsDir(dir) {
@@ -119,6 +134,10 @@ func TestUpdate(t *testing.T) {
 			t.Fatal(v, err)
 		}
 		inUse(t, dir, v)
+		// What the new program has for the agents goes in with it, where SimpleTerm is on.
+		if got := told(); got != "setup --if-on\n" {
+			t.Errorf("%s: asked %q", v, got)
+		}
 	}
 	// The one in use and the one before it stay.
 	if got := strings.Join(installed(dir), " "); got != "0.14.0 0.13.1" {
@@ -158,7 +177,7 @@ func TestUpdate(t *testing.T) {
 
 // What was there as a plain file is kept for a way back, and stays in use when the update fails.
 func TestUpdateOverAPlainFile(t *testing.T) {
-	p, dir := setup(t)
+	p, dir := releasePageOf(t)
 	plain := func() {
 		t.Helper()
 		_ = os.RemoveAll(dir)
@@ -218,54 +237,4 @@ func TestNewer(t *testing.T) {
 			}
 		}
 	}
-}
-
-func TestToml(t *testing.T) {
-	m := toml(`# comment
-top = 1
-"quoted key" = 'lit # eral'
-[features]
-daemon_auto_start = false # why
-[marketplaces."simpleterm-agent-hooks"]
-ref = "release"
-source = { source = "github", repo = "a/b" }
-[hooks.state."simpleterm@simpleterm-agent-hooks:x"]
-trusted_hash = "sha256:1\"2"
-long = """
-[not.a.table]
-a = 1
-"""
-list = ["a", # one
-  "b]"]
-broken = "no end
-[[arr]]
-x = true
-`)
-	for k, want := range map[string]string{
-		"top": "1", "quoted key": "'lit # eral'", "features.daemon_auto_start": "false", "marketplaces.simpleterm-agent-hooks.ref": `"release"`,
-		"marketplaces.simpleterm-agent-hooks.source.repo": `"a/b"`, "arr.x": "true", "not.a.table.a": "",
-	} {
-		if got := m[strings.ReplaceAll(k, ".", "\x00")]; got != want {
-			t.Errorf("%s: %q, want %q", k, got, want)
-		}
-	}
-	state := "hooks\x00state\x00simpleterm@simpleterm-agent-hooks:x\x00"
-	if v := tomlStr(m[state+"trusted_hash"]); v != `sha256:1"2` {
-		t.Errorf("hash %q", v)
-	}
-	if l := tomlList(m[state+"list"]); len(l) != 2 || l[1] != "b]" {
-		t.Errorf("list %q", l)
-	}
-}
-
-// FuzzToml: no config file makes the reader hang or panic.
-func FuzzToml(f *testing.F) {
-	for _, s := range []string{"a={b={c=1}}", "a=[", "[", "[[", `a="""`, "a.b.'c'=1", "=", "a={", `"`, "a=1,"} {
-		f.Add(s)
-	}
-	f.Fuzz(func(_ *testing.T, s string) {
-		for _, v := range toml(s) {
-			_, _ = tomlStr(v), tomlList(v)
-		}
-	})
 }

@@ -1,0 +1,15 @@
+{
+  "name": "simpleterm",
+  "description": "SimpleTerm for Codex",
+  "owner": {
+    "name": "SimpleTerm",
+    "url": "https://github.com/AhMunGa/simpleterm-agent-hooks"
+  },
+  "plugins": [
+    {
+      "name": "simpleterm",
+      "source": "./simpleterm",
+      "description": "Tells the SimpleTerm app on your phone or tablet when Codex waits for you, finishes or fails, and takes your answers"
+    }
+  ]
+}

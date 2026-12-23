@@ -824,6 +824,8 @@ func TestOrigin(t *testing.T) {
 // The variables of a multiplexer are the hook's own only inside that multiplexer's server
 // (AhMunGa/simple-term#1590).
 func TestMuxInherited(t *testing.T) {
+	// (zellij itself is asked for its clients: never those of a session that runs on this host.)
+	t.Setenv("ZELLIJ_SOCKET_DIR", t.TempDir())
 	p := func(pid, ppid int, comm, args string) fake {
 		return fake{sys.Proc{Pid: pid, Ppid: ppid, Comm: comm}, args, "", nil}
 	}

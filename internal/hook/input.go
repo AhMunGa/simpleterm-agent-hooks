@@ -301,16 +301,8 @@ func (h *Hook) parse() {
 			h.Event = n
 		}
 	case "copilot":
-		// Our Copilot hooks name the event on the command line; a Claude-format hook (the
-		// Claude Code plugin given to Copilot) has it in the input.
-		if h.Mode != "" {
-			h.Event = h.Mode
-		} else if n, ok := map[string]string{"PermissionRequest": "permissionRequest", "PreToolUse": "preToolUse",
-			"PostToolUse": "postToolUse", "Notification": "notification", "Stop": "agentStop",
-			"UserPromptSubmit": "userPromptSubmitted", "SessionStart": "sessionStart", "SessionEnd": "sessionEnd",
-			"SubagentStart": "subagentStart", "SubagentStop": "subagentStop"}[h.Event]; ok {
-			h.Event = n
-		}
+		// Its hooks name their event on the command line too.
+		h.Event = h.Mode
 	}
 	h.RawSid, h.Sid, h.AwWho = sid, sidKey(sid), "m"
 	h.AwSid = h.Sid
