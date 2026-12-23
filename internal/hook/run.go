@@ -11,6 +11,7 @@ import (
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
@@ -67,23 +68,6 @@ func Run(agent, mode string, args []string, stdin io.Reader) {
 		return
 	}
 	h.refreshLinks()
-	// Nothing to do without a link or a SimpleTerm session. An OpenCode session that a
-	// SimpleTerm TUI names is recorded with no link either (if/session-record#opencode2).
-	if len(h.Links) == 0 && os.Getenv("SIMPLETERM") != "1" && !h.OC.St {
-		// But the app takes its tunnel's file with it, and for a day after it looked at this
-		// host's usage the cache is kept up at turn ends (if/usage-cache#active).
-		switch {
-		case h.AgentID != "" || !h.usageActive():
-		case h.Ev == evStop || h.Ev == evFail:
-			if !h.titleReply() {
-				h.usageReport()
-			}
-		default:
-			// A heal (usageAsk).
-			h.usageAsk()
-		}
-		return
-	}
 	// Where it cannot be made the states still go to the screen.
 	_ = sys.MkPrivate(h.StDir, h.runDir())
 	h.handle()
@@ -123,13 +107,13 @@ func subordinate() bool {
 	return os.Getenv("SIMPLETERM_SUBAGENT") == "1" || os.Getenv("SIMPLETERM_TEAM") != ""
 }
 
-// belled tells whether the user switched this session's bell on by hand: it has a line of its own
-// that lets something through (if/session-alerts-file).
+// belled tells whether the user chose this session in the app, by its bell or by writing to it: it
+// has a line that lets something through (if/session-alerts-file).
 func (h *Hook) belled() bool {
 	h.alertSession()
 	h.Al.Mk = h.alertMarker()
 	h.alertLevel(false, false, false)
-	return h.ownLevel() != "" && h.ownLevel() != "none"
+	return h.Al.Found != "-" && h.Al.Found != "none"
 }
 
 // finish ends the run: Antigravity's answer, the background work, the log.
@@ -290,6 +274,13 @@ func (h *Hook) handle() {
 	if far == reachNone {
 		return
 	}
+	switch h.Ev {
+	case evEnd:
+	case evStart, evPrompt, evModelStart:
+		h.placeSeen(true)
+	default:
+		h.placeSeen(false)
+	}
 	// Before enter: a sub-agent's waits are kept under its own id.
 	h.FP = wire.Key(h.Tool + "\t" + jsonx.Trim(h.In.Detail, 200, 800))
 	h.waitEnds()
@@ -342,9 +333,7 @@ func (h *Hook) permission(kind, mode string) {
 			return
 		}
 		h.ask(kind)
-		if len(h.Links) > 0 {
-			h.wait("question", "shared")
-		}
+		h.wait("question", "shared")
 		return
 	}
 	d := in.Detail
@@ -355,9 +344,7 @@ func (h *Hook) permission(kind, mode string) {
 	first(&d, in.Desc)
 	h.MsgF = "approve " + h.Tool + ": " + d
 	h.ask(kind)
-	if len(h.Links) > 0 {
-		h.wait("permission", mode)
-	}
+	h.wait("permission", mode)
 }
 
 // sessionOver is what goes with the session, its record first: Codex gives this hook 3 seconds at most.
@@ -366,6 +353,7 @@ func (h *Hook) sessionOver() {
 		_ = sys.Remove(h.run(h.Sid + e))
 	}
 	h.sessEnd()
+	h.placeLeft()
 }
 
 // sessionEnd tells it at once, and a watch for a failed turn ends with it: the agent is exiting.
@@ -388,6 +376,7 @@ func (h *Hook) turnBegins() {
 }
 
 func (h *Hook) turnGoes(prompt string) {
+	h.spokenTo(tabid.Person)
 	h.turnRuns()
 	h.sessTurn("running", prompt)
 }

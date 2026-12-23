@@ -2,7 +2,10 @@ package hook
 
 import (
 	"io"
+	"strings"
 	"time"
+
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 )
 
 // agent is all that one coding agent's file answers (agent_*.go). The engine asks, and knows no agent by
@@ -175,6 +178,10 @@ type sessions interface {
 	lists() (tasks, schedules string)
 	// doneWait is for how many seconds another event may still take a done back.
 	doneWait() int64
+	// doing is what session id, of process pid, does now, waiting, running or idle, and since when (epoch
+	// seconds, 0: not told); "" where nothing tells. No agent runs a hook for every turn or window that Esc
+	// closed.
+	doing(h *Hook, id string, pid int) (st string, since int64)
 	// opens tells whether a line of its record starts a turn, and verdict what one says of a turn (failWatch).
 	opens(line string) (turn string, is bool)
 	verdict(line, turn string, at, cut int64) turnVerdict
@@ -203,14 +210,33 @@ var agents = map[string]agent{
 	"ask": script{}, "notify": script{},
 }
 
-// servedApp tells whether the agent that is app in what is sent runs all sessions in one service.
-func servedApp(app string) bool {
-	for _, a := range agents {
-		if a.served() && a.app() == app {
-			return true
+// byApp is the agent that is app in what is sent, and its name; nil: none.
+func byApp(app string) (name string, a agent) {
+	for name, a := range agents {
+		if _, only := a.(codexNotify); !only && a.app() == app {
+			return name, a
 		}
 	}
-	return false
+	return "", nil
+}
+
+// servedApp tells whether that agent runs all its sessions in one service.
+func servedApp(app string) bool {
+	_, a := byApp(app)
+	return a != nil && a.served()
+}
+
+// cutShort: "idle" where an agent's record says last that its turn was broken off (end), and nothing went on
+// since (goes); "" for any other.
+func cutShort(file, end string, goes ...string) string {
+	s, _, _ := sys.Tail(file, 256<<10)
+	at := strings.LastIndex(s, end)
+	for _, g := range goes {
+		if strings.LastIndex(s, g) >= at {
+			return ""
+		}
+	}
+	return "idle"
 }
 
 func (h *Hook) agent() agent {
@@ -378,3 +404,5 @@ func (script) served() bool                                                     
 
 func (script) signals(*Hook) bool { return false }
 func (script) work(*Hook, *Job)   {}
+
+func (script) doing(*Hook, string, int) (string, int64) { return "", 0 }

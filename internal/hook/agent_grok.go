@@ -102,6 +102,8 @@ func (grok) handed(h *Hook) string {
 	return "n"
 }
 
+func (grok) doing(*Hook, string, int) (string, int64) { return "", 0 }
+
 // grokPre is where the call that may ask next is kept: the session's (""), or one for each sub-agent.
 func grokPre(sub string) string {
 	if sub == "" {
@@ -317,7 +319,7 @@ func (grok) doneWait() int64                                  { return 3 }
 func (grok) opens(string) (turn string, is bool)              { return "", false }
 func (grok) verdict(string, string, int64, int64) turnVerdict { return turnVerdict{} }
 func (grok) probe() *probe                                    { return nil }
-func (grok) records(*Hook, string) bool                       { return inTerminal() }
+func (grok) records(*Hook, string) bool                       { return true }
 func (grok) served() bool                                     { return false }
 
 func (grok) model(h *Hook) (m, e string) {

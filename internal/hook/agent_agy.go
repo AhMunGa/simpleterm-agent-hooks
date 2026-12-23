@@ -46,6 +46,11 @@ func (agy) ends(h *Hook) ending {
 
 func (agy) handed(*Hook) string { return "n" }
 
+// doing: Esc cancels its step, and runs no hook [measured 1.6.3].
+func (agy) doing(h *Hook, id string, _ int) (string, int64) {
+	return cutShort(h.recorded(agy{}.app(), id), `"status":"CANCELED"`, `"type":"USER_INPUT"`, `"type":"PLANNER_RESPONSE"`), 0
+}
+
 func (agy) watch(h *Hook) Watch {
 	pid, _ := agentPid()
 	w := Watch{Pid: pid, At: h.Start}
@@ -339,6 +344,15 @@ func (agy) on(h *Hook) {
 		// background task's report and a scheduled run alike.
 		h.noteTurn()
 		if in.Invocation == "0" { // the turn's first model call
+			// A person's prompt stands in its record by now, the message that wakes a scheduled run
+			// not yet [measured 1.6.3]: of a turn that is not there nothing is told.
+			says := tabid.Person
+			if t, ok := readAgyTurn(inputFile(h.TPath)); ok && t.ended {
+				says = tabid.Untold
+			} else if ok {
+				h.PromptBy = t.by
+			}
+			h.spokenTo(says)
 			h.turnRuns()
 		} else {
 			h.sendState("running", nil)
@@ -364,9 +378,7 @@ func (h *Hook) agyStop() {
 		_ = sys.Remove(f)
 		h.MsgF = "approve plan"
 		h.ask("agy_plan")
-		if len(h.Links) > 0 {
-			h.wait("question", "agyplan")
-		}
+		h.wait("question", "agyplan")
 		h.turnEnded()
 		h.turnCleanup()
 		h.sessTurn("idle", "")
@@ -467,7 +479,7 @@ func (agy) lists() (tasks, schedules string)                                  { 
 func (agy) doneWait() int64                                                   { return 0 }
 func (agy) opens(string) (turn string, is bool)                               { return "", false }
 func (agy) verdict(string, string, int64, int64) turnVerdict                  { return turnVerdict{} }
-func (agy) records(*Hook, string) bool                                        { return inTerminal() }
+func (agy) records(*Hook, string) bool                                        { return true }
 func (agy) served() bool                                                      { return false }
 
 func (agy) model(h *Hook) (m, e string) {

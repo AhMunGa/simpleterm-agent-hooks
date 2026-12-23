@@ -93,15 +93,8 @@ func TestMode(mode, agent string, a []string) {
 		h.Al.Sid, h.Al.Bg = arg(0), arg(1) == "1"
 		h.Al.Mk = h.alertMarker()
 		h.alertLevel(false, false, false)
-		// The level of its line, and the level the file gives it: all where the levels do not apply.
-		lvl := h.ownLevel()
-		switch {
-		case !h.Al.Applies:
-			lvl = "all"
-		case lvl == "":
-			lvl = "needs-reply"
-		}
-		h.print(h.Al.Found + " " + lvl)
+		// The level of its line, and the level it alerts at.
+		h.print(h.Al.Found + " " + h.level())
 	case "almarker":
 		h.print(h.alertMarker())
 	default:

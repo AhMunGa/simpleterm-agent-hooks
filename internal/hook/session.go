@@ -13,22 +13,32 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
-// Session records (if/session-record#files): sessions started in SimpleTerm
-// (SIMPLETERM=1) with an id that can be resumed.
+// Session records (if/session-record#files): every session with an id that can be resumed, wherever it
+// was begun and whether the app is connected or not. What the app shows of a session comes from here
+// as it connects.
 
-// sessFile is the session's record without its extension, "" when the session has
-// none and gets none.
+// sessFile is the session's record without its extension, "" when the session has none and gets none:
+// a run of one prompt (claude -p, codex exec) is no conversation, nor is one that a program holds, and a
+// sub-agent's is its session's.
+// (A worker's run ends before: ours.)
 func (h *Hook) sessFile() string {
 	if !wire.IsID(h.RawSid) {
 		return ""
 	}
-	if f := filepath.Join(h.StDir, "sessions", h.App, recName(h.RawSid)); h.agent().records(h, f) {
+	if f := filepath.Join(h.StDir, "sessions", h.App, recName(h.RawSid)); h.agent().records(h, f) && talks(h) {
 		return f
 	}
 	return ""
 }
 
-func inTerminal() bool { return os.Getenv("SIMPLETERM") == "1" }
+// talks tells whether the session is one that somebody talks in (a variable for the tests).
+var talks = func(h *Hook) bool { return h.look().Origin().Talks() }
+
+// recorded is the agent's own record of session id of app, as the session's record names it, "" for none.
+func (h *Hook) recorded(app, id string) string {
+	rec, _ := sys.Head(filepath.Join(h.StDir, "sessions", app, recName(id)+".json"), 4096)
+	return inputFile(jsonx.GetMap(rec, "tpath")["tpath"])
+}
 
 func hasRecord(f string) bool { return sys.IsFile(f+".json") || sys.IsFile(f+".beat") }
 
@@ -72,8 +82,8 @@ func lastNamed(file, has, key string) (t string) {
 	return t
 }
 
-// sessWrite writes the session's record (state running or idle, "" for the one it had;
-// prompt JSON-escaped), 4096 bytes at most. It keeps started_at, the last prompt, a title
+// sessWrite writes the session's record (state running or idle, "" for the one it had, with its
+// time: no turn; prompt JSON-escaped), 4096 bytes at most. It keeps started_at, the last prompt, a title
 // and the model it cannot find again from the record before.
 func (h *Hook) sessWrite(state, prompt string) {
 	f := h.sessFile()
@@ -82,7 +92,7 @@ func (h *Hook) sessWrite(state, prompt string) {
 	}
 	h.common()
 	old, _ := sys.Head(f+".json", 4096)
-	was := jsonx.GetMap(old, "started_at", "last_prompt", "last_words", "title", "title_src", "mux", "mdl", "eff", "state")
+	was := jsonx.GetMap(old, "started_at", "last_at", "last_prompt", "last_words", "title", "title_src", "mux", "mdl", "eff", "state")
 	words := was["last_words"]
 	if prompt != "" {
 		// The user spoke after them.
@@ -92,6 +102,10 @@ func (h *Hook) sessWrite(state, prompt string) {
 		if w := h.lastWords(); w != "" {
 			words = w
 		}
+	}
+	at := itoa(h.Now)
+	if _, ok := sys.Uint(was["last_at"]); ok && state == "" {
+		at = was["last_at"] // nothing was said
 	}
 	if state == "" && (was["state"] == "running" || was["state"] == "idle") {
 		state = was["state"]
@@ -131,7 +145,7 @@ func (h *Hook) sessWrite(state, prompt string) {
 		str("title_src", src)
 	}
 	str("last_prompt", last)
-	b.WriteString(",\"last_at\":" + itoa(h.Now) + ",\"started_at\":" + started)
+	b.WriteString(",\"last_at\":" + at + ",\"started_at\":" + started)
 	if p := inputFile(h.TPath); filepath.IsAbs(p) {
 		str("tpath", jsonx.Text(p, 100000, 1024))
 	}
@@ -155,6 +169,9 @@ func (h *Hook) sessWrite(state, prompt string) {
 		mux = tabid.MuxName(was["mux"])
 		if t.Judged && (t.Tied || old == "") {
 			mux = t.BMux
+		} else if old == "" {
+			// No TUI to look at: not known, which is not "none".
+			mux = "unknown"
 		}
 	}
 	if h.agent().served() {

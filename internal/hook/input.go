@@ -204,8 +204,6 @@ func (h *Hook) parse() {
 			}
 		case "oc_tab.bg":
 			h.OC.Bg = v == "1"
-		case "oc_tab.st":
-			h.OC.St = v == "true"
 		case "oc_tab.n":
 			h.OC.N = v
 		case "oc_tab.pid":

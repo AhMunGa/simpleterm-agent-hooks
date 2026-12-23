@@ -1,0 +1,801 @@
+package hook
+
+import (
+	"cmp"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
+)
+
+// Who may alert (seats.go): what the hook keeps of each session, whom it counts, and that an approval
+// of one that lives is not lost to one that does not.
+
+// putSeat writes what this host keeps of a session.
+func putSeat(h *Hook, s seat) {
+	name := seatName(s.agent, s.sid)
+	_ = sys.Write(h.run(liveName(s.agent, s.sid, s.pid)), strings.Join([]string{itoa(s.seen), itoa(int64(s.pid)), s.agent, s.sid, cmp.Or(s.began, "-"), s.marker}, " ")+"\n")
+	if s.at > 0 {
+		_ = sys.Write(h.run("spoke."+name), itoa(s.at)+" "+itoa(int64(s.sign))+"\n")
+	}
+}
+
+// seatProcs has pids run the agents that at says, and this session's agent be own().
+func seatProcs(t *testing.T, at func(pid int) string, own func() int) {
+	t.Helper()
+	runs, process := agentRuns, agentProcess
+	t.Cleanup(func() { agentRuns, agentProcess = runs, process })
+	agentRuns = func(_ *Hook, agent string, pid int) bool { return at(pid) == agent }
+	agentProcess = func(*Hook) int { return own() }
+	t.Setenv("SIMPLETERM_HOOK_TEST_RELAY_LEVEL", "")
+}
+
+func seatRun(t *testing.T) *Hook {
+	t.Helper()
+	h := costRun(t)
+	h.App, h.Now = "claude-code", 1793232000
+	return h
+}
+
+func seatLevel(h *Hook) string {
+	h.alertLevel(false, false, false)
+	return h.level()
+}
+
+// Another session counts where it is known to live, chosen by the app or not. s1 was spoken to before
+// it, and there is one place.
+func TestPlaceTaken(t *testing.T) {
+	at := func(pid int) string { return map[int]string{41: "antigravity", 42: "codex"}[pid] }
+	for _, c := range []struct {
+		name  string
+		s     seat // of the other one
+		taken bool
+	}{
+		{"its agent runs", seat{agent: "antigravity", pid: 41}, true},
+		{"its agent runs, and told nothing for a week", seat{agent: "antigravity", pid: 41, seen: -7 * 86400}, true},
+		{"its agent is gone", seat{agent: "antigravity", pid: 43}, false},
+		{"another program has its number", seat{agent: "antigravity", pid: 42}, false},
+		{"none of its own, heard just now", seat{agent: "opencode"}, true},
+		{"none of its own, heard an hour ago", seat{agent: "opencode", seen: -3600}, false},
+		{"none of its own, and the clock was ahead", seat{agent: "opencode", seen: 40 * 86400}, false},
+	} {
+		for _, chosen := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, chosen %v", c.name, chosen), func(t *testing.T) {
+				h, s := seatRun(t), c.s
+				seatProcs(t, at, func() int { return 0 })
+				text := "v=1\nplaces\t1\tv=1\n"
+				if chosen {
+					text += s.agent + "\ts2\ttmux %3\tneeds-reply\t5\twritten\t5\n"
+				}
+				costAlerts(t, h, text)
+				putSeat(h, seat{agent: "claude-code", sid: "s1", marker: "-", seen: h.Now, at: h.Now - 60, sign: tabid.Person})
+				s.sid, s.marker, s.seen, s.at, s.sign = "s2", "tmux %3", h.Now+s.seen, h.Now-30, tabid.Person
+				putSeat(h, s)
+				if got := seatLevel(h); (got == "none") != c.taken {
+					t.Errorf("s1 at %s", got)
+				}
+				if got := bellTexts(h.bells()); chosen && !slices.Contains(got, s.agent+" s2 needs-reply written 5 "+map[bool]string{true: "1 tmux %3", false: "0"}[c.taken]) {
+					t.Errorf("bells %q", got)
+				}
+			})
+		}
+	}
+}
+
+// Each says why it alerts, whether it holds a place and where it runs, for the app; what the user chose
+// there, by the bell or by writing, wakes a session marked as another's worker.
+func TestBells(t *testing.T) {
+	h := seatRun(t)
+	seatProcs(t, func(pid int) string { return "codex" }, func() int { return 0 })
+	costAlerts(t, h, "v=1\nplaces\t3\tv=1\nclaude-code\ts1\t-\tall\t7\thand\t5\ncodex\t-\ttab x\tneeds-reply\t8\ncodex\toff\t-\tnone\t9\n")
+	now := h.Now
+	putSeat(h, seat{agent: "claude-code", sid: "s1", marker: "tmux %1 work", seen: now})
+	for _, s := range []seat{
+		{agent: "codex", sid: "s7", pid: 7, marker: "tmux %3 work", seen: now - 9, at: now - 60},
+		// Its line names the pane alone: one session, not two.
+		{agent: "codex", sid: "s8", pid: 8, marker: "tab x", seen: now, at: now},
+		// s7 in the process it had before, and one whose pane is s7's by now.
+		{agent: "codex", sid: "s7", pid: 6, marker: "tmux %2 work", seen: now - 10, at: now - 60},
+		{agent: "opencode", sid: "s5", marker: "tmux %3 work", seen: now - 20, at: now - 70},
+		{agent: "codex", sid: "off", pid: 9, marker: "-", seen: now, at: now},
+	} {
+		s.sign = tabid.Person
+		putSeat(h, s)
+	}
+	for places, free := range []string{"", "", "", ", codex s7 needs-reply free " + itoa(now-60) + " 1 tmux %3 work",
+		", codex s7 needs-reply free " + itoa(now-60) + " 1 tmux %3 work, opencode s5 needs-reply free " + itoa(now-70) + " 1"} {
+		h.alertLevel(false, false, false)
+		h.Al.Places = int64(places)
+		want := "claude-code s1 all hand 5 1 tmux %1 work, codex - needs-reply hand 8 1 tab x" + free
+		if got := strings.Join(bellTexts(h.bells()), ", "); got != want {
+			t.Errorf("%d places: %s\nwant %s", places, got, want)
+		}
+	}
+	for line, want := range map[string]bool{"s1\t-\tneeds-reply\t7\thand\t5": true, "s1\t-\tall\t7\twritten\t5": true, "s1\t-\tnone\t7\thand\t5": false, "s2\t-\tall\t7": false} {
+		costAlerts(t, h, "v=1\nclaude-code\t"+line+"\n")
+		if got := h.belled(); got != want {
+			t.Errorf("%s: %v", line, got)
+		}
+	}
+}
+
+// A session chosen just now is told of behind a month of lines of sessions that are gone.
+func TestBellsOfAMonth(t *testing.T) {
+	h := seatRun(t)
+	seatProcs(t, func(int) string { return "codex" }, func() int { return 0 })
+	text := "v=1\nplaces\t3\tv=1\n"
+	for i := range 150 {
+		text += fmt.Sprintf("codex\tgone%d\ttab %d\tneeds-reply\t5\twritten\t%d\n", i, i, 1000+i)
+	}
+	costAlerts(t, h, text+"codex\ts2\t-\tneeds-reply\t5\twritten\t900\n")
+	putSeat(h, seat{agent: "codex", sid: "s2", pid: 7, marker: "-", seen: h.Now})
+	h.alertLevel(false, false, false)
+	got := bellTexts(h.bells())
+	if len(got) != maxBells || got[0] != "codex s2 needs-reply written 900 1" || got[1] != "codex gone149 needs-reply written 1149 0" {
+		t.Errorf("%d: %q ...", len(got), got[:2])
+	}
+}
+
+// One that its own line names, by its id, and another line by the pane it runs in now, has one place.
+func TestTwoLinesOnePlace(t *testing.T) {
+	h := seatRun(t)
+	seatProcs(t, func(int) string { return "codex" }, func() int { return 0 })
+	costAlerts(t, h, "v=1\nplaces\t2\tv=1\ncodex\ts2\ttmux %1 a\tneeds-reply\t5\twritten\t5\ncodex\t-\ttmux %2 a\tneeds-reply\t6\thand\t6\n")
+	putSeat(h, seat{agent: "codex", sid: "s2", pid: 7, marker: "tmux %2 a", seen: h.Now})
+	putSeat(h, seat{agent: "claude-code", sid: "s1", marker: "-", seen: h.Now, at: h.Now, sign: tabid.Person})
+	if got := seatLevel(h); got != "needs-reply" {
+		t.Errorf("s1 at %s: %q", got, bellTexts(h.bells()))
+	}
+}
+
+// Two conversations of one process write in turn: what the other told between does not take the place of
+// the one that asks; nor does its own end leave it one.
+func TestAsksBesideAnother(t *testing.T) {
+	h := seatRun(t)
+	h.Began, h.BeganSign = true, tabid.Person
+	seatProcs(t, func(int) string { return "claude-code" }, func() int { return 7 })
+	as := func(sid, event string) *Hook {
+		k := *h
+		k.RawSid, k.Sid, k.Al.Sid, k.Ev, k.T0 = sid, sid, sid, usualEvents[event], time.Now().Add(time.Minute)
+		return &k
+	}
+	for _, sid := range []string{"s1", "s2"} {
+		k := as(sid, "UserPromptSubmit")
+		k.placeSeen(true)
+		k.spokenTo(tabid.Person)
+	}
+	for _, sid := range []string{"s1", "s2"} {
+		k, other := as(sid, "PermissionRequest"), as(map[string]string{"s1": "s2", "s2": "s1"}[sid], "PostToolUse")
+		k.placeSeen(false)
+		other.placeSeen(false)
+		if got := seatLevel(k); got != "needs-reply" {
+			t.Errorf("%s asks at %s", sid, got)
+		}
+	}
+	k := as("s1", "SessionEnd")
+	k.placeLeft()
+	if got := seatLevel(k); got != "none" {
+		t.Errorf("it ended, and has its place: %s", got)
+	}
+}
+
+// Where nobody talks there is no conversation: it is not among those that live, and has no record.
+func TestNobodyTalks(t *testing.T) {
+	was := talks
+	t.Cleanup(func() { talks = was })
+	for _, some := range []bool{true, false} {
+		h := seatRun(t)
+		talks = func(*Hook) bool { return some }
+		seatProcs(t, func(int) string { return "claude-code" }, func() int { return 7 })
+		h.Began, h.BeganAt, h.Ev, h.Prompt = true, "terminal", evPrompt, "go on"
+		h.placeSeen(true)
+		h.sessTurn("running", h.Prompt)
+		h.App, h.Al.Sid = "", ""
+		recs, _ := filepath.Glob(filepath.Join(h.StDir, "sessions", "*", "*"))
+		if got := len(h.live()) > 0; got != some || (len(recs) > 0) != some {
+			t.Errorf("somebody talks: %v; it lives: %v, records %q", some, got, recs)
+		}
+	}
+}
+
+// What state tells of the sessions that live: whose, where they began and where they run, and nothing
+// of one that is over.
+func TestLive(t *testing.T) {
+	h := seatRun(t)
+	seatProcs(t, func(pid int) string { return map[int]string{7: "codex", 8: "claude-code"}[pid] }, func() int { return 0 })
+	h.App, h.Al.Sid = "", ""
+	for _, s := range []seat{
+		{agent: "codex", sid: "s1", pid: 7, began: "terminal", marker: "-", at: h.Now - 9},
+		{agent: "claude-code", sid: "s2", pid: 8, marker: "tmux %3 work", at: h.Now - 5},
+		{agent: "claude-code", sid: "gone", pid: 9, began: "ssh", marker: "-", at: h.Now},
+		{agent: "opencode", sid: "ses_3", marker: "-", at: h.Now - 20},
+		{agent: "opencode", sid: "ses_old", seen: -heardFor, marker: "-", at: h.Now - 1},
+	} {
+		s.seen += h.Now
+		s.sign = tabid.Person
+		putSeat(h, s)
+	}
+	want := "claude-code s2 - - tmux %3 work, codex s1 - terminal -, opencode ses_3 - - -"
+	if got := strings.Join(h.live(), ", "); got != want {
+		t.Errorf("%s\nwant %s", got, want)
+	}
+	for i := range maxLive {
+		putSeat(h, seat{agent: "opencode", sid: "ses_n" + strconv.Itoa(i), seen: h.Now, marker: "-"})
+	}
+	if n := len(h.live()); n != maxLive {
+		t.Errorf("%d of them", n)
+	}
+}
+
+// What a session does now, also where no app was there to hear of it: a request that stands in it, and
+// what its agent's own record says of a turn that ended with no hook.
+func TestDoing(t *testing.T) {
+	const claudeSays = `{"sessionId":"s1","status":"%s","waitingFor":"%s","statusUpdatedAt":1793231965237}`
+	line := func(kind string) string {
+		return `{"type":"event_msg","payload":{"type":"` + kind + `","turn_id":"t1"}}` + "\n"
+	}
+	for _, c := range []struct {
+		name, agent, record string
+		asks                bool
+		want                string
+	}{
+		{"claude asks", "claude-code", fmt.Sprintf(claudeSays, "waiting", "permission prompt"), false, "waiting+35"},
+		{"claude has a question", "claude-code", fmt.Sprintf(claudeSays, "waiting", "input needed"), false, "waiting+35"},
+		{"claude has a menu open", "claude-code", fmt.Sprintf(claudeSays, "waiting", "dialog open"), false, "-"},
+		{"claude works, its request was answered", "claude-code", fmt.Sprintf(claudeSays, "busy", ""), true, "running+35"},
+		{"claude rests after Esc in the window", "claude-code", fmt.Sprintf(claudeSays, "idle", ""), true, "idle+35"},
+		{"another session is in claude's process", "claude-code", strings.Replace(fmt.Sprintf(claudeSays, "busy", ""), "s1", "s2", 1), true, "waiting+60"},
+		{"codex asks", "codex", line("task_started"), true, "waiting+60"},
+		{"codex works", "codex", line("task_started"), false, "-"},
+		{"codex rests after Esc in the window", "codex", line("task_started") + line("turn_aborted"), true, "idle"},
+		{"codex asks in the turn after it", "codex", line("turn_aborted") + line("task_started"), true, "waiting+60"},
+		{"antigravity rests after Esc in the window", "antigravity", `{"type":"USER_INPUT","status":"DONE"}` + "\n" + `{"type":"PLANNER_RESPONSE","status":"DONE"}` + "\n" + `{"type":"GENERIC","status":"CANCELED"}` + "\n", false, "idle"},
+		{"antigravity goes on after a step that was cancelled", "antigravity", `{"type":"GENERIC","status":"CANCELED"}` + "\n" + `{"type":"PLANNER_RESPONSE","status":"DONE"}` + "\n", false, "-"},
+		{"codex has no record", "codex", "", false, "-"},
+		{"copilot asks", "copilot-cli", line("user.message"), true, "waiting+60"},
+		{"copilot rests after Esc in the window", "copilot-cli", line("user.message") + line("abort") + line("permission.completed"), true, "idle"},
+		{"grok asks", "grok-build", "", true, "waiting+60"},
+		{"opencode tells nothing", "opencode", "", false, "-"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := seatRun(t)
+			seatProcs(t, func(int) string { return c.agent }, func() int { return 0 })
+			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+			name, _ := byApp(c.agent)
+			h.Agent, h.AwSid, h.AwWho, h.Links = name, "s1", "m", nil
+			if c.asks {
+				h.Tool = "Bash"
+				h.ask(name + "_perm")
+				h.wait("permission", "shared")
+				fs, _ := filepath.Glob(h.run("aw." + name + ".s1.m.*"))
+				if len(fs) != 1 {
+					t.Fatalf("%d records of the request", len(fs))
+				}
+				at := time.Unix(h.Now-60, 0)
+				_ = os.Chtimes(fs[0], at, at)
+			}
+			switch f := filepath.Join(t.TempDir(), "rollout.jsonl"); c.agent {
+			case "claude-code":
+				putFile(t, filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "sessions", "7.json"), c.record)
+			case "copilot-cli":
+				t.Setenv("COPILOT_HOME", filepath.Dir(f))
+				putFile(t, filepath.Join(filepath.Dir(f), "session-state", "s1", "events.jsonl"), c.record)
+			case "codex", "antigravity":
+				putFile(t, f, c.record)
+				putFile(t, filepath.Join(h.StDir, "sessions", c.agent, "s1.json"), `{"v":1,"sid":"s1","tpath":"`+jsonx.Esc(f)+`"}`)
+			}
+			h.App, h.Al.Sid = "", ""
+			putSeat(h, seat{agent: c.agent, sid: "s1", pid: 7, seen: h.Now, began: "terminal", marker: "-"})
+			if got, want := strings.Join(h.live(), ", "), c.agent+" s1 "+c.want+" terminal -"; got != want {
+				t.Errorf("%q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func putFile(t *testing.T, f, text string) {
+	t.Helper()
+	if err := cmp.Or(os.MkdirAll(filepath.Dir(f), 0o700), os.WriteFile(f, []byte(text), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The only screen of Codex's shared server says where a session began as it takes a prompt, and that
+// stays: a later event can come when the only screen is another session's.
+func TestBeganBehindServer(t *testing.T) {
+	h := seatRun(t)
+	h.Agent, h.App, h.Ev, h.Tab = "codex", "codex", evToolEnd, &tabid.Tab{St: "c", Why: "daemon", Daemon: true}
+	h.Began = false
+	if at, _ := h.began(); at != "" {
+		t.Errorf("nothing is known, and it began in %q", at)
+	}
+	h.Began = false
+	putSeat(h, seat{agent: "codex", sid: "s1", seen: h.Now, began: "ssh", marker: "-"})
+	if at, _ := h.began(); at != "ssh" {
+		t.Errorf("it began in ssh, now in %q", at)
+	}
+}
+
+// Whose prompt counts, and which of two.
+func TestSpokenTo(t *testing.T) {
+	h := seatRun(t)
+	seatProcs(t, func(int) string { return "" }, func() int { return 0 })
+	name := "claude-code.s1"
+	h.Began, h.BeganSign = true, tabid.Person
+	told := func(when string, at int64, sign tabid.Sign) {
+		t.Helper()
+		if a, s := h.spoken(name); a != at || s != sign {
+			t.Errorf("%s: %d by %d, want %d by %d", when, a-h.Now, s, at-h.Now, sign)
+		}
+	}
+	sub := *h
+	sub.SubID = "sub1"
+	sub.spokenTo(tabid.Person)
+	told("a sub-agent's prompt", 0, 0)
+	h.PromptBy = "schedule"
+	h.spokenTo(tabid.Person)
+	told("a schedule's", 0, 0)
+	h.PromptBy = "user"
+	t.Setenv("SIMPLETERM_SUBAGENT", "1")
+	h.spokenTo(tabid.Person)
+	told("one to a session marked as a worker", 0, 0)
+	t.Setenv("SIMPLETERM_SUBAGENT", "")
+	h.BeganSign = tabid.Nobody
+	h.spokenTo(tabid.Person)
+	told("where nobody can have typed it", 0, 0)
+	h.BeganSign = tabid.Person
+	h.spokenTo(tabid.Person)
+	first := h.Now
+	told("a person's", first, tabid.Person)
+	// Antigravity's scheduled runs, say: they do not make it new again, nor take away what it had.
+	h.Tab.Pane, h.BeganSign = "", tabid.Untold
+	h.Now += 3000
+	h.spokenTo(tabid.Person)
+	told("one that nothing is told of, within the hour", first, tabid.Person)
+	h.Now += 3000
+	h.spokenTo(tabid.Person)
+	told("and later", h.Now, tabid.Untold)
+	h.BeganSign = tabid.Person
+	h.Now += 60
+	h.spokenTo(tabid.Untold)
+	told("one that its agent knows nothing of", h.Now, tabid.Untold)
+	last := h.Now
+	h.Now -= 2 * 86400
+	h.spokenTo(tabid.Person)
+	told("the clock went back: the last one all the same", last+1, tabid.Person)
+	if sys.Windows {
+		return
+	}
+	// Whether somebody has its pane in front, as herdr says it.
+	bin := t.TempDir()
+	t.Setenv("SIMPLETERM_HOOK_TEST", "1")
+	t.Setenv("SIMPLETERM_HOOK_TEST_IDBIN", bin)
+	h.Tab.Mux, h.Tab.Pane, h.Began = "herdr", "w1:p1", false
+	for _, c := range []struct {
+		out  string
+		sign tabid.Sign
+	}{{`{"result":{"pane":{"focused":false}}}`, tabid.Nobody}, {`{"result":{"pane":{"focused":true}}}`, tabid.Person}, {"no answer", tabid.Untold}} {
+		_ = os.Remove(h.run("spoke." + name))
+		if err := os.WriteFile(filepath.Join(bin, "herdr"), []byte("#!/bin/sh\necho '"+c.out+"'\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		h.spokenTo(tabid.Person)
+		if at, sign := h.spoken(name); (at > 0) != (c.sign != tabid.Nobody) || at > 0 && sign != c.sign {
+			t.Errorf("herdr says %s: %d by %d", c.out, at, sign)
+		}
+	}
+}
+
+// Antigravity CLI has no hook for a prompt: its record tells whose turn it is that begins, but not yet
+// of a scheduled run.
+func TestAgyPrompt(t *testing.T) {
+	const user, says, told = `{"type":"USER_INPUT"}`, `{"type":"PLANNER_RESPONSE","content":"done"}`, `{"type":"SYSTEM_MESSAGE"}`
+	for _, c := range []struct {
+		name, record string
+		at           bool
+		sign         tabid.Sign
+	}{
+		{"a person's prompt", user, true, tabid.Person},
+		{"a person's next one", user + "\n" + says + "\n" + user, true, tabid.Person},
+		{"nothing of this turn yet", user + "\n" + says, true, tabid.Untold},
+		{"a message woke it", user + "\n" + says + "\n" + told, false, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := seatRun(t)
+			seatProcs(t, func(int) string { return "antigravity" }, func() int { return 41 })
+			f := filepath.Join(t.TempDir(), "transcript_full.jsonl")
+			if err := os.WriteFile(f, []byte(c.record+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			h.Agent, h.App, h.Ev, h.In.Invocation = "agy", "antigravity", evModelStart, "0"
+			h.TPath = strings.ReplaceAll(f, "\\", "\\\\")
+			h.Began, h.BeganSign, h.T0 = true, tabid.Person, time.Now()
+			h.handle()
+			if at, sign := h.spoken("antigravity.s1"); (at > 0) != c.at || sign != c.sign {
+				t.Errorf("%d by %d", at, sign)
+			}
+		})
+	}
+}
+
+// Every event of a session says that it lives, in the process it has now, instead of the conversation
+// before it there; its end takes that, but not from one that goes on. What is kept stays for 30 days.
+func TestPlaceSeen(t *testing.T) {
+	h := seatRun(t)
+	pid := 41
+	seatProcs(t, func(int) string { return "claude-code" }, func() int { return pid })
+	live := func() string { return h.run("live.claude-code.+" + strconv.Itoa(pid)) }
+	spoke := h.run("spoke.claude-code.s1")
+	h.Began, h.BeganAt = true, "terminal"
+	event := func(name string) string {
+		k := *h
+		k.Ev, k.T0 = usualEvents[name], time.Now().Add(time.Minute)
+		k.handle()
+		return strings.TrimSpace(sys.Line(live(), 1))
+	}
+	is := func(when, got string, seen int64, pid int) {
+		t.Helper()
+		if want := itoa(seen) + " " + itoa(int64(pid)) + " claude-code s1 terminal -"; got != want {
+			t.Errorf("%s: %q, want %q", when, got, want)
+		}
+	}
+	start := h.Now
+	is("it begins", event("SessionStart"), start, 41)
+	h.Now = start + 20
+	is("half a minute has not gone by", event("PostToolUse"), start, 41)
+	is("it began again", event("SessionStart"), start+20, 41)
+	h.Now += 5
+	is("a prompt", event("UserPromptSubmit"), start+25, 41)
+	pid = 43
+	is("in another process", event("PostToolUse"), start+25, 43)
+	h.Now++
+	putSeat(h, seat{agent: "claude-code", sid: "s0", pid: 43, seen: h.Now, marker: "-"})
+	is("instead of the conversation before it", event("PostToolUse"), start+26, 43)
+	h.Now += 30
+	old := time.Now().Add(-20 * 24 * time.Hour)
+	_ = os.Chtimes(spoke, old, old)
+	is("a tool", event("PostToolUse"), start+56, 43)
+	if st, err := sys.Stat(spoke); err != nil || time.Since(st.ModTime()) > time.Hour {
+		t.Error("it goes on, and when it was spoken to is thrown away as of a session long gone")
+	}
+	h.Now -= 86400
+	is("the clock went back", event("PostToolUse"), h.Now, 43)
+
+	putSeat(h, seat{agent: "claude-code", sid: "s1", pid: 44, seen: h.Now, marker: "-", at: h.Now})
+	event("SessionEnd")
+	if sys.IsFile(live()) {
+		t.Error("it ended, and is still there")
+	}
+	pid = 44
+	if !sys.IsFile(live()) || !sys.IsFile(spoke) {
+		t.Error("the end of one process took it from another that goes on with it")
+	}
+	k := *h
+	k.T0 = time.Now().Add(-time.Minute)
+	k.placeLeft()
+	if !sys.IsFile(live()) {
+		t.Error("an end that came late took it from one that goes on")
+	}
+	putSeat(h, seat{agent: "claude-code", sid: "s2", pid: 44, seen: h.Now - 86400, marker: "-"})
+	if got := event("SessionEnd"); !strings.Contains(got, " s2 ") {
+		t.Errorf("its end took the conversation after it in its process: %q", got)
+	}
+
+	putSeat(h, seat{agent: "claude-code", sid: "s1", pid: 44, seen: h.Now, marker: "-", at: h.Now})
+	for _, c := range []struct {
+		days int
+		stay bool
+	}{{0, true}, {29, true}, {31, false}} {
+		at := time.Now().Add(-time.Duration(c.days) * 24 * time.Hour)
+		_, _ = os.Chtimes(live(), at, at), os.Chtimes(spoke, at, at)
+		h.turnCleanup()
+		if a, b := sys.IsFile(live()), sys.IsFile(spoke); a != c.stay || b != c.stay {
+			t.Errorf("after %d days: live %v, spoken to %v", c.days, a, b)
+		}
+	}
+}
+
+// seatWorld is a host with sessions that begin, are spoken to, are chosen in the app, die with or
+// without a word, come back, leave their process to another conversation or their number to another
+// program, while hours pass and the clock jumps.
+type seatWorld struct {
+	h     *Hook
+	t     *testing.T
+	all   []*seatOne
+	procs map[int]string
+	pid   int   // of the session whose hook runs
+	time  int64 // that went by, whatever the clock says
+	jumps []int64
+	did   []string
+}
+
+type seatOne struct {
+	agent, sid, marker string
+	pid                int
+	lives              bool
+	told               int64  // when a person last spoke to it, in the world's time; 0: never
+	untold             bool   // and nothing said that it was a person
+	seen, heard        int64  // its last event, in the world's time and by the clock
+	line               string // its level, "" for none
+}
+
+func (w *seatWorld) as(s *seatOne) *Hook {
+	h := *w.h
+	h.App, h.RawSid, h.Sid, h.Al.Sid, h.Al.Mk = s.agent, s.sid, s.sid, s.sid, s.marker
+	h.Tab = &tabid.Tab{Mux: "tmux", Pane: s.marker[len("tmux "):]}
+	h.Began, h.BeganSign, h.T0 = true, tabid.Person, time.Now().Add(time.Minute)
+	if s.untold {
+		h.BeganSign, h.Tab.Pane = tabid.Untold, ""
+	}
+	w.pid = s.pid
+	return &h
+}
+
+func (w *seatWorld) event(s *seatOne, anew bool) *Hook {
+	h := w.as(s)
+	h.placeSeen(anew)
+	s.seen, s.heard = w.time, h.Now
+	rec := filepath.Join(h.StDir, "sessions", s.agent, recName(s.sid)+".beat")
+	if err := os.MkdirAll(filepath.Dir(rec), 0o700); err != nil || sys.Write(rec, "") != nil {
+		w.t.Fatal("no record of ", s.sid)
+	}
+	// A new conversation in a pane takes the bell of the one before it there (alertSync).
+	if s.agent != "opencode" {
+		h.alertLevel(true, false, false)
+		for _, o := range w.all {
+			if s.line == "" && o != s && o.agent == s.agent && o.marker == s.marker {
+				s.line, o.line = o.line, ""
+			}
+		}
+	}
+	return h
+}
+
+// before tells whether a was spoken to after b, so that it stands before it; maybe: it can seem so, as
+// the clock jumped and an hour was to be told.
+func (w *seatWorld) before(a, b *seatOne) (sure, maybe bool) {
+	hour := func(s *seatOne) int64 {
+		if s.untold {
+			return s.told - untoldBefore
+		}
+		return s.told
+	}
+	x, y := hour(a), hour(b)
+	if a.untold || b.untold {
+		if len(w.jumps) > 0 && w.jumps[0] <= max(a.told, b.told) {
+			return false, true
+		}
+	}
+	return x > y, x >= y
+}
+
+// counts tells whether a session that says no more may take a place still: one with no process of its
+// own may for an hour, as nothing tells that it is over.
+func (w *seatWorld) counts(s *seatOne) bool {
+	return s.lives || s.pid == 0 && max(w.h.Now-s.heard, s.heard-w.h.Now) < heardFor
+}
+
+// known tells whether the hook surely knows that it lives: by its process, heard with it last, or as it was heard within the
+// hour and the clock did not jump since.
+func (w *seatWorld) known(s *seatOne) bool {
+	if s.pid > 0 && slices.ContainsFunc(w.all, func(o *seatOne) bool { return o != s && o.pid == s.pid && o.seen >= s.seen }) {
+		return false // its process was heard with another last
+	}
+	return s.lives && (s.pid > 0 || w.time-s.seen < 3000 && !slices.ContainsFunc(w.jumps, func(j int64) bool { return j > s.seen }))
+}
+
+// An approval of a session that lives is silent only where three others stand before it that live, or
+// may (counts); and it is silent where three surely do.
+func (w *seatWorld) check() {
+	w.t.Helper()
+	for _, s := range w.all {
+		if !s.lives || s.line == "none" || s.line == "" && s.told == 0 {
+			continue
+		}
+		sure, maybe := 0, 0
+		if s.line == "" {
+			for _, o := range w.all {
+				if o == s || !w.counts(o) || o.line == "none" || o.line == "" && o.told == 0 {
+					continue
+				}
+				a, b := o.line != "", o.line != ""
+				if o.line == "" {
+					a, b = w.before(o, s)
+				}
+				if b {
+					maybe++
+				}
+				if a && w.known(o) && (o.pid == 0 || o.pid != s.pid) {
+					sure++
+				}
+			}
+		}
+		// (It asks, and what that wrote is taken back: the next one is asked as if it had not.)
+		live := w.h.run(liveName(s.agent, s.sid, s.pid))
+		was, _ := os.ReadFile(live)
+		seen, heard := s.seen, s.heard
+		h := w.event(s, false)
+		// Another conversation of its process has its say before the hook decides.
+		if k := slices.IndexFunc(w.all, func(o *seatOne) bool { return o != s && o.lives && o.pid > 0 && o.pid == s.pid }); k >= 0 {
+			o := w.all[k]
+			seen, heard := o.seen, o.heard
+			w.event(o, false)
+			o.seen, o.heard = seen, heard
+		}
+		if got := seatLevel(h); got == "none" && maybe < maxPlaces || got != "none" && sure >= maxPlaces {
+			w.t.Fatalf("%s %s at %s: %d may stand before it, %d do\n%s\nafter %s", s.agent, s.sid, got, maybe, sure, strings.Join(bellTexts(h.bells()), "\n"), strings.Join(w.did, ", "))
+		}
+		s.seen, s.heard = seen, heard
+		if err := os.WriteFile(live, was, 0o600); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+}
+
+func TestPlacesAnyOrder(t *testing.T) {
+	seeds, _ := strconv.Atoi(os.Getenv("SEATS_SEEDS"))
+	for seed := range max(seeds, 60) {
+		t.Run(strconv.Itoa(seed), func(t *testing.T) {
+			w := &seatWorld{h: seatRun(t), t: t, procs: map[int]string{}, time: 1}
+			seatProcs(t, func(pid int) string { return w.procs[pid] }, func() int { return w.pid })
+			rnd := rand.New(rand.NewPCG(uint64(seed), 11))
+			lines := func() (ls []*seatOne) {
+				for _, s := range w.all {
+					if s.line != "" {
+						ls = append(ls, s)
+					}
+				}
+				return ls
+			}
+			write := func(s *seatOne, level string) {
+				text, _ := os.ReadFile(w.h.alertFile())
+				by := map[bool]string{true: "written", false: "hand"}[level == "needs-reply"]
+				out, _, err := EditAlerts(string(text), AlertEdit{Set: []AlertSet{{Agent: s.agent, Sid: s.sid, Marker: s.marker, Level: level, At: w.h.Now, By: by, ByAt: w.h.Now}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				costAlerts(t, w.h, out)
+				if s.line == "none" && by == "written" {
+					return // it stays off
+				}
+				s.line = map[bool]string{true: "", false: level}[level == "default"]
+				// (Of one pane it keeps one line.)
+				for _, o := range w.all {
+					if o != s && o.agent == s.agent && o.marker == s.marker {
+						o.line = ""
+					}
+				}
+			}
+			begin := func(like *seatOne) *seatOne {
+				n := len(w.all)
+				s := &seatOne{sid: "s" + strconv.Itoa(n), agent: []string{"claude-code", "antigravity", "codex", "opencode"}[rnd.IntN(4)], marker: "tmux %" + strconv.Itoa(n), lives: true}
+				if like != nil {
+					s.agent, s.marker, s.pid = like.agent, like.marker, like.pid
+				} else if s.agent != "opencode" {
+					s.pid = 100 + n
+				}
+				w.procs[s.pid] = s.agent
+				w.all = append(w.all, s)
+				return s
+			}
+			for range 60 {
+				var s *seatOne
+				if len(w.all) > 0 {
+					s = w.all[rnd.IntN(len(w.all))]
+				}
+				name := func(what string) {
+					if s != nil {
+						what += " " + s.agent + " " + s.sid
+					}
+					w.did = append(w.did, what)
+				}
+				switch op := rnd.IntN(17); {
+				case s == nil || op < 2:
+					s = begin(nil)
+					name("begins")
+					w.event(s, true)
+				case op < 6 && s.lives:
+					by := rnd.IntN(3) == 0 && s.line == "" && !slices.ContainsFunc(w.jumps, func(j int64) bool { return j > s.told })
+					if by && s.told > 0 && !s.untold && w.time-s.told < untoldBefore {
+						name("spoken to by who knows within the hour of")
+						u := *s
+						u.untold = true
+						w.event(&u, true).spokenTo(tabid.Person)
+						s.seen, s.heard, s.line = u.seen, u.heard, u.line
+						break
+					}
+					s.told, s.untold = w.time, by
+					name(map[bool]string{true: "spoken to by who knows", false: "spoken to"}[by])
+					w.event(s, true).spokenTo(tabid.Person)
+				case op < 7 && s.lives:
+					name("goes on")
+					w.event(s, false)
+				case op < 9 && s.lives:
+					name("written to in the app")
+					write(s, "needs-reply")
+					// The app keeps to three that hold a place, as it was told.
+					w.event(s, true)
+					var hold []*seatOne
+					h := w.as(s)
+					h.alertLevel(false, false, false)
+					for _, b := range h.bells() {
+						if k := slices.IndexFunc(w.all, func(o *seatOne) bool { return o.sid == b.Sid && b.By != "free" && b.Holds }); k >= 0 {
+							hold = append(hold, w.all[k])
+						}
+					}
+					if len(hold) > maxPlaces {
+						write(hold[0], "default")
+						w.did = append(w.did, "the app gives up "+hold[0].sid)
+					}
+				case op < 11 && s.lives:
+					s.lives = false
+					if s.pid > 0 {
+						delete(w.procs, s.pid)
+						if rnd.IntN(3) == 0 {
+							w.procs[s.pid] = "another program"
+						}
+						for _, o := range w.all {
+							if o.pid == s.pid {
+								o.lives = false
+							}
+						}
+					}
+					if s.agent == "claude-code" && rnd.IntN(2) == 0 {
+						name("ends")
+						w.as(s).placeLeft()
+					} else {
+						name("dies")
+					}
+				case op < 12 && !s.lives:
+					name("comes back")
+					// In its pane, or in a new one while that is another's.
+					if slices.ContainsFunc(w.all, func(o *seatOne) bool { return o.lives && o.marker == s.marker }) {
+						s.marker = "tmux %" + strconv.Itoa(1000+len(w.did))
+					}
+					s.lives = true
+					if s.pid > 0 {
+						s.pid = 1000 + len(w.did)
+						w.procs[s.pid] = s.agent
+					}
+					w.event(s, true)
+				case op < 13 && s.lives && s.pid > 0:
+					name("another conversation in the process of")
+					s.lives = false
+					w.event(begin(s), true)
+				case op < 14 && len(lines()) > 0:
+					ls := lines()
+					s = ls[rnd.IntN(len(ls))]
+					name("turned off")
+					write(s, "none")
+				case op < 15 && s.lives && s.pid > 0:
+					name("a conversation beside it in the process of")
+					o := begin(s)
+					o.marker = "tmux %" + strconv.Itoa(2000+len(w.did))
+					w.event(o, true)
+				case op < 16:
+					by := []int64{600, 1800, 7200, 30 * 3600, 9 * 86400}[rnd.IntN(5)]
+					w.time, w.h.Now = w.time+by, w.h.Now+by
+					s = nil
+					name(fmt.Sprintf("%d minutes", by/60))
+				default:
+					by := []int64{-3 * 86400, -90, 90, 3 * 86400}[rnd.IntN(4)]
+					w.h.Now += by
+					w.jumps = append(w.jumps, w.time+1)
+					s = nil
+					name(fmt.Sprintf("the clock jumps by %d s", by))
+				}
+				w.time, w.h.Now = w.time+2, w.h.Now+2
+				w.check()
+			}
+		})
+	}
+}

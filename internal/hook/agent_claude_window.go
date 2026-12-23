@@ -38,6 +38,7 @@ type claudeWindow struct {
 // claudeStatus is what the session file says now.
 type claudeStatus struct {
 	mine, waiting bool
+	status        string
 	waitingFor    string
 	wat           string
 	at            int64 // milliseconds
@@ -54,7 +55,7 @@ func (h *Hook) claudeStatus(pid int) (s claudeStatus, ok bool) {
 	if g["status"] == "" || err != nil {
 		return s, false
 	}
-	return claudeStatus{mine: h.RawSid != "" && g["sessionId"] == h.RawSid, waiting: g["status"] == "waiting",
+	return claudeStatus{mine: h.RawSid != "" && g["sessionId"] == h.RawSid, waiting: g["status"] == "waiting", status: g["status"],
 		waitingFor: g["waitingFor"], wat: g["statusUpdatedAt"], at: at}, true
 }
 

@@ -8,6 +8,7 @@ import (
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/ctl"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
@@ -41,10 +42,12 @@ func (openCode) ends(h *Hook) ending {
 
 func (openCode) handed(h *Hook) string { return "r " + h.ReqIn }
 
+func (openCode) doing(*Hook, string, int) (string, int64) { return "", 0 }
+
 // --- its events ---------------------------------------------------------------------------------
 
 func (openCode) reads() []string {
-	w := strings.Fields(claudeFields + " turn_by oc_tab.bind oc_tab.bg oc_tab.st oc_tab.n oc_tab.pid view_state")
+	w := strings.Fields(claudeFields + " turn_by oc_tab.bind oc_tab.bg oc_tab.n oc_tab.pid view_state")
 	for k := range 8 {
 		w = append(w, "oc_tab.cl."+strconv.Itoa(k))
 	}
@@ -106,6 +109,7 @@ func (openCode) on(h *Hook) {
 		h.noteTurn()
 		h.PromptBy = "user"
 		h.turnMark()
+		h.spokenTo(tabid.Person)
 		h.sendState("running", nil)
 		h.sessTurn("running", "")
 	case evView:
@@ -216,11 +220,10 @@ func (openCode) served() bool                                                   
 // speaks: the plugin gives the session's title in the place of its last words.
 func (openCode) speaks() bool { return false }
 
-// records: only with the tab claims, and only a root session (if/session-record#opencode2). The service's
-// SIMPLETERM is not the session's: a new record is made at a prompt when a TUI with SIMPLETERM=1 names the
-// session.
+// records: only with the tab claims, and only a root session (if/session-record#opencode2). A hook of another
+// session of the service makes no record: a prompt does.
 func (openCode) records(h *Hook, f string) bool {
-	return h.OC.Claims != "" && h.SubParSession == "" && (hasRecord(f) || (h.Ev == evPrompt && h.OC.St))
+	return h.OC.Claims != "" && h.SubParSession == "" && (h.Ev == evPrompt || hasRecord(f))
 }
 
 func (openCode) signals(*Hook) bool { return false }

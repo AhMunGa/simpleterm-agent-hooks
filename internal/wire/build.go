@@ -30,6 +30,8 @@ type Event struct {
 	// Replay: a request sent again, under its rid, to a connection that opened while it
 	// waits ("replay":true after the other v2 fields, before cut; AhMunGa/simple-term#1410).
 	Replay bool
+	// Waited: on a replay, the seconds its hook has waited on it already ("waited" right after replay).
+	Waited int64
 	// WaitSec: on a copy with a nonce, the seconds from its ts until its hook stops waiting for a
 	// decision ("wait_sec" after replay, before cut; never cut, so a decidable copy always tells
 	// the app how long its buttons count).
@@ -221,7 +223,7 @@ type lim struct{ tunnel, relay int }
 var strLim = map[string]lim{
 	"dir": {1024, -1}, "cfg": {0, -1}, "cfg.path": {1024, -1}, "avs": {0, -1}, "tid": {0, -1}, "pm": {0, -1},
 	"mdl": {0, -1}, "eff": {0, -1},
-	"tms": {0, -1}, "req.nid": {0, -1}, "msock": {256, -1}, "tab": {0, -1}, "bg": {0, -1},
+	"tms": {0, -1}, "req.nid": {0, -1}, "msock": {256, -1}, "tab": {0, -1}, "bg": {0, -1}, "bells": {0, -1},
 	"req.tool": {128, 128}, "req.ask.cmd": {8192, 1500}, "req.ask.desc": {1024, 200},
 	"req.ask.path": {1024, 256}, "req.ask.file": {1024, 256}, "req.ask.files.#": {1024, 256},
 	"req.ask.change": {0, -1}, "req.ask.change.old": {12288, -1}, "req.ask.change.new": {12288, -1},
@@ -314,6 +316,9 @@ func (b *builder) plain() string {
 	}
 	if e.Replay {
 		s.WriteString(",\"replay\":true")
+		if e.Waited > 0 {
+			s.WriteString(",\"waited\":" + strconv.FormatInt(e.Waited, 10))
+		}
 	}
 	if e.Decide && e.Nonce != "" && e.WaitSec > 0 {
 		s.WriteString(",\"wait_sec\":" + strconv.FormatInt(e.WaitSec, 10))

@@ -622,12 +622,11 @@ async function bindTab(root) {
 
 // The hook input field oc_tab (#hook-input).
 function ocTab(b) {
-  const st = b.naming.some((c) => c.st);
-  if (b.bind === "one") return { bind: "one", pid: b.claim.pid, bg: b.bg, st };
+  if (b.bind === "one") return { bind: "one", pid: b.claim.pid, bg: b.bg };
   if (b.bind === "many") {
     const cl = [];
     for (const c of b.naming) if (MARKER.test(c.tab) && !cl.includes(c.tab) && cl.length < 8) cl.push(c.tab);
-    return { bind: "many", n: b.naming.length, cl, st };
+    return { bind: "many", n: b.naming.length, cl };
   }
   return { bind: "none" };
 }

@@ -42,13 +42,18 @@ type Tab struct {
 	Mux, Pane, MSess, MSock string
 	St, Tm, Why             string
 	N                       int // -1: not counted
-	Cl                      []string
+	// Front: somebody has the pane in front as this event comes (FrontNow).
+	Front Sign
+	Cl    []string
 	// The hook runs in Codex's daemon; a TUI of the session was looked at; its
 	// environment has a well-formed marker; the multiplexer it runs in; it is
 	// tied to the session by its arguments.
 	Daemon, Judged, Bound bool
-	BMux                  string
-	Tied                  bool
+	// Many: the agent's process runs several sessions (any app-server of Codex's, an editor's too).
+	Many bool
+	BMux string
+	Tied bool
+	TUI  int // that one's process, where it is in no multiplexer and no tab of the app
 }
 
 // Tool is a multiplexer's command: its name, in tests the stand-in.
@@ -115,6 +120,26 @@ func Open() *Look {
 
 // Origin is what the hook's ancestors tell of the agent that runs it.
 func (l *Look) Origin() Origin { return l.d.origin() }
+
+// Agent is the process of the session's agent, known by its name: what stands between the hook and it
+// (a shell, a helper of the agent's) ends with the hook. 0 where none was found, and for a host that
+// serves several sessions (of Codex's servers Tab.Many tells it).
+func (l *Look) Agent() int {
+	if l.d.origin().Host {
+		return 0
+	}
+	return l.d.self
+}
+
+// Runs tells whether process pid is that agent's, by the name it is known by here.
+func (l *Look) Runs(agent string, pid int) bool {
+	p, ok := l.d.p.Get(pid)
+	if !ok {
+		return false
+	}
+	name, _ := l.d.agent(p)
+	return family(name) == agent
+}
 
 // Detect applies if/hook-tab-identity#rules.
 func (l *Look) Detect(in Input) Tab {
@@ -231,6 +256,8 @@ type kind struct {
 	// which it keeps for each pane (Tab.Blocked reads it), nil where none does.
 	told  func() []string
 	every time.Duration
+	// front asks whether somebody has the pane in front, where clients does not tell it (Tab.Front).
+	front func(pane string) Sign
 }
 
 // kinds are the multiplexers in the order that decides when the ancestors do not: herdr
@@ -282,6 +309,7 @@ func init() {
 				return []string{Tool("herdr"), "pane", "read", pane, "--source", "visible", "--format", "text"}
 			},
 			every: 2 * time.Second,
+			front: herdrFront,
 		},
 		{
 			// Zellij (0.46.1, measured) gives a pane its number and its session's name and id. The
@@ -676,13 +704,14 @@ func (d *detector) tmuxClients(sock, pane string) {
 	if id = strings.TrimSpace(id); id == "" {
 		return
 	}
-	l, err := sys.Output(2*time.Second, d.tmux, "-S", sock, "list-clients", "-F", "#{client_pid}:#{session_id}")
+	l, err := sys.Output(2*time.Second, d.tmux, "-S", sock, "list-clients", "-F", "#{client_pid}:#{session_id}:#{client_activity}:#{pane_id}")
 	if err != nil {
 		return
 	}
-	d.t.N = 0
+	d.t.N, d.t.Front = 0, tmuxFront(l, pane, time.Now().Unix())
 	sys.Lines(l, func(s string) {
 		a, b, _ := strings.Cut(s, ":")
+		b, _, _ = strings.Cut(b, ":")
 		if pid, ok := sys.Uint(a); ok && b == id {
 			d.cand(int(pid))
 		}
@@ -780,6 +809,7 @@ func (d *detector) zellijClients() {
 	if !head {
 		return
 	}
+	d.t.Front = zellijFront(l, d.t.Pane)
 	// A name with a blank comes split: its first word is compared.
 	name, _, _ := strings.Cut(d.env("ZELLIJ_SESSION_NAME"), " ")
 	var pids []int
@@ -881,10 +911,17 @@ type Origin struct {
 	// Headless: it runs one prompt and ends, with no prompt of its own (claude -p, codex exec,
 	// opencode run, ...): nobody answers a request there.
 	Headless bool
+	// Driven: another program writes its prompts, one after the other (Claude Code for an SDK), and nobody
+	// is at them. An editor's runs in the same way and says so: there a person is.
+	Driven bool
 	// Under is the agent whose session started it (a command that session ran, its MCP server),
 	// "" for none: its environment, pane and terminal are that session's.
 	Under string
 }
+
+// Talks tells whether somebody may talk in the session: it does not run one prompt, and no program writes
+// them.
+func (o Origin) Talks() bool { return !o.Headless && !o.Driven }
 
 // origin walks up from the hook once. The agent is the nearest one among 6 ancestors (an agent
 // runs its hooks through a shell or two). Its own processes are those of the same agent right
@@ -931,6 +968,8 @@ func (d *detector) origin() Origin {
 	}
 	d.self = self
 	o.Agent, o.Host, o.Headless = family(name), hostCmd(name, rest), headless(name, rest)
+	o.Driven = name == "claude" && strings.Contains(" "+strings.ReplaceAll(strings.Join(rest, " "), "=", " ")+" ", " --input-format stream-json ") &&
+		!strings.HasPrefix(d.env("CLAUDE_CODE_ENTRYPOINT"), "claude-")
 	for k := 0; ; k++ {
 		if k == 6 {
 			// (Longer than any launcher or host's chain: what is above is not known.)
@@ -1233,6 +1272,7 @@ func (d *detector) codex() bool {
 	args := " " + d.p.Args(host.Pid) + " "
 	if strings.Contains(args, " app-server ") {
 		d.noScope()
+		d.t.Many = true
 		switch {
 		case strings.Contains(args, " --managed-daemon "):
 			d.unclear("daemon")
@@ -1303,6 +1343,9 @@ func (d *detector) daemon(host int) {
 			mark, read = d.p.Env(tui, marker)
 			d.t.Bound = read && MarkOK(mark)
 			d.t.BMux = MuxName(mux)
+			if mux == "" && mark == "" {
+				d.t.TUI = tui
+			}
 		}
 	}
 	// Not tied by its arguments: n and cl of the candidates stand. Ancestors or

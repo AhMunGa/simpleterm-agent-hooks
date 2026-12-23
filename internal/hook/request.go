@@ -128,6 +128,10 @@ func has(list []string, v string) bool {
 //
 // Which relay links get it, and with fast, the tunnels' answers say (route).
 func (h *Hook) wait(ev, mode string) {
+	if len(h.Links) == 0 {
+		h.keepAlert(h.Rid, h.agent().handed(h))
+		return
+	}
 	limit := h.waitCap()
 	// And what follows the wait: its end goes to the links.
 	h.allow(time.Duration(limit)*time.Second + 20*time.Second)

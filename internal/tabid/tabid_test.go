@@ -392,6 +392,13 @@ func TestCodexAppServer(t *testing.T) {
 			&Tab{St: "c", Why: "daemon", Mux: "tmux", N: 2, Cl: []string{mkB, mkC}, Daemon: true}},
 		{"daemon, the notify program", "codex-notify", daemon(tui(50, "codex", mkB), tui(51, "codex -C /w", mkC)), stale, unbound,
 			&Tab{St: "c", Why: "daemon", Mux: "tmux", N: 2, Cl: []string{mkB, mkC}, Daemon: true}},
+		// Outside every tab and multiplexer: the process that tells where the session began.
+		{"daemon, the session's TUI at the desk", "codex", daemon(tui(50, "codex", mkB), tui(51, "codex resume "+sid, "")), stale, unbound,
+			&Tab{St: "b", Mux: "tmux", N: -1, Daemon: true, Judged: true, Tied: true, TUI: 51}},
+		{"daemon, the only TUI at the desk", "codex", daemon(tui(50, "codex", "")), stale, unbound,
+			&Tab{St: "c", Why: "daemon", Mux: "tmux", N: 1, Daemon: true, Judged: true, TUI: 50}},
+		{"daemon, the only TUI in a tab", "codex", daemon(tui(50, "codex", mkB)), stale, unbound,
+			&Tab{St: "c", Why: "daemon", Mux: "tmux", N: 1, Cl: []string{mkB}, Daemon: true, Judged: true, Bound: true}},
 		// --managed-daemon as the last word.
 		{"daemon, its last word", "codex", table{hook, p(90, 1, "codex", "codex app-server --managed-daemon")}, stale, unbound,
 			&Tab{St: "c", Why: "daemon", Mux: "tmux", N: 0, Daemon: true}},
@@ -414,6 +421,7 @@ func TestCodexAppServer(t *testing.T) {
 		if c.withTUIs != nil && !sys.Windows {
 			want = *c.withTUIs
 		}
+		want.Many = true // each has one process for all of its sessions
 		if !reflect.DeepEqual(d.t, want) {
 			t.Errorf("%s: %+v, want %+v", c.name, d.t, want)
 		}
@@ -824,8 +832,9 @@ func TestOrigin(t *testing.T) {
 // The variables of a multiplexer are the hook's own only inside that multiplexer's server
 // (AhMunGa/simple-term#1590).
 func TestMuxInherited(t *testing.T) {
-	// No tool of this machine: a Zellij or a tmux that runs here would be asked for its clients.
-	t.Setenv("PATH", t.TempDir())
+	t.Setenv("PATH", t.TempDir()) // no tmux or Zellij of this machine answers for the made-up panes
+	// (zellij itself is asked for its clients: never those of a session that runs on this host.)
+	t.Setenv("ZELLIJ_SOCKET_DIR", t.TempDir())
 	p := func(pid, ppid int, comm, args string) fake {
 		return fake{sys.Proc{Pid: pid, Ppid: ppid, Comm: comm}, args, "", nil}
 	}
@@ -1028,6 +1037,30 @@ func TestScriptOrigin(t *testing.T) {
 
 // A script runs deeper below its agent than a hook (npm run, make, shells): 12 processes between
 // still find the host; a plain tab's deep chain ends at the way into the machine.
+// The agent's own process, not that of what it ran the hook with, which is gone a moment later: a
+// session is known to have ended by it.
+func TestAgentProcess(t *testing.T) {
+	p := func(pid, ppid int, comm, args string) fake {
+		return fake{sys.Proc{Pid: pid, Ppid: ppid, Comm: comm}, args, "", nil}
+	}
+	shell := p(80, 1, "-zsh", "-zsh")
+	for _, c := range []struct {
+		name  string
+		procs table
+		want  int
+	}{
+		{"through a shell", table{p(100, 90, "sh", "sh -c hook"), p(90, 80, "claude", "claude"), shell}, 90},
+		{"through a helper of its own", table{p(100, 95, "sh", "sh -c hook"), p(95, 90, "env", "env -i sh -c hook"), p(90, 80, "codex", "codex"), shell}, 90},
+		{"none known by its name", table{p(100, 90, "sh", "sh -c hook"), p(90, 80, "runner", "runner"), shell}, 0},
+		{"a host of several sessions", table{p(100, 90, "sh", "sh -c hook"), p(90, 80, "claude", "claude --bg-spare"), p(80, 1, "claude", "claude daemon run --origin transient")}, 0},
+	} {
+		l := &Look{detector{p: newMemo(c.procs), start: 100, env: func(string) string { return "" }}}
+		if got := l.Agent(); got != c.want {
+			t.Errorf("%s: %d, want %d", c.name, got, c.want)
+		}
+	}
+}
+
 func TestScriptOriginDeep(t *testing.T) {
 	p := func(pid, ppid int, comm, args string) fake {
 		return fake{sys.Proc{Pid: pid, Ppid: ppid, Comm: comm}, args, "", nil}

@@ -50,6 +50,11 @@ func (codex) ends(h *Hook) ending {
 
 func (codex) handed(*Hook) string { return "t" }
 
+// doing: Esc ends a turn, and closes its window, with no hook; the session's rollout says so.
+func (codex) doing(h *Hook, id string, _ int) (string, int64) {
+	return cutShort(h.recorded(codex{}.app(), id), `"type":"turn_aborted"`, `"type":"task_started"`), 0
+}
+
 // --- its events ---------------------------------------------------------------------------------
 
 func (codex) reads() []string {
@@ -275,31 +280,10 @@ func (codex) probe() *probe {
 	}
 }
 
+// records: it has hooks that tell of a session without its start or a prompt (a title made in passing): such a
+// one makes no record.
 func (codex) records(h *Hook, f string) bool {
-	// A hook in Codex's daemon has the environment of the TUI that started the
-	// daemon, so its SIMPLETERM says nothing about this session
-	// (if/session-record#scope). A record that is there is kept up without a look
-	// at any process. A new one is made only when a session starts or takes a
-	// prompt, and in the daemon only for a TUI whose own environment has the marker.
-	// Another app's app-server (an IDE's) is in no tab: its SIMPLETERM is that of a tab
-	// that started the app, if one did (AhMunGa/simple-term#1603).
-	if hasRecord(f) {
-		return true
-	}
-	if h.Ev != evStart && h.Ev != evPrompt {
-		return false
-	}
-	t := h.tab()
-	if t.Daemon {
-		if t.Bound {
-			return true
-		}
-		return false
-	}
-	if t.St == "b" {
-		return false
-	}
-	return inTerminal()
+	return h.Ev == evStart || h.Ev == evPrompt || hasRecord(f)
 }
 
 // codexMode is the last turn's approval and sandbox policy from the rollout, as

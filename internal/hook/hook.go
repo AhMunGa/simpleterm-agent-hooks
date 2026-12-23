@@ -93,7 +93,11 @@ type Hook struct {
 	// The model and effort the session uses, as far as known (model.go).
 	Mdl, Eff string
 	Tab      *tabid.Tab
-	Al       alertState
+	// Where the session began, once looked up (began).
+	Began     bool
+	BeganAt   string
+	BeganSign tabid.Sign
+	Al        alertState
 
 	procs     *tabid.Look
 	input     string
@@ -114,7 +118,7 @@ type Hook struct {
 // (if/hook-tab-opencode#hook-input).
 type ocTab struct {
 	Claims, N, Cl string
-	Bg, St        bool
+	Bg            bool
 	Pid           int // of the one TUI
 }
 
