@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -66,12 +65,14 @@ func standIn(a []string) int {
 		if os.RemoveAll(cache) != nil || os.CopyFS(filepath.Join(cache, "1.0.0"), os.DirFS(src)) != nil {
 			return 1
 		}
-		if !strings.Contains(text, "[plugins.") {
+		if !strings.Contains(text, "[plugins.\""+codexID+"\"]") {
 			return add("[plugins.\"" + codexID + "\"]\nenabled = true\n")
 		}
 		return 0
 	case strings.HasPrefix(cmd, "plugin remove "):
-		_ = os.RemoveAll(cache)
+		if a[2] == codexID {
+			_ = os.RemoveAll(cache)
+		}
 		return cut("[plugins.\"" + a[2] + "\"]")
 	case cmd != "app-server":
 		return 2
@@ -127,6 +128,10 @@ func standIn(a []string) int {
 		case "config/batchWrite":
 			if mode == "refuse" {
 				say("error", map[string]any{"message": "managed by requirements"})
+				continue
+			}
+			if mode == "ignored" {
+				say("result", map[string]any{"status": "ok"})
 				continue
 			}
 			for _, e := range q.Params.Edits {
@@ -382,6 +387,7 @@ func TestTwoAtOnce(t *testing.T) {
 func TestCodexApproval(t *testing.T) {
 	for _, c := range []struct{ mode, want string }{
 		{"managed", Half + " not-approved"}, {"refuse", Half + " not-approved"}, {"old", Half + " not-approved"}, {"other", Half + " not-approved"},
+		{"ignored", Half + " not-approved"},
 	} {
 		t.Run(c.mode, func(t *testing.T) {
 			h := everyone(t)
@@ -459,6 +465,24 @@ func TestRemoveUnderAnOpenClaude(t *testing.T) {
 	}
 }
 
+// The plugin of before goes once ours is there; where it cannot be taken away, ours is there and setup
+// says so.
+func TestOldPlugin(t *testing.T) {
+	h := everyone(t)
+	put(t, h.in(".codex", "config.toml"), "model = 'x'\n[marketplaces.simpleterm-agent-hooks]\nsource = 'y'\n[plugins.\"simpleterm@simpleterm-agent-hooks\"]\nenabled = true\n")
+	put(t, h.in(".claude", "plugins", "installed_plugins.json"), "{\"plugins\":{\"simpleterm@simpleterm-agent-hooks\":[{}]}}")
+	put(t, h.in(".simpleterm", "src", "plugins", "x"), "")
+	put(t, h.in(".simpleterm", "reinstall"), "v=1\n")
+	r := Run(false)
+	want(t, r, map[string]string{"claude-code": Half + " no-command"})
+	if s, _, _ := read(h.in(".codex", "config.toml")); strings.Contains(s, oldMarket) || !strings.HasPrefix(s, "model = 'x'\n") {
+		t.Errorf("config.toml: %s", s)
+	}
+	if !sys.IsFile(h.in(".claude", "skills", "simpleterm", "hooks", "hooks.json")) || sys.IsDir(h.in(".simpleterm", "src")) || sys.IsFile(h.in(".simpleterm", "reinstall")) {
+		t.Error("ours is not there, or the rest of the old one is")
+	}
+}
+
 func TestLockIsRenewed(t *testing.T) {
 	if testing.Short() {
 		t.Skip()
@@ -478,5 +502,4 @@ func TestLockIsRenewed(t *testing.T) {
 	if sys.IsFile(p) {
 		t.Error("still held")
 	}
-	_ = runtime.GOOS
 }

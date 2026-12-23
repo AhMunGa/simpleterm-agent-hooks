@@ -412,5 +412,9 @@ func Update(checkOnly bool) error {
 		return err
 	}
 	fmt.Println("now " + v)
+	// What the new program has for the agents is its own to put there.
+	if out, err := sys.Output(3*time.Minute, filepath.Join(dir, pointer), "setup", "--if-on"); err != nil {
+		fmt.Print(out)
+	}
 	return nil
 }
