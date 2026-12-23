@@ -913,15 +913,15 @@ func (h *Hook) grok() {
 	case "PreToolUse":
 		// Which tool asks next: the Notification of a permission prompt names none.
 		// And whose it is: a sub-agent's prompt comes as its session's.
-		h.keepFacts("pre.", h.grokPre(), "toolName", "toolUseId", "toolInput")
+		h.keepFacts("pre.", grokPre(h.SubID), "toolName", "toolUseId", "toolInput")
 		// The asking tool's call id, per tool: a parallel call's start must not replace it.
 		if h.Tool == "exit_plan_mode" || h.Tool == "ask_user_question" {
 			_ = sys.Write(h.run(h.Sid+".grokcall."+h.Tool), h.ToolUseID)
 		}
 	case "PostToolUse":
 		// The call that was kept ran, so it asks no more.
-		if jsonx.Map(h.keptFacts(h.grokPre(), 24*time.Hour))["pre.toolUseId"].V == h.ToolUseID {
-			_ = os.Remove(h.run(h.Sid + "." + h.grokPre()))
+		if jsonx.Map(h.keptFacts(grokPre(h.SubID), 24*time.Hour))["pre.toolUseId"].V == h.ToolUseID {
+			_ = os.Remove(h.run(h.Sid + "." + grokPre(h.SubID)))
 		}
 	case "Notification":
 		// Grok asks in its own prompt and takes no answer from a hook: alerts only.
@@ -953,7 +953,8 @@ func (h *Hook) grok() {
 		match := "n"
 		if nt == "permission_prompt" {
 			h.whoAsks()
-			h.addFacts(h.keptFacts(h.grokPre(), 10*time.Minute))
+			h.addFacts(h.keptFacts(grokPre(h.SubID), 10*time.Minute))
+			match = h.agent().handed(h)
 		} else {
 			h.addFacts(h.keptFacts("grokpre", 10*time.Minute))
 		}

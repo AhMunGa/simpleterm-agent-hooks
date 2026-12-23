@@ -18,7 +18,7 @@ func (codex) watch(h *Hook) Watch {
 	return w
 }
 
-// window: Esc in it ends the sub-agent's turn and runs no hook; its rollout says so [measured 0.177.4].
+// window: Esc in it ends the sub-agent's turn and runs no hook; its rollout says so [measured 0.177.4, 0.180.0].
 // A call that was allowed there is not to be seen (Watch.Blind): its own hook tells, 10 s later at most
 // for one that goes on.
 func (codex) window(_ *Hook, w *Watch) window {

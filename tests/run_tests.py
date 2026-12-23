@@ -8938,18 +8938,21 @@ class SubAgy(SubAgent):
         shutil.rmtree(self.dir / "screens")  # (its pane is gone)
 
 
-class SubGrok(SubAgent):
+class SubGrok1(SubAgent):
     """Grok Build 1.0.104: the prompt's notification names the session alone and no call; events.jsonl of whoever asks says when the prompt
     came up and when it was answered."""
-    name = "grok"
+    name = "grok 1"
     subs = ("01a2308a-5555-7bf1-a82d-ce9fadd561c7", "01a2308a-6666-7bf1-a82d-ce9fadd561c7")
     top = "01a2308a-7777-7bf1-a82d-ce9fadd561c7"
+
+    def path(self, sid):
+        return str(self.dir / sid / "updates.jsonl")
 
     def h(self, who, event, snake, **kw):
         self.k = getattr(self, "k", 0) + 1
         sid = who or self.top
         d = {"sessionId": sid, "session_id": sid, "cwd": "/w/g", "workspaceRoot": "/w/g", "hookEventName": snake, "hook_event_name": event,
-             "timestamp": "2026-12-01T08:%02d:%02d.0Z" % divmod(self.k, 60), "transcriptPath": str(self.dir / sid / "updates.jsonl")}
+             "timestamp": "2026-12-01T08:%02d:%02d.0Z" % divmod(self.k, 60), "transcriptPath": self.path(sid)}
         self.hook(dict(d, **(dict(kw, subagentType="general-purpose") if who else kw)), agent="claude", GROK_HOOK_EVENT=snake)
 
     def event(self, who, **kw):
@@ -8992,6 +8995,26 @@ class SubGrok(SubAgent):
 
     def prompt(self):
         self.h(None, "UserPromptSubmit", "user_prompt_submit", promptId="q%d" % self.n, prompt="and now?")
+
+
+class SubGrok(SubGrok1):
+    """Grok Build 2.0.25: no such record. The asking call's own hook comes just before the notification, and that call's end or its turn's
+    (StopCancelled, at a refusal) is all that tells of the answer."""
+    name = "grok"
+    sees_allowed = False
+
+    def path(self, sid):
+        f = self.dir / "agent-transcripts" / self.top / (("subagents/%s/" % sid if sid != self.top else "") + sid + ".jsonl")
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.touch()
+        return str(f)
+
+    def event(self, who, **kw):
+        pass
+
+    def answered(self, who, yes):
+        if not yes:
+            self.h(who, "StopCancelled", "stop_cancelled", promptId="r%d" % self.n, reason="permission_rejected")
 
 
 class SubCopilot(SubAgent):
@@ -9275,7 +9298,11 @@ def t_sub_agy(s):
 
 
 def t_sub_grok(s):
-    sub_suite(s, SubGrok)
+    sub_suite(s, SubGrok, sub_grok_starts)
+
+
+def t_sub_grok_1(s):
+    sub_suite(s, SubGrok1)
 
 
 def t_sub_copilot(s):
@@ -9322,6 +9349,21 @@ def sub_claude_windows(a, w, check):
     a.event("StopFailure", error="server_error", last_assistant_message="API Error: 500", agent_id=B, agent_type="Explore")
     time.sleep(0.5)
     check("a sub-agent's failed turn tells no error of the session", not ingests(a.s, "error") and not ingests(a.s, "error", w.tctl))
+
+
+def sub_grok_starts(a, w, check):
+    """Grok 2 asks whether to start a sub-agent, with no hook before it, while another has a call that runs."""
+    A = a.subs[0]
+    a.sub(A)
+    a.works(A, "npm test")
+    time.sleep(2.2)
+    a.h(None, "Notification", "notification", notificationType="permission_prompt", message="Tool permission requested", level="info")
+    wait_for(w.asked, 8)
+    time.sleep(0.5)
+    check("the prompt is the session's own", len(w.asked()) == 1 and w.asked()[0][1] is None and w.asked() != [SUB_HELD] and w.told()[0][0] is None)
+    a.ran(A)
+    a.ends(A)
+    a.turn()
 
 
 def sub_copilot_named(a, w, check):
@@ -14250,7 +14292,7 @@ TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t
          t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
          t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_agy_window, t_plan_approved, t_v2_link_waits, t_v2_window, t_v2_not_sent,
-         t_v2_state, t_v2_state_turns, t_sub_sessions, t_sub_claude, t_sub_codex, t_sub_opencode, t_sub_agy, t_sub_grok, t_sub_copilot, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
+         t_v2_state, t_v2_state_turns, t_sub_sessions, t_sub_claude, t_sub_codex, t_sub_opencode, t_sub_agy, t_sub_grok, t_sub_grok_1, t_sub_copilot, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
          t_v2_versions, t_v2_claude_question_once, t_alerts_vectors, t_alerts_file, t_alerts_relay, t_relay_cost,
          t_ask_remote, t_ask_devices, t_ask_choices, t_ask_timeout, t_ask_signal, t_ask_unreachable, t_ask_args, t_ask_tty,
          t_notify_strict, t_notify_stdin, t_ask_option, t_opencode_interrupt,
