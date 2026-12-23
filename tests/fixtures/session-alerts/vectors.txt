@@ -52,6 +52,8 @@ R14 F="v=1\ncodex\ts1\t-\tdefault\t100\tonce\n"
     codex | s1 | -              -> none found    (once gives no level)
 R15 F="v=1\ncodex\ts1\t-\tnone\t50\ncodex\ts1\t-\tdefault\t100\n"
     codex | s1 | -              -> none          (default without once is not read)
+R16 F="v=1\ncodex\ts1\t-\tnone\t100\tonce\n"
+    codex | s1 | -              -> none found    (none is back once the work ended)
 
 == app-writes if/session-alerts-file#vectors-write
 W0 app, first state with alerts from claude-code, file absent

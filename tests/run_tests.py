@@ -11522,8 +11522,8 @@ def t_alerts_file(s):
 
 
 def t_alerts_once(s):
-    """SimpleTerm if/session-alerts-file#once: a line at default with once has no level of its own; the next done of its session
-    goes to a relay link at needs-reply, and the line goes with it; with an error, an interrupt and the session's end it goes
+    """SimpleTerm if/session-alerts-file#once: a line with once gives no level; the next done of its session
+    goes to a relay link at needs-reply, and once is over with it: the level in the line is back, one at default goes; with an error, an interrupt and the session's end it goes
     too, and it moves with the session as any line does."""
     st = s.home / ".simpleterm"
     run = lambda inp, now=200, mk="-": s.run("claude", inp, dict(NEEDS_REPLY, SIMPLETERM="1", SIMPLETERM_HOOK_TEST="1",
@@ -11558,6 +11558,15 @@ def t_alerts_once(s):
         run(ev)
         s.settle(name)
         s.check("alerts once: gone with %s" % name, al_path(s).read_text() == head, al_path(s).read_text())
+    # A session that was off is told of once, and is off again: its level stays in the line meanwhile.
+    off = head + "claude-code\tso5\t-\tnone\t100"
+    setup(off + "\tonce\n")
+    done("so5")
+    wait_for(lambda: "done" in relay("so5"), 15)
+    done("so5", 5000)
+    s.settle("once of a session that was off")
+    s.check("alerts once: the level before it is back", relay("so5") == ["done"] and al_path(s).read_text() == off + "\n",
+            str((relay("so5"), al_path(s).read_text())))
     # A level the user gave meanwhile stays.
     setup(head + "claude-code\tso2\t-\tnone\t100\n")
     done("so2")
@@ -12293,7 +12302,7 @@ def t_admin(s):
     rc, a, out = admin("alerts", "set", body={"agents": ["codex"], "set": {"agent": "codex", "sid": "s1", "marker": "tab 3", "level": "none", "at": 1793232000}})
     s.check("admin: alerts set", rc == 0 and (st / "session-alerts").read_text() == "v=1\nagent\tcodex\tv=1\ncodex\ts1\ttab 3\tnone\t1793232000\n", out[:300])
     rc, a, out = admin("alerts", "set", body={"set": {"agent": "codex", "sid": "s1", "marker": "tab 3", "level": "default", "once": True, "at": 1793232001}})
-    s.check("admin: alerts set once", rc == 0 and (st / "session-alerts").read_text() == "v=1\nagent\tcodex\tv=1\ncodex\ts1\ttab 3\tdefault\t1793232001\tonce\n", out[:300])
+    s.check("admin: alerts set once", rc == 0 and (st / "session-alerts").read_text() == "v=1\nagent\tcodex\tv=1\ncodex\ts1\ttab 3\tnone\t1793232001\tonce\n", out[:300])
     rc, a, out = admin("alerts", "set", body={"set": {"agent": "codex", "sid": "s1", "marker": "tab 3", "level": "default"}})
     s.check("admin: alerts set default takes the session's line away", rc == 0 and a["changed"] is True
             and (st / "session-alerts").read_text() == "v=1\nagent\tcodex\tv=1\n", out[:300])

@@ -14,8 +14,8 @@ import (
 // The hooks' own moves are alertRun.
 
 // AlertSet is what the user chose for one session: a level, or with "default" that it has none of
-// its own (its lines go), or with Once too that the end of the work under way is told of, once
-// (if/session-alerts-file#once).
+// its own (its lines go), or with Once too that the end of the work under way is told of, once: the level it
+// has now stays in the line and is back after that (if/session-alerts-file#once).
 type AlertSet struct {
 	Agent, Sid, Marker, Level string
 	Once                      bool
@@ -85,7 +85,8 @@ func (e AlertEdit) Check() error {
 //     sid; for opencode only those with sid -), and with a known sid those with the agent and sid.
 //  3. The session's line comes last, with the level and the time, and once after them where it was
 //     asked; a missing agent line of its agent, and of each agent in e.Agents, is added before it.
-//     Level default without once writes none: the session is at each device's level again.
+//     Level default without once writes none: the session is at each device's level again. With
+//     once the line keeps the level of the line that #match finds.
 //  4. The caps (#caps): lines that are not read go first, then the session lines seen longest
 //     ago, never the line written or an agent line.
 //
@@ -154,14 +155,18 @@ func EditAlerts(text string, e AlertEdit) (out string, changed bool, err error) 
 				drop = append(drop, l)
 			}
 		}
-		same := found != nil && found.level == s.Level && found.once == s.Once && len(drop) == 1 && drop[0] == found
+		level := s.Level
+		if s.Once && found != nil {
+			level = found.level
+		}
+		same := found != nil && found.level == level && !s.Once && !found.once && len(drop) == 1 && drop[0] == found
 		if !same {
 			for _, l := range drop {
 				l.gone, changed = true, true
 			}
 		}
 		if !same && !s.forgets() {
-			line := strings.Join([]string{s.Agent, s.Sid, s.Marker, s.Level, itoa(s.At)}, "\t")
+			line := strings.Join([]string{s.Agent, s.Sid, s.Marker, level, itoa(s.At)}, "\t")
 			if s.Once {
 				line += "\tonce"
 			}

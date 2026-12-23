@@ -734,8 +734,8 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   `done` whose last message asks you something and an `error`, which stops the agent as well;
   **none** sends nothing to the relay. SSH tunnels and
   terminal signals always get everything, and `resolved` always reaches the relay links that got the
-  request. The level you give a session is for every device. A line that says `once` in place of a level sends the session's next
-  `done` as **all** does, and is gone after it (an error, an interrupt or the session's end takes it away too). A session without a level of its own
+  request. The level you give a session is for every device. A line with `once` after its time sends the session's next
+  `done` as **all** does, and is as before after it (an error, an interrupt or the session's end ends it too). A session without a level of its own
   (no file, no line of its agent such as an app that has not written it yet, or no line of the
   session) is, for each relay link, at the level its device says in its own link file:
   `alerts=all`, `alerts=needs-reply` or `alerts=none` (0.19.0), the device's default level, which the app

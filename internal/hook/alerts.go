@@ -33,17 +33,18 @@ type alertState struct {
 	Found  string // the level of its line, "-": none
 	// The file is in use and has the agent's own line (if/session-alerts-file#presence).
 	Applies bool
-	Once    bool // its line asks to be told once, when the work under way ends
+	Once    bool   // its line asks to be told once, when the work under way ends
+	OnceAt  string // the time of that line
 }
 
-// levelDefault stands in a line that says nothing about the session's level: one with once.
+// levelDefault stands in a line with once whose session had no level of its own before.
 const levelDefault = "default"
 
 type alertLine struct {
 	text                  string
 	session               bool
 	agent, sid, mk, level string // agent is "agent" for an agent line
-	once                  bool   // the line asks for the end of the work alone (if/session-alerts-file#once)
+	once                  bool   // the line asks for the end of the work alone; level is what comes back after it (if/session-alerts-file#once)
 	named                 string // an agent line that is read: its agent
 	at                    int64
 	atText, rest          string
@@ -63,10 +64,10 @@ func readAlertLine(t string) *alertLine {
 		l.agent = "agent"
 		return l
 	}
-	once := len(f) > 5 && f[3] == levelDefault && f[5] == "once"
+	once := len(f) > 5 && f[5] == "once"
 	if len(f) < 5 || len(t) > 511 || !isAgentName(f[0]) || !wire.IsID(f[1]) ||
 		f[2] == "" || len(f[2]) > 300 || strings.Contains(f[2], "\r") || (f[1] == "-" && f[2] == "-") ||
-		(!once && !links.IsLevel(f[3])) {
+		(!links.IsLevel(f[3]) && !(once && f[3] == levelDefault)) {
 		return l
 	}
 	at, ok := sys.Uint(f[4])
@@ -101,7 +102,8 @@ type alertIn struct {
 	bg                   bool
 	now                  int64
 	move, clean, refresh bool
-	over                 bool               // the work ended: a line with once goes
+	over                 bool               // the work ended: once is over, and the level before it is back
+	overAt               string             // the time of a line whose once is over though it could not be written
 	norec                map[[2]string]bool // old lines without a session record
 }
 
@@ -110,6 +112,7 @@ type alertOut struct {
 	has     bool   // the agent's own line is there
 	level   string // of the session's line, "-": none
 	once    bool   // the session's line asks to be told once
+	onceAt  string // the time of that line
 	changed bool
 	olds    [][2]string
 	text    string
@@ -175,8 +178,18 @@ func alertRun(in alertIn) alertOut {
 			out.level = ls[own].level
 		}
 	}
-	if in.over && out.once {
-		ls[own].gone, out.once, out.changed = true, false, true
+	if out.once {
+		out.onceAt = ls[own].atText
+	}
+	if l := own; out.once && (in.over || in.overAt == out.onceAt) {
+		out.once, out.changed = false, true
+		if ls[l].level == levelDefault {
+			ls[l].gone = true
+		} else {
+			ls[l].once, ls[l].rest = false, strings.TrimPrefix(ls[l].rest, "\tonce")
+			ls[l].write()
+			out.level = ls[l].level
+		}
 	}
 	var kept *alertLine // the session's line after a change: no cap takes it
 	again := func(i int) int {
@@ -347,12 +360,20 @@ func (h *Hook) alertLevel(move, clean, refresh bool) {
 	h.alertWork(alertIn{move: move, clean: clean, refresh: refresh})
 }
 
-// onceOver takes the session's line with once away (if/session-alerts-file#once): the work it was
-// asked in ended, whichever way.
+// onceOver ends the once of the session's line (if/session-alerts-file#once): the work it was asked
+// in ended, whichever way. It is noted first, by the line's time: a hook that does not get the
+// writers' lock leaves the line, and the next done must not be told of too (alertPass).
 func (h *Hook) onceOver() {
 	h.common()
+	if !h.alertPass(h.alertFile(), alertIn{over: true}, false) {
+		return
+	}
+	_ = sys.Write(h.onceNote(), h.Al.OnceAt+"\n")
 	h.alertWork(alertIn{over: true})
 }
+
+// onceNote is the file with the time of the session's line whose once is over.
+func (h *Hook) onceNote() string { return h.run(h.Sid + ".once") }
 
 // endsWork tells whether event ev ends the work a line with once waits for.
 func endsWork(ev string) bool { return ev == "done" || ev == "error" || ev == "auth" }
@@ -394,11 +415,12 @@ func (h *Hook) alertPass(f string, in alertIn, write bool) bool {
 	if st, err := sys.Lstat(f); err != nil || !st.Mode().IsRegular() || size > alertsMax {
 		in.move, in.clean, in.refresh, in.over = false, false, false, false
 	}
+	in.overAt = sys.Line(h.onceNote(), 1)
 	in.text, in.cut = text, size > alertsMax && !strings.HasSuffix(text, "\n")
 	in.agent, in.sid, in.mk, in.bg, in.now = h.App, h.Al.Sid, h.Al.Mk, h.Al.Bg, h.Now
 	out := alertRun(in)
 	h.Al.Found, h.Al.Applies = out.level, out.use == "yes" && out.has
-	h.Al.Once = h.Al.Applies && out.once
+	h.Al.Once, h.Al.OnceAt = h.Al.Applies && out.once, out.onceAt
 	if !out.changed && !in.clean {
 		return false
 	}
@@ -420,6 +442,8 @@ func (h *Hook) alertPass(f string, in alertIn, write bool) bool {
 	}
 	if sys.Replace(f, out.text, 0o600) != nil {
 		h.log("alerts write-failed")
+	} else if out.onceAt != "" && !out.once {
+		_ = os.Remove(h.onceNote())
 	}
 	return true
 }
