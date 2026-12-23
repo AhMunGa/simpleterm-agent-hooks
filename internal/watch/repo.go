@@ -50,8 +50,9 @@ func ask(ctx context.Context, git, dir string, input []byte, args ...string) ([]
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	c := exec.CommandContext(ctx, git, append(append([]string{"-C", dir}, settings...), args...)...)
-	c.Env = sys.EnvWithout(os.Environ(), []string{"LC_ALL", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"},
-		"LC_ALL=C", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
+	// (A hook of git's has the repository it runs for in its environment.)
+	c.Env = sys.EnvWithout(os.Environ(), []string{"LC_ALL", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+		"GIT_OBJECT_DIRECTORY", "GIT_NAMESPACE", "GIT_PREFIX"}, "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
 	c.Stdin = bytes.NewReader(input)
 	c.WaitDelay = time.Second
 	sys.Hidden(c)

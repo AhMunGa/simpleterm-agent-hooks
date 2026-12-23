@@ -39,11 +39,21 @@ func newBox(t testing.TB) *box {
 	}
 	d := real(t.TempDir())
 	b := &box{t: t, dir: filepath.Join(d, "work tree")}
-	b.env = append(os.Environ(), "HOME="+d, "USERPROFILE="+d, "XDG_CONFIG_HOME="+d, "GIT_CONFIG_NOSYSTEM=1", "LC_ALL=C",
+	// Nothing of git's from outside: a push that runs these tests in its hook gives them the
+	// repository it pushes, and they would commit there.
+	for _, v := range os.Environ() {
+		if !strings.HasPrefix(v, "GIT_") {
+			b.env = append(b.env, v)
+		}
+	}
+	b.env = append(b.env, "HOME="+d, "USERPROFILE="+d, "XDG_CONFIG_HOME="+d, "GIT_CONFIG_NOSYSTEM=1", "LC_ALL=C",
 		"GIT_AUTHOR_NAME=tester", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=tester",
 		"GIT_COMMITTER_EMAIL=t@example.com", "GIT_OPTIONAL_LOCKS=0")
 	b.must(os.MkdirAll(b.dir, 0o755))
 	b.git("init", "-q", "-b", "main")
+	if at := strings.TrimSpace(b.git("rev-parse", "--absolute-git-dir")); !samePath(real(filepath.FromSlash(at)), b.path(".git")) {
+		t.Fatalf("git works on another repository: %s", at)
+	}
 	b.git("config", "core.autocrlf", "false")
 	b.write(".gitignore", "build/\n*.log\n!keep.log\n")
 	b.write("a.txt", "a\n")
@@ -347,6 +357,23 @@ func TestAFileThatChangesAgainAndAgain(t *testing.T) {
 	b.write("run.txt", "once more")
 	if l, ok := a.next(time.Second); !ok || l.Type != "changed" {
 		t.Errorf("waited for after the index changed: %+v", l)
+	}
+}
+
+func TestKeepsToItsRepository(t *testing.T) {
+	other := newBox(t)
+	was := other.git("log", "--all", "--format=%H") + other.git("config", "--local", "-l")
+	t.Setenv("GIT_DIR", other.path(".git"))
+	t.Setenv("GIT_WORK_TREE", other.dir)
+	t.Setenv("GIT_INDEX_FILE", other.path(".git/index"))
+	b := newBox(t)
+	a := watchBox(t, b.dir)
+	a.expect("ready")
+	b.write("a.txt", "here")
+	a.expect("changed")
+	b.git("commit", "-qam", "here")
+	if now := other.git("log", "--all", "--format=%H") + other.git("config", "--local", "-l"); now != was {
+		t.Errorf("the repository of the environment changed:\n%s\nwas\n%s", now, was)
 	}
 }
 
