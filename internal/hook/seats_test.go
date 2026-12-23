@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"cmp"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -21,7 +22,7 @@ import (
 // putSeat writes what this host keeps of a session.
 func putSeat(h *Hook, s seat) {
 	name := seatName(s.agent, s.sid)
-	_ = sys.Write(h.run(liveName(s.agent, s.sid, s.pid)), strings.Join([]string{itoa(s.seen), itoa(int64(s.pid)), s.agent, s.sid, s.marker}, " ")+"\n")
+	_ = sys.Write(h.run(liveName(s.agent, s.sid, s.pid)), strings.Join([]string{itoa(s.seen), itoa(int64(s.pid)), s.agent, s.sid, cmp.Or(s.began, "-"), s.marker}, " ")+"\n")
 	if s.at > 0 {
 		_ = sys.Write(h.run("spoke."+name), itoa(s.at)+" "+itoa(int64(s.sign))+"\n")
 	}
@@ -123,6 +124,35 @@ func TestBells(t *testing.T) {
 		if got := h.belled(); got != want {
 			t.Errorf("%s: %v", line, got)
 		}
+	}
+}
+
+// What state tells of the sessions that live: whose, where they began and where they run, and nothing
+// of one that is over.
+func TestLive(t *testing.T) {
+	h := seatRun(t)
+	seatProcs(t, func(pid int) string { return map[int]string{7: "codex", 8: "claude-code"}[pid] }, func() int { return 0 })
+	h.App, h.Al.Sid = "", ""
+	for _, s := range []seat{
+		{agent: "codex", sid: "s1", pid: 7, began: "terminal", marker: "-", at: h.Now - 9},
+		{agent: "claude-code", sid: "s2", pid: 8, marker: "tmux %3 work", at: h.Now - 5},
+		{agent: "claude-code", sid: "gone", pid: 9, began: "ssh", marker: "-", at: h.Now},
+		{agent: "opencode", sid: "ses_3", marker: "-", at: h.Now - 20},
+		{agent: "opencode", sid: "ses_old", seen: -heardFor, marker: "-", at: h.Now - 1},
+	} {
+		s.seen += h.Now
+		s.sign = tabid.Person
+		putSeat(h, s)
+	}
+	want := "claude-code s2 - tmux %3 work, codex s1 terminal -, opencode ses_3 - -"
+	if got := strings.Join(h.live(), ", "); got != want {
+		t.Errorf("%s\nwant %s", got, want)
+	}
+	for i := range maxLive {
+		putSeat(h, seat{agent: "opencode", sid: "ses_n" + strconv.Itoa(i), seen: h.Now, marker: "-"})
+	}
+	if n := len(h.live()); n != maxLive {
+		t.Errorf("%d of them", n)
 	}
 }
 
@@ -236,6 +266,7 @@ func TestPlaceSeen(t *testing.T) {
 	seatProcs(t, func(int) string { return "claude-code" }, func() int { return pid })
 	live := func() string { return h.run("live.claude-code.+" + strconv.Itoa(pid)) }
 	spoke := h.run("spoke.claude-code.s1")
+	h.Began, h.BeganAt = true, "terminal"
 	event := func(name string) string {
 		k := *h
 		k.Event, k.T0 = name, time.Now().Add(time.Minute)
@@ -244,7 +275,7 @@ func TestPlaceSeen(t *testing.T) {
 	}
 	is := func(when, got string, seen int64, pid int) {
 		t.Helper()
-		if want := itoa(seen) + " " + itoa(int64(pid)) + " claude-code s1 -"; got != want {
+		if want := itoa(seen) + " " + itoa(int64(pid)) + " claude-code s1 terminal -"; got != want {
 			t.Errorf("%s: %q, want %q", when, got, want)
 		}
 	}

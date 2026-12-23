@@ -110,9 +110,32 @@ func bellTexts(bs []Chosen) (w []string) {
 	return w
 }
 
+// maxLive is how many sessions state names at most, those spoken to last.
+const maxLive = 64
+
+// Live are the sessions known to live here, for simpleterm-hook state: the app shows also those begun
+// in no tab or pane that it reads. <agent> <sid> <terminal, ssh or -> <marker or ->, and nothing that was
+// said in them. One that ended is not among them (living).
+func Live() []string {
+	h := New("notify", "")
+	if h == nil {
+		return nil
+	}
+	return h.live()
+}
+
+func (h *Hook) live() (w []string) {
+	for _, s := range h.living() {
+		if len(w) < maxLive {
+			w = append(w, strings.Join([]string{s.agent, s.sid, s.began, s.marker}, " "))
+		}
+	}
+	return w
+}
+
 // seat is what this host keeps of a session, in two files that no two events write from what they
-// read: run/live.<its agent's process>, by every hook event (seen, that process, whose it is and its
-// marker), and run/spoke.<session>, by a prompt alone (at, sign). A process has one file, and the
+// read: run/live.<its agent's process>, by every hook event (seen, that process, whose it is, where it
+// began and its marker), and run/spoke.<session>, by a prompt alone (at, sign). A process has one file, and the
 // conversation it was heard with last (/clear, a new one) is in it, whatever the clock says. A session
 // with no process of its own has one for itself, with 0.
 type seat struct {
@@ -120,6 +143,7 @@ type seat struct {
 	pid                int
 	sign               tabid.Sign
 	agent, sid, marker string
+	began              string // terminal, ssh, or - for a tab of the app, a multiplexer and what is not known
 }
 
 func seatName(agent, sid string) string { return agent + "." + recName(sid) }
@@ -149,12 +173,12 @@ func (h *Hook) living() (out []seat) {
 	var all []seat
 	for _, f := range fs {
 		w := strings.Fields(sys.Line(f, 1))
-		if len(w) < 5 || !isAgentName(w[2]) || !wire.IsID(w[3]) {
+		if len(w) < 6 || !isAgentName(w[2]) || !wire.IsID(w[3]) {
 			continue
 		}
 		seen, _ := sys.Uint(w[0])
 		pid, _ := sys.Uint(w[1])
-		s := seat{seen: seen, pid: int(pid), agent: w[2], sid: w[3], marker: strings.Join(w[4:], " ")}
+		s := seat{seen: seen, pid: int(pid), agent: w[2], sid: w[3], began: w[4], marker: strings.Join(w[5:], " ")}
 		name := seatName(s.agent, s.sid)
 		s.at, s.sign = h.spoken(name)
 		all = append(all, s)
@@ -261,7 +285,8 @@ func (h *Hook) placeSeen(anew bool) {
 	if h.look().Origin().Headless {
 		return
 	}
-	_ = sys.Write(f, strings.Join([]string{itoa(h.Now), strconv.Itoa(pid), h.App, id, h.alertMarker()}, " ")+"\n")
+	at, _ := h.began()
+	_ = sys.Write(f, strings.Join([]string{itoa(h.Now), strconv.Itoa(pid), h.App, id, cmp.Or(at, "-"), h.alertMarker()}, " ")+"\n")
 	// (turnCleanup goes by its time.)
 	now := time.Now()
 	_ = os.Chtimes(h.run("spoke."+name), now, now)
