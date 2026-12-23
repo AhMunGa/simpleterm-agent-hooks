@@ -61,7 +61,7 @@ func (claude) window(h *Hook, w *Watch) window {
 	done := h.claudeResult(w)
 	// Closely at first: the app hears of the wait from the terminal too, and must know within a second
 	// that a subagent asks.
-	soon, every := testSeconds("HW_EVERY", 0.1), testSeconds("HW_EVERY", 0.5)
+	soon, every := testSeconds("HW_EVERY", 0.1), testSeconds("HW_EVERY", 0.3)
 	behind := testSeconds("HW_BEHIND", 5)
 	key, _ := h.session()
 	start := time.Now()
@@ -76,11 +76,16 @@ func (claude) window(h *Hook, w *Watch) window {
 		look: func(told bool) see {
 			s, ok := h.claudeStatus(w.Pid)
 			stood := s.at < (w.At-1)*1000
+			asks := s.waitingFor == "permission prompt" || (s.waitingFor == "input needed" && h.Tool == "AskUserQuestion")
 			switch {
 			case !ok || !s.mine:
 				// Claude Code ended, or shows another session now.
 				return seeLost
-			case !s.waiting || (s.waitingFor != "permission prompt" && (s.waitingFor != "input needed" || h.Tool != "AskUserQuestion")) || (told && done()):
+			case s.waiting && !asks && !told:
+				// A question of the session stands, for as long as it takes; this one may wait behind it.
+				free = time.Time{}
+				return seeOther
+			case !s.waiting || !asks || (told && done()):
 				free = time.Time{}
 				return seeNone
 			case told:

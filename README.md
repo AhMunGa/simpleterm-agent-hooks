@@ -541,7 +541,7 @@ its own:
 | OpenCode (2.6.7) | the child session | the hook holds it beside the prompt; the plugin tells of every answer |
 | Antigravity CLI (1.6.3) | a conversation that another one started | the pane: a strip with the command above the input. It gives up on a sub-agent's call by itself after 60 s without an answer, and does not run it |
 | Grok Build (1.0.104) | the notification names the session alone; `events.jsonl` of the session and of each sub-agent has the prompt | the same file: `permission_resolved` |
-| Grok Build (2.0.25) | no such file: the sub-agent with a call that began within 2 s before the notification, where it is the only one; else the session | not to be seen before the call or its turn ends, as in Codex |
+| Grok Build (2.0.25) | no such file: the sub-agent with a call that began within 1 s before the notification, where it is the only one; else the session | not to be seen before the call or its turn ends, as in Codex |
 | Copilot CLI (1.0.118) | the notification names the session alone; the session's `events.jsonl` has the request, with the sub-agent's id | the same file: `permission.completed` |
 
 In doubt a prompt is the session's own, and alerts as one: where more than one may have asked, where the record of Grok
