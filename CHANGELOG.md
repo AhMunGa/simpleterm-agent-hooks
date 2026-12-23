@@ -14,7 +14,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 
 - **A push for an MCP tool says that it has arguments:** it named the tool alone, and now gives how many characters they are.
 - **A subagent's approval shows in the app,** with its whole command; however many ask, their session alerts once ([README](README.md#what-it-sends)).
-- **A worker session can alert you when you want it to:** switch its bell on in the app; without that it stays silent, as before.
+- **A worker session can alert you when you want it to:** switch its bell on in the app or write to it there; without that it stays silent.
 - **Three sessions alert at most, one of them when it is done too:** those you write to or choose; the rest stay silent ([README](README.md#what-it-sends)).
 - **A session you began at your computer alerts too while one of the three is free,** but not a script's or one another agent started.
 - **An alert says which folder its agent is in and where it was started,** as you may have no tab of it.

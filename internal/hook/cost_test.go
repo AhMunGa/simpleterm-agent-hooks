@@ -16,10 +16,11 @@ import (
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/links"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
-// The relay cost defenses: the level where the session-alerts file does not apply; an
+// The relay cost defenses: which sessions may alert, and at which level; an
 // idle_prompt's reach; fast to a link with tunnel_routing=1 when there is no
 // tunnel; a relay's 503 service_disabled; a session's relay cooldown for a done or an error;
 // a subagent's Stop.
@@ -95,7 +96,7 @@ func TestLevels(t *testing.T) {
 	}
 	for _, f := range []struct {
 		name, text string
-		spoken     string // the sessions spoken to, the latest first
+		spoken     string // the sessions spoken to, the latest first, a minute between them
 		over       string // the sessions that ended
 		untold     string // spoken to just now, with nothing to say by whom
 		alerts     string
@@ -116,7 +117,8 @@ func TestLevels(t *testing.T) {
 		{"no file: not a fourth", "", "s2 s3 s4 s1", "", "", "none", ""},
 		{"a file that says no places: three less the lines", "v=1\n" + line("s2", "all") + line("s3", "all"), "s4 s1", "", "", "none", ""},
 		{"a later format", "v=2\n" + line("s1", "none"), "s1", "", "", "needs-reply", needs},
-		{"one of which nothing is told comes after those with a person", "v=1\nplaces\t1\tv=1\n", "s2", "", "s1", "none", ""},
+		{"one of which nothing is told comes after a person's of the same hour", "v=1\nplaces\t1\tv=1\n", "- s2", "", "s1", "none", ""},
+		{"and before one of an hour ago", "v=1\nplaces\t1\tv=1\n", strings.Repeat("- ", 61) + "s2", "", "s1", "needs-reply", needs},
 		{"and takes what they leave", "v=1\nplaces\t2\tv=1\n", "s2", "", "s1", "needs-reply", needs},
 	} {
 		t.Run(f.name, func(t *testing.T) {
@@ -128,11 +130,14 @@ func TestLevels(t *testing.T) {
 			if f.text != "" {
 				costAlerts(t, h, f.text)
 			}
+			// (One minute each; "-" for a minute with none.)
 			for k, sid := range strings.Fields(f.spoken) {
-				_ = sys.Write(h.run("spoke.claude-code."+sid), itoa(now-int64(k)*60)+" 1 claude-code "+sid+"\n")
+				if sid != "-" {
+					h.keepSpoken("claude-code."+sid, spoken{now - int64(k)*60, tabid.Person, "claude-code", sid, 0, "-"})
+				}
 			}
 			for _, sid := range strings.Fields(f.untold) {
-				_ = sys.Write(h.run("spoke.claude-code."+sid), itoa(now)+" 0 claude-code "+sid+"\n")
+				h.keepSpoken("claude-code."+sid, spoken{now, tabid.Untold, "claude-code", sid, 0, "-"})
 			}
 			for _, sid := range strings.Fields(f.over) {
 				_ = sys.Write(h.run("over.claude-code."+sid), "")
@@ -169,28 +174,31 @@ func TestLevels(t *testing.T) {
 	}
 }
 
-// Each ring says why it was chosen, for the app; one written to in the app does not wake a session
-// marked as another's worker.
+// Each ring says why it was chosen and where it runs, for the app; what the user chose there, by the
+// bell or by writing, wakes a session marked as another's worker.
 func TestBells(t *testing.T) {
 	h := costRun(t)
 	h.App = "claude-code"
 	costAlerts(t, h, "v=1\nplaces\t3\tv=1\nclaude-code\ts1\t-\tall\t7\thand\t5\ncodex\t-\ttab x\tneeds-reply\t8\ncodex\toff\t-\tnone\t9\n")
-	_ = sys.Write(h.run("spoke.codex.s7"), itoa(h.Now)+" 1 codex s7\n")
+	h.keepSpoken("codex.s7", spoken{h.Now - 60, tabid.Person, "codex", "s7", 0, "tmux %3 work"})
+	// Its line names the pane alone: one session, not two.
+	h.keepSpoken("codex.s8", spoken{h.Now, tabid.Person, "codex", "s8", 0, "tab x"})
 	h.alertLevel(false, false, false)
-	want := []string{"claude-code s1 all hand 5", "codex - needs-reply hand 8 tab x", "codex s7 needs-reply free " + itoa(h.Now)}
+	want := []string{"claude-code s1 all hand 5", "codex - needs-reply hand 8 tab x", "codex s7 needs-reply free " + itoa(h.Now-60) + " tmux %3 work"}
 	if got := bellTexts(h.bells()); !slices.Equal(got, want) {
 		t.Errorf("%q", got)
 	}
-	for why, want := range map[string]bool{"hand": true, "written": false} {
-		costAlerts(t, h, "v=1\nclaude-code\ts1\t-\tneeds-reply\t7\t"+why+"\t5\n")
+	for line, want := range map[string]bool{"s1\t-\tneeds-reply\t7\thand\t5": true, "s1\t-\tall\t7\twritten\t5": true, "s1\t-\tnone\t7\thand\t5": false, "s2\t-\tall\t7": false} {
+		costAlerts(t, h, "v=1\nclaude-code\t"+line+"\n")
 		if got := h.belled(); got != want {
-			t.Errorf("%s: %v", why, got)
+			t.Errorf("%s: %v", line, got)
 		}
 	}
 }
 
-// A prompt takes a place for a day, not from a sub-agent and not where nobody typed it; the
-// session's end gives it up, and the next prompt takes it again.
+// A prompt takes a place, not from a sub-agent and not where nobody typed it, until a day after the
+// session's last event, or its agent's end; the session's end gives it up, and the next prompt takes
+// it again.
 func TestSpokenTo(t *testing.T) {
 	h := costRun(t)
 	t.Setenv("SIMPLETERM_HOOK_TEST_RELAY_LEVEL", "")
@@ -216,13 +224,71 @@ func TestSpokenTo(t *testing.T) {
 	t.Setenv("SIMPLETERM_SUBAGENT", "")
 	h.spokenTo()
 	may("a prompt", "needs-reply")
-	h.Now += 86401
-	may("a day later", "none")
+	spoke := h.run("spoke.claude-code.s1")
+	old := func(d time.Duration) {
+		at := time.Now().Add(-d)
+		_ = os.Chtimes(spoke, at, at)
+	}
+	h.Now += 90 * 3600
+	old(23 * time.Hour)
+	may("a job that works through the weekend", "needs-reply")
+	h.placeSeen()
+	if a, _ := sys.Age(spoke); a > time.Minute {
+		t.Errorf("its last event was %v ago", a)
+	}
+	old(25 * time.Hour)
+	may("a day after its last event", "none")
 	h.spokenTo()
+	may("spoken to again", "needs-reply")
+
+	// Its agent was killed: no hook tells that.
+	was := alive
+	alive = func(int) bool { return false }
+	h.keepSpoken("claude-code.s1", spoken{h.Now, tabid.Person, "claude-code", "s1", 4242, "-"})
+	may("its agent is gone", "none")
+	h.placeBack()
+	if s, _ := h.readSpoken("claude-code.s1"); s.pid == 4242 {
+		t.Error("resumed: still the process it had")
+	}
+	h.keepSpoken("claude-code.s1", spoken{h.Now, tabid.Person, "claude-code", "s1", 0, "-"})
+	may("one that has no process of its own", "needs-reply")
+	alive = was
+
+	// One prompt of which nothing is told leaves the day's better sign.
+	h.Began, h.BeganSign = true, tabid.Untold
+	h.Tab.Pane = ""
+	h.spokenTo()
+	if s, _ := h.readSpoken("claude-code.s1"); s.sign != tabid.Person {
+		t.Errorf("sign %d", s.sign)
+	}
+	h.Began = false
+
+	h.T0 = time.Now().Add(time.Minute)
 	h.placeLeft()
 	may("ended", "none")
+	if !sys.IsFile(h.run("over.claude-code.s1")) {
+		t.Error("nothing says that it ended")
+	}
 	h.spokenTo()
 	may("resumed and spoken to", "needs-reply")
+	if sys.IsFile(h.run("over.claude-code.s1")) {
+		t.Error("spoken to, and still over")
+	}
+	h.placeLeft()
+	h.placeBack()
+	if sys.IsFile(h.run("over.claude-code.s1")) {
+		t.Error("resumed, and still over")
+	}
+	h.spokenTo()
+	h.T0 = time.Now().Add(-time.Minute)
+	h.placeLeft()
+	may("an end that comes after the resume", "needs-reply")
+
+	// The clock was ahead, and is right again: it keeps nobody else away.
+	costAlerts(t, h, "v=1\nplaces\t1\tv=1\n")
+	h.keepSpoken("codex.s2", spoken{h.Now + 40*86400, tabid.Person, "codex", "s2", 0, "-"})
+	may("another's mark from the future", "needs-reply")
+	_ = os.Remove(h.run("spoke.codex.s2"))
 	if sys.Windows {
 		return
 	}
@@ -242,6 +308,49 @@ func TestSpokenTo(t *testing.T) {
 		}
 		h.spokenTo()
 		may("herdr says "+c.out, c.want)
+	}
+}
+
+// A session with a line that ended holds no place, by its record or by what placeLeft kept, which
+// outlives the line; its mark goes a day after its last event.
+func TestPlaceOver(t *testing.T) {
+	h := costRun(t)
+	t.Setenv("SIMPLETERM_HOOK_TEST_RELAY_LEVEL", "")
+	h.App, h.T0 = "claude-code", time.Now().Add(time.Minute)
+	costAlerts(t, h, "v=1\nplaces\t1\tv=1\nclaude-code\ts2\t-\tall\t7\n")
+	h.keepSpoken("claude-code.s1", spoken{h.Now, tabid.Person, "claude-code", "s1", 0, "-"})
+	may := func(when, want string) {
+		t.Helper()
+		h.alertLevel(false, false, false)
+		if got := h.level(); got != want {
+			t.Errorf("%s: %s, want %s", when, got, want)
+		}
+	}
+	may("the line holds the place", "none")
+	end := filepath.Join(h.StDir, "sessions", "claude-code", "s2.ended")
+	if err := sys.MkPrivate(filepath.Dir(filepath.Dir(end)), filepath.Dir(end)); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(end, nil, 0o600)
+	may("its record says that it ended", "needs-reply")
+	_ = os.Remove(end)
+	may("resumed", "none")
+	other := *h
+	other.RawSid, other.Sid, other.Al.Sid = "s2", "s2", "s2"
+	other.placeLeft()
+	may("it ended with no record", "needs-reply")
+
+	over, spoke := h.run("over.claude-code.s2"), h.run("spoke.claude-code.s1")
+	for _, c := range []struct {
+		days        int
+		over, spoke bool
+	}{{0, true, true}, {2, true, false}, {7, true, false}, {9, false, false}} {
+		at := time.Now().Add(-time.Duration(c.days) * 24 * time.Hour)
+		_, _ = os.Chtimes(over, at, at), os.Chtimes(spoke, at, at)
+		h.turnCleanup()
+		if a, b := sys.IsFile(over), sys.IsFile(spoke); a != c.over || b != c.spoke {
+			t.Errorf("after %d days: over %v, spoken %v", c.days, a, b)
+		}
 	}
 }
 

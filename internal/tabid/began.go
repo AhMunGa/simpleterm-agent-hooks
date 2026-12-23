@@ -160,20 +160,26 @@ func signOf(yes bool) Sign {
 }
 
 // tmuxFront reads list-clients, <pid>:<session>:<time of its last key>:<the pane it has in front> for
-// each client. A key of the user's moves the time, send-keys moves none (3.8a, measured).
+// each client. A key of the user's moves the time, send-keys moves none (3.8a, measured). With the pane
+// in front and no key just now nothing is told: a client in control mode (iTerm2) keeps the time it
+// came at, and an agent started with its first prompt takes some seconds to run a hook.
 func tmuxFront(out, pane string, now int64) Sign {
-	known := strings.TrimSpace(out) == ""
+	known, front := strings.TrimSpace(out) == "", false
 	for _, l := range strings.Split(out, "\n") {
 		f := strings.Split(l, ":")
 		if len(f) != 4 {
 			continue
 		}
 		known = true
-		if t, ok := sys.Uint(f[2]); ok && f[3] == pane && now-t <= 5 {
+		if f[3] != pane {
+			continue
+		}
+		front = true
+		if t, ok := sys.Uint(f[2]); ok && now-t <= 5 {
 			return Person
 		}
 	}
-	if known {
+	if known && !front {
 		return Nobody
 	}
 	return Untold

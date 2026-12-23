@@ -156,13 +156,13 @@ func subordinate() bool {
 	return os.Getenv("SIMPLETERM_SUBAGENT") == "1" || os.Getenv("SIMPLETERM_TEAM") != ""
 }
 
-// belled tells whether the user switched this session's bell on by hand: it has such a line that
-// lets something through (if/session-alerts-file). One written to in the app alone stays silent.
+// belled tells whether the user chose this session in the app, by its bell or by writing to it: it
+// has a line that lets something through (if/session-alerts-file).
 func (h *Hook) belled() bool {
 	h.alertSession()
 	h.Al.Mk = h.alertMarker()
 	h.alertLevel(false, false, false)
-	return h.Al.By == "hand" && h.Al.Found != "none"
+	return h.Al.Found != "-" && h.Al.Found != "none"
 }
 
 // asks tells whether the event asks the person at the agent's prompt (a permission, a question,
@@ -401,6 +401,9 @@ func (h *Hook) handle() {
 			copilotClear()
 		}
 	}
+	if h.Event != "SessionEnd" && h.Event != "sessionEnd" {
+		h.placeSeen()
+	}
 	// Before the sub-agent branches: a sub-agent's waits are kept under its own id.
 	h.FP = wire.Key(h.Tool + "\t" + jsonx.Trim(h.In.Detail, 200, 800))
 	h.waitEnds()
@@ -434,6 +437,9 @@ func (h *Hook) handle() {
 		if h.Event == "UserPromptSubmit" {
 			h.planApproved()
 		}
+	}
+	if h.Event == "SessionStart" || h.Event == "sessionStart" {
+		h.placeBack()
 	}
 	h.alertEarly()
 	switch h.Event {

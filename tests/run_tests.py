@@ -2857,6 +2857,18 @@ def write(path, text):
     return path
 
 
+def replace_q(tmp, path):
+    """os.replace, again for 2 seconds on Windows while a hook has the file open to read it."""
+    until = time.time() + 2
+    while True:
+        try:
+            return os.replace(tmp, path)
+        except PermissionError:
+            if os.name != "nt" or time.time() > until:
+                raise
+            time.sleep(0.02)
+
+
 def unlink_q(path):
     """Path.unlink(missing_ok=True) of Python 3.8+."""
     try:
@@ -7411,7 +7423,7 @@ def t_v2_window(s):
             tmp.write_text(json.dumps({"pid": pid, "sessionId": session, "cwd": "/home/u/api", "status": status,
                                        "waitingFor": waiting_for, "statusUpdatedAt": at, "updatedAt": at},
                                       ensure_ascii=not raw), encoding="utf-8")
-            os.replace(tmp, f)
+            replace_q(tmp, f)
 
         def start(session="win-1", env=None, proc=None, file_session=None, perm=None, **st):
             """The stand-in agent (its pid names the session file) and the hook under it. Claude Code
@@ -8765,7 +8777,7 @@ class SubClaude(SubAgent):
         t = self.files / ("%d.tmp" % self.p.pid)
         t.write_text(json.dumps({"pid": self.p.pid, "sessionId": "win-1", "cwd": "/w", "status": status,
                                  "waitingFor": "permission prompt" if status == "waiting" else None, "statusUpdatedAt": at}))
-        os.replace(t, self.files / ("%d.json" % self.p.pid))
+        replace_q(t, self.files / ("%d.json" % self.p.pid))
         return at
 
     def shown(self):

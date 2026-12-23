@@ -51,7 +51,7 @@ var (
 	ErrAlertsMarker  = errors.New("invalid-marker") // empty, over 300 bytes, a TAB, CR or LF
 	ErrAlertsLevel   = errors.New("invalid-level")  // not all, needs-reply, none or default
 	ErrAlertsPlaces  = errors.New("invalid-places") // not 0 to maxPlaces, or more sessions than one edit takes
-	ErrAlertsBy      = errors.New("invalid-by")     // not hand or written
+	ErrAlertsBy      = errors.New("invalid-by")     // not hand or written, or a time over a day ahead (seconds, not milliseconds)
 )
 
 // WriteLock is the lock that the hooks' rewrites of session-alerts and the app's writes through
@@ -89,7 +89,7 @@ func (e AlertEdit) Check() error {
 			return ErrAlertsMarker
 		case s.Level != levelDefault && !links.IsLevel(s.Level):
 			return ErrAlertsLevel
-		case s.By != "" && s.By != "hand" && s.By != "written", s.ByAt < 0:
+		case s.By != "" && s.By != "hand" && s.By != "written", s.ByAt < 0, s.At > 0 && s.ByAt > s.At+86400:
 			return ErrAlertsBy
 		}
 	}
@@ -182,6 +182,10 @@ func EditAlerts(text string, e AlertEdit) (out string, changed bool, err error) 
 					found = l
 				}
 			}
+		}
+		// Another device may not know where the session runs: its line does.
+		if s.Marker == "-" && found != nil {
+			s.Marker = found.mk
 		}
 		// Step 2: the lines that go.
 		var drop []*alertLine

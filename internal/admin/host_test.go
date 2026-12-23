@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 )
@@ -40,6 +41,13 @@ func linkConf(id, extra string) string {
 func in(v any) io.Reader {
 	b, _ := json.Marshal(v)
 	return strings.NewReader(string(b))
+}
+
+// fresh keeps a lock from counting as left behind (sys.lockStale) while a busy machine lets this test
+// stand still.
+func fresh(lock string) {
+	at := time.Now().Add(50 * time.Second)
+	_ = os.Chtimes(lock, at, at)
 }
 
 // answer is a reply as the app reads it.
@@ -398,6 +406,7 @@ func TestConfSet(t *testing.T) {
 	lk := filepath.Join(d, "run", "write.lock")
 	_ = os.MkdirAll(filepath.Dir(lk), 0o700)
 	_ = os.WriteFile(lk, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600)
+	fresh(lk)
 	if m := answer(t, ConfSet(set("claude_wait", "1"))); m["error"] != "busy" || read() != want {
 		t.Errorf("a held lock: %v", m)
 	}
@@ -666,6 +675,7 @@ func TestReinstallSet(t *testing.T) {
 	lk := filepath.Join(d, "run", "write.lock")
 	_ = os.MkdirAll(filepath.Dir(lk), 0o700)
 	_ = os.WriteFile(lk, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600)
+	fresh(lk)
 	if m := set(map[string]any{"add": []string{"opencode"}}); m["error"] != "busy" || read() != "v=1\nagent=codex\n" {
 		t.Errorf("a held lock: %v", m)
 	}

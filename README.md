@@ -525,7 +525,7 @@ as before. A request it skips leaves a line in `agent-hook.log` (`skip nested un
 or tab of its own (a team lead's worker) has no agent above it in the process table, so whoever starts
 it says so in its environment: `SIMPLETERM_SUBAGENT=1`, or a team's name in `SIMPLETERM_TEAM`. The hook
 then sends, records and waits for nothing of it, as for an agent another agent started (Antigravity CLI
-still gets its default answer). Switch its bell on in the app and it is told as any session.
+still gets its default answer). Switch its bell on in the app, or write to it there, and it is told as any session.
 
 A sub-agent of a session runs in the session's own process. Its start and stop are reported as before, and its
 permission requests, questions and plans go to the app over the SSH tunnel, with who asks, but to no relay link
@@ -748,15 +748,20 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   nothing to the relay. SSH tunnels and terminal signals always get everything, and `resolved` always
   reaches the relay links that got the request. The level of a session is for every device.
   - A place that no line takes (or whose session ended) goes to the sessions without a line that
-    got a prompt of yours last, within a day, at needs reply: so a session you began at your computer
-    alerts too. A prompt counts in a tmux, herdr or Zellij pane that somebody has in front as it comes
-    (in tmux: a key within the last 5 s), in a terminal window of this machine, in another SSH login
-    with an interactive shell, and in Orca. One of a run without a prompt of its own (`claude -p`,
-    `codex exec`), of a terminal that a script opened, of another agent's session or of a session marked
-    as a worker does not count, nor one in a tab of the app, which chooses those itself. Where nothing
-    says who gave it, the session comes after those where something does. What is kept of it is
-    `~/.simpleterm/run/spoke.<agent>.<session>`: the time and that sign, for a day.
+    got a prompt of yours last, at needs reply: so a session you began at your computer alerts too. A
+    prompt counts in a tmux, herdr or Zellij pane that somebody has in front as it comes, in a terminal
+    window of this machine, in another SSH login with an interactive shell, and in Orca. One of a run
+    without a prompt of its own (`claude -p`, `codex exec`), of a terminal that a script opened, of
+    another agent's session or of a session marked as a worker does not count, nor one in a tab of the
+    app, which chooses those itself. Where nothing says who gave it (Codex's shared server, OpenCode
+    2.x, a tmux pane in front with no key in the last 5 s), it counts as one of an hour earlier.
+  - A session keeps such a place until a day after its last hook event, however long ago you wrote to
+    it, and gives it up at its end or when its agent's process is gone. What is kept:
+    `~/.simpleterm/run/spoke.<agent>.<session>` (when you wrote, that sign, the agent's process and
+    the pane; a day after the last event it goes) and `over.<agent>.<session>` (it ended; 8 days).
   - Without the file, or without `places` in it, there are three places. Every other session is silent.
+    The lines decide, not the number: until the app has set right what two devices wrote at once, more
+    than three may alert. Too many for a moment is better than one that is lost.
   - A script's alerts (`simpleterm notify`, `simpleterm ask`) belong to no session: they always go.
 
   The hook keeps a session's line with the session across `/clear`, a resume and a move between a tab
@@ -765,8 +770,9 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   `~/.simpleterm/relay-skip/<agent>/<session>` (done, error, info; 7 days) and logged in
   `~/.simpleterm/relay-skip/log` (event, agent and level only, the last 5000 lines). Every `state`,
   `sub_start` and `sub_stop` carries `alerts` (the level the session alerts at) and, through the SSH
-  tunnel, `bells` (every session of this server that alerts now, `"<agent> <session> <level> <why> <when>"`:
-  `hand` its bell, `written` you wrote to it in the app, `free` a place left over), and, with a
+  tunnel, `bells` (every session of this server that alerts now, `"<agent> <session> <level> <why> <when> <marker>"`:
+  `hand` its bell, `written` you wrote to it in the app, `free` a place left over; the marker says
+  where it runs, if that is known), and, with a
   session id, `alerts_skipped` (those counts), after `st`.
 - **Relay cooldown**: a session's `done` that asks you nothing reaches the relay links once within
   `relay_cooldown` seconds (45; see [Configuration](#configuration)) of its last `done` that went to
@@ -931,7 +937,7 @@ $ simpleterm-hook version --json
 | `link rm` | `{"linkId"}` or `{"linkIds":[...]}` (64 at most) | `removed`, `absent`: ids. Every id is checked before one file goes |
 | `conf set` | `{"set":{"<key>":"<value>",...}}`: a value as the app writes it, `null` or `""` for the default | `changed`, `file`, `values`, `settings`. Changes keys of `agent-hook.conf` (below) |
 | `reinstall set` | `{"add":["<agent>",...],"remove":["<agent>",...]}`, either or both, never one agent in both: `claude-code`, `codex`, `antigravity`, `grok-build`, `opencode` or `copilot-cli` | `changed`, `agents` (as `reinstallAgents`), `file`. Edits `reinstall` (below) |
-| `alerts set` | `{"agents":["<agent>",...],"set":[{"agent","sid","marker","level","at","by","byAt"},...],"places":0-3}`, at least one of them (32 agents, 16 sessions at most) | `changed`, `file`, `bells` (as in a state). The app's write of `session-alerts` (SimpleTerm `if/session-alerts-file#writing-app`): the agent lines that are missing, the level of each session with its pane's and sid's other lines removed (`at` defaults to now; `by` is `hand` or `written` with its time `byAt`, for the app alone), and how many sessions of this server may alert in all. The level `default` removes the session's lines |
+| `alerts set` | `{"agents":["<agent>",...],"set":[{"agent","sid","marker","level","at","by","byAt"},...],"places":0-3}`, at least one of them (32 agents, 16 sessions at most) | `changed`, `file`, `bells` (as in a state). The app's write of `session-alerts` (SimpleTerm `if/session-alerts-file#writing-app`): the agent lines that are missing, the level of each session with its pane's and sid's other lines removed (`at` defaults to now; a `marker` of `-` leaves the one the line has; `by` is `hand` or `written` with its time `byAt`, in seconds and at most a day ahead, for the app alone), and how many sessions of this server may alert in all. The level `default` removes the session's lines |
 
 A file in an answer is `{"exists","symlink","error","size","mode","data","cut"}`: its bytes in base64 (at most the
 file's limit; `cut`: it is longer), so a comment in another code page (CP949, say) and Windows line ends come back as

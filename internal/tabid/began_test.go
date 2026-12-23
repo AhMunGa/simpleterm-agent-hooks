@@ -84,7 +84,7 @@ func TestFront(t *testing.T) {
 		want Sign
 	}{
 		{"tmux: a key just now in this pane", tmuxFront("71:$0:1798019808:%1\n72:$1:1798000000:%2\n", "%1", now), Person},
-		{"tmux: in front, and no key: another agent's send-keys", tmuxFront("71:$0:1798019800:%1\n", "%1", now), Nobody},
+		{"tmux: in front, and no key just now: a client in control mode, a slow start, another agent", tmuxFront("71:$0:1798019800:%1\n72:$1:1798019808:%2\n", "%1", now), Untold},
 		{"tmux: another pane in front", tmuxFront("71:$0:1798019808:%2\n", "%1", now), Nobody},
 		{"tmux: nobody attached", tmuxFront("", "%1", now), Nobody},
 		{"herdr: in front", herdrFocused(`{"id":"x","result":{"pane":{"focused":true},"type":"pane"}}`), Person},
