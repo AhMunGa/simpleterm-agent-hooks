@@ -7536,7 +7536,7 @@ def t_v2_window(s):
         run.mkdir(parents=True, exist_ok=True)
         for old in run.glob("perm.*"):
             old.unlink()
-        quick = {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_HW_EVERY": "0.1", "SIMPLETERM_HOOK_TEST_HW_FIRST": "3",
+        quick = {"LC_SIMPLETERM_TAB": "st1-00000000000000a1", "SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_HW_EVERY": "0.1", "SIMPLETERM_HOOK_TEST_HW_FIRST": "3",
                  "SIMPLETERM_HOOK_TEST_HW_BEHIND": "2"}
         sub_agent, sub_hook = start(env=quick, perm=sub, status="busy", waiting_for=None)
         done, out = finished(sub_agent, 20)
@@ -7558,6 +7558,9 @@ def t_v2_window(s):
                 done and out.strip() == "" and wait_for(asks, 20) and [x[:4] for x in sub_seen()] == [shown] and sub_seen()[0][4]
                 and not perms(),
                 "%s %s" % (sub_seen(), s.log_text()[-300:]))
+        # (The job that tells it runs beside Claude Code, no longer under it.)
+        tabs = [(r.get("plain_json") or {}).get("tab") for r in asks()]
+        s.check("subagent: the tab its session runs in is told", tabs == [{"st": "a", "tm": quick["LC_SIMPLETERM_TAB"]}], str(tabs))
         state(agent.pid, status="busy", waiting_for=None, at=now())
         s.check("subagent: its end once the window closed", wait_for(lambda: [x["out"] for x in results()] == ["terminal"], 20), str(results()))
         # Another window stood before: this request waits behind it, and is told a little later, or ran without one.
