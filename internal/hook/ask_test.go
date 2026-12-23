@@ -162,6 +162,9 @@ func askHome(t *testing.T) string {
 	sys.Testing = true
 	t.Cleanup(func() { sys.Testing = old })
 	t.Setenv("SIMPLETERM_HOOK_TEST", "1")
+	// The tests may be run by an agent that is another's worker: theirs are not (subordinate).
+	t.Setenv("SIMPLETERM_SUBAGENT", "")
+	t.Setenv("SIMPLETERM_TEAM", "")
 	// No session of a test was spoken to; the tests of the levels clear it.
 	t.Setenv("SIMPLETERM_HOOK_TEST_RELAY_LEVEL", "needs-reply")
 	t.Setenv("SIMPLETERM_HOOK_TEST_IDBIN", "none")
@@ -318,7 +321,7 @@ func TestAskDecisions(t *testing.T) {
 	judge := func(o AskOpts, l *links.Link, v verdict) (askAnswer, string) {
 		a, _, _, m := askPlain(t, o, l)
 		k := &reqLink{l: l, meta: m, rid: rid, nonce: nonce}
-		r := &request{h: a.h, id: id, ctx: context.Background(), links: []*reqLink{k}, w: &claudeWindow{h: a.h}}
+		r := &request{h: a.h, id: id, ctx: context.Background(), links: []*reqLink{k}, w: untold{}}
 		c, res := r.judge(k, v)
 		if res != "apply" {
 			return askAnswer{}, res
@@ -384,6 +387,8 @@ func TestAskScript(t *testing.T) {
 		{"python3", []string{"python3", "job.py"}, ""},
 		{"powershell", []string{"powershell", "-NoProfile", "-File", "C:\\ops\\Deploy.ps1"}, "Deploy.ps1"},
 		{"pwsh", []string{"pwsh", "-Command", "x.ps1"}, ""},
+		{"cmd", []string{"C:\\Windows\\system32\\cmd.exe", "/d", "/s", "/c", "simpleterm ask x"}, ""},
+		{"cmd", []string{"cmd", "/q", "/k", "ops\\deploy.bat"}, ""},
 	} {
 		d := filepath.Join(proc, pp)
 		if err := os.MkdirAll(d, 0o700); err != nil {

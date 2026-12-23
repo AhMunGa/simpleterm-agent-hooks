@@ -225,7 +225,7 @@ app.
 | Agent event | Alert (`ev`) | Badge (Claude Code, SimpleTerm sessions only) |
 |---|---|---|
 | Claude `PermissionRequest` | `permission` (waits for your answer, up to 540 s); for `AskUserQuestion` a `question` you can answer on every device | waiting, then running |
-| Claude `PermissionRequest` of a subagent (`agent_id`) | `question`, once Claude Code's session file says that a prompt is on the screen; answered there, as Claude Code hides a subagent's prompt while its hook waits. One that your rules or the classifier settle sends nothing. It goes to the SSH tunnel only, as every request of a sub-agent; its session alerts once meanwhile | none (Claude Code's own report says it) |
+| Claude `PermissionRequest` of a subagent (`agent_id`) | `question`, once Claude Code's session file says that a prompt is on the screen; answered there, as Claude Code hides a subagent's prompt while its hook waits. One that your rules or the classifier settle sends nothing (but for a call that runs for more than a minute while another prompt stands). It goes to the SSH tunnel only, as every request of a sub-agent; its session alerts once meanwhile | none (Claude Code's own report says it) |
 | Claude `PreToolUse` `AskUserQuestion`, `Notification` (idle, elicitation, input needed) | `question` (one per question: the `PermissionRequest` of the same question goes first, the `PreToolUse` one only when none came within `ask_delay`; `idle_prompt` once, for a turn whose end no hook told, such as Esc while the model writes, and to the SSH tunnel only: none after a `/model` or `/effort` of a session without a turn) | waiting (idle keeps done; `agent_needs_input`, another session's, leaves the badge) |
 | Claude `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` | none (context, see below) | running |
 | Claude `Stop` / `StopFailure` | `done` (sent 3 s later on Claude Code, see below; none for a subagent's own `Stop`, with `agent_id`) / `error` or `auth` | done / error (a login error too) |
@@ -479,7 +479,7 @@ its own:
 
 | Agent | Whose the prompt is | That it stands, and that it was answered |
 |---|---|---|
-| Claude Code | `agent_id` | its session file says that a prompt stands and since when, not whose: one that came up after the call is the call's. The sub-agent's transcript has the result of a call you refused |
+| Claude Code | `agent_id` | its session file says that a prompt stands and since when, not whose: one that came up after the call is the call's. A call made while another's prompt stands is told when a new one comes up, or after a minute: the first may have been allowed and run on. The sub-agent's transcript has the result of a call you refused |
 | Codex (0.177.4, 0.180.0) | `agent_id`; one older than 0.177.4 gives none: its request stays its session's | the hook holds it, then the prompt has it. The sub-agent's rollout says that you refused; a call you allowed there is not to be seen before it ends (after 10 s at most for one that goes on) |
 | OpenCode (2.6.7) | the child session | the hook holds it beside the prompt; the plugin tells of every answer |
 | Antigravity CLI (1.6.3) | a conversation that another one started | the pane: a strip with the command above the input. It gives up on a sub-agent's call by itself after 60 s without an answer, and does not run it |
@@ -1380,8 +1380,9 @@ Windows: which tab looks at a tmux, herdr or Zellij pane, and the watch on the C
 .githooks/pre-push                     opt-in: scripts/pre-pr-check.sh before every push (Development)
 plugins/                               what each agent is given, one folder per agent, built into the program (plugins.go)
 cmd/simpleterm-hook/                   the program's commands
-internal/hook/                         what a hook does; usage asks; simpleterm ask. agents.go: what an agent's file
-                                       (agent_*.go) answers; subwait.go: a sub-agent's request, for all of them
+internal/hook/                         what a hook does; usage asks; simpleterm ask. agents.go: what the engine asks of an
+                                       agent; agent_*.go: one agent each, all that differs between them (a new agent
+                                       is a file and a line in agents.go); subwait.go: a sub-agent's request
 internal/wire/, jsonx/, text/          the event format and its encryption; JSON; reading a message's text
 internal/links/, tabid/, usage/        link files and HTTP; the terminal tab; limits and their cache
 internal/ctl/                          ctl: OpenCode's background service for the app

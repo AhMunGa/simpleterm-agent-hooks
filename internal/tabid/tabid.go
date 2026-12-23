@@ -884,6 +884,11 @@ func (d *detector) container() bool {
 // shells are passed over on the way up from a hook: the agents run hooks through them.
 var shells = set("sh bash dash zsh ksh mksh ash fish busybox tcsh csh cmd powershell pwsh conhost")
 
+// IsShell tells whether comm, a command as the process table has it ("-zsh" of a login), is one of them.
+func IsShell(comm string) bool {
+	return shells[strings.ToLower(strings.TrimPrefix(sys.Base(comm), "-"))]
+}
+
 // agents are the command names of the coding agents: those that run hooks, and Gemini CLI, which
 // can start them.
 var agents = set("claude grok copilot copilotd agy codex opencode gemini")
@@ -1016,7 +1021,7 @@ func (d *detector) step(pid int) (sys.Proc, bool) {
 // agent is the agent a process runs and the words after its program; a shell, told by its
 // command name alone, runs none.
 func (d *detector) agent(p sys.Proc) (string, []string) {
-	if shells[strings.ToLower(strings.TrimPrefix(sys.Base(p.Comm), "-"))] {
+	if IsShell(p.Comm) {
 		return "", nil
 	}
 	return agentOf(p.Comm, strings.Fields(d.p.Args(p.Pid)))

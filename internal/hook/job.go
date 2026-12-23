@@ -160,17 +160,13 @@ func (j *Job) do() {
 		h.sendResults(j.To)
 	case "fail":
 		h.runFailWatch(j)
-	case "askpre":
-		h.askLater(j)
-	case "plan":
-		h.planWatch(j.A[0])
 	case "mayask":
 		h.goWithCall(j.A[0])
 	case "follow":
 		h.goOn(j.A[0])
 	case "subover":
 		h.subOver(j.A[0], j.A[1])
-	case "done", "bgdone", "goal":
+	case "done", "bgdone":
 		h.lateDone(j)
 	case "ask":
 		h.askJob(j)
@@ -178,6 +174,8 @@ func (j *Job) do() {
 		h.askGuard(j)
 	case "version":
 		h.runVersion(j.A[0], j.A[1])
+	default:
+		h.agent().work(h, j)
 	}
 }
 

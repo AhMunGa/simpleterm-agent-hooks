@@ -44,8 +44,8 @@ type request struct {
 	links    []*reqLink
 	ctx      context.Context
 	got      chan gotVerdict
-	w        *claudeWindow
-	pending  bool // OpenCode's bridge listed the request when the wait began
+	pid      int // the agent, 0: not known
+	w        standing
 	parent   int
 	shells   []int
 
@@ -88,17 +88,16 @@ func (r *request) watch(cancel func()) {
 
 // ended tells how a wait that the agent ended is over.
 func (r *request) ended() (choice, *reqLink, string) {
-	if r.w.pid > 0 && !sys.Alive(r.w.pid) {
+	if r.gone() {
 		r.h.log("permission agent-gone")
 		return choice{}, nil, "gone"
 	}
 	r.h.log("permission signal")
-	// The bridge ends the hook when its prompt was answered.
-	if r.h.Agent == "opencode" {
-		return choice{}, nil, "terminal"
-	}
-	return choice{}, nil, "gone"
+	return choice{}, nil, r.h.agent().cut()
 }
+
+// gone tells whether the agent's process ended.
+func (r *request) gone() bool { return r.pid > 0 && !sys.Alive(r.pid) }
 
 // Addressed is one result event for one link.
 type Addressed struct {
@@ -133,7 +132,7 @@ func (h *Hook) wait(ev, mode string) {
 		h.keepAlert(h.Rid, h.agent().handed(h))
 		return
 	}
-	limit := h.waitCap(h.Agent)
+	limit := h.waitCap()
 	// And what follows the wait: its end goes to the links.
 	h.allow(time.Duration(limit)*time.Second + 20*time.Second)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -141,13 +140,10 @@ func (h *Hook) wait(ev, mode string) {
 	r := &request{h: h, ev: ev, mode: mode, id: h.Spec.S("req.id"), win: h.Spec.S("req.win"), base: h.resNotes(),
 		// The limit counts from the hook's start.
 		deadline: time.Unix(h.Start+limit, 0), ctx: ctx, got: make(chan gotVerdict, 4*links.Max),
-		w: &claudeWindow{h: h}, parent: os.Getppid()}
-	r.w.pid, r.shells = agentPid()
+		parent: os.Getppid()}
+	r.pid, r.shells = agentPid()
 	h.RidUsed = true
-	r.pending = h.Agent == "opencode" && has(h.openOthers(""), r.id)
-	if h.Agent == "claude" {
-		r.w.setMark()
-	}
+	r.w = h.agent().shown(h, r.pid, r.id)
 	// The agent may end the wait (Claude Code when a turn is interrupted, the OpenCode
 	// bridge when its prompt was answered): print nothing, leave the decision to it.
 	stop := sys.OnEnd(cancel)
@@ -175,9 +171,9 @@ func (h *Hook) wait(ev, mode string) {
 	}
 	c, from, out := r.loop()
 	cancel()
-	r.w.dropMark(out == "window" && c.act == "")
+	r.w.leave(out == "window" && c.act == "")
 	if from != nil && c.act != "" {
-		if s := h.emit(c); s != "" {
+		if s := h.agent().give(h, c); s != "" {
 			h.answer()
 			h.print(s)
 			h.log("permission", c.act)
@@ -189,7 +185,7 @@ func (h *Hook) wait(ev, mode string) {
 		h.log("permission no-decision")
 		r.alertUnheard()
 	}
-	h.agyDefault()
+	h.undecided()
 	r.finish(out, nil, "")
 }
 
@@ -221,7 +217,7 @@ func (r *request) sendAll() {
 		}
 	case "agyplan":
 		r.pass("tunnel", false, "none", 5*time.Second, false)
-		if !r.tunnelTook() && h.waitCap("agy") > 0 {
+		if !r.tunnelTook() && h.waitCap() > 0 {
 			r.pass("relay", true, "hidden", r.left(), r.route().fast)
 		} else {
 			r.alertRelays(r.ev, r.route())
@@ -478,14 +474,9 @@ func (r *request) loop() (c choice, from *reqLink, out string) {
 				h.log("permission timeout")
 			}
 			return choice{}, nil, "window"
-		case r.w.answered():
-			h.log("permission answered-at-terminal (window closed)")
+		case r.answered():
 			return choice{}, nil, "terminal"
-		// Windows has no signal for the bridge to send.
-		case sys.Windows && r.pending && !has(h.openOthers(""), r.id):
-			h.log("permission answered-at-terminal (not pending)")
-			return choice{}, nil, "terminal"
-		case r.w.pid > 0 && !sys.Alive(r.w.pid):
+		case r.gone():
 			h.log("permission agent-gone")
 			return choice{}, nil, "gone"
 		case !time.Now().Before(r.deadline):
@@ -505,6 +496,15 @@ func (r *request) loop() (c choice, from *reqLink, out string) {
 	}
 }
 
+// answered tells whether the agent's own window shows that the user answered there.
+func (r *request) answered() bool {
+	how := r.w.answered()
+	if how != "" {
+		r.h.log("permission answered-at-terminal (" + how + ")")
+	}
+	return how != ""
+}
+
 // judge checks the decision a link brought (if/event-decision#validation): apply,
 // window (nothing to print: an allow of a question without its choice), bad, changed, or none.
 func (r *request) judge(k *reqLink, v verdict) (choice, string) {
@@ -514,11 +514,8 @@ func (r *request) judge(k *reqLink, v verdict) (choice, string) {
 		id = r.id
 	}
 	aff := m.Aff
-	// OpenCode settles the session's other open permission requests with always and
-	// reject: these decisions are judged by the requests open now. A question's reject
-	// settles only the question.
-	if h.Agent == "opencode" && h.Event == "PermissionRequest" {
-		aff = []string{"allow_scope", "deny", "deny_reason"}
+	if _, now := h.agent().others(h, id); now != nil {
+		aff = now
 	}
 	switch {
 	case v.r == "invalid" || (v.r != "none" && v.x == "bad"):
@@ -536,12 +533,9 @@ func (r *request) judge(k *reqLink, v verdict) (choice, string) {
 		case m.Win == "question":
 			return choice{}, "window"
 		case m.Win == "plan":
-			c.act = "plan_approve"
-			if h.Agent == "claude" {
-				c.mode = "default"
-			}
+			c.act, c.mode = "plan_approve", "default"
 		}
-		if len(aff) > 0 && c.act == "deny" && len(h.openOthers(id)) > 0 {
+		if len(aff) > 0 && c.act == "deny" && len(h.others(id)) > 0 {
 			return choice{}, "changed"
 		}
 		if len(m.Can) > 0 && !has(m.Can, c.act) {
@@ -597,11 +591,7 @@ func (r *request) judge(k *reqLink, v verdict) (choice, string) {
 			return choice{}, "bad"
 		}
 	case "answer":
-		f := askFields{path: "questions", q: "question", label: "label", free: true}
-		if h.Agent == "claude" {
-			f.path, f.object = "tool_input.questions", true
-		}
-		if c.answers = answers(h.Facts, ext, f, m.Qs); c.answers == "" {
+		if c.answers = picked(h.Facts, ext, h.agent().questions(), m.Qs); c.answers == "" {
 			return choice{}, "bad"
 		}
 	}
@@ -614,7 +604,7 @@ func (r *request) judge(k *reqLink, v verdict) (choice, string) {
 				seen = append(seen, l.V)
 			}
 		}
-		for _, o := range append(h.openOthers(id), id) {
+		for _, o := range append(h.others(id), id) {
 			if !has(seen, o) {
 				return choice{}, "changed"
 			}
@@ -735,7 +725,7 @@ func (r *request) reject(k *reqLink, why string) {
 		return
 	}
 	k.rejects++
-	if h.Agent == "opencode" {
+	if others, settle := h.agent().others(h, r.id); settle != nil {
 		// The other open requests as they are now.
 		var f []jsonx.Line
 		for _, l := range h.Facts {
@@ -743,7 +733,7 @@ func (r *request) reject(k *reqLink, why string) {
 				f = append(f, l)
 			}
 		}
-		for n, o := range h.openOthers(r.id) {
+		for n, o := range others {
 			f = append(f, jsonx.Line{P: "others." + itoa(int64(n)), T: 's', V: o})
 		}
 		h.Facts = f

@@ -20,7 +20,7 @@ var quit = func() { os.Exit(0) }
 // own.
 func (h *Hook) guard() {
 	h.limit = time.AfterFunc(time.Duration(testInt("RUN_LIMIT", int64(runLimit/time.Second)))*time.Second, func() {
-		h.agyDefault()
+		h.undecided()
 		quit()
 	})
 }

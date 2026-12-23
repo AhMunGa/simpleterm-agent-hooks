@@ -150,19 +150,18 @@ func (h *Hook) live() (w []string) {
 // doing is what session s does now, "-" where nothing tells more than its record. What its agent says goes
 // before a request that no hook ended.
 func (h *Hook) doing(s seat, asks map[string]int64) string {
-	for name, app := range apps {
-		if a := agents[name]; a != nil && app == s.agent {
-			st, since := a.doing(h, s.sid, s.pid)
-			if at := asks[name+"."+sidKey(s.sid)]; st == "" && at > 0 {
-				st, since = "waiting", at
-			}
-			if st != "" && since > 0 {
-				st += "+" + itoa(max(h.Now-since, 0))
-			}
-			return cmp.Or(st, "-")
-		}
+	name, a := byApp(s.agent)
+	if a == nil {
+		return "-"
 	}
-	return "-"
+	st, since := a.doing(h, s.sid, s.pid)
+	if at := asks[name+"."+sidKey(s.sid)]; st == "" && at > 0 {
+		st, since = "waiting", at
+	}
+	if st != "" && since > 0 {
+		st += "+" + itoa(max(h.Now-since, 0))
+	}
+	return cmp.Or(st, "-")
 }
 
 // asking are the sessions that a request stands in, their own or a sub-agent's, and since when the first of
@@ -244,7 +243,7 @@ func (h *Hook) living() (out []seat) {
 		all = append(all, s)
 	}
 	// Another conversation of its process may have written over what it told a moment ago.
-	if wire.IsID(h.Al.Sid) && h.Event != "SessionEnd" && h.Event != "sessionEnd" &&
+	if wire.IsID(h.Al.Sid) && h.Ev != evEnd &&
 		!slices.ContainsFunc(all, func(s seat) bool { return seatName(s.agent, s.sid) == own }) {
 		s := seat{seen: h.Now, agent: h.App, sid: h.Al.Sid, began: "-", marker: cmp.Or(h.Al.Mk, "-")}
 		s.at, s.sign = h.spoken(own)
@@ -278,16 +277,12 @@ func (h *Hook) living() (out []seat) {
 // agentProcess is the process of this session's agent, 0 where nothing tells it and where it serves
 // many sessions. (Variables for the tests.)
 var agentRuns = func(h *Hook, agent string, pid int) bool {
-	for name, app := range apps {
-		if app == agent && alive(pid) && h.look().Runs(name, pid) {
-			return true
-		}
-	}
-	return false
+	name, _ := byApp(agent)
+	return name != "" && alive(pid) && h.look().Runs(name, pid)
 }
 
 var agentProcess = func(h *Hook) int {
-	if h.Agent == "opencode" || h.tab().Many {
+	if h.agent().served() || h.tab().Many {
 		return 0
 	}
 	return h.look().Agent()

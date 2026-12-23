@@ -83,7 +83,7 @@ func (e AlertEdit) Check() error {
 		switch {
 		case !appAgent(s.Agent):
 			return ErrAlertsAgent
-		case s.Sid != "-" && !wire.IsID(s.Sid), s.Sid == "-" && (s.Marker == "-" || s.Agent == "opencode"):
+		case s.Sid != "-" && !wire.IsID(s.Sid), s.Sid == "-" && (s.Marker == "-" || servedApp(s.Agent)):
 			return ErrAlertsSession
 		case s.Marker == "" || len(s.Marker) > 300 || strings.ContainsAny(s.Marker, "\t\r\n"):
 			return ErrAlertsMarker
@@ -177,7 +177,7 @@ func EditAlerts(text string, e AlertEdit) (out string, changed bool, err error) 
 				}
 			}
 		}
-		if found == nil && s.Marker != "-" && s.Agent != "opencode" {
+		if found == nil && s.Marker != "-" && !servedApp(s.Agent) {
 			for _, l := range ls {
 				if mine(l) && l.mk == s.Marker {
 					found = l
@@ -187,7 +187,7 @@ func EditAlerts(text string, e AlertEdit) (out string, changed bool, err error) 
 		// Step 2: the lines that go.
 		var drop []*alertLine
 		for _, l := range ls {
-			sameMk := s.Marker != "-" && l.mk == s.Marker && (s.Agent != "opencode" || l.sid == "-")
+			sameMk := s.Marker != "-" && l.mk == s.Marker && (!servedApp(s.Agent) || l.sid == "-")
 			if mine(l) && (sameMk || (s.Sid != "-" && l.sid == s.Sid)) {
 				drop = append(drop, l)
 			}

@@ -9388,6 +9388,39 @@ def sub_claude_windows(a, w, check):
     check("once that is answered, the request is", ("rm -rf dist", A) in w.app()[n:] and SUB_HELD in w.app()[n:])
     a.state("busy")
     wait_for(lambda: w.stand() == 0, 8)
+    # A window follows the one before with no word in the session file, and the call allowed there runs on (npm run dev).
+    n = len(w.app())
+    a.request(A, "npm run dev")
+    a.state("waiting")
+    wait_for(lambda: ("npm run dev", A) in w.app()[n:], 8)
+    time.sleep(2.2)  # (two that ask in the same second cannot be told apart)
+    a.request(B, "rm -rf cache")
+    time.sleep(4)
+    check("a request behind another's window is not told yet", ("rm -rf cache", B) not in w.app()[n:])
+    # Only its own wait counts, not how long the first has stood by now: a call that your rules allow would be said to ask.
+    a.extra["SIMPLETERM_HOOK_TEST_HW_STUCK"] = "4"  # (60 s, for the request that comes now)
+    a.request(B, "rm -rf build")
+    time.sleep(2.5)
+    check("nor one that has just come, however long that one stands", ("rm -rf build", B) not in w.app()[n:])
+    wait_for(lambda: ("rm -rf build", B) in w.app()[n:], 10)
+    check("but it is when it has waited a minute itself", ("rm -rf build", B) in w.app()[n:])
+    a.state("busy")
+    wait_for(lambda: w.stand() == 0, 8)
+    # The same behind the session's own window, whose call may have been allowed and run on.
+    n = len(w.app())
+    a.state("waiting")
+    a.hook(v2_perm("git push", session="win-1", **a.who(None)), wait=False)
+    time.sleep(2.2)
+    a.request(B, "rm -rf tmp")
+    time.sleep(2.5)
+    check("a request behind the session's own window is not told yet", ("rm -rf tmp", B) not in w.app()[n:])
+    wait_for(lambda: ("rm -rf tmp", B) in w.app()[n:], 10)
+    check("but it is when it has waited a minute there", ("rm -rf tmp", B) in w.app()[n:])
+    del a.extra["SIMPLETERM_HOOK_TEST_HW_STUCK"]
+    a.cmd[None] = "git push"
+    a.state("busy")
+    a.ran(None)
+    wait_for(lambda: w.stand() == 0, 8)
     # One tool of two calls, told apart by what they are given alone.
     n = len(w.app())
     for k in (1, 2):
@@ -10236,7 +10269,7 @@ def t_opencode_tui(s):
         return
     env = {"LC_SIMPLETERM_TAB": MK_A, "SIMPLETERM": "1", "TMUX": "/tmp/tmux-501/default,77,0", "TMUX_PANE": "%3",
            "HERDR_TAB_ID": "w1:t1", "OPENCODE_OTHER": "x", "HERDR_SOCKET_PATH": "/x" * 600, "ZELLIJ": "0", "ZELLIJ_PANE_ID": "3",
-           "ZELLIJ_SESSION_ID": "bbfe833db359"}
+           "ZELLIJ_SESSION_ID": "bbfe833db359", "ORCA_PANE_KEY": "tab:5e80e60a"}
 
     def run(steps, **kw):
         sc = dict({"env": env, "route": {"type": "session", "sessionID": "ses_A"}, "tabs": ["ses_A", "ses_B"],
@@ -10264,7 +10297,7 @@ def t_opencode_tui(s):
     s.check("opencode tui: the claim's fields (the tab's values only, a long one left out) at this TUI's location",
             first.get("v") == 1 and isinstance(first.get("pid"), int) and first["pid"] > 1 and isinstance(first.get("t"), int)
             and first.get("tab") == MK_A and first.get("st") is True
-            and first.get("env") == {k: env[k] for k in ("TMUX", "TMUX_PANE", "ZELLIJ", "ZELLIJ_PANE_ID", "ZELLIJ_SESSION_ID")}
+            and first.get("env") == {k: env[k] for k in ("TMUX", "TMUX_PANE", "ZELLIJ", "ZELLIJ_PANE_ID", "ZELLIJ_SESSION_ID", "ORCA_PANE_KEY")}
             and cl[0].get("rpc") == "simpleterm-tab" and cl[0].get("opts") == {"location": {"directory": "/w/proj"}}, str(cl[:1]))
     q, c2 = at(calls, "quiet"), at(calls, "connected")
     s.check("opencode tui: no claim while nothing changes; server.connected sends it again",

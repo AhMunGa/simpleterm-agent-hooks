@@ -1,6 +1,9 @@
 package hook
 
 import (
+	"io"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -8,6 +11,7 @@ import (
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
@@ -18,6 +22,8 @@ import (
 // answers nothing and ends at once, and a job goes with the call (mayAsk): it is told when the
 // session waits for a permission, to be answered in that window.
 type claude struct{}
+
+func (claude) app() string { return "claude-code" }
 
 // Every request names who asks.
 func (claude) asks(*Hook) []subAsker { return nil }
@@ -30,7 +36,7 @@ func (claude) ends(h *Hook) ending {
 }
 
 func (claude) handed(h *Hook) string {
-	if h.Event == "PermissionRequest" {
+	if h.Ev == evAsk {
 		return "t"
 	}
 	return "n"
@@ -104,7 +110,7 @@ func (claude) window(h *Hook, w *Watch) window {
 				return seeNone
 			case told:
 				return seeMine
-			case h.ownWindow(s) || (stood && len(h.subWaits(key)) > 0):
+			case !w.long() && (h.ownWindow(s) || (stood && len(h.subWaits(key)) > 0)):
 				free = time.Time{}
 				return seeOther
 			case !stood:
@@ -116,9 +122,14 @@ func (claude) window(h *Hook, w *Watch) window {
 			if time.Since(start) >= behind && time.Since(free) >= min(behind, time.Second) {
 				return seeMine
 			}
-			return seeOther
+			return seeMaybe
 		}}
 }
+
+// long tells whether the request waits longer than a call may be hidden behind another's window. Nothing
+// shows that the other was allowed, and one that runs on (a server) would hide for good who asks behind it:
+// a request too many is better then than one nobody hears of.
+func (w *Watch) long() bool { return time.Since(time.Unix(w.At, 0)) >= testSeconds("HW_STUCK", 60) }
 
 // claudeResult tells when the call that asks has its result, one that was refused too, which no hook
 // tells. The request does not name its call: the subagent's transcript has it, with the same input.
@@ -202,10 +213,379 @@ func (h *Hook) ownWindow(s claudeStatus) bool {
 
 // ownWindowOver: a window of the session that outlived its hook is over with its call or its turn.
 func (h *Hook) ownWindowOver() {
-	switch h.Event {
-	case "PostToolUse", "PostToolUseFailure", "Stop", "StopFailure", "UserPromptSubmit":
+	switch h.Ev {
+	case evToolEnd, evToolFail, evStop, evFail, evPrompt:
 		if h.AgentID == "" {
 			_ = sys.Remove(h.run(h.Sid + ".ownwin"))
 		}
 	}
 }
+
+// --- its events ---------------------------------------------------------------------------------
+
+// claudeFields are what an event in Claude Code's format has; OpenCode's plugin writes it too.
+const claudeFields = "hook_event_name notification_type tool_name tool_input.command tool_input.file_path tool_input.url " +
+	"tool_input.description tool_input.questions.0.question session_id cwd message last_assistant_message " +
+	"error error_details error_code error_status error_reset transcript_path context_tokens model " +
+	"to_model effort prompt source stop_hook_active is_interrupt agent_id tool_use_id prompt_id " +
+	"permission_mode agent_type agent_name agent_background parent_agent_id reason request_id " +
+	"parent_session_id message_id title"
+
+func (claude) reads() []string { return strings.Fields(claudeFields) }
+
+func (claude) event(h *Hook) event { return usualEvents[h.Event] }
+
+func (claude) begins(*Hook) bool                        { return true }
+func (claude) input(_ []string, stdin io.Reader) string { return readInput(stdin) }
+
+// foreign: another agent that was given Claude Code's hooks, as Grok Build takes them from Claude Code's
+// settings, has its own from us: these do nothing there, or it would tell all twice.
+func (claude) foreign() bool {
+	return os.Getenv("COPILOT_CLI") == "1" || os.Getenv("GROK_HOOK_EVENT") != ""
+}
+
+func (claude) prompts(h *Hook) prompting {
+	if h.Ev == evAsk || h.Ev == evNotice || (h.Ev == evToolStart && h.Tool == "AskUserQuestion") {
+		return isPrompt
+	}
+	return noPrompt
+}
+
+func (claude) early(*Hook) reach { return reachAll }
+
+func (claude) enter(h *Hook) bool {
+	h.takeTasks(h.facts())
+	if h.Ev == evSubStart || h.Ev == evSubStop {
+		h.claudeAgent()
+	}
+	return true
+}
+
+// claudeAgent names a Claude Code subagent: the description its call gave, which Claude
+// Code keeps beside the transcript, and whether that call put it in the background.
+func (h *Hook) claudeAgent() {
+	f := inputFile(h.TPath)
+	dir, ok := strings.CutSuffix(f, ".jsonl")
+	if !ok || h.SubID == "" {
+		return
+	}
+	s, _ := sys.Head(filepath.Join(dir, "subagents", "agent-"+h.SubID+".meta.json"), 65536)
+	g := jsonx.GetMap(s, "description", "toolUseId")
+	first(&h.SubName, g["description"])
+	call := g["toolUseId"]
+	if !wire.IsID(call) {
+		return
+	}
+	s, cut, _ := sys.Tail(f, tailMax)
+	if cut {
+		_, s, _ = strings.Cut(s, "\n")
+	}
+	sys.Lines(s, func(l string) {
+		if k := strings.Index(l, "\"id\":\""+call+"\""); k >= 0 && strings.Contains(l, "\"type\":\"tool_use\"") {
+			h.SubBg = strconv.FormatBool(strings.Contains(l[k:], "\"run_in_background\":true"))
+		}
+	})
+}
+
+func (claude) on(h *Hook) {
+	in := &h.In
+	h.ownWindowOver()
+	switch h.Ev {
+	case evAsk:
+		if h.AgentID == "" || h.Mode == "signal" {
+			h.permission("claude_perm", "shared")
+			return
+		}
+		h.MsgF = "approve " + h.Tool + ": " + in.Detail
+		if h.Tool == "AskUserQuestion" {
+			h.MsgF = in.Question
+		}
+		h.helperAsks()
+	case evEnd:
+		h.bgHandOut()
+		h.modelHandOut()
+		h.sessionEnd()
+	case evToolStart:
+		if h.Tool != "AskUserQuestion" || h.AgentID != "" {
+			return
+		}
+		h.MsgF = in.Question
+		h.printState("waiting", "")
+		// PermissionRequest reports the same question, decidable: it goes first. This one is
+		// the safety net for a question without one.
+		h.ask("claude_askpre")
+		if len(h.Links) > 0 {
+			h.later(Job{Kind: "askpre", N: h.confSecs("ask_delay")})
+		}
+	case evNotice:
+		// permission_prompt is ignored: PermissionRequest already reported that wait.
+		switch h.NType {
+		case "idle_prompt":
+			if h.turnOpen() {
+				h.idleAlert()
+			}
+		case "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input":
+			// agent_needs_input: another session of the user's needs input, not this one.
+			other := h.NType == "agent_needs_input"
+			if !other {
+				h.printState("waiting", "")
+			}
+			h.MsgF = h.Last
+			h.ask("claude_notif", wire.Param{K: "ntype", V: h.NType})
+			if !other {
+				h.keepAlert(h.Rid, "n")
+			}
+			h.alert("question")
+		}
+	case evPrompt:
+		h.turnBegins()
+		h.usageReport()
+		h.printState("running", "")
+		h.turnGoes(h.Prompt)
+	case evToolEnd, evToolFail:
+		// Esc during a tool call: the turn is over. Not when a subagent's tool was
+		// interrupted: the main session's wait goes on.
+		if h.Ev == evToolFail && in.Interrupt && h.AgentID == "" {
+			h.interrupted()
+			return
+		}
+		h.noteTool()
+		// Context grows with each tool call; look again every 20 seconds at most.
+		ut := h.run(h.Sid + ".ut")
+		if t, ok := sys.Uint(sys.Line(ut, 1)); !ok || h.Now-t >= 20 || t > h.Now {
+			_ = sys.Write(ut, itoa(h.Now)+"\n")
+			h.usageReport()
+		}
+		h.printRunning()
+	case evStart, evCompact, evSwitch:
+		told := h.usageReport()
+		h.printUsage()
+		switch h.Ev {
+		case evStart:
+			h.bgHandIn()
+			h.ensureCLI()
+			h.sessBegins()
+			h.sessModel()
+		case evSwitch:
+			// The new model is told with the context, or alone.
+			if !told {
+				h.usageSend("", "", "", "")
+			}
+			h.sessModel()
+		}
+	case evStop:
+		// A subagent's own Stop (agent_id) ends no turn of the session: its SubagentStop tells
+		// of it. No done, state or record.
+		if h.AgentID != "" {
+			return
+		}
+		// A title's Stop writes nothing: a pause still on the screen keeps its mark.
+		h.noteTurn()
+		if h.titleReply() {
+			return
+		}
+		h.stopFlow()
+		h.sessTurn("idle", "")
+	case evFail:
+		// As its Stop.
+		if h.AgentID != "" {
+			return
+		}
+		h.noteTurn()
+		h.failed(h.told(), h.Last)
+		h.usageReport()
+		h.printState("error", "")
+		h.turnClose()
+		h.sessTurn("idle", "")
+	}
+}
+
+// --- its answers --------------------------------------------------------------------------------
+
+func (claude) waitKey() string                             { return "claude_wait" }
+func (claude) undecided(*Hook) string                      { return "" }
+func (claude) sequences() bool                             { return true }
+func (claude) others(*Hook, string) (ids, settle []string) { return nil, nil }
+func (claude) cut() string                                 { return "gone" }
+
+func (claude) questions() askFields {
+	return askFields{path: "tool_input.questions", q: "question", label: "label", free: true, object: true}
+}
+
+// shown: its session file tells of the window (claudeWindow).
+func (claude) shown(h *Hook, pid int, _ string) standing {
+	w := &claudeWindow{h: h, pid: pid}
+	w.setMark()
+	return w
+}
+
+// A reason the user typed, wrapped as Claude Code reads a user's rejection: a bare
+// reason is read as script output and ignored [measured].
+const claudeDeny = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). To tell you how to proceed, the user said:\\n"
+
+func (claude) give(h *Hook, c choice) string {
+	switch c.act {
+	case "allow":
+		return h.permissionOutput(field("behavior", "allow"))
+	case "deny":
+		return h.permissionOutput(field("behavior", "deny") + "," + field("message", denied))
+	case "allow_scope":
+		if s := jsonx.RawSpan(h.input, "permission_suggestions."+strconv.Itoa(c.orig)); s != "" {
+			return h.permissionOutput(field("behavior", "allow") + ",\"updatedPermissions\":[" + s + "]")
+		}
+	case "deny_reason", "plan_refine":
+		return h.permissionOutput(field("behavior", "deny") + "," + field("message", claudeDeny+c.reason))
+	case "answer":
+		if s := jsonx.RawSpan(h.input, "tool_input.questions"); s != "" && c.answers != "" {
+			return h.permissionOutput(field("behavior", "allow") + ",\"updatedInput\":{\"questions\":" + s + ",\"answers\":" + c.answers + "}")
+		}
+	case "plan_approve":
+		if s := jsonx.RawSpan(h.input, "tool_input"); s != "" {
+			if c.mode == "accept_edits" {
+				s += ",\"updatedPermissions\":[{\"type\":\"setMode\",\"mode\":\"acceptEdits\",\"destination\":\"session\"}]"
+			}
+			return h.permissionOutput(field("behavior", "allow") + ",\"updatedInput\":" + s)
+		}
+	}
+	return ""
+}
+
+// --- what is known of its sessions ---------------------------------------------------------------
+
+func (claude) version(h *Hook) (v, src string)                  { return lastVersion(h.recTail(), false), "transcript" }
+func (claude) config() (name, usual string)                     { return "CLAUDE_CONFIG_DIR", "" }
+func (claude) mode(h *Hook) string                              { return h.PMode }
+func (claude) used(h *Hook) (u *usageLine, cost string)         { return h.claudeUsage(), "" }
+func (claude) startedBy(h *Hook) (report string)                { return h.startedUsual() }
+func (claude) endedBy(*Hook)                                    {}
+func (claude) speaks() bool                                     { return true }
+func (claude) titles() bool                                     { return true }
+func (claude) lists() (tasks, schedules string)                 { return "background_tasks", "session_crons" }
+func (claude) doneWait() int64                                  { return 3 }
+func (claude) opens(string) (turn string, is bool)              { return "", false }
+func (claude) verdict(string, string, int64, int64) turnVerdict { return turnVerdict{} }
+func (claude) records(*Hook, string) bool                       { return true }
+func (claude) served() bool                                     { return false }
+
+func (claude) model(h *Hook) (m, e string) {
+	pick(&m, &e, h.In.Model, h.In.Effort)
+	before, since := h.claudeRecord()
+	om, oe, _ := claudeModel(before)
+	tm, te, set := claudeModel(since)
+	if m == "" && tm == "" && om == "" {
+		// No request and no /model in the record yet: what the session was last told to run.
+		m, set = h.toldModel()
+	}
+	if m == "" {
+		// No model in the input: the transcript's last word on it, and its effort.
+		m = tm
+		first(&e, te)
+		first(&m, om)
+	}
+	// SessionStart and PostModelSwitch name the model just set: an effort set since this
+	// process began goes on with it, else it has the one Claude Code starts it with, then
+	// the transcript's, of the same model only (a session without a transcript is new).
+	first(&e, set)
+	if e == "" && m != "" {
+		e = claudeEffort(m, h.DirV)
+	}
+	if sameModel(m, tm) {
+		first(&e, te)
+	}
+	if sameModel(m, om) {
+		first(&e, oe)
+	}
+	h.keepModel(m, e)
+	return m, e
+}
+
+func (claude) title(h *Hook) string {
+	return lastNamed(inputFile(h.TPath), "\"type\":\"ai-title\"", "aiTitle")
+}
+
+func (claude) usedIn() func(h *Hook, dir, sid, file string) (*usageLine, string) {
+	return func(h *Hook, _, sid, file string) (*usageLine, string) {
+		n, model, ok := usage.Claude(file)
+		if !ok {
+			return nil, ""
+		}
+		u := &usageLine{ctx: n, src: "transcript"}
+		u.claudeWin(model, sys.Line(h.run(sidKey(sid)+".win"), 1))
+		return u, ""
+	}
+}
+
+// joins: a report with another prompt_id starts a turn, because the open one ended without a hook (Esc runs
+// none [measured]).
+func (claude) joins(id, was string) bool { return id == "" || was == "" || id == was }
+
+func (claude) probe() *probe {
+	return &probe{
+		login: ".credentials.json",
+		at: func(e event) (ask, heal bool) {
+			switch e {
+			case evStop, evFail:
+				return true, false
+			case evStart, evPrompt, evToolEnd, evToolFail, evCompact, evSwitch:
+				return true, true
+			}
+			return false, false
+		},
+		start: func(h *Hook, exe string, t *talk) (*exec.Cmd, error) {
+			t.say = "{\"type\":\"control_request\",\"request_id\":\"1\",\"request\":{\"subtype\":\"get_usage\",\"skip_behaviors\":true}}\n"
+			t.is = func(l string) bool { return strings.Contains(l, "\"type\":\"control_response\"") }
+			return probeCmd(h, exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--safe-mode",
+				"--strict-mcp-config", "--no-session-persistence", "--include-hook-events")
+		},
+		read: func(h *Hook, t *talk, ended bool) (usage.Report, string) { return t.line(h, ended, usage.ClaudeAnswer) },
+	}
+}
+
+// speaks7501: Claude Code 2.1.295+ reports itself through OSC 7501, and SimpleTerm then
+// follows that. It drops a hook's OSC 7501, so the hook writes a pause as one more OSC 9
+// value after the state (if/terminal-signals-bg). A guess from the environment and the
+// transcript's version.
+func (h *Hook) speaks7501() bool {
+	if os.Getenv("TMUX") != "" || os.Getenv("STY") != "" {
+		return false
+	}
+	switch strings.ToLower(os.Getenv("CLAUDE_CODE_DISABLE_TERMINAL_TITLE")) {
+	case "", "0", "false":
+	default:
+		return false
+	}
+	f := inputFile(h.TPath)
+	if f == "" {
+		return false
+	}
+	s, cut, _ := sys.Tail(f, 65536)
+	v := strings.Split(lastVersion(s, cut), ".")
+	if len(v) < 3 {
+		return false
+	}
+	var n [3]int
+	for k := range n {
+		var err error
+		if n[k], err = strconv.Atoi(v[k]); err != nil {
+			return false
+		}
+	}
+	return n[0] > 2 || (n[0] == 2 && (n[1] > 1 || (n[1] == 1 && n[2] >= 295)))
+}
+
+func (h *Hook) askLater(j *Job) {
+	time.Sleep(time.Duration(j.N) * time.Second)
+	if !h.askOnce() {
+		return
+	}
+	h.keepAlert(h.Rid, "c "+h.ToolUseID)
+	h.deliver(&Job{Ev: h.newEvent("question", h.Rid), Scope: "all", Hold: h.holdRelays("question", h.Rid)})
+}
+
+func (claude) work(h *Hook, j *Job) {
+	if j.Kind == "askpre" {
+		h.askLater(j)
+	}
+}
+
+func (claude) signals(h *Hook) bool { return h.speaks7501() }

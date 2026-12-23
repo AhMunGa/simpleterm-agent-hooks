@@ -230,7 +230,7 @@ func askRequest(t *testing.T, ls ...*reqLink) (*request, context.CancelFunc) {
 	h.RidUsed = true
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &request{h: h, ev: ev, mode: "shared", id: h.Spec.S("req.id"), win: h.Spec.S("req.win"), ctx: ctx,
-		got: make(chan gotVerdict, 4*links.Max), w: &claudeWindow{h: h}, links: ls, deadline: time.Now().Add(30 * time.Second)}
+		got: make(chan gotVerdict, 4*links.Max), w: untold{}, links: ls, deadline: time.Now().Add(30 * time.Second)}
 	return r, cancel
 }
 

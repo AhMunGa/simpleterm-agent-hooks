@@ -177,7 +177,7 @@ func alertRun(in alertIn) (out alertOut) {
 		}
 	}()
 	mine := func(l *alertLine) bool { return l.session && l.agent == in.agent }
-	tied := in.mk != "-" && in.agent != "opencode" && !in.bg
+	tied := in.mk != "-" && !servedApp(in.agent) && !in.bg
 	s, next, pane := -1, -1, -1
 	if in.sid != "" {
 		for i, l := range ls {
@@ -428,7 +428,7 @@ func (h *Hook) alertPass(f string, move, clean, refresh, write bool) bool {
 	return true
 }
 
-func (h *Hook) starts() bool { return h.Event == "SessionStart" || h.Event == "sessionStart" }
+func (h *Hook) starts() bool { return h.Ev == evStart }
 
 // alertSync, once a run and before a level is read: the moves of
 // if/session-alerts-hook#continuity, the refresh, and at a session start the cleanup.
@@ -438,12 +438,12 @@ func (h *Hook) alertSync() {
 	}
 	h.Al.Synced = true
 	h.Al.Mk = h.alertMarker()
-	move, refresh, clean := h.App != "opencode" && !h.Al.Bg && h.Al.Sid != "", true, false
-	switch h.Event {
-	case "SessionStart", "sessionStart":
+	move, refresh, clean := !h.agent().served() && !h.Al.Bg && h.Al.Sid != "", true, false
+	switch h.Ev {
+	case evStart:
 		clean = true
-	case "UserPromptSubmit", "userPromptSubmitted": // a resume: its .ended goes
-	case "SessionEnd", "sessionEnd":
+	case evPrompt: // a resume: its .ended goes
+	case evEnd:
 		move, refresh = false, false
 	default:
 		if h.Al.Sid != "" && sys.IsFile(filepath.Join(h.StDir, "sessions", h.App, recName(h.Al.Sid)+".ended")) {

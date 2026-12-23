@@ -5,9 +5,13 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"strconv"
+	"time"
 
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
 // StandIn is a stand-in agent of the tests (SIMPLETERM_HOOK_TEST=1 in a test build only): this
@@ -84,7 +88,7 @@ func TestMode(mode, agent string, a []string) {
 			h.print("ask")
 		}
 	case "planfp":
-		h.print(planPrint(arg(0)))
+		h.print(wire.Sha256(jsonx.Decode(arg(0))))
 	case "alerts":
 		h.Al.Sid, h.Al.Bg = arg(0), arg(1) == "1"
 		h.Al.Mk = h.alertMarker()
@@ -96,4 +100,11 @@ func TestMode(mode, agent string, a []string) {
 	default:
 		_, _ = os.Stderr.WriteString("unknown test mode\n")
 	}
+}
+
+func testSeconds(name string, def float64) time.Duration {
+	if v, err := strconv.ParseFloat(sys.TestEnv(name), 64); err == nil && v > 0 {
+		def = v
+	}
+	return time.Duration(def * float64(time.Second))
 }

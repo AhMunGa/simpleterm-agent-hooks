@@ -165,7 +165,7 @@ func TestAsksBesideAnother(t *testing.T) {
 	seatProcs(t, func(int) string { return "claude-code" }, func() int { return 7 })
 	as := func(sid, event string) *Hook {
 		k := *h
-		k.RawSid, k.Sid, k.Al.Sid, k.Event, k.T0 = sid, sid, sid, event, time.Now().Add(time.Minute)
+		k.RawSid, k.Sid, k.Al.Sid, k.Ev, k.T0 = sid, sid, sid, usualEvents[event], time.Now().Add(time.Minute)
 		return &k
 	}
 	for _, sid := range []string{"s1", "s2"} {
@@ -190,22 +190,20 @@ func TestAsksBesideAnother(t *testing.T) {
 
 // As a session ends it is told of neither as one that alerts nor as one that lives.
 func TestEndedIsGone(t *testing.T) {
-	for _, end := range []string{"SessionEnd", "sessionEnd"} {
-		h := seatRun(t)
-		h.Began, h.BeganSign, h.Al.Sid, h.Event, h.T0 = true, tabid.Person, h.RawSid, "UserPromptSubmit", time.Now().Add(time.Minute)
-		seatProcs(t, func(int) string { return "claude-code" }, func() int { return 7 })
-		h.placeSeen(true)
-		h.spokenTo(tabid.Person)
-		h.alertLevel(false, false, false)
-		if bells, live := h.bells(), h.live(); len(bells) != 1 || len(live) != 1 {
-			t.Fatalf("before %s: %q, %q", end, bellTexts(bells), live)
-		}
-		h.Event = end
-		h.placeLeft()
-		h.alertLevel(false, false, false)
-		if bells, live := h.bells(), h.live(); len(bells) != 0 || len(live) != 0 {
-			t.Errorf("at %s: %q, %q", end, bellTexts(bells), live)
-		}
+	h := seatRun(t)
+	h.Began, h.BeganSign, h.Al.Sid, h.Ev, h.T0 = true, tabid.Person, h.RawSid, evPrompt, time.Now().Add(time.Minute)
+	seatProcs(t, func(int) string { return "claude-code" }, func() int { return 7 })
+	h.placeSeen(true)
+	h.spokenTo(tabid.Person)
+	h.alertLevel(false, false, false)
+	if bells, live := h.bells(), h.live(); len(bells) != 1 || len(live) != 1 {
+		t.Fatalf("before its end: %q, %q", bellTexts(bells), live)
+	}
+	h.Ev = evEnd
+	h.placeLeft()
+	h.alertLevel(false, false, false)
+	if bells, live := h.bells(), h.live(); len(bells) != 0 || len(live) != 0 {
+		t.Errorf("at its end: %q, %q", bellTexts(bells), live)
 	}
 }
 
@@ -223,7 +221,7 @@ func TestNobodyTalks(t *testing.T) {
 		h := seatRun(t)
 		origin = func(*Hook) tabid.Origin { return c.o }
 		seatProcs(t, func(int) string { return "claude-code" }, func() int { return 7 })
-		h.Began, h.BeganAt, h.Event, h.Prompt = true, "terminal", "UserPromptSubmit", "go on"
+		h.Began, h.BeganAt, h.Ev, h.Prompt = true, "terminal", evPrompt, "go on"
 		h.placeSeen(true)
 		h.sessTurn("running", h.Prompt)
 		h.App, h.Al.Sid = "", ""
@@ -297,22 +295,18 @@ func TestDoing(t *testing.T) {
 			h := seatRun(t)
 			seatProcs(t, func(int) string { return c.agent }, func() int { return 0 })
 			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
-			for name, app := range apps {
-				if agents[name] == nil || app != c.agent {
-					continue
+			name, _ := byApp(c.agent)
+			h.Agent, h.AwSid, h.AwWho, h.Links = name, "s1", "m", nil
+			if c.asks {
+				h.Tool = "Bash"
+				h.ask(name + "_perm")
+				h.wait("permission", "shared")
+				fs, _ := filepath.Glob(h.run("aw." + name + ".s1.m.*"))
+				if len(fs) != 1 {
+					t.Fatalf("%d records of the request", len(fs))
 				}
-				h.Agent, h.AwSid, h.AwWho, h.Links = name, "s1", "m", nil
-				if c.asks {
-					h.Tool = "Bash"
-					h.ask(name + "_perm")
-					h.wait("permission", "shared")
-					fs, _ := filepath.Glob(h.run("aw." + name + ".s1.m.*"))
-					if len(fs) != 1 {
-						t.Fatalf("%d records of the request", len(fs))
-					}
-					at := time.Unix(h.Now-60, 0)
-					_ = os.Chtimes(fs[0], at, at)
-				}
+				at := time.Unix(h.Now-60, 0)
+				_ = os.Chtimes(fs[0], at, at)
 			}
 			switch f := filepath.Join(t.TempDir(), "rollout.jsonl"); c.agent {
 			case "claude-code":
@@ -344,7 +338,7 @@ func putFile(t *testing.T, f, text string) {
 // stays: a later event can come when the only screen is another session's.
 func TestBeganBehindServer(t *testing.T) {
 	h := seatRun(t)
-	h.Agent, h.App, h.Event, h.Tab = "codex", "codex", "PostToolUse", &tabid.Tab{St: "c", Why: "daemon", Daemon: true}
+	h.Agent, h.App, h.Ev, h.Tab = "codex", "codex", evToolEnd, &tabid.Tab{St: "c", Why: "daemon", Daemon: true}
 	h.Began = false
 	if at, _ := h.began(); at != "" {
 		t.Errorf("nothing is known, and it began in %q", at)
@@ -447,7 +441,7 @@ func TestAgyPrompt(t *testing.T) {
 			if err := os.WriteFile(f, []byte(c.record+"\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			h.Agent, h.App, h.Event, h.In.Invocation = "agy", "antigravity", "PreInvocation", "0"
+			h.Agent, h.App, h.Ev, h.In.Invocation = "agy", "antigravity", evModelStart, "0"
 			h.TPath = strings.ReplaceAll(f, "\\", "\\\\")
 			h.Began, h.BeganSign, h.T0 = true, tabid.Person, time.Now()
 			h.handle()
@@ -469,7 +463,7 @@ func TestPlaceSeen(t *testing.T) {
 	h.Began, h.BeganAt = true, "terminal"
 	event := func(name string) string {
 		k := *h
-		k.Event, k.T0 = name, time.Now().Add(time.Minute)
+		k.Ev, k.T0 = usualEvents[name], time.Now().Add(time.Minute)
 		k.handle()
 		return strings.TrimSpace(sys.Line(live(), 1))
 	}

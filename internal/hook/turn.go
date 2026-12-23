@@ -1,7 +1,6 @@
 package hook
 
 import (
-	"bytes"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -139,31 +138,6 @@ func (h *Hook) turnCleanup() {
 	}
 }
 
-// Claude Code's /clear, /resume and /branch go on in the same process, on the same
-// screen, under a new session id. A pause still on the screen goes to the new session,
-// whose first turn then says bg_clear. The hand-over is named by the folder and taken
-// within two minutes.
-func (h *Hook) bgHandOut() {
-	m := h.run(h.Sid + ".bgclr")
-	if h.Agent == "claude" && (h.Reason == "clear" || h.Reason == "resume") && sys.IsFile(m) {
-		if sys.Write(h.run("bgclr."+wire.Key(h.Cwd)), "") == nil {
-			_ = sys.Remove(m)
-		}
-	}
-}
-
-func (h *Hook) bgHandIn() {
-	f := h.run("bgclr." + wire.Key(h.Cwd))
-	a, ok := sys.Age(f)
-	if h.Agent != "claude" || !ok || (h.Src != "clear" && h.Src != "resume" && h.Src != "fork") {
-		return
-	}
-	if a < 2*time.Minute {
-		_ = sys.Write(h.run(h.Sid+".bgclr"), "")
-	}
-	_ = sys.Remove(f)
-}
-
 // --- who started a turn ----------------------------------------------------------------------
 
 func (h *Hook) listed(ext, v string) bool {
@@ -190,74 +164,10 @@ func hasAny(s string, pre ...string) bool {
 }
 
 // promptOrigin tells who started the turn: user (or we cannot tell), task (background
-// work reporting back), schedule, agent. Claude Code names it in source; where that is
-// missing (2.1.316) the prompt itself, or the prompt of a wake-up listed at the last
-// Stop, says so. Grok Build: the prompt id of a turn it starts itself begins with a
-// fixed word (static, 1.0.70). Copilot: a scheduled prompt starts with [Scheduled
-// prompt #<id>] (measured 1.0.109).
+// work reporting back), schedule, agent.
 func (h *Hook) promptOrigin() {
-	const notif = "<task-notification>"
 	h.PromptBy, h.PromptSched, h.PromptReport = "user", "", false
-	report := ""
-	switch h.Agent {
-	case "grok":
-		id := h.PromptID
-		switch {
-		case hasAny(id, "task-completed-", "subagent-completed-"):
-			h.PromptBy, h.PromptReport = "task", true
-			_, report, _ = strings.Cut(id, "-completed-")
-		case hasAny(id, "bash-completed-", "monitor-completed-", "workflow-completed-"):
-			h.PromptBy = "task"
-		case hasAny(id, "scheduler-fired-"):
-			h.PromptBy = "schedule"
-		case hasAny(id, "parent-agent-message-", "parent-message-", "notifications-", "goal-summary-", "goal-classifier-nudge-", "plan-resume-"):
-			h.PromptBy = "agent"
-		}
-		// Grok 1.0.77 runs each scheduled run as a background subagent: the turn its
-		// result opens says how to drop the schedule, scheduler_delete("<id>") (the quotes
-		// may still be escaped). Its Stop decides.
-		if hasAny(id, "subagent-completed-") {
-			if _, r, ok := strings.Cut(h.Prompt, "scheduler_delete("); ok {
-				if r, ok = strings.CutPrefix(strings.TrimPrefix(r, "\\"), "\""); ok {
-					if k := strings.IndexAny(r, "\"\\"); k >= 0 {
-						r = r[:k]
-					}
-					if wire.IsID(r) && !strings.Contains(r, ":") {
-						h.PromptSched = r
-					}
-				}
-			}
-		}
-	case "copilot":
-		if hasAny(h.Prompt, "<system_notification>") {
-			h.PromptBy = "task"
-		} else if hasAny(h.Prompt, "[Scheduled prompt #") {
-			h.PromptBy = "schedule"
-		}
-	default:
-		h.PromptReport = hasAny(h.Prompt, notif)
-		switch h.Src {
-		case "user", "sdk":
-		case "loop_wakeup", "schedule_wakeup":
-			h.PromptBy = "schedule"
-		case "poll_event":
-			h.PromptBy = "task"
-		case "":
-			switch {
-			case h.PromptReport:
-				h.PromptBy = "task"
-			case hasAny(h.Prompt, "<agent-message "):
-				h.PromptBy = "agent"
-			case hasAny(h.Prompt, "<<autonomous-loop"), h.Prompt != "" && h.listed(".crons", promptSum(h.Prompt)):
-				h.PromptBy = "schedule"
-			}
-		default:
-			h.PromptBy = "agent"
-		}
-		if h.PromptReport {
-			report = between(h.Prompt, "<task-id>", "</task-id>")
-		}
-	}
+	report := h.agent().startedBy(h)
 	// A report on work a scheduled turn started is the schedule's turn too
 	// (if/hook-events-background#background).
 	if (h.PromptBy == "task" || h.PromptBy == "agent") && wire.IsID(report) && h.listed(".schedtasks", report) {
@@ -265,21 +175,45 @@ func (h *Hook) promptOrigin() {
 	}
 }
 
+// startedUsual tells who started the turn as Claude Code names it in source; where that is missing (2.1.316)
+// the prompt itself, or the prompt of a wake-up listed at the last Stop, says so.
+func (h *Hook) startedUsual() (report string) {
+	h.PromptReport = hasAny(h.Prompt, "<task-notification>")
+	switch h.Src {
+	case "user", "sdk":
+	case "loop_wakeup", "schedule_wakeup":
+		h.PromptBy = "schedule"
+	case "poll_event":
+		h.PromptBy = "task"
+	case "":
+		switch {
+		case h.PromptReport:
+			h.PromptBy = "task"
+		case hasAny(h.Prompt, "<agent-message "):
+			h.PromptBy = "agent"
+		case hasAny(h.Prompt, "<<autonomous-loop"), h.Prompt != "" && h.listed(".crons", promptSum(h.Prompt)):
+			h.PromptBy = "schedule"
+		}
+	default:
+		h.PromptBy = "agent"
+	}
+	if h.PromptReport {
+		report = between(h.Prompt, "<task-id>", "</task-id>")
+	}
+	return report
+}
+
 // turnMark writes <session>.turn: line 1 who started this turn, 2 the ids of the
 // background tasks that already ran, 3 the schedule the prompt names, 4 open until the
 // turn ends, 5 the id of the prompt that started it. A report prompt that comes while
-// the turn is open does not start one. Claude Code only: a report
-// with another prompt_id does, because the open turn ended without a hook (Esc runs
-// none [measured]).
+// the turn is open does not start one, where the agent says so (joins).
 func (h *Hook) turnMark() {
 	f, id := h.run(h.Sid+".turn"), ""
 	if wire.IsID(h.Tid) {
 		id = h.Tid
 	}
-	if h.PromptReport && (h.Agent == "claude" || h.Agent == "grok") && sys.Line(f, 4) == "open" {
-		if was := sys.Line(f, 5); h.Agent == "grok" || id == "" || was == "" || id == was {
-			return
-		}
+	if h.PromptReport && sys.Line(f, 4) == "open" && h.agent().joins(id, sys.Line(f, 5)) {
+		return
 	}
 	_ = sys.Write(f, h.PromptBy+"\n"+sys.Line(h.run(h.Sid+".stopids"), 1)+"\n"+h.PromptSched+"\nopen\n"+id+"\n")
 }
@@ -323,8 +257,7 @@ func (h *Hook) turnParams(end, asks string, late bool) []wire.Param {
 		}
 	}
 	ps = at(ps, "asks", asks)
-	// OpenCode's Last is the session's title, not the last message.
-	if h.Agent != "opencode" {
+	if h.agent().speaks() {
 		last := h.TLast
 		if last == "" {
 			last = h.Last
@@ -337,10 +270,7 @@ func (h *Hook) turnParams(end, asks string, late bool) []wire.Param {
 	if h.StopAct {
 		ps = at(ps, "hook", "true")
 	}
-	bg, cron := "background_tasks", "session_crons"
-	if h.Agent == "grok" {
-		bg, cron = "backgroundTasks", "sessionCrons"
-	}
+	bg, cron := h.agent().lists()
 	var svc []string
 	for _, t := range h.BG {
 		if t.Svc {
@@ -433,38 +363,6 @@ func (h *Hook) bgSummary() string {
 	return jsonx.Trim(s, 80, 320)
 }
 
-// speaks7501: Claude Code 2.1.295+ reports itself through OSC 7501, and SimpleTerm then
-// follows that. It drops a hook's OSC 7501, so the hook writes a pause as one more OSC 9
-// value after the state (if/terminal-signals-bg). A guess from the environment and the
-// transcript's version.
-func (h *Hook) speaks7501() bool {
-	if os.Getenv("TMUX") != "" || os.Getenv("STY") != "" {
-		return false
-	}
-	switch strings.ToLower(os.Getenv("CLAUDE_CODE_DISABLE_TERMINAL_TITLE")) {
-	case "", "0", "false":
-	default:
-		return false
-	}
-	f := inputFile(h.TPath)
-	if f == "" {
-		return false
-	}
-	s, cut, _ := sys.Tail(f, 65536)
-	v := strings.Split(lastVersion(s, cut), ".")
-	if len(v) < 3 {
-		return false
-	}
-	var n [3]int
-	for k := range n {
-		var err error
-		if n[k], err = strconv.Atoi(v[k]); err != nil {
-			return false
-		}
-	}
-	return n[0] > 2 || (n[0] == 2 && (n[1] > 1 || (n[1] == 1 && n[2] >= 295)))
-}
-
 // bgPause: the turn ended and the agent waits for background work or a schedule. Not
 // done: the state says background (or scheduled), unless the last message asks the user
 // something: then the user is told, as question. <session>.bg holds meanwhile: line 1
@@ -476,7 +374,7 @@ func (h *Hook) bgPause(ask bool) {
 	if ask {
 		msg, mark = jsonx.Trim(h.Last, 80, 320), "ask"
 	}
-	if h.inTab() && h.speaks7501() {
+	if h.inTab() && h.agent().signals(h) {
 		flag, h.BgVal = "screen", "bg_working"
 		if ask {
 			h.BgVal = "bg_question"
@@ -549,61 +447,24 @@ func (h *Hook) doneLater() {
 	h.later(Job{Kind: "done", N: w, A: []string{h.Rid}})
 }
 
-// lateDone is the child's side of doneLater, bgLater and goalLater: the event is made
-// then (a link refuses events more than 5 minutes old).
+// lateDone is the child's side of doneLater and bgLater: the event is made then (a link refuses events more
+// than 5 minutes old).
 func (h *Hook) lateDone(j *Job) {
 	f, line := h.run(h.Sid+".pend"), 1
-	switch j.Kind {
-	case "bgdone":
+	if j.Kind == "bgdone" {
 		f, line = h.run(h.Sid+".bg"), 3
-	case "goal":
-		f = h.run(h.Sid + ".goal")
 	}
+	h.doneUnless(j, f, line, func() bool { return false })
+}
+
+// doneUnless sends the done of job j when its time is over, unless its mark (line of file f) went before or
+// the agent went on.
+func (h *Hook) doneUnless(j *Job, f string, line int, on func() bool) {
 	mine := func() bool { return sys.Line(f, line) == j.A[0] }
 	// A wait of minutes ends early when it is over.
-	if !sys.Sleep(time.Duration(j.N)*time.Second, 15*time.Second, mine) {
-		return
-	}
-	if j.Kind == "goal" {
-		// Codex started the goal's next turn.
-		off, _ := sys.Uint(j.A[2])
-		if s, _ := sys.From(j.A[1], off, 16<<20); strings.Contains(s, "\"type\":\"task_started\"") {
-			return
-		}
-	}
-	if sys.Remove(f) == nil {
+	if sys.Sleep(time.Duration(j.N)*time.Second, 15*time.Second, mine) && !on() && sys.Remove(f) == nil {
 		h.sendAgain("done", "all")
 	}
-}
-
-// goalActive: while a Codex /goal is active Codex starts the next turn itself, and each
-// turn ends with a Stop; the turns between are not done (measured with 0.165.0).
-func goalActive(rollout string) bool {
-	active, called := false, false
-	sys.EachLine(rollout, func(l []byte) {
-		if bytes.Contains(l, []byte("\"type\":\"thread_goal_updated\"")) {
-			active, called = bytes.Contains(l, []byte("\"status\":\"active\"")), false
-		} else if bytes.Contains(l, []byte("\"name\":\"update_goal\"")) {
-			called = true
-		}
-	})
-	return active && !called
-}
-
-// goalLater: a goal can also end without a trace in the rollout, and then no next turn
-// starts. Codex starts one within milliseconds [measured]: if none started
-// codex_goal_check seconds after this Stop, the turn was the last and done goes then.
-func (h *Hook) goalLater(rollout string) {
-	off := sys.Size(rollout)
-	if len(h.Links) == 0 || off < 0 {
-		return
-	}
-	c := h.fork()
-	c.MsgF, c.TGoal = c.Last, ""
-	c.prep(c.turnParams("done", "", false))
-	_ = sys.Write(h.run(h.Sid+".goal"), h.Rid+"\n")
-	c.later(Job{Kind: "goal", N: h.confSecs("codex_goal_check"), A: []string{h.Rid, rollout, itoa(off)}})
-	h.adopt(c)
 }
 
 // stopDone is the done of the turn that just ended (what: what still runs, if anything).
@@ -683,20 +544,9 @@ func (h *Hook) stopFlow() {
 	if h.TurnBy == "task" && sched != "" && (has(h.Crons.IDs, sched) || h.listed(".cronids", sched)) {
 		h.TurnBy = "schedule"
 	}
+	h.agent().endedBy(h)
 	user := h.TurnBy == "" || h.TurnBy == "user"
 	writeOrRemove(h.run(h.Sid+".cronids"), strings.Join(h.Crons.IDs, " "))
-	if h.Agent == "copilot" {
-		// A prompt that starts like a scheduled one is a person's when the session's last
-		// user.message has no schedule-<id> source.
-		if r, ok := strings.CutPrefix(strings.TrimPrefix(h.Cop.Src, ":"), "schedule-"); h.TurnBy == "schedule" && h.Cop.Src != "" &&
-			(!ok || r == "" || !jsonx.IsDigits(r[:1])) {
-			h.TurnBy, user = "user", true
-		}
-		// The work a notification reports on may be a scheduled turn's.
-		if h.TurnBy == "task" && h.listed(".schedtasks", h.Cop.Rep) {
-			h.TurnBy = "schedule"
-		}
-	}
 	var ids []string
 	old, services := len(h.BG) > 0, true
 	for _, t := range h.BG {
@@ -714,7 +564,7 @@ func (h *Hook) stopFlow() {
 	writeOrRemove(h.run(h.Sid+".crons"), sums)
 	h.schedTasks(ids)
 	h.Asks = ""
-	if h.Agent != "opencode" {
+	if h.agent().speaks() {
 		h.Asks = strconv.FormatBool(asksUser(h.Last))
 	}
 	n, what := len(h.BG), ""
@@ -735,13 +585,6 @@ func (h *Hook) stopFlow() {
 	h.turnCleanup()
 }
 
-// titleReply: the Stop of a hidden turn that names the thread (Codex) is no turn end. For
-// Claude Code there is no evidence that one comes, but its Stop is checked too.
-func (h *Hook) titleReply() bool {
-	r := strings.TrimLeft(h.Last, " ")
-	return h.Event == "Stop" && (h.Agent == "codex" || h.Agent == "claude") && (strings.HasPrefix(r, "{\\\"title\\\":") || strings.HasPrefix(r, "{\"title\":"))
-}
-
 // turnOther is true when the event names a turn other than the one the mark has: the
 // report of a cancelled turn that came after the next turn had started (Grok Build
 // 1.0.77 documents that it can).
@@ -751,4 +594,11 @@ func (h *Hook) turnOther() bool {
 	}
 	t := sys.Line(h.run(h.Sid+".turn"), 5)
 	return t != "" && t != h.Tid
+}
+
+// titleReply: the Stop of a hidden turn that names the thread (Codex) is no turn end. For
+// Claude Code there is no evidence that one comes, but its Stop is checked too.
+func (h *Hook) titleReply() bool {
+	r := strings.TrimLeft(h.Last, " ")
+	return h.Ev == evStop && h.agent().titles() && (strings.HasPrefix(r, "{\\\"title\\\":") || strings.HasPrefix(r, "{\"title\":"))
 }

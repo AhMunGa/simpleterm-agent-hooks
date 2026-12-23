@@ -18,7 +18,7 @@ import (
 func waitHook(t *testing.T) (*Hook, string, string) {
 	t.Helper()
 	h, _ := deliverHome(t, map[string]*fakeLink{"t1": newFake(t), "ra": newFake(t)})
-	h.AwSid, h.AwWho, h.Event = "s1", "m", "Stop"
+	h.AwSid, h.AwWho, h.Ev = "s1", "m", evStop
 	sp := wire.Spec{Lines: []jsonx.Line{{P: "req", T: 'o'}, {P: "req.id", T: 's', V: "st-" + h.Rid}}}
 	h.Spec = &sp
 	return h, h.Links[0], h.Links[1]
@@ -52,7 +52,7 @@ func TestWaitEndsReachTunnels(t *testing.T) {
 	t.Run("session end", func(t *testing.T) {
 		h, tun, relay := waitHook(t)
 		h.keepAlert(h.Rid, "n")
-		h.Event = "SessionEnd"
+		h.Ev = evEnd
 		h.endWaits("gone", false, "")
 		if got := endsOf(t, h); len(got) != 2 || !strings.HasPrefix(got[tun], "gone ") || !strings.HasPrefix(got[relay], "gone ") {
 			t.Errorf("ends %v", got)

@@ -182,13 +182,6 @@ func planScreen(s string) (picker, ok bool) {
 	return step == 3 && strings.Trim(last, " \t") == "enter select · esc back", last != ""
 }
 
-func testSeconds(name string, def float64) time.Duration {
-	if v, err := strconv.ParseFloat(sys.TestEnv(name), 64); err == nil && v > 0 {
-		def = v
-	}
-	return time.Duration(def * float64(time.Second))
-}
-
 // planWatch reads the hook's own pane every second (tmux) or 2 (herdr) and sends terminal
 // after the picker was seen once and then missed twice in a row. It ends without a send
 // when the question ended elsewhere, a newer watch of the session took over, the picker
@@ -273,4 +266,25 @@ func (h *Hook) planWatch(rid string) {
 			return
 		}
 	}
+}
+
+// codexPlan is the plan of this turn from the rollout (item_completed with item.type
+// Plan, measured on 0.165.0), JSON-escaped.
+func (h *Hook) codexPlan(rollout string) string {
+	if rollout == "" || !wire.IsID(h.Tid) {
+		return ""
+	}
+	s, _, _ := sys.Tail(rollout, recordMax)
+	plan := ""
+	sys.Lines(s, func(l string) {
+		if !strings.Contains(l, "\"type\":\"item_completed\"") || !strings.Contains(l, "\"turn_id\":\""+h.Tid+"\"") {
+			return
+		}
+		if k := strings.Index(l, "\"item\":{\"type\":\"Plan\""); k >= 0 {
+			if t := jsonx.Str(l[k:], "text"); t != "" {
+				plan = t
+			}
+		}
+	})
+	return plan
 }

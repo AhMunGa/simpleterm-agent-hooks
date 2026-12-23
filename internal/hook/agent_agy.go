@@ -1,13 +1,21 @@
 package hook
 
 import (
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/fault"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
@@ -21,14 +29,16 @@ import (
 // its turn beside it. The screen is only tested; it is never stored, logged or sent.
 type agy struct{}
 
+func (agy) app() string { return "antigravity" }
+
 // Every call comes under its own conversation.
 func (agy) asks(*Hook) []subAsker { return nil }
 
 func (agy) ends(h *Hook) ending {
-	switch h.Event {
-	case "PreToolUse", "PreInvocation":
+	switch h.Ev {
+	case evToolStart, evModelStart:
 		return ending{what: endTurn, out: "terminal"}
-	case "PostToolUse":
+	case evToolEnd:
 		return ending{}
 	}
 	return endsUsual(h)
@@ -38,7 +48,7 @@ func (agy) handed(*Hook) string { return "n" }
 
 // doing: Esc cancels its step, and runs no hook [measured 1.6.3].
 func (agy) doing(h *Hook, id string, _ int) (string, int64) {
-	return cutShort(h.recorded("antigravity", id), `"status":"CANCELED"`, `"type":"USER_INPUT"`, `"type":"PLANNER_RESPONSE"`), 0
+	return cutShort(h.recorded(agy{}.app(), id), `"status":"CANCELED"`, `"type":"USER_INPUT"`, `"type":"PLANNER_RESPONSE"`), 0
 }
 
 func (agy) watch(h *Hook) Watch {
@@ -161,3 +171,470 @@ func (agy) window(h *Hook, w *Watch) window {
 			return seeMine
 		}}
 }
+
+// --- its events ---------------------------------------------------------------------------------
+
+func (agy) reads() []string {
+	w := strings.Fields("conversationId toolCall.name toolCall.args.CommandLine toolCall.args.questions.0.question toolCall.args.Path " +
+		"toolCall.args.ServerName toolCall.args.ToolName toolCall.args.ArtifactMetadata.RequestFeedback terminationReason error fullyIdle " +
+		"executionNum transcriptPath lastUserInput invocationNum initialNumSteps modelName rootConversationId")
+	for k := range 8 {
+		w = append(w, "workspacePaths."+strconv.Itoa(k))
+	}
+	return w
+}
+
+// event: its hooks name their event on the command line.
+func (agy) event(h *Hook) event {
+	h.Event = h.Mode
+	return usualEvents[h.Event]
+}
+
+func (agy) begins(*Hook) bool                        { return true }
+func (agy) input(_ []string, stdin io.Reader) string { return readInput(stdin) }
+
+func (agy) foreign() bool { return false }
+
+// prompts: every call may ask, for the hook comes before its permission policy.
+func (agy) prompts(h *Hook) prompting {
+	switch {
+	case h.Ev != evToolStart && h.Ev != evToolEnd:
+		return noPrompt
+	case h.Tool == "ask_question":
+		return isPrompt
+	}
+	return mayPrompt
+}
+
+// early: PreInvocation runs before every model call; only the first of a turn is its start. A later one
+// still ends the session's kept waits (the answer to ask_question) and heals the usage entry (usageAsk).
+func (agy) early(h *Hook) reach {
+	if h.Ev != evModelStart || h.In.Invocation == "" || h.In.Invocation == "0" {
+		return reachAll
+	}
+	h.callsOver(h.AwSid+"."+h.AwWho+".", false)
+	h.usageAsk()
+	if !hasWaits(h.runDir(), "agy."+h.AwSid) {
+		return reachNone
+	}
+	return reachWaits
+}
+
+// enter: a sub-agent's hooks come under its own id (measured on 1.5.16).
+func (agy) enter(h *Hook) bool {
+	switch h.Ev {
+	case evModelStart, evStop:
+		if p := h.agyUp(); p != "" {
+			if h.Ev == evStop && h.agyLift(p) {
+				h.sendState("sub_stop", nil)
+			}
+			return false
+		}
+		// A sub-agent's first model call may come before its record has a line: no steps and
+		// no input (a person's first call has 1 and the prompt).
+		return h.Ev != evModelStart || h.In.Steps != "0" || h.In.LastInput != ""
+	case evToolStart, evToolEnd:
+		// A sub-agent's conversation (invoke_subagent) asks on its session's screen: a call of it
+		// that agy may ask about is its session's (agyCall). Nothing else of it is kept.
+		if p := h.agyUp(); p != "" {
+			return h.Ev == evToolStart && h.Tool != "write_file" && h.agyLift(p)
+		}
+	}
+	return true
+}
+
+// agyUp is the session that a sub-agent's conversation of Antigravity CLI belongs to, "" for a
+// session's own: 1.6.3 names it in every hook, an older one in the sub-agent's record.
+func (h *Hook) agyUp() string {
+	p := h.In.Root
+	if !wire.IsID(p) {
+		p = agyParent(inputFile(h.TPath))
+	}
+	if p == h.RawSid {
+		return ""
+	}
+	return p
+}
+
+// agyLift makes the hook its session's, the sub-agent named as the session's own record has it.
+func (h *Hook) agyLift(parent string) bool {
+	id := h.RawSid
+	if !h.liftTo(parent) {
+		return false
+	}
+	h.SubType = "subagent"
+	if t, ok := readAgyTurn(inputFile(strings.ReplaceAll(h.TPath, id, parent))); ok && t.agents[id] != nil {
+		h.SubName = t.agents[id].role
+		first(&t.agents[id].kind, h.SubType)
+		h.SubType = t.agents[id].kind
+	}
+	return true
+}
+
+// inWorkspace tells whether a path is inside one of Antigravity's workspace folders. One
+// with a .. part, or none given, counts as outside.
+func (h *Hook) inWorkspace(esc string) bool {
+	p := jsonx.Path(esc)
+	if p == "" || has(strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == filepath.Separator }), "..") {
+		return false
+	}
+	// (Windows: \x and C:x are not absolute, and not below the folder agy runs in either.)
+	if !filepath.IsAbs(p) && !os.IsPathSeparator(p[0]) && filepath.VolumeName(p) == "" {
+		return true
+	}
+	for _, w := range h.In.Workspaces {
+		d := jsonx.Path(w)
+		if r, err := filepath.Rel(d, p); d != "" && err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (agy) on(h *Hook) {
+	in := &h.In
+	switch h.Ev {
+	case evToolStart, evToolEnd:
+		if h.Tool == "write_file" && in.Feedback == "true" {
+			// A plan for review (RequestFeedback): the Stop that ends this turn is its review.
+			h.keepFacts("plan.", "agyplan", "toolCall.", "stepIdx")
+			return
+		}
+		if h.Ev != evToolStart {
+			return
+		}
+		switch h.Tool {
+		case "ask_question":
+			if h.SubID != "" {
+				return
+			}
+			h.MsgF = in.Question
+			h.ask("agy_ask")
+			h.keepAlert(h.Rid, "n")
+			h.alert("question")
+		case "run_command", "write_file", "edit_file", "read_file", "call_mcp_tool":
+			// This hook runs before every call, before agy's permission policy: only with
+			// agy_wait > 0 (opt-in), and then only when no tunnel answers (an app that is
+			// connected sees agy's own prompt), does a request go out and wait. Else the pane is
+			// looked at for the window (agyCall). agy asks before a read only outside the
+			// workspace.
+			if len(h.Links) == 0 || (h.Tool == "read_file" && h.inWorkspace(in.Path)) {
+				return
+			}
+			d := in.Detail
+			first(&d, in.Path)
+			if h.Tool == "call_mcp_tool" {
+				d = in.Server + "/" + in.MTool
+			}
+			h.MsgF = "approve " + h.Tool + ": " + d
+			if h.SubID != "" || h.waitCap() <= 0 {
+				h.agyCall()
+				return
+			}
+			if h.tunnelProbe() {
+				h.log("permission tunnel-answered: no request")
+				h.agyCall()
+				return
+			}
+			h.ask("agy_tool")
+			h.wait("permission", "relay")
+		}
+	case evModelStart:
+		// Antigravity has no prompt hook, and this one comes for a person's prompt, a
+		// background task's report and a scheduled run alike.
+		h.noteTurn()
+		if in.Invocation == "0" { // the turn's first model call
+			// A person's prompt stands in its record by now, the message that wakes a scheduled run
+			// not yet [measured 1.6.3]: of a turn that is not there nothing is told.
+			says := tabid.Person
+			if t, ok := readAgyTurn(inputFile(h.TPath)); ok && t.ended {
+				says = tabid.Untold
+			} else if ok {
+				h.PromptBy = t.by
+			}
+			h.spokenTo(says)
+			h.turnRuns()
+		} else {
+			h.sendState("running", nil)
+		}
+		h.sessTurn("running", in.LastInput)
+		h.usageAsk()
+	case evStop:
+		h.agyStop()
+	}
+}
+
+func (h *Hook) agyStop() {
+	in := &h.In
+	_ = sys.Remove(h.run(h.Sid + ".pend"))
+	h.noteTurn()
+	if in.Err == "null" {
+		in.Err = ""
+	}
+	if f := h.run(h.Sid + ".agyplan"); sys.IsFile(f) && in.FullyIdle != "false" && in.Err == "" {
+		// The turn ended on a plan for review: a question, decidable only on a v2 relay while
+		// no tunnel answers (if/hook-events#request-source).
+		h.addFacts(h.keptFacts("agyplan", time.Hour))
+		_ = sys.Remove(f)
+		h.MsgF = "approve plan"
+		h.ask("agy_plan")
+		h.wait("question", "agyplan")
+		h.turnEnded()
+		h.turnCleanup()
+		h.sessTurn("idle", "")
+		return
+	}
+	h.Last = ""
+	if in.Err != "" {
+		// The text is Google's API error, and no field tells the kind.
+		t, _ := readAgyTurn(inputFile(h.TPath))
+		h.TurnBy = t.by
+		h.failed(fault.Told{Text: jsonx.Decode(in.Err)}, in.Err)
+	} else if in.FullyIdle == "true" || in.FullyIdle == "false" {
+		// A turn a schedule woke rests while a schedule is left, and its last one is the quiet
+		// done of if/hook-events-scheduled#scheduled-end; any other turn with only schedules left is done.
+		t, _ := readAgyTurn(inputFile(h.TPath))
+		h.TurnBy = t.by
+		h.addFacts(append(t.crons, t.subs...))
+		h.takeTasks(append(t.crons, t.subs...))
+		h.Crons.Next = t.next
+		only := t.cmds == 0 && t.nsubs == 0 && t.sched > 0
+		switch {
+		case in.FullyIdle == "true" || (only && h.TurnBy != "schedule"):
+			h.MsgF = ""
+			h.prep(h.turnParams("done", "", false))
+			scope := "all"
+			if h.TurnBy == "schedule" {
+				scope = "tunnel"
+			}
+			h.send("done", h.Rid, scope, "", "")
+			h.turnEnded()
+		case only:
+			h.bgPause(false)
+		default:
+			// Commands that still run, or work the record does not name. A sub-agent reports
+			// back when it ends, so with one no done comes after bg_done_after; without, the
+			// wait is bounded as for a dev server.
+			for range max(t.cmds, 1-t.nsubs) {
+				h.BG = append(h.BG, bgTask{K: -1})
+			}
+			h.bgPause(false)
+		}
+	}
+	h.usageReport()
+	h.turnCleanup()
+	h.sessTurn("idle", in.LastInput)
+}
+
+// --- its answers --------------------------------------------------------------------------------
+
+func (agy) waitKey() string                             { return "agy_wait" }
+func (agy) sequences() bool                             { return false }
+func (agy) questions() askFields                        { return usualQuestions }
+func (agy) others(*Hook, string) (ids, settle []string) { return nil, nil }
+func (agy) cut() string                                 { return "gone" }
+func (agy) shown(*Hook, int, string) standing           { return untold{} }
+
+// undecided: it gets an explicit answer from every run. PreToolUse: allow, which leaves the call to its
+// permission policy; others {} (go on).
+func (agy) undecided(h *Hook) string {
+	if h.Mode == "PreToolUse" {
+		return "{\"decision\":\"allow\"}"
+	}
+	return "{}"
+}
+
+// What an Antigravity Stop hook says to go on with an approved plan.
+const agyPlanOK = "The user approved the plan in SimpleTerm. Implement it now."
+
+// give: auto_approve approves a call that would ask.
+func (agy) give(_ *Hook, c choice) string {
+	switch c.act {
+	case "allow":
+		return "{\"decision\":\"auto_approve\"}"
+	case "deny":
+		return "{\"decision\":\"deny\"," + field("reason", denied) + "}"
+	case "deny_reason":
+		return "{\"decision\":\"deny\"," + field("reason", c.reason) + "}"
+	case "plan_approve":
+		return "{\"decision\":\"continue\"," + field("reason", agyPlanOK) + "}"
+	}
+	return ""
+}
+
+// --- what is known of its sessions ---------------------------------------------------------------
+
+func (agy) version(h *Hook) (v, src string)                                   { return h.cachedVersion(h.Agent), "cache" }
+func (agy) config() (name, usual string)                                      { return "", "" }
+func (agy) mode(h *Hook) string                                               { return h.PMode }
+func (agy) title(*Hook) string                                                { return "" }
+func (agy) used(*Hook) (u *usageLine, cost string)                            { return nil, "" }
+func (agy) usedIn() func(h *Hook, dir, sid, file string) (*usageLine, string) { return nil }
+func (agy) startedBy(h *Hook) (report string)                                 { return h.startedUsual() }
+func (agy) joins(_, _ string) bool                                            { return false }
+func (agy) endedBy(*Hook)                                                     {}
+func (agy) speaks() bool                                                      { return true }
+func (agy) titles() bool                                                      { return false }
+func (agy) lists() (tasks, schedules string)                                  { return "background_tasks", "session_crons" }
+func (agy) doneWait() int64                                                   { return 0 }
+func (agy) opens(string) (turn string, is bool)                               { return "", false }
+func (agy) verdict(string, string, int64, int64) turnVerdict                  { return turnVerdict{} }
+func (agy) records(*Hook, string) bool                                        { return true }
+func (agy) served() bool                                                      { return false }
+
+func (agy) model(h *Hook) (m, e string) {
+	// Every hook's input names it (1.6.1); before that only the record.
+	if m, e = agyID(jsonx.Decode(h.In.Model)); m == "" {
+		m, e = agyModel(h.recTail())
+	}
+	return m, e
+}
+
+// probe: its login cannot be used from outside it, so nobody else asks.
+func (agy) probe() *probe {
+	return &probe{
+		only: true, able: agyAsks,
+		at: func(e event) (ask, heal bool) { return e == evStop || e == evModelStart, e == evModelStart },
+		// On macOS it has no file that could tell, so its mark ends after an hour.
+		again: func(mark string) bool {
+			a, _ := sys.Age(mark)
+			again := a > time.Hour
+			for _, f := range agyTokens() {
+				again = again || sys.Newer(f, mark)
+			}
+			return again
+		},
+		start: func(h *Hook, exe string, _ *talk) (*exec.Cmd, error) {
+			c, err := probeCmd(h, exe, "usage", "--json")
+			if err == nil {
+				err = h.agyEnv(c)
+			}
+			return c, err
+		},
+		read: func(h *Hook, t *talk, ended bool) (r usage.Report, fail string) {
+			if !ended {
+				return r, usage.Timeout
+			}
+			out, errOut := string(t.out.b), string(t.err.b)
+			return usage.AgyAnswer(out, errOut, !strings.Contains(out, "\"SUCCESS\"") && keychainLocked(), h.TS)
+		},
+	}
+}
+
+var (
+	// An agy model id ends with its effort (gemini-4-neon-xhigh).
+	reAgyID = regexp.MustCompile(`^(.+)-(none|low|medium|high|xhigh|max)$`)
+	// A prompt's <USER_SETTINGS_CHANGE>: "… setting 'Model Selection' (in backquotes) from None
+	// to Gemini 4 Neon (High). No need …", the name agy models gives it, its effort in brackets.
+	reAgySet   = regexp.MustCompile("setting `Model Selection` from .*? to (.+?)\\.(?:\\s|$)")
+	reAgyLabel = regexp.MustCompile(`(?i)^(.+?)\s*\((none|low|medium|high|xhigh|max)\)$`)
+)
+
+// agyID takes an agy model id apart: the model and the effort it ends with ("" without one).
+func agyID(id string) (model, eff string) {
+	if m := reAgyID.FindStringSubmatch(id); m != nil {
+		pick(&model, &eff, m[1], m[2])
+	} else {
+		pick(&model, &eff, id, "")
+	}
+	return model, eff
+}
+
+// agyModel is the model and effort last named in transcript_full.jsonl tail s: a reply's model
+// id, or the model a prompt switched to (SimpleTerm if/transcript-antigravity#model).
+func agyModel(s string) (model, eff string) {
+	sys.Lines(s, func(l string) {
+		switch {
+		case strings.Contains(l, "\"PLANNER_RESPONSE\""):
+			g := jsonx.GetMap(l, "type", "model")
+			if g["type"] != "PLANNER_RESPONSE" {
+				return
+			}
+			if m, e := agyID(jsonx.Decode(g["model"])); m != "" {
+				model = m
+				first(&e, eff)
+				eff = e
+			}
+		case strings.Contains(l, "Model Selection"):
+			g := jsonx.GetMap(l, "type", "content")
+			if g["type"] != "USER_INPUT" {
+				return
+			}
+			m := reAgySet.FindStringSubmatch(jsonx.Decode(g["content"]))
+			if m == nil || strings.TrimSpace(m[1]) == "None" {
+				return
+			}
+			label := strings.TrimSpace(m[1])
+			if b := reAgyLabel.FindStringSubmatch(label); b != nil {
+				pick(&model, &eff, b[1], b[2])
+			} else {
+				pick(&model, &eff, label, "")
+			}
+		}
+	})
+	return model, eff
+}
+
+var reAgyVersion = regexp.MustCompile("^([0-9]+)[.]([0-9]+)[.]([0-9]+)")
+
+// agyAsks: 1.5.22 is the first agy with usage --json. A version that is not known is never
+// started with it.
+func agyAsks(v string) bool {
+	m := reAgyVersion.FindStringSubmatch(v)
+	if m == nil {
+		return false
+	}
+	n := 0
+	for _, p := range m[1:] {
+		k, err := strconv.Atoi(p)
+		if err != nil || k > 999 {
+			return false
+		}
+		n = n*1000 + k
+	}
+	return n >= 1005022
+}
+
+// agyTokens are the files where agy keeps its login, when it keeps it in a file. Only their
+// presence and time are looked at.
+func agyTokens() (out []string) {
+	for _, d := range [...]string{".gemini/antigravity-cli", ".gemini"} {
+		es, _ := os.ReadDir(filepath.Join(sys.Home(), filepath.FromSlash(d)))
+		for _, e := range es {
+			if strings.HasSuffix(e.Name(), "-oauth-token") {
+				out = append(out, filepath.Join(sys.Home(), filepath.FromSlash(d), e.Name()))
+			}
+		}
+	}
+	return out
+}
+
+// agyEnv keeps agy's sign-in from opening a browser on the server: the commands that open one
+// fail. In an SSH session agy reads its login from a file alone; where there is none (not
+// macOS) it is not told of SSH, so that it opens the keyring the user signed in to.
+func (h *Hook) agyEnv(c *exec.Cmd) error {
+	drop, add := []string{"BROWSER", "DISPLAY", "WAYLAND_DISPLAY"}, []string{"BROWSER=false"}
+	if runtime.GOOS != "darwin" && len(agyTokens()) == 0 {
+		drop = append(drop, "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")
+	}
+	if !sys.Windows {
+		bin := filepath.Join(h.StDir, "probe", "bin")
+		if err := sys.MkPrivate(bin); err != nil {
+			return err
+		}
+		for _, n := range [...]string{"open", "xdg-open", "sensible-browser", "x-www-browser", "www-browser", "gnome-open", "wslview"} {
+			const fails = "#!/bin/sh\nexit 1\n"
+			if f := filepath.Join(bin, n); sys.Size(f) != int64(len(fails)) {
+				if err := sys.Replace(f, fails, 0o700); err != nil {
+					return err
+				}
+			}
+		}
+		drop, add = append(drop, "PATH"), append(add, "PATH="+bin+":"+os.Getenv("PATH"))
+	}
+	c.Env = sys.EnvWithout(c.Env, drop, add...)
+	return nil
+}
+
+func (agy) signals(*Hook) bool { return false }
+func (agy) work(*Hook, *Job)   {}

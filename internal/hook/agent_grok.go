@@ -1,12 +1,15 @@
 package hook
 
 import (
+	"io"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
 // Grok Build: the notification of a prompt comes 0.1 to 0.4 s after the asking call's own hook, under
@@ -16,6 +19,8 @@ import (
 // when a prompt came up and when it was answered (permission_requested, permission_resolved) [measured].
 // 2.0.25 keeps a database instead (~/.grok/agent-host): there the hooks alone tell (grokCalls).
 type grok struct{}
+
+func (grok) app() string { return "grok-build" }
 
 func (grok) asks(h *Hook) (may []subAsker) {
 	rec, subs := inputFile(h.TPath), h.subIDs()
@@ -106,3 +111,293 @@ func grokPre(sub string) string {
 	}
 	return "grokpre-" + sidKey(sub)
 }
+
+// --- its events ---------------------------------------------------------------------------------
+
+func (grok) reads() []string {
+	return strings.Fields("hook_event_name hookEventName notificationType sessionId cwd message lastAssistantMessage error errorDetails reason promptId timestamp " +
+		"prompt stop_hook_active permissionMode agentId agent_id subagentId agentType subagentType description toolName toolUseId transcriptPath transcript_path")
+}
+
+var grokEvents = map[string]event{"notification": evNotice, "stop": evStop, "stop_failure": evFail,
+	"stop_cancelled": evCancel, "user_prompt_submit": evPrompt}
+
+func (grok) event(h *Hook) event {
+	if e, ok := grokEvents[h.Event]; ok {
+		return e
+	}
+	return usualEvents[h.Event]
+}
+
+func (grok) begins(*Hook) bool                        { return true }
+func (grok) input(_ []string, stdin io.Reader) string { return readInput(stdin) }
+
+func (grok) foreign() bool { return false }
+
+func (grok) prompts(h *Hook) prompting { return promptIf(h.Ev == evNotice) }
+
+func (grok) early(*Hook) reach { return reachAll }
+
+// enter: a sub-agent's hooks come under its own id (measured on 1.0.93), and it is kept whose it is.
+func (grok) enter(h *Hook) bool {
+	h.takeTasks(h.facts())
+	switch h.Ev {
+	case evSubStart, evSubStop:
+		if h.Ev == evSubStop && h.RawSid == h.SubID {
+			// Its own stop: under the main session kept at its start, with the sub-agent that
+			// started it when that was not the main session.
+			f := h.run(h.Sid + ".subof")
+			s, _ := sys.Head(f, 1024)
+			_ = sys.Remove(f)
+			if p := sys.LineOf(s, 2); wire.IsID(p) {
+				h.SubPar = p
+			}
+			return h.liftTo(sys.LineOf(s, 1))
+		}
+		if h.SubID == "" || !wire.IsID(h.RawSid) {
+			return true
+		}
+		top := h.grokTop(h.RawSid)
+		if !wire.IsID(top) {
+			return false
+		}
+		if h.Ev == evSubStart {
+			// Line 2: the sub-agent that started it, when that was not the main session; 3: its name;
+			// 4: what it is.
+			up := top + "\n"
+			if top != h.RawSid {
+				up += h.RawSid
+			}
+			up += "\n" + jsonx.Trim(h.SubName, 100, 400) + "\n" + jsonx.Trim(h.SubType, 64, 256) + "\n"
+			_ = sys.Write(h.run(sidKey(h.SubID)+".subof"), up)
+		}
+		if top != h.RawSid {
+			h.SubPar = h.RawSid
+			return h.liftTo(top)
+		}
+	case evStart, evPrompt, evEnd, evStop, evFail, evCancel:
+		// The sub-agent's own (subagentType, no subagentId).
+		return h.AgentID != "" || h.SubType == ""
+	case evToolStart, evToolEnd:
+		// Its prompt comes as its main session's, naming no call.
+		if top := h.grokTop(h.RawSid); h.SubType != "" && wire.IsID(top) && top != h.RawSid {
+			h.SubName = sys.Line(h.run(h.Sid+".subof"), 3)
+			return h.liftTo(top)
+		}
+	case evNotice:
+		// Before 1.0.104 it came under the sub-agent's id. Whose it is must be known.
+		if top := h.grokTop(h.RawSid); h.SubType != "" {
+			return top != h.RawSid && h.liftTo(top)
+		}
+	}
+	return true
+}
+
+// grokTop is the main session above a Grok id: each sub-agent's is kept in <id>.subof.
+func (h *Hook) grokTop(id string) string {
+	for range 9 {
+		up := sys.Line(h.run(sidKey(id)+".subof"), 1)
+		if !wire.IsID(up) {
+			return id
+		}
+		id = up
+	}
+	return ""
+}
+
+func (grok) on(h *Hook) {
+	in := &h.In
+	switch h.Ev {
+	case evEnd:
+		h.sessionEnd()
+	case evStart:
+		h.sessBegins()
+	case evPrompt:
+		h.newTurn(h.Prompt)
+	case evToolStart:
+		// Which tool asks next: the Notification of a permission prompt names none.
+		// And whose it is: a sub-agent's prompt comes as its session's.
+		h.keepFacts("pre.", grokPre(h.SubID), "toolName", "toolUseId", "toolInput")
+		// The asking tool's call id, per tool: a parallel call's start must not replace it.
+		if h.Tool == "exit_plan_mode" || h.Tool == "ask_user_question" {
+			_ = sys.Write(h.run(h.Sid+".grokcall."+h.Tool), h.ToolUseID)
+		}
+	case evToolEnd:
+		// The call that was kept ran, so it asks no more.
+		if jsonx.Map(h.keptFacts(grokPre(h.SubID), 24*time.Hour))["pre.toolUseId"].V == h.ToolUseID {
+			_ = sys.Remove(h.run(h.Sid + "." + grokPre(h.SubID)))
+		}
+	case evNotice:
+		// Grok asks in its own prompt and takes no answer from a hook: alerts only.
+		nt, call := h.NType, ""
+		switch nt {
+		case "permission_prompt":
+			if hasAny(h.Last, "Plan approval requested") {
+				nt, call = "plan", "exit_plan_mode"
+			}
+		case "elicitation_dialog":
+			call = "ask_user_question"
+		case "idle_prompt":
+			if !h.turnOpen() {
+				return
+			}
+		default:
+			return
+		}
+		if !h.once(wire.Key(strings.Join([]string{itoa(int64(h.Ev)), h.Sid, h.NType, in.Key, h.Last}, "|"))) {
+			return
+		}
+		if nt == "idle_prompt" {
+			h.idleAlert()
+			return
+		}
+		h.MsgF = h.Last
+		// The plan's review and the question end with their tool's call; a permission prompt
+		// names no call.
+		match := "n"
+		if nt == "permission_prompt" {
+			h.whoAsks()
+			h.addFacts(h.keptFacts(grokPre(h.SubID), 10*time.Minute))
+			match = h.agent().handed(h)
+		} else {
+			h.addFacts(h.keptFacts("grokpre", 10*time.Minute))
+		}
+		h.ask("grok_notif", wire.Param{K: "ntype", V: nt})
+		if call != "" {
+			match = h.keptCall("grokcall." + call)
+		}
+		h.keepAlert(h.Rid, match)
+		h.alert("question")
+	case evStop, evFail:
+		// A Stop also comes when the session closes; only end_turn ends a turn.
+		if h.Ev == evStop && h.Reason != "" && h.Reason != "end_turn" {
+			return
+		}
+		if !h.once(wire.Key(strings.Join([]string{itoa(int64(h.Ev)), h.Sid, in.Key, in.Err, h.Last}, "|"))) {
+			return
+		}
+		h.noteTurn()
+		if h.Ev == evStop {
+			h.stopFlow()
+		} else {
+			h.failed(h.told(), h.Last)
+			h.turnCleanup()
+			h.turnClose()
+		}
+		h.sessTurn("idle", "")
+	case evCancel:
+		// Grok 1.0.77 runs it instead of Stop when a turn ends without completing. It can come
+		// after the next turn's prompt: a late one leaves the running turn alone.
+		if h.once(wire.Key(strings.Join([]string{itoa(int64(h.Ev)), h.Sid, in.Key, h.Reason}, "|"))) && !h.turnOther() {
+			h.interrupted()
+		}
+	}
+}
+
+// --- its answers --------------------------------------------------------------------------------
+
+func (grok) waitKey() string                             { return "claude_wait" }
+func (grok) undecided(*Hook) string                      { return "" }
+func (grok) sequences() bool                             { return false }
+func (grok) questions() askFields                        { return usualQuestions }
+func (grok) others(*Hook, string) (ids, settle []string) { return nil, nil }
+func (grok) cut() string                                 { return "gone" }
+func (grok) shown(*Hook, int, string) standing           { return untold{} }
+func (grok) give(*Hook, choice) string                   { return "" }
+
+// --- what is known of its sessions ---------------------------------------------------------------
+
+func (grok) version(h *Hook) (v, src string)                  { return h.cachedVersion(h.Agent), "cache" }
+func (grok) config() (name, usual string)                     { return "GROK_HOME", ".grok" }
+func (grok) mode(h *Hook) string                              { return h.PMode }
+func (grok) joins(_, _ string) bool                           { return true }
+func (grok) endedBy(*Hook)                                    {}
+func (grok) speaks() bool                                     { return true }
+func (grok) titles() bool                                     { return false }
+func (grok) lists() (tasks, schedules string)                 { return "backgroundTasks", "sessionCrons" }
+func (grok) doneWait() int64                                  { return 3 }
+func (grok) opens(string) (turn string, is bool)              { return "", false }
+func (grok) verdict(string, string, int64, int64) turnVerdict { return turnVerdict{} }
+func (grok) probe() *probe                                    { return nil }
+func (grok) records(*Hook, string) bool                       { return true }
+func (grok) served() bool                                     { return false }
+
+func (grok) model(h *Hook) (m, e string) {
+	// Its summary.json is there before the first prompt and has the effort; the record names the
+	// model of each prompt only.
+	if wire.IsID(h.RawSid) {
+		sm, se := usage.GrokModel(usage.AccountOf(h.Agent).Dir, h.RawSid)
+		pick(&m, &e, sm, se)
+	}
+	if m == "" {
+		m = grokModel(h.recTail())
+	}
+	return m, e
+}
+
+func (grok) title(h *Hook) string {
+	f := inputFile(h.TPath)
+	if f != "" {
+		s, _ := sys.Head(filepath.Join(filepath.Dir(f), "summary.json"), 65536)
+		return jsonx.GetMap(s, "generated_title")["generated_title"]
+	}
+	return ""
+}
+
+func (grok) used(h *Hook) (u *usageLine, cost string) {
+	if wire.IsID(h.RawSid) {
+		cost = usage.GrokCost(usage.AccountOf(h.Agent).Dir, h.RawSid)
+	}
+	return nil, cost
+}
+
+func (grok) usedIn() func(h *Hook, dir, sid, file string) (*usageLine, string) {
+	return func(_ *Hook, dir, sid, _ string) (*usageLine, string) { return nil, usage.GrokCost(dir, sid) }
+}
+
+// startedBy: the prompt id of a turn that it starts itself begins with a fixed word (static, 1.0.70).
+func (grok) startedBy(h *Hook) (report string) {
+	id := h.PromptID
+	switch {
+	case hasAny(id, "task-completed-", "subagent-completed-"):
+		h.PromptBy, h.PromptReport = "task", true
+		_, report, _ = strings.Cut(id, "-completed-")
+	case hasAny(id, "bash-completed-", "monitor-completed-", "workflow-completed-"):
+		h.PromptBy = "task"
+	case hasAny(id, "scheduler-fired-"):
+		h.PromptBy = "schedule"
+	case hasAny(id, "parent-agent-message-", "parent-message-", "notifications-", "goal-summary-", "goal-classifier-nudge-", "plan-resume-"):
+		h.PromptBy = "agent"
+	}
+	// Grok 1.0.77 runs each scheduled run as a background subagent: the turn its
+	// result opens says how to drop the schedule, scheduler_delete("<id>") (the quotes
+	// may still be escaped). Its Stop decides.
+	if hasAny(id, "subagent-completed-") {
+		if _, r, ok := strings.Cut(h.Prompt, "scheduler_delete("); ok {
+			if r, ok = strings.CutPrefix(strings.TrimPrefix(r, "\\"), "\""); ok {
+				if k := strings.IndexAny(r, "\"\\"); k >= 0 {
+					r = r[:k]
+				}
+				if wire.IsID(r) && !strings.Contains(r, ":") {
+					h.PromptSched = r
+				}
+			}
+		}
+	}
+	return report
+}
+
+// grokModel is the model of the last prompt in updates tail s (SimpleTerm
+// if/transcript-grok#model). Grok's record names no effort.
+func grokModel(s string) (model string) {
+	sys.Lines(s, func(l string) {
+		if strings.Contains(l, "\"modelId\"") {
+			var e string
+			pick(&model, &e, jsonx.GetMap(l, "params.update._meta.modelId")["params.update._meta.modelId"], "")
+		}
+	})
+	return model
+}
+
+func (grok) signals(*Hook) bool { return false }
+func (grok) work(*Hook, *Job)   {}

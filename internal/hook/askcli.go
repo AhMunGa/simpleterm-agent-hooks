@@ -18,6 +18,7 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/links"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
@@ -225,19 +226,18 @@ func askScript() string {
 	if !ok {
 		return ""
 	}
-	switch strings.ToLower(strings.TrimPrefix(sys.Base(p.Comm), "-")) {
-	case "sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "fish", "busybox", "pwsh", "powershell":
-	default:
+	if !tabid.IsShell(p.Comm) {
 		return ""
 	}
-	args := strings.Fields(t.Args(pp))
+	args, cmd := strings.Fields(t.Args(pp)), strings.EqualFold(sys.Base(p.Comm), "cmd")
 	for k := 1; k < len(args); k++ {
 		w := args[k]
 		switch strings.ToLower(w) {
-		case "-c", "-command", "-encodedcommand", "-ec", "/c":
+		case "-c", "-command", "-encodedcommand", "-ec", "/c", "/k":
 			return ""
 		}
-		if strings.HasPrefix(w, "-") || !strings.ContainsAny(w, "/\\.") {
+		// (cmd's switches begin with a slash.)
+		if strings.HasPrefix(w, "-") || (cmd && strings.HasPrefix(w, "/")) || !strings.ContainsAny(w, "/\\.") {
 			continue
 		}
 		n := askLine(filepath.Base(strings.ReplaceAll(w, "\\", "/")))
@@ -446,7 +446,7 @@ func (a *asker) run(ctx context.Context, cancel func()) int {
 	a.tell(head + "\n")
 	deadline := h.T0.Add(time.Duration(o.Timeout) * time.Second)
 	r := &request{h: h, ev: ev, mode: "shared", id: h.Spec.S("req.id"), win: h.Spec.S("req.win"), deadline: deadline,
-		ctx: ctx, got: make(chan gotVerdict, 4*links.Max), w: &claudeWindow{h: h}, parent: os.Getppid(), links: ls}
+		ctx: ctx, got: make(chan gotVerdict, 4*links.Max), w: untold{}, parent: os.Getppid(), links: ls}
 	a.r = r
 	// Its shell ends: on Windows nothing else tells (a process keeps its parent's id there).
 	if r.parent > 1 {

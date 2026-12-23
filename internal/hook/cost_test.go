@@ -347,12 +347,8 @@ func TestIdlePrompt(t *testing.T) {
 			costLink(t, h, idR, "http://127.0.0.1:1", false, false)
 			idle := func(at string) (sends []Job) {
 				h.jobs = nil
-				h.Event, h.NType, h.Last, h.In.Key = "Notification", "idle_prompt", "Should I use A or B?", at
-				if agent == "claude" {
-					h.claude()
-				} else {
-					h.grok()
-				}
+				h.Ev, h.NType, h.Last, h.In.Key = evNotice, "idle_prompt", "Should I use A or B?", at
+				h.agent().on(h)
 				for _, j := range h.jobs {
 					if j.Kind == "send" {
 						sends = append(sends, j)
@@ -638,13 +634,13 @@ func TestRelayCooldown(t *testing.T) {
 func TestSubagentStop(t *testing.T) {
 	h := costRun(t)
 	costLink(t, h, idR, "http://127.0.0.1:1", false, false)
-	h.Event, h.AgentID, h.Last = "Stop", "agent-1", "All tests pass."
-	h.claude()
+	h.Ev, h.AgentID, h.Last = evStop, "agent-1", "All tests pass."
+	h.agent().on(h)
 	if len(h.jobs) != 0 || sys.IsFile(h.run(h.Sid+".res")) || sys.IsFile(h.run(h.Sid+".turn")) {
 		t.Errorf("jobs %+v", h.jobs)
 	}
 	h.AgentID = ""
-	h.claude()
+	h.agent().on(h)
 	if !sys.IsFile(h.run(h.Sid + ".res")) {
 		t.Error("the session's own Stop ended no turn")
 	}
