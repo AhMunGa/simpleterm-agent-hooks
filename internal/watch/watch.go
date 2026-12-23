@@ -25,6 +25,9 @@ var (
 	// What changed longer than this before the app said that it looks is what it then sees.
 	covered = 50 * time.Millisecond
 
+	// patience is how long a git command that runs is waited for.
+	patience = 30 * time.Second
+
 	// lease is how long the program stays without a word of the app. A connection that is lost
 	// without an end leaves sshd, and so this program's input, open for hours.
 	lease = 15 * time.Minute

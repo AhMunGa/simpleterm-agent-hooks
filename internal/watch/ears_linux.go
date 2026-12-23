@@ -21,10 +21,6 @@ const (
 	// maxFolders is the most folders this program listens to, all its runs of one user together: the
 	// kernel holds about 1 KB for each.
 	maxFolders = 20_000
-
-	// pause is how long sounds gather in the kernel, which drops those that say the same twice in
-	// a row.
-	pause = 10 * time.Millisecond
 )
 
 // inotify is one instance, with a watch for each folder. Its watches are taken from the user's

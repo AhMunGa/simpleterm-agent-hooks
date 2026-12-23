@@ -1,6 +1,9 @@
 package watch
 
-import "os"
+import (
+	"os"
+	"time"
+)
 
 // ears are how a system tells of changes in folders: inotify, FSEvents, ReadDirectoryChangesW.
 type ears interface {
@@ -35,6 +38,11 @@ const (
 	aFile
 	aFolder
 )
+
+// pause is how long sounds gather in the system before they are read again: a storm of them then
+// wakes the program 40 times a second and not for each. inotify drops those that say the same
+// twice in a row.
+const pause = 25 * time.Millisecond
 
 // sound is one change. Without a path some were lost: anything may have changed.
 type sound struct {

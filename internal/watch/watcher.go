@@ -46,8 +46,8 @@ type watcher struct {
 	first, last time.Time
 
 	// What there is to say.
-	sure  bool               // something the app shows
-	maybe map[*repo][]string // git has to say whether it is ignored
+	sure  bool                       // something the app shows
+	maybe map[*repo]map[string]doubt // git has to say whether it is ignored
 
 	// What there is to do before the next line.
 	fresh map[*repo][]string // folders that came to be
@@ -57,7 +57,14 @@ type watcher struct {
 	anew  bool               // the rules changed, or sounds were lost
 
 	next  time.Time // not learned anew before
+	held  time.Time // git is at work: looked at again then
 	quiet time.Time // nothing is asked of git before, after it was asked for nothing
+}
+
+// doubt is a path git has to be asked about.
+type doubt struct {
+	moved bool // it is new or gone, not only altered
+	open  bool // the system did not say whether it is a folder
 }
 
 // share is how many times as long as its work took the program rests, where the app does not hear
@@ -414,6 +421,9 @@ func (w *watcher) hearGitDir(p *place, rel string, s *sound) {
 	if strings.HasPrefix(rel, "objects/") {
 		return
 	}
+	if p.area == own && (rel == "index" || rel == "index.lock" && s.kind == gone) {
+		w.held = time.Time{}
+	}
 	switch s.kind {
 	case made:
 		if !w.ears.deep() && s.folder() {
@@ -424,13 +434,12 @@ func (w *watcher) hearGitDir(p *place, rel string, s *sound) {
 		if s.is != aFile {
 			w.ears.drop(s.path)
 		}
-	case altered:
-		// Something in it did, and that is heard itself.
-		if s.folder() {
-			return
-		}
 	}
 	if !inGitDir(rel, p.area == own) {
+		return
+	}
+	if s.kind == altered && !w.sure && s.folder() {
+		// Something in it did, and that is heard itself.
 		return
 	}
 	switch {
@@ -446,6 +455,7 @@ func (w *watcher) hearGitDir(p *place, rel string, s *sound) {
 }
 
 func (w *watcher) hearTree(r *repo, rel string, s *sound) {
+	deep := w.ears.deep()
 	if rel == "" {
 		if s.kind == gone {
 			w.check = true
@@ -459,19 +469,39 @@ func (w *watcher) hearTree(r *repo, rel string, s *sound) {
 		}
 	}
 	base := rel[strings.LastIndexByte(rel, '/')+1:]
-	if base == ".git" {
+	switch {
+	case base == ".git":
 		if s.kind != altered {
 			// Another repository begins or ends here.
 			w.anew = true
 			w.stir()
 		}
 		return
-	}
-	folder := s.folder()
-	switch {
-	case folder && s.kind == altered:
+	case base == ".gitignore" || rel == ".gitmodules":
+		w.anew = true
+		w.stir()
 		return
-	case folder:
+	case w.sure && deep:
+		// It is said anyway.
+		w.touch()
+		return
+	}
+	d := doubt{moved: s.kind != altered}
+	if s.is == unknown {
+		_, folder := r.known[rel+"/"]
+		if _, known := r.known[rel]; !folder && !known {
+			d.open = true
+		} else if folder {
+			s.is = aFolder
+			if s.kind == gone {
+				delete(r.known, rel+"/")
+			}
+		}
+	}
+	if s.is == aFolder {
+		if s.kind == altered {
+			return
+		}
 		rel += "/"
 	}
 	if s.kind == gone && s.is != aFile {
@@ -481,11 +511,7 @@ func (w *watcher) hearTree(r *repo, rel string, s *sound) {
 	if v == no {
 		return
 	}
-	if base == ".gitignore" || rel == ".gitmodules" {
-		w.anew = true
-		v = yes
-	}
-	if folder && s.kind == made && !w.ears.deep() {
+	if s.is == aFolder && s.kind == made && !deep {
 		// Whether it is news, the walk through it says.
 		if w.fresh == nil {
 			w.fresh = map[*repo][]string{}
@@ -501,9 +527,13 @@ func (w *watcher) hearTree(r *repo, rel string, s *sound) {
 		return
 	}
 	if w.maybe == nil {
-		w.maybe = map[*repo][]string{}
+		w.maybe = map[*repo]map[string]doubt{}
 	}
-	if w.maybe[r] = append(w.maybe[r], rel); len(w.maybe[r]) > maxAsks {
+	if w.maybe[r] == nil {
+		w.maybe[r] = map[string]doubt{}
+	}
+	d.moved = d.moved || w.maybe[r][rel].moved
+	if w.maybe[r][rel] = d; len(w.maybe[r]) > maxAsks {
 		w.sure, w.maybe = true, nil
 	}
 	w.touch()
@@ -513,8 +543,11 @@ func (w *watcher) hearTree(r *repo, rel string, s *sound) {
 func (w *watcher) due() time.Time {
 	at := time.Now().Add(time.Hour)
 	if w.armed && (w.sure || w.maybe != nil || w.fresh != nil || w.regit || w.index != nil || w.check) {
-		if at = w.settled(); at.Before(w.quiet) {
-			at = w.quiet
+		at = w.settled()
+		for _, not := range []time.Time{w.quiet, w.held} {
+			if at.Before(not) {
+				at = not
+			}
 		}
 	}
 	if w.anew {
@@ -562,6 +595,10 @@ func (w *watcher) act(now time.Time) error {
 	if !w.armed {
 		return nil
 	}
+	if w.gitWorks(now) {
+		w.held = now.Add(time.Second)
+		return nil
+	}
 	if w.regit {
 		w.regit = false
 		if err := w.hearGit(); err != nil {
@@ -596,6 +633,14 @@ func (w *watcher) act(now time.Time) error {
 	return nil
 }
 
+// gitWorks tells whether a git command is changing the work tree. In the middle of a switch over
+// thousands of files each of them is a change, and a list of them all goes to a phone. The end of
+// its lock is heard. One that crashed leaves it behind.
+func (w *watcher) gitWorks(now time.Time) bool {
+	st, err := os.Lstat(filepath.Join(w.repos[0].gitDir, "index.lock"))
+	return err == nil && now.Sub(st.ModTime()).Abs() < patience
+}
+
 // forget: all that was heard is said or done.
 func (w *watcher) forget() {
 	w.sure, w.maybe, w.fresh, w.index = false, nil, nil, nil
@@ -604,9 +649,14 @@ func (w *watcher) forget() {
 
 // asks tells whether git looks at one of the paths it has to be asked about.
 func (w *watcher) asks() bool {
-	for r, paths := range w.maybe {
-		var all []string
-		for _, p := range paths {
+	for r, doubts := range w.maybe {
+		var all, paths []string
+		for p, d := range doubts {
+			if d.open {
+				if st, err := os.Lstat(filepath.Join(r.top, filepath.FromSlash(p))); err == nil && st.IsDir() {
+					p += "/"
+				}
+			}
 			for _, d := range above(p) {
 				if _, known := r.known[d]; known {
 					continue
@@ -617,6 +667,10 @@ func (w *watcher) asks() bool {
 				}
 			}
 			all = append(all, p)
+			// Something in an altered folder is, and that is heard itself.
+			if d.moved || !strings.HasSuffix(p, "/") {
+				paths = append(paths, p)
+			}
 		}
 		slices.Sort(all)
 		if !r.learnIgnored(w.ctx, slices.Compact(all)) {

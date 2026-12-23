@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -73,6 +74,9 @@ func (e *changes) close() {
 func (e *changes) read(h syscall.Handle, dir string, began chan struct{}) {
 	defer syscall.CloseHandle(h)
 	b := make([]uint32, 16<<10) // 64 KB, the most a network drive takes; aligned
+	if trusted(dir) {
+		b = make([]uint32, 64<<10)
+	}
 	close(began)
 	for {
 		var n uint32
@@ -95,6 +99,7 @@ func (e *changes) read(h syscall.Handle, dir string, began chan struct{}) {
 		if err != nil {
 			return
 		}
+		time.Sleep(pause)
 	}
 }
 

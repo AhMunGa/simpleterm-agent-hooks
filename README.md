@@ -1053,7 +1053,8 @@ answer:  {"v":1,"type":"ready","hears":"all"}              or "some", with "why"
 
 - **One line until the app looks.** After `changed` it says nothing more until the app's next line, however much goes
   on, so an agent that writes a hundred files wakes the phone once. A change is told about 50 ms after the last of its
-  files, 300 ms after the first at the latest.
+  files, 300 ms after the first at the latest, but not in the middle of a git command that holds the index lock (a
+  switch over thousands of files): then at its end, or after 30 seconds.
 - **`seen`** answers a look the app began by itself, when something had changed. A look that finds a change without either
   line shows the app that this file system does not tell, and it goes back to its intervals.
 - **What it listens to.** The work tree without what git ignores, submodules, and in the git folder what the screen
@@ -1067,6 +1068,8 @@ answer:  {"v":1,"type":"ready","hears":"all"}              or "some", with "why"
   tell count. `limit` (Linux): a watch is needed for each folder, and the user's limit
   (`fs.inotify.max_user_watches`) is there for their editors too. All runs of the program together take a quarter of it,
   20,000 at most, and never more than half of what is free; over that, only the git folder is listened to.
+- **What it costs.** It reads what the system gathered 40 times a second at most, however many files are written, asks
+  git only about names it has not seen, and rests ten times as long as a question took that led to nothing.
 - **It ends** when its input does, as the app leaves the screen or the connection closes, and after 15 minutes without a
   line of the app's: a connection that is lost without a word stays open on the server for hours. An update of the
   program does not end it; the next watch is the new one.

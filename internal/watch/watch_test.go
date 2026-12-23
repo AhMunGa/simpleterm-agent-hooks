@@ -278,6 +278,32 @@ func TestTellsOnceUntilTheAppLooks(t *testing.T) {
 	a.expect("changed")
 }
 
+func TestWaitsWhileGitWorks(t *testing.T) {
+	b := newBox(t)
+	a := watchBox(t, b.dir)
+	a.expect("ready")
+	lock := b.path(".git/index.lock")
+	b.must(os.WriteFile(lock, nil, 0o644))
+	for i := range 5 {
+		b.write("a.txt", fmt.Sprint(i))
+		time.Sleep(100 * time.Millisecond)
+	}
+	if l, ok := a.next(1500 * time.Millisecond); ok {
+		t.Fatalf("told in the middle of a git command: %+v", l)
+	}
+	b.must(os.Remove(lock))
+	a.expect("changed")
+
+	// One that crashed long ago left its lock.
+	b.must(os.WriteFile(lock, nil, 0o644))
+	old := time.Now().Add(-time.Minute)
+	b.must(os.Chtimes(lock, old, old))
+	a.settle()
+	b.write("a.txt", "last")
+	// expect waits less long than patience.
+	a.expect("changed")
+}
+
 func TestLinkedWorktreeAndSubmodule(t *testing.T) {
 	b := newBox(t)
 	lib := filepath.Join(filepath.Dir(b.dir), "lib")
