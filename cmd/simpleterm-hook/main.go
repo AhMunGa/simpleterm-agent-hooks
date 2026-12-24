@@ -12,6 +12,7 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/admin"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/ctl"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/hook"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/host"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/picture"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/setup"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
@@ -256,6 +257,12 @@ func run(a []string) int {
 		return usageCmd(a[1:])
 	case "ctl":
 		return ctl.Run(a[1:], os.Stdin, os.Stdout, os.Stderr)
+	case "host":
+		code := host.Run(a[1:], os.Stdout)
+		if code == 2 {
+			return misuse()
+		}
+		return code
 	case "image":
 		return imageCmd(a[1:])
 	case "state":

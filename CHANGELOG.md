@@ -34,6 +34,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 - **The app shows what each agent said last as soon as it opens,** from the session's record on your own host, wherever you began it.
 - **The app can list every session that runs on your host,** also one you began in a terminal window there, and says which waits for you and since when.
 - **A request says since when it waits, also after the app was closed,** so the one that waited longest is on top.
+- **Windows servers do far less for the app's Ports and Monitor tools:** the program answers them, where PowerShell started every few seconds ([README](README.md#what-a-windows-server-listens-on-and-does)).
 
 ## 0.19.1 - 2026-12-23
 
