@@ -12,6 +12,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 
 ## Unreleased
 
+- **The app's Git screen shows a change within a second or two,** whoever made it, and no longer asks the server at intervals ([how](README.md#watching-a-repository)).
 - **What you take out of an agent stays out:** an update no longer puts it back; `status` says so, and `setup` or turning SimpleTerm on in the app does.
 - **Codex keeps SimpleTerm off if you turned it off there,** also after you turn SimpleTerm off and on again for the whole host.
 
