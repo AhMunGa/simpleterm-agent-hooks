@@ -190,6 +190,23 @@ func TestPickIsOver(t *testing.T) {
 				_ = os.Chtimes(f, old, old)
 			}
 		}, false},
+		{"its start moved, and the process that serves them runs", func(h *Hook) {
+			for i, app := range apps {
+				sid := "q" + strconv.Itoa(i)
+				putSeat(h, seat{agent: app, sid: sid, server: map[string]int{"opencode": 71, "codex": 72}[app], marker: "-", seen: h.Now - 7200})
+				old := booted().Add(-time.Hour)
+				_ = os.Chtimes(h.run(liveName(app, sid, 0)), old, old)
+			}
+		}, true},
+		{"its start moved, and each has a process that runs", func(h *Hook) {
+			for i, app := range apps {
+				sid, pid := "q"+strconv.Itoa(i), map[string]int{"opencode": 71, "codex": 72}[app]*10+i
+				_ = sys.Remove(h.run(liveName(app, sid, 0)))
+				putSeat(h, seat{agent: app, sid: sid, pid: pid, marker: "-", seen: h.Now - 7200})
+				old := booted().Add(-time.Hour)
+				_ = os.Chtimes(h.run(liveName(app, sid, pid)), old, old)
+			}
+		}, true},
 		{"the process that served them is gone", func(h *Hook) {
 			for i, app := range apps {
 				putSeat(h, seat{agent: app, sid: "q" + strconv.Itoa(i), server: 70, marker: "-", seen: h.Now - 7200})
@@ -217,7 +234,9 @@ func TestPickIsOver(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := seatRun(t)
-			seatProcs(t, func(pid int) string { return map[int]string{71: "opencode", 72: "codex"}[pid] }, func() int { return 0 })
+			seatProcs(t, func(pid int) string {
+				return map[int]string{71: "opencode", 72: "codex", 710: "opencode", 721: "codex", 712: "opencode"}[pid]
+			}, func() int { return 0 })
 			text := "v=1\n"
 			for i, app := range apps {
 				sid := "q" + strconv.Itoa(i)
@@ -360,6 +379,28 @@ func TestClockSetBack(t *testing.T) {
 	}
 	if len(slices.Compact(keys)) != 1 {
 		t.Errorf("one list, told as %q", keys)
+	}
+}
+
+// An agent that exits does not wait for a child that is at a relay just now.
+func TestExitWaitsForNoOther(t *testing.T) {
+	ra, h := newFake(t), seatRun(t)
+	seatProcs(t, func(int) string { return "codex" }, func() int { return 0 })
+	costLink(t, h, idR, ra.URL, false, false)
+	threePicked(t, h)
+	unlock, err := sys.Lock(h.run("tell.lock"), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	h.later(Job{Kind: "seats"})
+	at := time.Now()
+	h.inline()
+	if h.limit != nil {
+		h.limit.Stop()
+	}
+	if n := len(ra.got("/v1/seats")); n != 1 || time.Since(at) > 2*time.Second {
+		t.Errorf("held for %v, %d calls", time.Since(at), n)
 	}
 }
 

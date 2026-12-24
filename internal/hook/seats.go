@@ -264,12 +264,22 @@ func seatsKey(s *relay.Seats) string {
 }
 
 // tookSeats are the links that relay is done with, sorted: those for which it counts what went with a call, and those that it
-// does not know or that were cut. Telling it again would change nothing for them.
+// does not know or that were cut: telling it again would change nothing for them. None where it had no room for the only
+// ones that it serves: it has not heard the list.
 func tookSeats(r relay.Reply) (ids []string) {
+	served, later := false, false
 	for id, v := range r.Links {
-		if r.Code == 200 && v != "" && v != "limited" {
+		switch {
+		case r.Code != 200 || v == "":
+		case v == "limited":
+			later = true
+		default:
 			ids = append(ids, id)
+			served = served || v != "revoked" && v != "unauthorized"
 		}
+	}
+	if later && !served {
+		return nil
 	}
 	slices.Sort(ids)
 	return ids
@@ -326,8 +336,12 @@ func (h *Hook) seatsLater() {
 }
 
 func (h *Hook) tellSeats() {
-	// One at a time: what another child just told is not due any more.
-	if unlock, err := sys.Lock(h.run("tell.lock"), 10*time.Second); err == nil {
+	// One at a time: what another child just told is not due any more. An agent that exits waits for no other.
+	wait := 10 * time.Second
+	if h.leaving() {
+		wait = 0
+	}
+	if unlock, err := sys.Lock(h.run("tell.lock"), wait); err == nil {
 		defer unlock()
 	}
 	s, due := h.seatsDue()
@@ -438,8 +452,9 @@ func (h *Hook) asking() map[string]int64 {
 // with no process of its own has one for itself, with the process that serves it, as -<number>, or 0.
 type seat struct {
 	seen, at           int64
-	pid                int // 0: it has no process of its own
-	server             int // then the one that serves it with others, 0 where that is not known
+	pid                int  // 0: it has no process of its own
+	server             int  // then the one that serves it with others, 0 where that is not known
+	isOld              bool // no process is known, and the system was started again since it was heard
 	sign               tabid.Sign
 	agent, sid, marker string
 	began              string // terminal, ssh, or - for a tab of the app, a multiplexer and what is not known
@@ -488,10 +503,7 @@ func (h *Hook) living() (out []seat) {
 			s.pid = int(v)
 		}
 		name := seatName(s.agent, s.sid)
-		// The system was started again since: no process of then is left, whoever has its number now.
-		if name != own && beforeBoot(f) {
-			continue
-		}
+		s.isOld = s.pid == 0 && s.server == 0 && beforeBoot(f)
 		s.at, s.sign = h.spoken(name)
 		all = append(all, s)
 	}
@@ -541,10 +553,11 @@ func (h *Hook) gone(s seat, last string) bool {
 		return true
 	}
 	// (One of its own agent may be another tab of the same screen: OpenCode.)
-	return s.marker != "-" && last != s.agent || max(h.Now-s.seen, s.seen-h.Now) >= h.quietFor(s)
+	return s.isOld || s.marker != "-" && last != s.agent || max(h.Now-s.seen, s.seen-h.Now) >= h.quietFor(s)
 }
 
-// beforeBoot tells whether file f was written before this system started.
+// beforeBoot tells whether file f was written before this system started. Only for what no process tells: on Linux the start
+// moves when a machine that slept (a virtual one, WSL) sets its clock.
 func beforeBoot(f string) bool {
 	age, ok := sys.Age(f)
 	return ok && time.Now().Add(-age).Before(booted().Add(-5*time.Second))
@@ -679,7 +692,7 @@ func (h *Hook) placeSeen(anew bool) {
 	pid := agentProcess(h)
 	f := h.run(liveName(h.App, id, pid))
 	w := strings.Fields(sys.Line(f, 1))
-	isKnown, quiet := len(w) > 3 && w[3] == id && !beforeBoot(f), int64(0)
+	isKnown, quiet := len(w) > 3 && w[3] == id && (w[1] != "0" || !beforeBoot(f)), int64(0)
 	if isKnown {
 		seen, _ := sys.Uint(w[0])
 		if quiet = h.Now - seen; !anew && quiet >= 0 && quiet < 30 {
@@ -690,14 +703,15 @@ func (h *Hook) placeSeen(anew bool) {
 		return // no conversation
 	}
 	// It goes on after it was over, or counted so: with its pick, or what a person wrote to it, it takes its place again.
-	if h.starts() || !isKnown || pid == 0 && quiet >= heardFor {
+	num := strconv.Itoa(pid)
+	if pid == 0 {
+		num = strconv.Itoa(-agentServer(h))
+	}
+	if h.starts() || !isKnown || w[1] != num || pid == 0 && quiet >= heardFor {
 		h.seatsSoon()
 	}
 	at, _ := h.began()
-	if pid == 0 {
-		pid = -agentServer(h)
-	}
-	_ = sys.Write(f, strings.Join([]string{itoa(h.Now), strconv.Itoa(pid), h.App, id, cmp.Or(at, "-"), h.alertMarker()}, " ")+"\n")
+	_ = sys.Write(f, strings.Join([]string{itoa(h.Now), num, h.App, id, cmp.Or(at, "-"), h.alertMarker()}, " ")+"\n")
 	// (turnCleanup goes by its time.)
 	now := time.Now()
 	_ = os.Chtimes(h.run("spoke."+name), now, now)

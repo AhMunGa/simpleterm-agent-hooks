@@ -181,11 +181,16 @@ func TestSeatsToldByTheApp(t *testing.T) {
 	}
 }
 
-// A call that the relay had no room for told nothing: it is due still. One it does not know, or cut, hears nothing new later.
+// A call that the relay had no room for told nothing: it is due still, also where it does not know the other link, or cut it.
 func TestSeatsNotTaken(t *testing.T) {
-	for said, want := range map[string]bool{"sent": true, "taken": true, "no-seat": true, "limited": false, "revoked": true, "unauthorized": true, "": false} {
+	for said, want := range map[string]bool{"sent": true, "taken": true, "no-seat": true, "limited": false, "revoked": false, "unauthorized": false, "": false} {
 		if got := tookSeats(relay.Reply{Code: 200, Links: map[string]string{idR: said, idR2: "limited"}}); (len(got) == 1 && got[0] == idR) != want || !want && len(got) > 0 {
 			t.Errorf("%q: %v", said, got)
+		}
+	}
+	for _, said := range []string{"revoked", "unauthorized"} {
+		if got := tookSeats(relay.Reply{Code: 200, Links: map[string]string{idR: said}}); len(got) != 1 {
+			t.Errorf("%q alone: nothing will change for it, and it is due still", said)
 		}
 	}
 }
