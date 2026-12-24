@@ -467,7 +467,8 @@ func (s seat) order() int64 {
 // does. Another one does while its agent's process runs that agent; one with no process of its own,
 // within an hour of its last hook event, or a day where the user picked it (by h.Al.Lines), unless something
 // tells that it is over (gone): Antigravity CLI never tells a session's end, OpenCode only that one was deleted,
-// Codex not when its terminal was closed.
+// Codex not when the terminal of one with a process of its own was closed; its shared server does, a minute after the
+// last screen went (thread_unload_delay_secs; measured with 0.180.0).
 func (h *Hook) living() (out []seat) {
 	own := seatName(h.App, h.Al.Sid)
 	fs, _ := filepath.Glob(h.run("live.*"))
