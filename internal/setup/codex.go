@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -272,10 +273,17 @@ func (c codex) isOff(p *place) bool {
 }
 
 // gone: the plugin, or the marketplace it is from, is no longer in Codex's settings. Its command for the one
-// leaves the other (measured, 0.180.0).
+// leaves the other, and both leave the approvals of our hooks (measured, 0.180.0): without one of those the whole
+// file is another, one put back or written anew, and nobody took ours out.
 func (c codex) gone(p *place) bool {
 	market, plugin, err := c.entries(p)
-	return err == nil && !(market && plugin)
+	if err != nil || market && plugin {
+		return false
+	}
+	m, _ := c.config(p)
+	return slices.ContainsFunc(ourHooks(), func(k hookAt) bool {
+		return tomlStr(m["hooks"+sep+"state"+sep+k.key()+sep+"trusted_hash"]) != ""
+	})
 }
 
 func (c codex) off(p *place) offness {

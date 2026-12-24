@@ -271,7 +271,15 @@ func Run(ifOn bool) Report {
 		if ifOn && !h.isOn() {
 			return nil, nil // turned off while this one waited
 		}
-		// First, so that a run that breaks off is finished by the next one without a tap.
+		// First, so that a run that breaks off is finished by the next one without a tap: also with the agents it did
+		// not get to that ours had been taken out of, which their user has back with this.
+		if !ifOn {
+			for _, r := range h.rec.Places {
+				if p := (&place{byName(r.Agent), h, r.Dir, r}); p.takenOut() {
+					r.Put = false
+				}
+			}
+		}
 		if err := h.turn(true); err != nil {
 			return nil, err
 		}

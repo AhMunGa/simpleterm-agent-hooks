@@ -1135,8 +1135,8 @@ func TestOutAndOff(t *testing.T) {
 	want(t, Run(false), nil)
 }
 
-// What was not taken out comes back: what a run that broke off had not written yet, and ours in an agent that was
-// away with its whole folder and is there again.
+// What was not taken out comes back: what a run that broke off had not written yet, ours in an agent that was away
+// with its whole folder and is there again, and in a Codex whose settings are another file.
 func TestGoneIsNotTakenOut(t *testing.T) {
 	h := everyone(t)
 	was := saveFile
@@ -1157,6 +1157,45 @@ func TestGoneIsNotTakenOut(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 	put(t, h.in(".claude", "settings.json"), "{}")
+	want(t, Run(true), nil)
+	put(t, h.in(".codex", "config.toml"), "# mine, from before\nmodel = 'x'\n")
+	want(t, Report{OK: true, Agents: Look()}, map[string]string{"codex": Missing})
+	want(t, Run(true), nil)
+	if err := os.RemoveAll(h.in(".codex")); err != nil {
+		t.Fatal(err)
+	}
+	put(t, h.in(".codex", "config.toml"), "")
+	want(t, Run(true), nil)
+}
+
+// Their own setup, killed half way: what it was to put back and had not yet, the next update does.
+func TestPutBackAndKilled(t *testing.T) {
+	h := everyone(t)
+	want(t, Run(false), nil)
+	if err := h.run(byName("codex"), []string{"CODEX_HOME=" + h.in(".codex")}, "plugin", "remove", codexID); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{h.in(".gemini", "config", "plugins", "simpleterm-antigravity"), h.in(".grok", "hooks", "simpleterm.json")} {
+		if err := os.RemoveAll(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := map[string]string{"codex": Off + " taken-out", "antigravity": Off + " taken-out", "grok-build": Off + " taken-out"}
+	want(t, Run(true), out)
+	was := agents
+	t.Cleanup(func() { agents = was })
+	agents = slices.Clone(was)
+	at := slices.IndexFunc(was, func(a agent) bool { return a.app() == "codex" })
+	agents[at] = stop{was[at], func() { panic("killed") }}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("not killed")
+			}
+		}()
+		Run(false)
+	}()
+	agents = was
 	want(t, Run(true), nil)
 }
 
