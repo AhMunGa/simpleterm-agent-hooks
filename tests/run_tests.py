@@ -715,6 +715,7 @@ class Suite:
             # An event that nobody waits on goes to a relay 4 s after it happened, once the app had its time to say that it
             # showed it (if/relay-seen#seen): t_relay_seen checks that.
             "SIMPLETERM_HOOK_TEST_SEEN": "0",
+            "SIMPLETERM_HOOK_TEST_SEATS_WAIT": "0.1",
         }
         if IS_WIN:
             env.update(win_env(self.home, self.tmp, self.bin))
@@ -10514,7 +10515,9 @@ def t_opencode_tabs(s):
     rec.mkdir(parents=True, exist_ok=True)
     for name in ("ses_del.json", "ses_del.beat", "ses_keep.json"):
         (rec / name).write_text("{}\n")
-    run([ev("session.deleted", sessionID="ses_del")], wait=2000)
+    calls, rows = run([ev("session.deleted", sessionID="ses_del")], wait=2000)
+    s.check("opencode tabs: session.deleted is told to the hook once, as the session's end",
+            [(r[1].get("session_id"), r[1].get("hook_event_name")) for r in rows] == [("ses_del", "SessionEnd")], str(rows)[:400])
     s.check("opencode tabs: session.deleted removes the session's record", sorted(p.name for p in rec.iterdir()) == ["ses_keep.json"],
             str(sorted(p.name for p in rec.iterdir())))
     # No plugin RPC (a build without it): the hook gets no oc_tab and the service's environment, as with 0.9.0.

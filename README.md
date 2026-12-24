@@ -698,9 +698,10 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   last message asks you something and an `error`, which stops the agent as well; **none** sends
   nothing to the relay. SSH tunnels and terminal signals always get everything, and `resolved` always
   reaches the relay links that got the request. The level of a session is for every device.
-  - **The relay counts over all your servers** (SimpleTerm `if/relay-seats`): with each alert, and when it
-    changes, this server tells its relays of its first three sessions, as a random number each, when you
-    picked it and how long ago you wrote to it, and nothing else of them. To a session outside the three, also one that lost its seat since it asked,
+  - **The relay counts over all your servers** (SimpleTerm `if/relay-seats`): with each alert, some
+    seconds after a prompt of yours to one that no bell picked, and when it changes, this server tells its
+    relays of its first three sessions, as a random number each, when you picked it and how long ago you
+    wrote to it, and nothing else of them. Your prompt waits for none of it. To a session outside the three, also one that lost its seat since it asked,
     the relay answers `no-seat`: no phone rings, the app's list shows that it waits, and the agent asks at its
     own window. A relay of your own counts for itself.
   - A seat that no bell takes goes to the sessions that got a prompt of yours last,
@@ -714,7 +715,9 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   - **A seat is taken only by a session known to live,** picked in the app or not: its agent's process
     still runs that agent, and it is the session of that process heard last; or, where it has no
     process of its own (Codex's servers, an editor's too, OpenCode), it told something within the last hour, or
-    within a day where you picked it. The session that asks lives, and is counted from then on: no fourth rings.
+    within a day where you picked it, unless it is over: its end was told (OpenCode: you deleted it), the process that
+    serves it is gone, another agent runs in its pane, or the machine was started again. The session that asks
+    lives, and is counted from then on: no fourth rings.
   - What is kept: `~/.simpleterm/run/live.<agent>.+<process>` (the session its agent's process was
     heard with last, when, and its pane; `live.<agent>.<session>` where it has no process of its own),
     which goes at its end, and `spoke.<agent>.<session>` (when you last wrote to it, and whether

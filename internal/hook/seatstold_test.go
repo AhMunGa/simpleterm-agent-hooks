@@ -18,8 +18,8 @@ import (
 
 // What the relays hear of this host's sessions, and when (if/relay-seats#said, #told).
 
-// An event of a session carries who may ring here; the same again without an event is not sent, another pick is, once to
-// each relay, and to one that failed until it took it.
+// An event of a session carries who may ring here; the same again without an event is not sent. Another pick is, and another
+// word to one that nobody picked, once to each relay, and to one that failed until it took it.
 func TestSeatsTold(t *testing.T) {
 	ra, rb := newFake(t), newFake(t)
 	h := seatRun(t)
@@ -56,7 +56,10 @@ func TestSeatsTold(t *testing.T) {
 	told("nothing new", 1, 2)
 	h.Now += 100
 	putSeat(h, seat{agent: "claude-code", sid: "s1", marker: "-", seen: h.Now, at: h.Now, sign: tabid.Person})
-	told("spoken to again alone", 1, 2)
+	told("spoken to again", 2, 3)
+	putSeat(h, seat{agent: "codex", sid: "s2", pid: 7, marker: "-", seen: h.Now, at: h.Now, sign: tabid.Person})
+	told("the picked one was spoken to: its pick counts", 2, 3)
+	_ = sys.Remove(h.run("spoke.codex.s2"))
 	for _, f := range []string{liveName("codex", "s2", 7), liveName("claude-code", "s1", 0)} {
 		_ = sys.Remove(h.run(f))
 	}
@@ -65,11 +68,11 @@ func TestSeatsTold(t *testing.T) {
 	if len(h.jobs) != 1 || h.jobs[0].Kind != "seats" {
 		t.Errorf("what is due: %+v", h.jobs)
 	}
-	told("both ended", 2, 3)
+	told("both ended", 3, 4)
 	if h.seatsLater(); len(h.jobs) != 1 {
 		t.Error("told, and due again")
 	}
-	if c := ra.calls("/v1/seats")[1]; c.Seats == nil || len(c.Seats) != 0 {
+	if c := ra.calls("/v1/seats")[2]; c.Seats == nil || len(c.Seats) != 0 {
 		t.Errorf("at their end %+v", c)
 	}
 }
@@ -168,19 +171,19 @@ func TestSeatsToldByTheApp(t *testing.T) {
 	costLink(t, h, idR, r.URL, false, false)
 	putSeat(h, seat{agent: "codex", sid: "s2", pid: 7, marker: "-", seen: time.Now().Unix(), at: time.Now().Unix(), sign: tabid.Person})
 	for _, want := range []int{1, 1} {
-		if TellSeats(); len(r.got("/v1/seats")) != want {
+		if TellSeats(false); len(r.got("/v1/seats")) != want {
 			t.Errorf("told %d times, want %d", len(r.got("/v1/seats")), want)
 		}
 	}
 	_ = sys.Remove(h.run(liveName("codex", "s2", 7)))
-	if TellSeats(); len(r.got("/v1/seats")) != 2 || len(r.calls("/v1/seats")[1].Seats) != 0 {
+	if TellSeats(false); len(r.got("/v1/seats")) != 2 || len(r.calls("/v1/seats")[1].Seats) != 0 {
 		t.Errorf("killed: %+v", r.calls("/v1/seats"))
 	}
 }
 
-// A call that no link of it was served by told nothing: it is due still.
+// A call that the relay had no room for told nothing: it is due still. One it does not know, or cut, hears nothing new later.
 func TestSeatsNotTaken(t *testing.T) {
-	for said, want := range map[string]bool{"sent": true, "taken": true, "no-seat": true, "limited": false, "revoked": false, "unauthorized": false, "": false} {
+	for said, want := range map[string]bool{"sent": true, "taken": true, "no-seat": true, "limited": false, "revoked": true, "unauthorized": true, "": false} {
 		if got := tookSeats(relay.Reply{Code: 200, Links: map[string]string{idR: said, idR2: "limited"}}); (len(got) == 1 && got[0] == idR) != want || !want && len(got) > 0 {
 			t.Errorf("%q: %v", said, got)
 		}

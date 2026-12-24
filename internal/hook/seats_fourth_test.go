@@ -40,7 +40,7 @@ func TestFourthIsSilent(t *testing.T) {
 		for _, first := range []bool{false, true} {
 			t.Run(c.how+map[bool]string{false: ", picked first of all", true: ", picked last"}[first], func(t *testing.T) {
 				h := seatRun(t)
-				seatProcs(t, func(int) string { return "codex" }, func() int { return 0 })
+				seatProcs(t, func(pid int) string { return map[bool]string{false: "codex", true: "claude-code"}[pid == 9] }, func() int { return 0 })
 				at := 1
 				if first {
 					at = 900
@@ -51,7 +51,8 @@ func TestFourthIsSilent(t *testing.T) {
 					text += "codex\t" + sid + "\t-\tneeds-reply" + seen + strconv.Itoa(100+i) + "\n"
 					putSeat(h, seat{agent: "codex", sid: sid, pid: i + 2, marker: "-", seen: h.Now})
 				}
-				putSeat(h, seat{agent: "claude-code", sid: "s1", marker: pane, seen: h.Now})
+				// (Another agent is heard in its pane: it lives there still where its process does.)
+				putSeat(h, seat{agent: "claude-code", sid: "s1", pid: 9, marker: pane, seen: h.Now})
 				if strings.HasSuffix(c.how, "too large") {
 					text += strings.Repeat("agent\tx\tv=9 "+strings.Repeat("padding ", 20)+"\n", alertsMax/160)
 				}

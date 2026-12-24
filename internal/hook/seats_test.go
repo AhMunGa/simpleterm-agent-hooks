@@ -24,7 +24,11 @@ import (
 // putSeat writes what this host keeps of a session.
 func putSeat(h *Hook, s seat) {
 	name := seatName(s.agent, s.sid)
-	_ = sys.Write(h.run(liveName(s.agent, s.sid, s.pid)), strings.Join([]string{itoa(s.seen), itoa(int64(s.pid)), s.agent, s.sid, cmp.Or(s.began, "-"), s.marker}, " ")+"\n")
+	pid := s.pid
+	if pid == 0 {
+		pid = -s.server
+	}
+	_ = sys.Write(h.run(liveName(s.agent, s.sid, s.pid)), strings.Join([]string{itoa(s.seen), itoa(int64(pid)), s.agent, s.sid, cmp.Or(s.began, "-"), s.marker}, " ")+"\n")
 	if s.at > 0 {
 		_ = sys.Write(h.run("spoke."+name), itoa(s.at)+" "+itoa(int64(s.sign))+"\n")
 	}
@@ -33,8 +37,9 @@ func putSeat(h *Hook, s seat) {
 // seatProcs has pids run the agents that at says, and this session's agent be own().
 func seatProcs(t *testing.T, at func(pid int) string, own func() int) {
 	t.Helper()
-	runs, process := agentRuns, agentProcess
-	t.Cleanup(func() { agentRuns, agentProcess = runs, process })
+	runs, process, server := agentRuns, agentProcess, agentServer
+	t.Cleanup(func() { agentRuns, agentProcess, agentServer = runs, process, server })
+	agentServer = func(*Hook) int { return 0 }
 	agentRuns = func(_ *Hook, agent string, pid int) bool { return at(pid) == agent }
 	agentProcess = func(*Hook) int { return own() }
 	t.Setenv("SIMPLETERM_HOOK_TEST_RELAY_LEVEL", "")

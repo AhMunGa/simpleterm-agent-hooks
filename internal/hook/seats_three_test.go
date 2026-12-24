@@ -1,9 +1,15 @@
 package hook
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -165,6 +171,195 @@ func TestQuietPick(t *testing.T) {
 	_ = sys.Remove(h.run(liveName("codex", "q1", 0))) // (placeLeft)
 	if got := seatLevel(h); got == "none" {
 		t.Error("the end of one was told, and s1 has not its seat")
+	}
+}
+
+// What tells that a session with no process of its own is over: then a pick of a day holds no seat against one that lives.
+func TestPickIsOver(t *testing.T) {
+	apps := []string{"opencode", "codex", "opencode"}
+	for _, c := range []struct {
+		name   string
+		does   func(h *Hook)
+		silent bool
+	}{
+		{"nothing told", func(*Hook) {}, true},
+		{"the system was started again", func(h *Hook) {
+			for i, app := range apps {
+				f := h.run(liveName(app, "q"+strconv.Itoa(i), 0))
+				old := booted().Add(-time.Hour)
+				_ = os.Chtimes(f, old, old)
+			}
+		}, false},
+		{"the process that served them is gone", func(h *Hook) {
+			for i, app := range apps {
+				putSeat(h, seat{agent: app, sid: "q" + strconv.Itoa(i), server: 70, marker: "-", seen: h.Now - 7200})
+			}
+		}, false},
+		{"it serves them still", func(h *Hook) {
+			for i, app := range apps {
+				putSeat(h, seat{agent: app, sid: "q" + strconv.Itoa(i), server: map[string]int{"opencode": 71, "codex": 72}[app], marker: "-", seen: h.Now - 7200})
+			}
+		}, true},
+		{"another agent was heard in the pane of one since, and ended", func(h *Hook) {
+			putSeat(h, seat{agent: "grok-build", sid: "g1", pid: 9, marker: "tmux %1", seen: h.Now - 60})
+		}, false},
+		{"another agent was there before it", func(h *Hook) {
+			putSeat(h, seat{agent: "grok-build", sid: "g1", pid: 9, marker: "tmux %1", seen: h.Now - 9000})
+		}, true},
+		{"another conversation is on the screen of one", func(h *Hook) {
+			putSeat(h, seat{agent: "opencode", sid: "g1", marker: "tmux %0", seen: h.Now - 60})
+		}, true},
+		{"one was deleted in OpenCode", func(h *Hook) {
+			k := New("opencode", "")
+			k.Now, k.RawSid, k.Sid, k.Ev = h.Now, "q0", "q0", evEnd
+			k.handle()
+		}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := seatRun(t)
+			seatProcs(t, func(pid int) string { return map[int]string{71: "opencode", 72: "codex"}[pid] }, func() int { return 0 })
+			text := "v=1\n"
+			for i, app := range apps {
+				sid := "q" + strconv.Itoa(i)
+				putSeat(h, seat{agent: app, sid: sid, marker: "tmux %" + strconv.Itoa(i), seen: h.Now - 7200, at: h.Now - 7200, sign: tabid.Person})
+				text += app + "\t" + sid + "\t-\tneeds-reply\t5\t" + strconv.FormatInt(h.Now-90000+int64(i), 10) + "\n"
+			}
+			costAlerts(t, h, text)
+			putSeat(h, seat{agent: "claude-code", sid: "s1", marker: "-", seen: h.Now, at: h.Now, sign: tabid.Person})
+			c.does(h)
+			if got := seatLevel(h); (got == "none") != c.silent {
+				t.Errorf("s1 at %s: %q", got, bellTexts(h.bells()))
+			}
+		})
+	}
+}
+
+// A session that a server of its agent has with others is kept with that server's process, and goes with it.
+func TestSeatOfServer(t *testing.T) {
+	h, bin, pid := seatRun(t), t.TempDir(), strconv.Itoa(os.Getpid())
+	stat := filepath.Join(bin, "proc", pid, "stat")
+	putFile(t, filepath.Join(bin, "proc", "1", "stat"), "1 (init) S 0 0 0\n")
+	putFile(t, stat, pid+" (codex) S 1 0 0\n")
+	t.Setenv("SIMPLETERM_HOOK_TEST_IDBIN", bin)
+	t.Setenv("SIMPLETERM_HOOK_TEST_IDPPID", pid)
+	h.Agent, h.App, h.Tab, h.Began, h.BeganAt = "codex", "codex", &tabid.Tab{Many: true}, true, "terminal"
+	h.placeSeen(true)
+	if w := strings.Fields(sys.Line(h.run(liveName("codex", "s1", 0)), 1)); len(w) < 2 || w[1] != "-"+pid {
+		t.Fatalf("kept as %q", w)
+	}
+	lives := func() bool {
+		k := New("notify", "")
+		k.Now = h.Now + 60
+		return len(k.live()) == 1
+	}
+	if !lives() {
+		t.Error("its server runs, and it is over")
+	}
+	_ = os.Remove(stat)
+	if lives() {
+		t.Error("its server is gone, and it lives")
+	}
+}
+
+// A person's prompt waits for no relay: a child tells it. Prompts one after the other are one call, with the last word.
+func TestPromptIsTold(t *testing.T) {
+	ra, h := newFake(t), seatRun(t)
+	seatProcs(t, func(int) string { return "" }, func() int { return 0 })
+	costLink(t, h, idR, ra.URL, false, false)
+	h.Began, h.BeganSign = true, tabid.Person
+	t.Setenv("SIMPLETERM_HOOK_TEST_SEATS_WAIT", "0.3")
+	var wg sync.WaitGroup
+	for i := range 4 {
+		k := *h
+		sid := "s" + strconv.Itoa(i)
+		k.jobs, k.RawSid, k.Sid, k.Al.Sid, k.Now = nil, sid, sid, sid, h.Now+int64(i)
+		k.placeSeen(true)
+		at := time.Now()
+		k.spokenTo(tabid.Person)
+		if len(k.jobs) != 1 || time.Since(at) > 200*time.Millisecond {
+			t.Fatalf("prompt %d took %v and left %+v", i, time.Since(at), k.jobs)
+		}
+		wg.Go(k.jobs[0].do)
+		time.Sleep(20 * time.Millisecond)
+	}
+	if n := len(ra.got("/v1/seats")); n != 0 {
+		t.Errorf("%d calls while prompts still come", n)
+	}
+	wg.Wait()
+	c := ra.calls("/v1/seats")
+	if len(c) != 1 || len(c[0].Seats) != 3 || c[0].Seats[0].ID != h.seatID("claude-code.s3") {
+		t.Errorf("told %+v", c)
+	}
+	// Without a relay there is nothing to do.
+	h.Links, h.jobs = nil, nil
+	if h.spokenTo(tabid.Person); len(h.jobs) != 0 {
+		t.Errorf("no link, and %+v", h.jobs)
+	}
+}
+
+// A session that was over, or long quiet, and goes on without a prompt takes its place again, and the relays hear it.
+func TestGoesOnIsTold(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		does func(h *Hook, f string)
+		told bool
+	}{
+		{"resumed after its end", func(h *Hook, f string) { h.Ev = evStart; _ = sys.Remove(f) }, true},
+		{"an event after its end", func(_ *Hook, f string) { _ = sys.Remove(f) }, true},
+		{"an event after two quiet hours", func(h *Hook, _ string) { h.Now += 7200 }, true},
+		{"the system was started again", func(_ *Hook, f string) { old := booted().Add(-time.Hour); _ = os.Chtimes(f, old, old) }, true},
+		{"an event a minute later", func(h *Hook, _ string) { h.Now += 60 }, false},
+	} {
+		h := seatRun(t)
+		seatProcs(t, func(int) string { return "" }, func() int { return 0 })
+		costLink(t, h, idR, "http://127.0.0.1:1", false, false)
+		h.Ev, h.Began = evToolEnd, true
+		h.placeSeen(true)
+		h.jobs = nil
+		c.does(h, h.run(liveName("claude-code", "s1", 0)))
+		if h.placeSeen(h.starts()); (len(h.jobs) == 1) != c.told {
+			t.Errorf("%s: %+v", c.name, h.jobs)
+		}
+	}
+}
+
+// A link that the relay does not know, or that was cut, is one it was told of: else each look would call again.
+func TestUnknownLinkIsTold(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		_, _ = io.WriteString(w, "{\"ok\":true,\"links\":{\""+idR+"\":\"taken\",\""+idR2+"\":\"unauthorized\"}}")
+	}))
+	t.Cleanup(srv.Close)
+	h := seatRun(t)
+	seatProcs(t, func(int) string { return "codex" }, func() int { return 0 })
+	costLink(t, h, idR, srv.URL, false, false)
+	costLink(t, h, idR2, srv.URL, false, false)
+	threePicked(t, h)
+	for range 4 {
+		h.tellSeats()
+	}
+	if calls != 1 {
+		t.Errorf("four looks at the same list are %d calls", calls)
+	}
+}
+
+// The clock is set back after a prompt: what the relays hear of it stays the same second, and is no other list.
+func TestClockSetBack(t *testing.T) {
+	h := seatRun(t)
+	seatProcs(t, func(int) string { return "" }, func() int { return 0 })
+	putSeat(h, seat{agent: "claude-code", sid: "s1", marker: "-", seen: h.Now, at: h.Now, sign: tabid.Person})
+	var keys []string
+	for _, by := range []int64{5, -60, -20, 40} {
+		t.Setenv("SIMPLETERM_HOOK_TEST_NOW", itoa(h.Now+by))
+		s := h.seats()
+		if len(s.Seats) != 1 || s.At/1000-s.Seats[0].Ago != h.Now || s.Seats[0].Ago < 0 {
+			t.Fatalf("%d s: %+v", by, s)
+		}
+		keys = append(keys, seatsKey(s))
+	}
+	if len(slices.Compact(keys)) != 1 {
+		t.Errorf("one list, told as %q", keys)
 	}
 }
 
