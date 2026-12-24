@@ -12,14 +12,17 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/links"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
 // Tunnel-first routing (if/ssh-tunnel-http#routing) and fast (if/relay-http#fast).
@@ -30,14 +33,17 @@ type hit struct {
 	at                              time.Time
 }
 
-// fakeLink is a relay, or the app's end of a tunnel: what it answers is set per case.
+// fakeLink is a relay (if/relay-http, if/relay-bell; one that has no sockets), or the app's end of a
+// tunnel: what it answers is set per case.
 type fakeLink struct {
 	*httptest.Server
 	mu     sync.Mutex
 	hits   []hit
-	answer string        // the ingest's 200 answer
-	delay  time.Duration // before the ingest's answer
-	decide string        // allow or deny on every request; "" pending
+	answer string            // the ingest's 200 answer; its push is what a relay says of every link
+	delay  time.Duration     // before the ingest's answer
+	decide string            // allow or deny on every request; "" pending
+	asked  map[string]string // of a relay: link to the rid it waits under
+	early  bool              // of a relay: the answer is in the bell only when the time is over
 }
 
 const testNonce = "ffeeddccbbaa99887766554433221100" // askHome's
@@ -60,8 +66,14 @@ func (f *fakeLink) serve(w http.ResponseWriter, r *http.Request) {
 	b, _ := io.ReadAll(r.Body)
 	f.mu.Lock()
 	f.hits = append(f.hits, hit{r.Method, r.URL.Path, r.URL.RawQuery, r.Header.Get("Authorization"), string(b), time.Now()})
-	answer, delay, decide := f.answer, f.delay, f.decide
+	answer, delay, decide, early := f.answer, f.delay, f.decide, f.early
 	f.mu.Unlock()
+	if r.Header.Get("Upgrade") != "" {
+		w.WriteHeader(426)
+		return
+	}
+	var call relayCall
+	relay := json.Unmarshal(b, &call) == nil && len(call.Links) > 0
 	switch r.URL.Path {
 	case "/v1/ingest":
 		select {
@@ -69,7 +81,45 @@ func (f *fakeLink) serve(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		}
+		if relay {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			links := map[string]string{}
+			for _, l := range call.Links {
+				links[l.ID] = jsonx.GetMap(answer, "push")["push"]
+				if call.Wait > 0 {
+					if f.asked == nil {
+						f.asked = map[string]string{}
+					}
+					f.asked[l.ID] = call.Rid
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "links": links})
+			return
+		}
 		_, _ = io.WriteString(w, answer)
+	case "/v1/bell":
+		all := map[string]any{}
+		for _, a := range f.answers(decide) {
+			if !early {
+				all[a["link"].(string)] = a
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "answers": all})
+	case "/v1/end":
+		if call.Why == "window" && call.Bell != "" {
+			var unread []map[string]any
+			for _, a := range f.answers(decide) {
+				if !slices.Contains(call.Read, a["id"].(string)) {
+					unread = append(unread, a)
+				}
+			}
+			if len(unread) > 0 {
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "unread": unread})
+				return
+			}
+		}
+		_, _ = io.WriteString(w, "{\"ok\":true,\"links\":{}}")
 	case "/v1/decision":
 		if decide == "" {
 			select {
@@ -79,14 +129,50 @@ func (f *fakeLink) serve(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.WriteString(w, "{\"ok\":true,\"status\":\"pending\"}")
 			return
 		}
-		rid := r.URL.Query().Get("rid")
-		key, _ := hex.DecodeString(strings.Repeat("ba", 32))
-		m := hmac.New(sha256.New, key)
-		m.Write([]byte("st1-dec." + rid + "." + decide + "." + testNonce))
-		_, _ = io.WriteString(w, "{\"ok\":true,\"status\":\"decided\",\"decision\":\""+decide+"\",\"dmac\":\""+hex.EncodeToString(m.Sum(nil))+"\"}")
+		_, _ = io.WriteString(w, "{\"ok\":true,\"status\":\"decided\",\"decision\":\""+decide+"\",\"dmac\":\""+signed(r.URL.Query().Get("rid"), decide)+"\"}")
 	default:
 		w.WriteHeader(404)
 	}
+}
+
+// relayCall is the body of a call to a relay.
+type relayCall struct {
+	Rid, Ev, Bell, Why, By, ID string
+	Wait                       int64
+	Fast                       bool
+	Read                       []string
+	Drop                       *struct{ Bell, Link, ID string }
+	Links                      []struct{ ID, Key, Rid string }
+}
+
+// signed is the dmac of a device's decision on request rid.
+func signed(rid, decide string) string {
+	key, _ := hex.DecodeString(strings.Repeat("ba", 32))
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte("st1-dec." + rid + "." + decide + "." + testNonce))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// answers are what the devices of a relay said to the requests they were asked, one each.
+func (f *fakeLink) answers(decide string) (all []map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for link, rid := range f.asked {
+		if decide != "" {
+			all = append(all, map[string]any{"link": link, "id": wire.Sha256(link + rid)[:32], "decision": decide, "dmac": signed(rid, decide), "at": 1})
+		}
+	}
+	return all
+}
+
+// calls are the calls of a relay's path so far.
+func (f *fakeLink) calls(path string) (all []relayCall) {
+	for _, h := range f.got(path) {
+		var c relayCall
+		_ = json.Unmarshal([]byte(h.body), &c)
+		all = append(all, c)
+	}
+	return all
 }
 
 // n is how many requests it got so far.
@@ -121,7 +207,7 @@ func closedURL(t *testing.T) string {
 	return u
 }
 
-func fast(body string) bool { return strings.Contains(body, ",\"fast\":true,\"env\":") }
+func fast(body string) bool { return strings.Contains(body, ",\"fast\":true") }
 
 // The routing field of a tunnel's answer: skip_relay_links only in its own form. No other field
 // is read: an older app's skip_all_relays or hold_sec routes nothing.
@@ -198,36 +284,47 @@ func TestRouteOf(t *testing.T) {
 	}
 }
 
-// fast goes in the body to a relay only, never with an end or a usage report, right before env.
+// fast goes in the call to a relay whose device needs the push now, never to a tunnel; the links of one relay go in one
+// call for each kind.
 func TestSealFast(t *testing.T) {
-	askHome(t)
-	h := New("claude", "")
-	relay, tunnel := askLink(false), askLink(true)
+	ra := newFake(t)
+	h := costRun(t)
+	a, b := costLink(t, h, idR, ra.URL, true, false), costLink(t, h, idR2, ra.URL, false, false)
 	for _, c := range []struct {
-		ev   string
-		l    *links.Link
-		fast bool
-		want bool
+		fast, noTunnel bool
+		want           string
 	}{
-		{"done", relay, true, true}, {"permission", relay, true, true}, {"done", relay, false, false},
-		{"done", tunnel, true, false}, {"resolved", relay, true, false}, {"usage", relay, true, false},
+		{true, false, "fast a1 b2"}, {false, false, "a1 b2"}, {false, true, "b2, fast a1"},
 	} {
-		e := h.newEvent(c.ev, h.Rid)
-		e.Fast = c.fast
-		if c.ev == "permission" {
-			e.Nonce = testNonce
+		n := len(ra.got("/v1/ingest"))
+		e := h.newEvent("done", h.Rid)
+		e.Fast, e.NoTunnel = c.fast, c.noTunnel
+		for id, x := range h.toRelays(t.Context(), e, []*links.Link{a, b}, asking{}, 0) {
+			if x.push != "sent" {
+				t.Errorf("%s: %+v", id, x)
+			}
 		}
-		b, _ := h.seal(c.l, e)
-		var j map[string]any
-		if err := json.Unmarshal([]byte(b), &j); err != nil {
-			t.Fatalf("%s: %v", b, err)
+		var got []string
+		for _, x := range ra.calls("/v1/ingest")[n:] {
+			s := ""
+			if x.Fast {
+				s = "fast "
+			}
+			var ids []string
+			for _, l := range x.Links {
+				ids = append(ids, l.ID[:2])
+			}
+			got = append(got, s+strings.Join(ids, " "))
 		}
-		if got := fast(b); got != c.want || (c.want && j["fast"] != true) {
-			t.Errorf("%s tunnel %v fast %v: %s", c.ev, c.l.Tunnel, c.fast, b[:min(len(b), 120)])
+		if slices.Sort(got); strings.Join(got, ", ") != c.want {
+			t.Errorf("%+v: %q", c, got)
 		}
-		if c.ev == "permission" && !strings.Contains(b, ",\"nh\":\"") {
-			t.Errorf("no nh: %s", b[:120])
-		}
+	}
+	tun := askLink(true)
+	e := h.newEvent("permission", h.Rid)
+	e.Fast, e.Nonce = true, testNonce
+	if s, _ := h.seal(tun, e); fast(s) || !strings.Contains(s, ",\"nh\":\"") {
+		t.Errorf("a tunnel: %s", s)
 	}
 }
 
@@ -402,7 +499,7 @@ func routeRequest(t *testing.T, mode string, ls map[string]*fakeLink, dead ...st
 				case <-r.replays:
 				case <-time.After(20 * time.Second):
 				}
-			case k.waiting:
+			case k.waiting && k.l.Tunnel:
 				select {
 				case <-r.got:
 				case <-time.After(40 * time.Second):
@@ -448,15 +545,22 @@ func TestSharedRelayBeside(t *testing.T) {
 	if took > 1500*time.Millisecond {
 		t.Errorf("the tunnel's decision after %v", took)
 	}
-	if !k["ra"].marked || !k["ra"].inflight || k["ra"].took {
+	if k["ra"].ev == nil || !k["ra"].inflight || k["ra"].took {
 		t.Errorf("the relay: %+v", k["ra"])
 	}
 	if !waitFor(func() bool { return len(ra.got("/v1/ingest")) == 1 }) || fast(ra.got("/v1/ingest")[0].body) {
 		t.Errorf("the relay got %+v (an app that does not route: no fast)", ra.got("/v1/ingest"))
 	}
 	ends := endsTo(r.ends("applied", from, c.act))
-	if len(ends) != 2 || ends[k["t1"].l.File] != "applied" || ends[k["ra"].l.File] != "other" {
+	if len(ends) != 1 || ends[k["t1"].l.File] != "applied" {
 		t.Errorf("ends %v", ends)
+	}
+	// Its answer is not there yet: it may show the request, and hears that another answer was used.
+	if o, _ := readOwed(r.h.owedFile(r.h.Rid)); !r.relaysOver("applied", from) || len(o.To) != 1 || o.Bell == "" {
+		t.Errorf("owed %+v", o)
+	}
+	if o, _ := readOwed(r.h.owedFile(r.h.Rid)); o.Why != "applied" || o.ID != "" || !o.To[0].May {
+		t.Errorf("owed %+v", o)
 	}
 }
 
@@ -489,8 +593,12 @@ func TestSharedRoutes(t *testing.T) {
 			t.Errorf("the relay left: %+v", g)
 		}
 		ends := endsTo(r.ends("applied", from, c.act))
-		if ra.n() != 0 || k["ra"].marked || len(ends) != 2 || ends[k["rb"].l.File] != "applied" || ends[k["t1"].l.File] != "other" {
+		if ra.n() != 0 || k["ra"].ev != nil || len(ends) != 1 || ends[k["t1"].l.File] != "other" {
 			t.Errorf("relay left out: %d; ends %v", ra.n(), ends)
+		}
+		r.relaysOver("applied", from)
+		if o, _ := readOwed(r.h.owedFile(r.h.Rid)); o.By != k["rb"].l.ID || len(o.ID) != 32 || len(o.To) != 1 || o.To[0].ID != k["rb"].l.ID {
+			t.Errorf("owed %+v", o)
 		}
 	})
 	t.Run("dead tunnel", func(t *testing.T) {
@@ -502,7 +610,7 @@ func TestSharedRoutes(t *testing.T) {
 		if c.act != "allow" || from != k["ra"] {
 			t.Fatalf("%+v from %v", c, from)
 		}
-		if g := ra.got("/v1/ingest"); len(g) != 1 || !fast(g[0].body) || !strings.Contains(g[0].body, ",\"nh\":\"") {
+		if g := ra.calls("/v1/ingest"); len(g) != 1 || !g[0].Fast || g[0].Wait < 20 {
 			t.Errorf("no tunnel took it: the relay gets it decidable, with fast: %+v", g)
 		}
 	})
@@ -566,10 +674,10 @@ func TestWaitEndsUnheard(t *testing.T) {
 	defer cancel()
 	const rid = "0123456789abcdef"
 	on := func(name string, set func(*reqLink)) {
-		k[name].marked, k[name].rid = true, rid
+		k[name].ev, k[name].rid = &Event{}, rid
 		set(k[name])
 	}
-	// As after relaysLater, the deadline past: ra's send had not left, rb's was answered.
+	// As after askRelays, the deadline past: ra's send had not left, rb's was answered.
 	on("ra", func(k *reqLink) { k.inflight = true })
 	on("rb", func(k *reqLink) { k.took, k.ans = true, answer{code: 200, push: "sent"} })
 	r.alertUnheard()
@@ -582,15 +690,13 @@ func TestWaitEndsUnheard(t *testing.T) {
 	if len(g) != 1 {
 		t.Fatalf("unheard: %d sends", len(g))
 	}
-	var b struct{ Rid, Ev, Nh string }
-	if err := json.Unmarshal([]byte(g[0].body), &b); err != nil || b.Rid != rid || b.Ev != "question" || b.Nh != "" {
+	if b := ra.calls("/v1/ingest")[0]; b.Rid != rid || b.Ev != "question" || b.Wait != 0 {
 		t.Errorf("unheard: %s", g[0].body)
 	}
 	if g := rb.got("/v1/ingest"); len(g) != 0 {
 		t.Errorf("answered: %+v", g)
 	}
-	// A refusal is an answer; a link the levels keep it from was never one of the request's; one
-	// left to the background child already (alertRelays) is only marked.
+	// A refusal is an answer; a link the levels keep it from was never one of the request's.
 	for name, c := range map[string]struct {
 		set  func(*reqLink)
 		want int
@@ -598,8 +704,8 @@ func TestWaitEndsUnheard(t *testing.T) {
 		"no answer":  {func(k *reqLink) { k.took, k.ans = true, answer{push: "http000"} }, 1},
 		"a 503":      {func(k *reqLink) { k.took, k.ans = true, answer{code: 503, push: "http503"} }, 1},
 		"refused":    {func(k *reqLink) { k.took, k.ans = true, answer{code: 410, push: "http410"} }, 0},
-		"held":       {func(k *reqLink) { k.marked = false }, 0},
-		"left to it": {func(k *reqLink) {}, 0},
+		"at its cap": {func(k *reqLink) { k.took, k.ans = true, answer{code: 200, push: "limited"} }, 1},
+		"held":       {func(k *reqLink) { k.ev = nil }, 0},
 	} {
 		r.h.jobs = nil
 		*k["ra"] = reqLink{l: k["ra"].l}
@@ -607,12 +713,7 @@ func TestWaitEndsUnheard(t *testing.T) {
 		if r.alertUnheard(); len(r.h.jobs) != c.want {
 			t.Errorf("%s: %d jobs, want %d", name, len(r.h.jobs), c.want)
 		}
-		// Its end is told to a link the copy went to.
-		if c.want == 1 && !k["ra"].told() {
-			t.Errorf("%s: hears no end", name)
-		}
 	}
-	k["ra"].again = false
 	r.h.jobs = nil
 }
 
@@ -628,13 +729,20 @@ func TestHiddenRoutes(t *testing.T) {
 			f.answer = "{\"ok\":true,\"push\":\"sent\",\"skip_relay_links\":[\"" + k["ra"].l.ID + "\"]}"
 		})
 		r.sendAll()
-		g := rb.got("/v1/ingest")
-		if ra.n() != 0 || k["ra"].marked || !k["rb"].marked || len(g) != 1 || !fast(g[0].body) ||
-			strings.Contains(g[0].body, "\"nh\"") || !strings.Contains(g[0].body, "\"ev\":\"question\"") {
+		g := rb.calls("/v1/ingest")
+		if ra.n() != 0 || k["ra"].ev != nil || len(g) != 1 || !g[0].Fast || g[0].Wait != 0 || g[0].Ev != "question" {
 			t.Errorf("relay a %+v; relay b %+v", ra.got("/v1/ingest"), g)
 		}
-		if ends := endsTo(r.ends("terminal", nil, "")); len(ends) != 2 || ends[k["ra"].l.File] != "" {
+		if ends := endsTo(r.ends("terminal", nil, "")); len(ends) != 1 || ends[k["ra"].l.File] != "" {
 			t.Errorf("ends %v", ends)
+		}
+		// The relay that has the alert hears the end, the other nothing.
+		if !r.relaysOver("terminal", nil) {
+			t.Error("no end is owed")
+		}
+		r.h.carry()
+		if e := rb.calls("/v1/end"); ra.n() != 0 || len(e) != 1 || e[0].Why != "terminal" || e[0].Rid != g[0].Rid || e[0].Bell != "" {
+			t.Errorf("ends at the relay %+v", e)
 		}
 	})
 	t.Run("legacy tunnel", func(t *testing.T) {
@@ -651,8 +759,8 @@ func TestHiddenRoutes(t *testing.T) {
 		r, k, cancel := routeRequest(t, "hidden", map[string]*fakeLink{"ra": ra}, "t1")
 		defer cancel()
 		r.sendAll()
-		g := ra.got("/v1/ingest")
-		if len(g) != 1 || !fast(g[0].body) || !strings.Contains(g[0].body, "\"nh\"") || !k["ra"].took {
+		r.replayDone(<-r.replays)
+		if g := ra.calls("/v1/ingest"); len(g) != 1 || !g[0].Fast || g[0].Wait == 0 || !k["ra"].waiting {
 			t.Errorf("relay %+v", g)
 		}
 	})
@@ -661,8 +769,8 @@ func TestHiddenRoutes(t *testing.T) {
 		r, k, cancel := routeRequest(t, "hidden", map[string]*fakeLink{"ra": ra})
 		defer cancel()
 		r.sendAll()
-		g := ra.got("/v1/ingest")
-		if len(g) != 1 || fast(g[0].body) || !strings.Contains(g[0].body, "\"nh\"") || !k["ra"].took {
+		r.replayDone(<-r.replays)
+		if g := ra.calls("/v1/ingest"); len(g) != 1 || g[0].Fast || g[0].Wait == 0 || !k["ra"].waiting {
 			t.Errorf("relay %+v", g)
 		}
 	})
@@ -671,9 +779,12 @@ func TestHiddenRoutes(t *testing.T) {
 		r, _, cancel := routeRequest(t, "relay", map[string]*fakeLink{"ra": ra}, "t1")
 		defer cancel()
 		r.sendAll()
+		r.replayDone(<-r.replays)
+		cancel()
 		r2, _, cancel2 := routeRequest(t, "relay", map[string]*fakeLink{"rb": rb})
 		defer cancel2()
 		r2.sendAll()
+		r2.replayDone(<-r2.replays)
 		if g, g2 := ra.got("/v1/ingest"), rb.got("/v1/ingest"); len(g) != 1 || !fast(g[0].body) || len(g2) != 1 || fast(g2[0].body) {
 			t.Errorf("after a probe of the tunnels: fast %+v; none to probe: none %+v", g, g2)
 		}

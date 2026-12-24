@@ -71,6 +71,7 @@ func Run(agent, mode string, args []string, stdin io.Reader) {
 	// Where it cannot be made the states still go to the screen.
 	_ = sys.MkPrivate(h.StDir, h.runDir())
 	h.handle()
+	h.carryOn()
 }
 
 // ours tells whether this run is reported (AhMunGa/simple-term#1590). An agent that another

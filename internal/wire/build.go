@@ -36,6 +36,9 @@ type Event struct {
 	// decision ("wait_sec" after replay, before cut; never cut, so a decidable copy always tells
 	// the app how long its buttons count).
 	WaitSec int64
+	// Bell: on a relay link, the name under which the answer to a request that waits is left there ("bell", after every
+	// other field; if/relay-bell#document).
+	Bell string
 }
 
 // Meta is what the request looked like on one link after the cuts; a decision
@@ -344,7 +347,11 @@ func (b *builder) plain() string {
 		}
 		s.WriteByte('}')
 	}
-	s.WriteString(e.UsageV2 + ",\"ts\":" + e.TS + "}")
+	s.WriteString(e.UsageV2 + ",\"ts\":" + e.TS)
+	if e.Decide && e.Bell != "" {
+		s.WriteString(",\"bell\":\"" + e.Bell + "\"")
+	}
+	s.WriteString("}")
 	return s.String()
 }
 

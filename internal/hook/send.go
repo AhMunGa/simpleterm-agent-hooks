@@ -2,7 +2,6 @@ package hook
 
 import (
 	"context"
-	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,13 +27,12 @@ type Event struct {
 	XFlags             string
 	UsageV1, UsageV2   string
 	WaitOv             string
-	RRid               string // resolved: the request it ends, named to a relay in plain text
-	Applied            bool   // resolved: to the relay link whose decision was printed
 	Replay             bool   // a request sent again to a connection that opened while it waits
 	Waited             int64  // on a replay: the seconds its hook has waited already
 	Fast               bool   // to a relay: the tunnels were asked first and this link needs the push now (if/relay-http#fast)
 	NoTunnel           bool   // to a relay: no tunnel link was there to ask; a link with tunnel_routing=1 needs the push now
 	WaitSec            int64  // a copy with a nonce: the seconds from its ts until the hook stops waiting (wait_sec)
+	Bell               string // to a relay, with a nonce: where its answer is left (if/relay-bell)
 }
 
 func (h *Hook) newEvent(ev, rid string) *Event {
@@ -54,6 +52,9 @@ func (h *Hook) plain(l *links.Link, e *Event) (string, wire.Meta) {
 	w := wire.Event{Rid: e.Rid, Ev: e.Ev, App: h.App, Nonce: e.Nonce, Host: jsonx.TextAll(l.Label), Cwd: h.CwdF,
 		Title: e.TitleF, HasTitle: e.Ev == "notify", Msg: e.MsgF, HasMsg: !e.NoMsg, TS: e.TS,
 		Spec: spec, Tunnel: l.Tunnel, Decide: e.Nonce != "", WaitOv: e.WaitOv, Replay: e.Replay, Waited: e.Waited, WaitSec: e.WaitSec}
+	if !l.Tunnel {
+		w.Bell = e.Bell
+	}
 	if e.Ev == "usage" {
 		w.UsageV1, w.UsageV2 = e.UsageV1, e.UsageV2
 	}
@@ -63,8 +64,8 @@ func (h *Hook) plain(l *links.Link, e *Event) (string, wire.Meta) {
 	return wire.Build(&w)
 }
 
-// seal is the request body of an event for one link, "" when it cannot be sealed.
-func (h *Hook) seal(l *links.Link, e *Event) (string, wire.Meta) {
+// sealEnv is event e sealed for link l, "" when it cannot be.
+func (h *Hook) sealEnv(l *links.Link, e *Event) (string, wire.Meta) {
 	p, m := h.plain(l, e)
 	// Tests compare the plaintext byte for byte: one file per event and link.
 	if d := sys.TestEnv("PLAIN"); d != "" && sys.IsDir(d) {
@@ -73,26 +74,19 @@ func (h *Hook) seal(l *links.Link, e *Event) (string, wire.Meta) {
 	env := wire.Seal(p, l.Enc, l.Mac, sys.TestEnv("IV"))
 	if env == "" {
 		h.log("seal-failed link=" + l.Short())
+	}
+	return env, m
+}
+
+// seal is the request body of an event for a tunnel, "" when it cannot be sealed.
+func (h *Hook) seal(l *links.Link, e *Event) (string, wire.Meta) {
+	env, m := h.sealEnv(l, e)
+	if env == "" {
 		return "", m
 	}
 	b := "{\"v\":1,\"rid\":\"" + e.Rid + "\",\"ev\":\"" + e.Ev + "\""
-	if e.Ev == "resolved" && !l.Tunnel {
-		if e.RRid != "" {
-			b += ",\"rrid\":\"" + e.RRid + "\""
-		}
-		// So that it sends no closing push there (if/relay-resolved#fields).
-		if e.Applied {
-			b += ",\"applied\":true"
-		}
-	}
 	if e.Nonce != "" {
 		b += ",\"nh\":\"" + wire.Sha256(e.Nonce) + "\""
-	}
-	// No seen wait at the relay (if/relay-http#fast): an end and a usage report push nothing to wait for.
-	// A link whose device reaches this host over a tunnel whenever its app is connected
-	// (tunnel_routing=1) needs the push now when there is no tunnel: its app is away.
-	if (e.Fast || (e.NoTunnel && l.TunnelRouting)) && !l.Tunnel && e.Ev != "resolved" && e.Ev != "usage" {
-		b += ",\"fast\":true"
 	}
 	return b + ",\"env\":" + env + "}", m
 }
@@ -102,7 +96,8 @@ type answer struct {
 	push  string // the push result, http<code> without one, seal
 	code  int
 	err   string // the error code of a 400
-	tries int    // the tries it took (post)
+	tries int    // the tries it took (toRelay)
+	off   bool   // a relay whose operator switched it off
 
 	// A tunnel's routing field (if/ssh-tunnel-http#routing): skip_relay_links, this device's own
 	// relay links, which have the event already.
@@ -193,10 +188,6 @@ const lower = "abcdefghijklmnopqrstuvwxyz-"
 // most in all.
 var retryWaits = [...]time.Duration{500 * time.Millisecond, 1500 * time.Millisecond}
 
-// retryJitter is a pause as it is waited: a random 0.75 to 1.25 of d, so that the hooks of
-// many hosts do not come back to a relay in step. A variable: tests wait no random time.
-var retryJitter = func(d time.Duration) time.Duration { return d*3/4 + rand.N(d/2+1) }
-
 // retrySleep waits d; false when ctx ended first. A variable: tests do not wait.
 var retrySleep = func(ctx context.Context, d time.Duration) bool {
 	t := time.NewTimer(d)
@@ -209,23 +200,23 @@ var retrySleep = func(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// retryOK tells whether an ingest that got code is tried again: no answer (a connection that
-// failed or broke, a time limit) or a 5xx, such as Cloud Run's 502 and 503 while an instance
-// starts or goes. Never another answer: a 4xx (400, 401, 403, 404, 405, 409, 410, 413, 429) says
-// the same again, and a 429 asks for less.
+// retryOK tells whether a call to a relay that got code is worth sending again: no answer (a connection that failed or
+// broke, a time limit), a 408 (a proxy's, never the relay's) or a 5xx.
 //
 // What /v1/ingest answers (if/relay-http) and what the hook does:
 //
-//	200                    taken (push says what the relay did)
+//	200                    taken; links says what became of it on each: failed and limited are tried again, revoked
+//	                       marks the link (run/<id>.revoked)
 //	400, 401, 403, 404,
-//	405, 409, 413          refused for good: not tried again
-//	410 revoked            refused for good, and the link is marked revoked (run/<id>.revoked)
-//	429 rate-limited       not tried again
-//	503 service-disabled   not tried again; the link gets nothing for relayPause (run/<id>.paused)
-//	503 status-disabled    not tried again; the link gets no status push for relayPause
-//	                       (run/<id>.status-paused), its input waits still go
-//	no answer, 408, 5xx    tried again (the background child, notify --strict): 3 tries at most (a
-//	                       408 comes from a proxy, never the relay)
+//	405, 413               refused for good: not tried again
+//	410 revoked            the same, and every link of the call is marked
+//	429 rate-limited       tried again
+//	503 service-disabled   not tried again; the links get nothing for relayPause (run/<id>.paused)
+//	503 status-disabled    not tried again; the links get no status push for relayPause (run/<id>.status-paused), what
+//	                       waits for the person still goes
+//	no answer, 408, 5xx    tried again
+//
+// The background child and notify --strict try 3 times at most, a hook that waits for the answer until its time is over.
 func retryOK(code int) bool { return code == 0 || code == 408 || code >= 500 }
 
 // leaveWait is how long the exit of an agent is held for a tunnel that does not answer: the SSH
@@ -236,89 +227,39 @@ const leaveWait = 2 * time.Second
 // retryMin is the least time a retry needs left before the post's limit to be worth trying.
 const retryMin = time.Second
 
-// post sends a sealed body. A tunnel answers at once or not at all (a dead port may
-// belong to something else by now); a relay may hold the request a few seconds.
-//
-// Where h.retry is on (the background child, simpleterm notify --strict), a relay link is
-// tried again after no answer or a 5xx: 3 tries at most, the pauses of retryWaits between
-// them, all within limit and ctx. Each try sends the same body, so the same rid: the relay
-// takes a repeated rid once (if/relay-http#ingest-order step 1), and a try that reached it
-// though its answer was lost pushes nothing twice. A tunnel is never tried again: its port
-// may be another program's by now.
+// post sends a sealed body to a tunnel. It answers at once or not at all, and is never tried again: its port may be
+// another program's by now.
 func (h *Hook) post(ctx context.Context, l *links.Link, ev, body string, limit time.Duration) answer {
-	// A relay that refused a status push (503 status-disabled) within relayPause gets none: it
-	// would refuse it again. Its approvals, questions and sign-ins still go.
-	if !l.Tunnel && statusEvent(ev) && h.statusIsOff(l) {
-		h.log("ingest ev="+ev, "link="+l.Short(), "status-disabled: skipped")
-		return answer{push: "status-paused"}
+	if limit <= 0 || limit > 5*time.Second {
+		limit = 5 * time.Second
 	}
-	if limit <= 0 || limit > 20*time.Second {
-		limit = 20 * time.Second
+	if h.leaving {
+		limit = min(limit, leaveWait)
 	}
-	if l.Tunnel {
-		limit = min(limit, 5*time.Second)
-		if h.leaving {
-			limit = min(limit, leaveWait)
-		}
-	}
-	end := time.Now().Add(limit)
 	code, resp := l.Do(ctx, "POST", "/v1/ingest", body, limit, 4096)
-	tries := 1
-	for h.retry && !l.Tunnel && retryOK(code) && !disabled(code, resp) && !statusOff(code, resp) && tries <= len(retryWaits) {
-		d := retryJitter(retryWaits[tries-1])
-		if time.Until(end)-d < retryMin || ctx.Err() != nil {
-			break
-		}
-		h.log("ingest ev="+ev, "link="+l.Short(), "http="+code3(code), "retry="+strconv.Itoa(tries), "in="+strconv.FormatInt(d.Milliseconds(), 10)+"ms")
-		if !retrySleep(ctx, d) {
-			break
-		}
-		code, resp = l.Do(ctx, "POST", "/v1/ingest", body, time.Until(end), 4096)
-		tries++
-	}
-	a := answer{code: code, push: "http" + code3(code), tries: tries}
+	a := answer{code: code, push: "http" + code3(code), tries: 1}
 	push := ""
 	switch code {
 	case 200:
-		// A tunnel answers sent or suppressed and asks for nothing more (if/ssh-tunnel-http#push).
+		// It answers sent or suppressed and asks for nothing more (if/ssh-tunnel-http#push).
 		if push = keep(jsonx.GetMap(resp, "push")["push"], lower); push != "" {
 			a.push = push
 		}
-		if l.Tunnel {
-			a.readRoute(resp)
-		}
+		a.readRoute(resp)
 	case 410:
 		_ = sys.Write(links.Revoked(h.runDir(), l.ID), "")
 	case 400:
 		a.err = keep(jsonx.GetMap(resp, "error")["error"], lower+strings.ToUpper(lower))
-	case 503:
-		switch {
-		case l.Tunnel:
-		case disabled(code, resp):
-			h.relayOff(l)
-		case statusOff(code, resp):
-			// The relay takes no status push now (done, error, info, notify): no status push goes
-			// to this link for relayPause, while its approvals, questions and sign-ins still do.
-			// The log says push=status-disabled.
-			push = "status-disabled"
-			a.push = push
-			h.statusPause(l)
-		}
 	}
 	// The last event to a tunnel and its answer: a usage ask needs the app connected
 	// (if/usage-ask#conditions).
-	if l.Tunnel {
-		links.Sent(h.runDir(), l.ID, code3(code))
-	}
+	links.Sent(h.runDir(), l.ID, code3(code))
 	if push == "" {
 		push = "-"
 	}
 	words := []string{"ingest ev=" + ev, "link=" + l.Short(), "http=" + code3(code), "push=" + push}
 	if a.routed {
 		words = append(words, "route=skip"+strconv.Itoa(len(a.skipIDs)))
-	}
-	if tries > 1 {
-		words = append(words, "tries="+strconv.Itoa(tries))
 	}
 	h.log(words...)
 	return a
@@ -329,7 +270,11 @@ func code3(c int) string {
 	return "000"[:3-min(len(s), 3)] + s
 }
 
+// ingest sends event e to one link.
 func (h *Hook) ingest(ctx context.Context, l *links.Link, e *Event, limit time.Duration) answer {
+	if !l.Tunnel {
+		return h.toRelays(ctx, e, []*links.Link{l}, asking{}, limit)[l.ID].answer
+	}
 	b, _ := h.seal(l, e)
 	if b == "" {
 		return answer{push: "seal"}
@@ -354,25 +299,6 @@ func (h *Hook) loadLink(file string) *links.Link {
 // operator turned relay pushes off, and an event meanwhile would only be refused again. The
 // relay reads that switch about a minute late.
 const relayPause = 60 * time.Second
-
-// disabled tells whether an answer is a relay's 503 service_disabled (if/relay-http): trying
-// again, or polling on, would only be refused again.
-func disabled(code int, resp string) bool {
-	if code != 503 {
-		return false
-	}
-	e := jsonx.GetMap(resp, "error")["error"]
-	return e == "service_disabled" || e == "service-disabled"
-}
-
-// statusOff tells whether an answer is a relay's 503 status-disabled (if/relay-http#switches): its
-// operator turned the status pushes off (done, error, info, notify). It is never tried again,
-// and the link's status pushes stop for relayPause (statusPause), the time the relay takes to
-// read the switch again; its input waits (permission, question, auth), test, resolved and usage
-// still go.
-func statusOff(code int, resp string) bool {
-	return code == 503 && jsonx.GetMap(resp, "error")["error"] == "status-disabled"
-}
 
 // statusEvent tells whether a relay's status switch refuses event ev: the kinds a device may
 // mute.
@@ -454,77 +380,65 @@ func (h *Hook) sendNow(ev string) int {
 
 // deliver sends a job's event. Tunnels go first, and their answers say which relay links
 // still get it (if/ssh-tunnel-http#routing): not the relay links of a device that has it there.
-// A relay link left gets it with fast where nothing would tell the relay it was seen; otherwise
-// the relay holds the push a few seconds to hear the app's seen, so a device that is connected
-// gets no second alert.
+// A relay link left gets it at once and with fast where nothing would tell the relay it was seen; otherwise a few
+// seconds later, when the app has told the relay that it showed it, so a device that is connected gets no second
+// alert (relayAlert).
 //
 // It gives the number of links that took the event (HTTP 200), for a caller that waits for it
 // (sendNow: simpleterm notify --strict).
-func (h *Hook) deliver(j *Job) int {
+func (h *Hook) deliver(j *Job) (took int) {
 	tunnels, relays := h.loadLinks()
 	var mu sync.Mutex
 	var told []answer
-	took := 0
-	each := func(ls []*links.Link, e *Event) (n int) {
+	if j.Scope != "relay" {
 		var wg sync.WaitGroup
-		for _, l := range ls {
+		for _, l := range tunnels {
 			wg.Go(func() {
-				a := h.ingest(context.Background(), l, e, 0)
+				a := h.ingest(context.Background(), l, j.Ev, 0)
 				mu.Lock()
 				defer mu.Unlock()
 				if a.ok() {
 					took++
-					n++
 				}
-				if a.ok() && j.File != "" {
-					_ = sys.Write(j.File, j.Text+"\n")
-				}
-				if l.Tunnel {
-					told = append(told, a)
-				}
+				told = append(told, a)
 			})
 		}
 		wg.Wait()
-		return n
 	}
+	taken := func() {
+		if took > 0 && j.File != "" {
+			_ = sys.Write(j.File, j.Text+"\n")
+		}
+	}
+	taken()
+	if j.Scope == "tunnel" {
+		return took
+	}
+	// The relay links, but those the levels keep the event from (holdRelays) and those the route leaves out.
+	rt := j.route()
 	if j.Scope != "relay" {
-		each(tunnels, j.Ev)
+		rt = routeOf(told)
 	}
-	// The relay links, but those the levels keep the event from (holdRelays).
-	relays = slices.DeleteFunc(relays, func(l *links.Link) bool { return j.Hold[l.ID] })
-	if j.Scope != "tunnel" && len(relays) > 0 {
-		rt := j.route()
-		if j.Scope != "relay" {
-			rt = routeOf(told)
+	relays = slices.DeleteFunc(relays, func(l *links.Link) bool {
+		if j.Hold[l.ID] {
+			return true
 		}
-		h.toRelays(j.Ev, relays, rt, each)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	return took
-}
-
-// toRelays sends event e to the relay links route rt leaves.
-func (h *Hook) toRelays(e *Event, relays []*links.Link, rt route, each func([]*links.Link, *Event) int) {
-	var left []*links.Link
-	for _, l := range relays {
 		if rt.skip[l.ID] {
-			h.log("route ev="+e.Ev, "skip link="+l.Short())
-			continue
+			h.log("route ev="+j.Ev.Ev, "skip link="+l.Short())
 		}
-		left = append(left, l)
+		return rt.skip[l.ID]
+	})
+	if len(relays) == 0 {
+		h.mayAlert(j.Ev.Rid, nil)
+		return took
 	}
-	if len(left) == 0 {
-		return
+	e := *j.Ev
+	e.Fast, e.NoTunnel = rt.fast, rt.away
+	if n := h.relayAlert(&e, relays); n > 0 {
+		took += n
+		taken()
 	}
-	c := *e
-	c.Fast, c.NoTunnel = rt.fast, rt.away
-	// The relay cooldown starts before the relay answers (it may wait seconds for a seen), and is
-	// put back when no relay link took the event.
-	undo := h.cooled(&c)
-	if each(left, &c) == 0 {
-		undo()
-	}
+	return took
 }
 
 // testInt is test-only number SIMPLETERM_HOOK_TEST_<name>, def outside tests.

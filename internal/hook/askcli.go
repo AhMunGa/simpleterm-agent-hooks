@@ -448,6 +448,7 @@ func (a *asker) run(ctx context.Context, cancel func()) int {
 	r := &request{h: h, ev: ev, mode: "shared", id: h.Spec.S("req.id"), win: h.Spec.S("req.win"), deadline: deadline,
 		ctx: ctx, got: make(chan gotVerdict, 4*links.Max), w: untold{}, parent: os.Getppid(), links: ls}
 	a.r = r
+	r.ready()
 	// Its shell ends: on Windows nothing else tells (a process keeps its parent's id there).
 	if r.parent > 1 {
 		r.shells = []int{r.parent}
@@ -466,23 +467,15 @@ func (a *asker) run(ctx context.Context, cancel func()) int {
 		go r.watch(cancel)
 		r.added = a.guardAdd
 		r.relink(true)
-		// The tunnels answer at once; the relays' answers come into the wait (relaysLater), so
+		// The tunnels answer at once; the relays' answers come into the wait (askRelays), so
 		// the question is on the terminal and the tunnels are waited on meanwhile.
-		r.pass("tunnel", true, "", 5*time.Second, false)
-		r.relaysLater(r.route())
+		r.pass(true, "")
+		r.askRelays(r.route(), "")
 		for _, k := range r.links {
 			r.poll(k)
 		}
 	}
-	waiting := func() int {
-		n := 0
-		for _, k := range r.links {
-			if k.waiting || k.inflight {
-				n++
-			}
-		}
-		return n
-	}
+	waiting := func() int { return r.answerable(false) }
 	h.log(ev, "links="+itoa(int64(len(ls))), "waiting="+itoa(int64(waiting())), "tty="+strconv.FormatBool(a.tty))
 	if ctx.Err() != nil {
 		return a.stopped()
@@ -505,7 +498,36 @@ func (a *asker) run(ctx context.Context, cancel func()) int {
 	defer limit.Stop()
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
+	// used is the answer of a verdict that the program takes, and ends the request with it.
+	used := func(g gotVerdict) (code int, ok bool) {
+		c, res := r.judge(g.k, g.v)
+		if res == "apply" {
+			if ans, ok := askDecided(c, h.Facts, len(o.Choices)); ok {
+				r.usedID = g.id
+				cancel()
+				h.log("applied", c.act, "link="+g.k.l.Short())
+				r.finish("applied", g.k, c.act)
+				a.told(ans)
+				return askOut(ans, o, "remote", os.Stdout), true
+			}
+			res = "bad"
+		}
+		switch {
+		case ctx.Err() != nil || !time.Now().Before(deadline):
+		// window: an allow of a question without its choice (an alert's quick action).
+		case res == "bad" || res == "window":
+			a.reject(g, "bad")
+		case res == "changed":
+			a.reject(g, "changed")
+		}
+		return 0, false
+	}
 	timeout := func() int {
+		// What was answered until now still counts.
+		code, ok := 0, false
+		if r.lastCall(func(g gotVerdict) bool { code, ok = used(g); return ok }); ok {
+			return code
+		}
 		cancel()
 		h.log("timeout")
 		r.finish("gone", nil, "")
@@ -514,28 +536,21 @@ func (a *asker) run(ctx context.Context, cancel func()) int {
 		return AskTimeout
 	}
 	for {
+		for g, ok := r.verdict(); ok; g, ok = r.verdict() {
+			if code, ok := used(g); ok {
+				return code
+			}
+		}
+		r.askAgain()
 		select {
 		case g := <-r.got:
 			g.k.waiting = false
 			r.heard(g)
-			c, res := r.judge(g.k, g.v)
-			if res == "apply" {
-				if ans, ok := askDecided(c, h.Facts, len(o.Choices)); ok {
-					cancel()
-					h.log("applied", c.act, "link="+g.k.l.Short())
-					r.finish("applied", g.k, c.act)
-					a.told(ans)
-					return askOut(ans, o, "remote", os.Stdout)
-				}
-				res = "bad"
-			}
-			switch res {
-			// window: an allow of a question without its choice (an alert's quick action).
-			case "bad", "window":
-				a.reject(g.k, "bad")
-			case "changed":
-				a.reject(g.k, "changed")
-			}
+			r.queue = append(r.queue, g)
+			continue
+		case b := <-r.rung:
+			r.hear(b)
+			continue
 		case l, ok := <-lines:
 			if !ok {
 				// The terminal ended (Ctrl+D, a read that failed): only the devices are left.
@@ -622,12 +637,12 @@ func (a *asker) stopped() int {
 
 // reject drops a decision (if/event-decision#link-result). A tunnel that hears the request
 // again gets it with the time it is now: it takes none more than 5 minutes off.
-func (a *asker) reject(k *reqLink, why string) {
+func (a *asker) reject(g gotVerdict, why string) {
 	h := a.h
 	h.Now = time.Now().Unix()
 	h.TS = h.Now
 	h.respec()
-	a.r.reject(k, why)
+	a.r.reject(g, why)
 }
 
 // told says on the terminal what a device answered.
@@ -704,16 +719,15 @@ func (a *asker) read() chan string {
 // program is ended without a chance to (SIGKILL, taskkill /F, a crash): it reads a pipe the
 // system closes with this program. Started before the request goes out, its ends go to every
 // tunnel and name the request's first rid, which they all got (a tunnel that heard the request
-// again under another rid finds it by the first one too, if/ssh-tunnel-wait#resolved). A relay
-// link gets the request only when the tunnels' answers leave it (relaysLater), and a tunnel
-// that opens later (relink.go) gets it too: each is named to the guard on the pipe before it
-// goes (guardAdd). A relay link left out is never named: it never had the request.
+// again under another rid finds it by the first one too, if/ssh-tunnel-wait#resolved). A tunnel
+// that opens later (relink.go) gets it too, and is named to the guard on the pipe before it goes
+// (guardAdd). The relays it went to are written down (bells.go).
 func (a *asker) startGuard() {
 	h, r := a.h, a.r
 	a.guarded = true
 	var to []Addressed
 	for _, k := range r.links {
-		if k.l.Tunnel || k.marked {
+		if k.l.Tunnel {
 			to = append(to, Addressed{k.l.File, h.resultEvent("req", r.id, h.Rid, "gone", "")})
 		}
 	}
@@ -749,7 +763,9 @@ func (a *asker) guardAdd(k *reqLink) {
 		}
 		return
 	}
-	_, _ = a.guard.WriteString("add " + k.l.File + "\n")
+	if k.l.Tunnel {
+		_, _ = a.guard.WriteString("add " + k.l.File + "\n")
+	}
 }
 
 // askGuard is that child: "end" from the program, or the pipe's end without it. Before that
@@ -789,6 +805,9 @@ func (h *Hook) askGuard(j *Job) {
 		a.Ev.TS = now
 	}
 	h.sendResults(to)
+	if h.relayOver(h.Rid, "gone") {
+		h.carry()
+	}
 }
 
 // guardFile tells whether a file the program named is a link file of this home.

@@ -127,7 +127,7 @@ func RunJobs(path string) {
 	sys.IgnoreHup()
 	var wg sync.WaitGroup
 	for k := range jobs {
-		// Nobody waits for the child: a relay that failed for a moment is tried again (post).
+		// Nobody waits for the child: a relay that failed for a moment is tried again (toRelay).
 		if jobs[k].H == nil {
 			continue
 		}
@@ -158,6 +158,7 @@ func (j *Job) do() {
 		h.lateState(j)
 	case "results":
 		h.sendResults(j.To)
+		h.carry()
 	case "fail":
 		h.runFailWatch(j)
 	case "mayask":

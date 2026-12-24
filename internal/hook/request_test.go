@@ -30,7 +30,7 @@ func TestLoopTerminalFirst(t *testing.T) {
 		k.meta.Can = []string{"allow", "deny"}
 		r := &request{h: h, base: h.resNotes(), ctx: ctx, got: make(chan gotVerdict, 1), w: untold{}, links: []*reqLink{k},
 			deadline: time.Now().Add(20 * time.Second)}
-		r.got <- gotVerdict{k, verdict{r: "allow", x: "none"}}
+		r.got <- gotVerdict{k: k, v: verdict{r: "allow", x: "none"}}
 		if moved {
 			if err := sys.Append(h.run("race.res"), itoa(h.Start)+" turn -\n"); err != nil {
 				t.Fatal(err)

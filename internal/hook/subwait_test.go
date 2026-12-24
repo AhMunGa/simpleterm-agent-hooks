@@ -26,6 +26,7 @@ type subWorld struct {
 	h      *Hook // the session's own run
 	plain  string
 	tun    *links.Link
+	relay  *fakeLink
 	agent  int // its process
 	wg     sync.WaitGroup
 	asks   []*subAsk
@@ -88,7 +89,8 @@ func newSubWorld(t *testing.T) *subWorld {
 	for k, v := range map[string]string{"PLAIN": w.plain, "SUB_GRACE": "0.25", "SUB_SURE": "0.02", "RID": "", "TMS": "", "TS": ""} {
 		t.Setenv("SIMPLETERM_HOOK_TEST_"+k, v)
 	}
-	costLink(t, w.h, idR, newFake(t).URL, false, false)
+	w.relay = newFake(t)
+	costLink(t, w.h, idR, w.relay.URL, false, false)
 	costSession(t, w.h, "needs-reply")
 	w.tun = costLink(t, w.h, idT, newFake(t).URL, false, true)
 	w.h.Agent, w.h.AwSid, w.h.AwWho = "fake", "s1", "m"
@@ -287,7 +289,7 @@ func (w *subWorld) heard() (subs map[string]*subHeard, alert, own subHeard, bad 
 		Sub               *struct{ ID string }
 		Res               *struct{ Rrid, Req, Out string }
 	}
-	var ends, relay []ev
+	var ends []ev
 	seen := map[string]bool{}
 	for _, e := range es {
 		p := strings.Split(e.Name(), ".")
@@ -303,9 +305,6 @@ func (w *subWorld) heard() (subs map[string]*subHeard, alert, own subHeard, bad 
 		if !tunnel {
 			if j.Sub != nil {
 				bad = append(bad, "the relay got "+e.Name())
-			}
-			if j.Ev == "resolved" {
-				relay = append(relay, j)
 			}
 			continue
 		}
@@ -348,9 +347,9 @@ func (w *subWorld) heard() (subs map[string]*subHeard, alert, own subHeard, bad 
 			bad = append(bad, "an end that names no request")
 		}
 	}
-	for _, j := range relay {
-		if who := of[j.Res.Rrid]; who != "alert" && who != "own" {
-			bad = append(bad, "the relay got an end of "+who+" "+j.Res.Rrid)
+	for _, c := range w.relay.calls("/v1/end") {
+		if who := of[c.Rid]; who != "alert" && who != "own" {
+			bad = append(bad, "the relay got an end of "+who+" "+c.Rid)
 		}
 	}
 	return subs, alert, own, bad

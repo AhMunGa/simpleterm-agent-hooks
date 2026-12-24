@@ -190,8 +190,8 @@ soon as `setup` has run.
 
 While SimpleTerm is connected to a server set up for alerts, it also opens an SSH tunnel: the
 server forwards a loopback port (`127.0.0.1`) to the app over that SSH connection, and the app
-writes a link file with `kind=tunnel` and that port. The hook talks to it exactly as to the relay
-(same encryption and signed answers), so:
+writes a link file with `kind=tunnel` and that port. What the hook sends there is encrypted and what
+comes back is signed as on the way over the relay, so:
 
 - alerts and approvals reach the app inside tmux, screen or zellij, where terminal notifications
   are dropped, and without the relay, an account or a push service;
@@ -204,16 +204,14 @@ tunnel is gone the hook stops waiting there at once. The server must allow TCP f
 
 **Tunnel first** (0.13.0, SimpleTerm `if/ssh-tunnel-http#routing`). Every event goes to the SSH
 tunnels first, and the app's answer may leave out that device's own relay links
-(`skip_relay_links`): it has the event already. Every other relay link gets it at once, under the
+(`skip_relay_links`): it has the event already. Every other relay link gets it, under the
 same `rid`; an answer without that field, an unknown event or no answer leaves out nothing (a
-duplicate, never a missed alert). The hook asks a tunnel nothing more about an event: since 0.19.0
-it reads no `skip_all_relays` or `hold_sec` and never asks `GET /v1/hold-check`, which no app
-answers any more. A relay link still sent to gets `"fast":true` (`if/relay-http#fast`) when the
-tunnels were asked and none took the event (the app is away) or when every tunnel that took it
-routes it: the relay then pushes at once instead of waiting 4 seconds to hear that the app showed
-it. Without a tunnel link to ask,
-or after a tunnel that does not route the event, every relay link gets it as before,
-without `fast`: the app may still tell the relay it showed it. A relay link whose file has
+duplicate, never a missed alert). A relay link still sent to gets it at once and with `"fast":true`
+(`if/relay-http#fast`) when the tunnels were asked and none took the event (the app is away) or when
+every tunnel that took it routes it. Without a tunnel link to ask, or after a tunnel that does not route
+the event, the app may still tell the relay that it showed it: an event nobody waits on goes to the relay
+4 seconds after it happened, so that the app's word is there first, and one that is answered before that is
+never sent. An approval goes at once. A relay link whose file has
 `tunnel_routing=1` gets `fast` without a tunnel link too: with no tunnel here, that device's app
 is away. The app writes the line only for a device that has had an SSH tunnel to this host (its
 server allows forwarding) and keeps it only while that device's tunnels are on; otherwise a phone
@@ -271,25 +269,27 @@ app.
 | `simpleterm notify` | `notify` | OSC 777 notification instead |
 | `simpleterm ask` | `permission` (yes or no) or `question` (`--choices` or `--option`), which waits; then `resolved` to every link that got it | none |
 
-**A relay that fails for a moment is tried again.** The background child that sends an event (and
-`simpleterm notify --strict`) sends a relay link the same sealed request again after no answer or an HTTP
-5xx (the relay's 502 and 503 while an instance starts or stops): 3 tries at most, about 0.5 and then 1.5
-seconds apart (each pause a random 0.75 to 1.25 of that), all within the send's own time limit. Every try
-is the same body with the same `rid`, which the relay takes once, so a try whose answer was lost pushes
-nothing twice. A 4xx (400, 401, 403, 404, 405, 409, 410, 413, 429; a proxy's 408 counts as no answer) is never tried again, nor an SSH tunnel (its port may
-be another program's by then), and a hook never waits for a retry: a request it waits on is sent once, as
-before. The log shows each retry (`retry=1 in=512ms`) and the tries a send took (`tries=3`). A 503 whose
-error is `service_disabled` (the relay's operator turned its pushes off) is not tried again and ends a
-wait on that relay at once; the hook then sends that relay link nothing for a minute
-(`run/<link id>.paused`; the log says `service-disabled`). A 503 whose error is `status-disabled` (the operator
-turned off the status pushes alone: `done`, `error`, `info`, `notify`) is not tried again and does not pause the
-link, so its approvals, questions and sign-ins still go (the log says
-`push=status-disabled`); for a minute after it (`run/<link id>.status-paused`, as long as the relay takes to
-read its switch again) that link gets no `done`, `error`, `info` or `notify` at all, not even a first try (the log
-says `status-disabled: skipped`). A 4xx is never asked again, on `/v1/ingest` or on the decision poll: a poll that
-gets one ends its wait on that link (a 410 `revoked` also marks the link revoked). A poll that gets a 429
-(`rate-limited`, `too-many-waiters`) asks again 2 seconds later, then 4, 8 and 16 while 429s go on; no answer or
-another 5xx, 2 seconds later.
+**How the hook speaks with a relay** (SimpleTerm `if/relay-http`, `if/relay-bell`). One call goes for one event and all
+links of that relay (`POST /v1/ingest`), and says of each what became of it. For a request that waits for you the hook
+makes a random name, its bell, puts it into the envelopes and reads your answer there: over a socket where the relay has
+them, else it asks every 3 seconds, after a minute every 10. How the request ended goes in one call too (`POST /v1/end`).
+
+- **Nothing you press is lost, and nothing stays open.** What was sent is written down before it goes
+  (`run/rl.<rid>`, for you alone), an answer before the agent gets it. A hook that is killed over it, a relay that is
+  away, a server that starts again: a background child says the end until the relay took it, ten minutes long, and after
+  that any later hook on the server, for a day.
+- **A relay that fails for a moment is tried again.** No answer, a 5xx, a 408 of a proxy, a 429, and a link the relay
+  answers `failed` or `limited` for: an event nobody waits on, and `simpleterm notify --strict`, 3 times at most, about 0.5
+  and then 1.5 seconds apart; a request that waits, until its time is over, 2 to 16 seconds apart. Every try has the same
+  `rid`, which the relay takes once. Any other 4xx says the same again and is not repeated, nor is an SSH tunnel (its port
+  may be another program's by then).
+- **A relay that is away holds nobody up.** Where the agent asks in its own window only after the hook (Codex,
+  Antigravity CLI), the hook gives up when no link has the request after 10 seconds.
+- **When the time is over** the hook tells the relay so, for 8 seconds at most: an answer you gave until then still counts.
+- **What the relay's operator switched off.** A 503 `service-disabled` sends that relay's links nothing for a minute
+  (`run/<link id>.paused`). A 503 `status-disabled` (`done`, `error`, `info`, `notify` alone) keeps only those back for a
+  minute (`run/<link id>.status-paused`): approvals, questions and sign-ins still go. A link the relay says is `revoked` is
+  used no more.
 
 **States go to the SSH tunnel when they change.** A session's `state` (`running`, `background`,
 `scheduled`, `idle`, `ended`) goes only when it is not the one sent before, one a second at most: a
@@ -633,8 +633,7 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   that wait (tunnel first, above). Codex and Antigravity hide it: the SSH tunnel gets it first, and
   when the app answers there the relay only gets an alert (other devices show it without buttons),
   so nothing you press on another device goes unheard; only when no tunnel answers is the relay
-  asked, and the hook waits there. A link answering `sent` is waited for, other answers end that
-  link only.
+  asked, and the hook waits there. A link that has it (`sent`) is waited for.
 - **A connection that opens while a request waits** (0.13.0, SimpleTerm issue #1410): when the app
   connects again (it was quit and opened again, its tab closed, the network changed) it writes a
   tunnel link file with a new id. A hook that waits on the tunnels (Claude Code, Codex, OpenCode and
@@ -805,7 +804,7 @@ approval (the same request, card and notification buttons, with `app` `script` a
 | `--title <title>` | names the asker on the card (`req.tool`) and before the question in the notification, 64 characters at most. Default: the file name of the script that runs `simpleterm ask`, when a shell runs one |
 | `--choices <a,b[,c]>` | 2 or 3 choices instead of yes or no, separated by commas: 64 characters each, no two alike (in any case), no comma inside one. The device shows one question with these options; short ones become notification buttons (Android and the app's own notifications; iOS shows two). The chosen one is printed |
 | `--option <choice>` | one choice, given 2 or 3 times: the same as `--choices` for choices with a comma in them (`--option "Yes, proceed" --option "No, wait"`). Not together with `--choices` |
-| `--timeout <seconds>` | how long to wait, 1 to 3600 (a relay keeps a request an hour); default 120 |
+| `--timeout <seconds>` | how long to wait, 1 to 3600; default 120 |
 | `--require-remote` | only a device may answer: nothing is asked on the terminal |
 | `--json` | for an answer, print `{"decision":"allow"\|"deny","choice":<the choice or null>,"source":"remote"\|"tty"}` |
 
@@ -833,8 +832,7 @@ approval (the same request, card and notification buttons, with `app` `script` a
   the device whose answer counted, `other` on the others, `terminal` for an answer typed on the
   terminal, `gone` when it was interrupted, ran out of time or lost its shell. A program killed
   outright (`SIGKILL`, `taskkill /F`) leaves a background child, started with the question, that
-  sends `gone` for it: it reads a pipe that the system closes with the program. A relay closes the
-  phones' notifications from R8 on, for an app that takes closing pushes.
+  sends `gone` for it: it reads a pipe that the system closes with the program.
 - **Text.** The question (500 characters at most), the title and the choices become one line each:
   runs of white space become one space, control and bidirectional formatting characters and invalid
   UTF-8 go. A question that starts with `-` goes after `--`: `simpleterm ask -- "-2 tests failed. Go on?"`.
@@ -1157,7 +1155,7 @@ ask_delay=2       # seconds a Claude Code question from PreToolUse waits for its
 relay_cooldown=45 # seconds a session's done (one that asks nothing) or error stays off the relays after one went there; 0: off
 ```
 
-One long poll for a decision is 25 seconds, the most a tunnel or the relay holds one, so a decision
+One long poll for a decision is 25 seconds, the most a tunnel holds one, so a decision
 reaches the hook at once and a wait costs the fewest requests; since 0.19.0 a `poll_wait` line is not
 read.
 
@@ -1171,7 +1169,8 @@ back to the default) and leaves the rest of the file as it is ([`conf set`](#adm
 
 - Without a SimpleTerm link file nothing is sent over the network.
 - Each alert is encrypted on the server (AES-256-CBC + HMAC-SHA256) with keys that only this
-  server's link file and your device hold. The relay sees the event type and ciphertext, not the text.
+  server's link file and your device hold. The relay sees the event type and ciphertext, not the text, and of your
+  answer whether it allows or denies (what else you say with it is encrypted too).
 - The encrypted alert holds the agent name, the host label you gave in the app, the last folder
   name of the working directory, and a message of at most 200 characters: the command
   or file path for a permission request (its start and its end), the question, or the start of the agent's last reply
@@ -1450,9 +1449,11 @@ program a stand-in agent with those arguments that runs the next command line as
 `SIMPLETERM_HOOK_TEST_IDTOP` is the pid of the suite's own process, where those reads end (an agent that runs the
 suite is not the stand-ins' parent);
 `SIMPLETERM_HOOK_TEST_RECONNECT` is the seconds a request waits for the app's next connection (20), `_SETTLE` those
-Copilot CLI's hook waits for its turn's lines (1). Without `SIMPLETERM_HOOK_TEST=1` too, `SIMPLETERM_HOOK_TEST_RELAY_LEVEL`
+Copilot CLI's hook waits for its turn's lines (1), `_AWAY` those a relay that is away holds an agent up (10), and
+`_BELL` is the name of the next bell. Without `SIMPLETERM_HOOK_TEST=1` too, `SIMPLETERM_HOOK_TEST_RELAY_LEVEL`
 is the level of a session without a line (none: the program's own rule; the suite runs at `all`) and
-`SIMPLETERM_HOOK_TEST_POLL_WAIT` one long poll's seconds, 1 to 25 (25; the suite polls 2 s at a time).
+`SIMPLETERM_HOOK_TEST_POLL_WAIT` one long poll's seconds, 1 to 25 (25; the suite polls 2 s at a time), and
+`SIMPLETERM_HOOK_TEST_SEEN` the milliseconds an event waits for the app's word at the relay (4000; the suite 0).
 
 `tests/fixtures/v2/cases.json` holds hook inputs per agent and version, `expected.json` the plaintext every link
 gets, byte for byte. After a deliberate change, `python3 -I tests/run_tests.py --regen-v2` rewrites

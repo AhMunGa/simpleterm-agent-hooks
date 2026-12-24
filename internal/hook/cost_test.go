@@ -198,7 +198,7 @@ func TestSubAgentAlert(t *testing.T) {
 		t.Helper()
 		var x, y, z int
 		for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
-			if x, y, z = len(ra.got("/v1/ingest")), len(rb.got("/v1/ingest")), len(tun.got("/v1/ingest")); x == a && y == b && z == c {
+			if x, y, z = len(ra.got("/v1/ingest"))+len(ra.got("/v1/end")), len(rb.got("/v1/ingest"))+len(rb.got("/v1/end")), len(tun.got("/v1/ingest")); x == a && y == b && z == c {
 				return
 			}
 		}
@@ -248,30 +248,44 @@ func TestLevelRequest(t *testing.T) {
 	if left := r.relays(route{}, r.holds()); len(left) != 0 {
 		t.Errorf("left %v", left)
 	}
-	r.pass("relay", true, "", 5*time.Second, false)
-	if a := len(ra.got("/v1/ingest")); a != 0 || k["ra"].marked || k["ra"].told() {
-		t.Errorf("sent %d; marked %v, told %v", a, k["ra"].marked, k["ra"].told())
+	r.askRelays(route{}, "")
+	if r.relaysOver("terminal", nil) || ra.n() != 0 || k["ra"].ev != nil || sys.IsFile(r.h.owedFile(r.h.Rid)) {
+		t.Errorf("sent %d; %+v", ra.n(), k["ra"])
 	}
 }
 
-// The end of a plan question goes to no device whose question the level kept back (the record's
-// line 6).
+// The end of a plan question goes to no device whose question the level kept back, and to none where
+// nobody has begun to send the question: that is taken back.
 func TestLevelPlanEnd(t *testing.T) {
-	for _, level := range []string{"none", "all"} {
+	for _, c := range []struct {
+		level string
+		sent  bool
+		asked int
+		ends  int
+	}{{"none", true, 0, 0}, {"all", true, 1, 1}, {"all", false, 0, 0}} {
 		r := newFake(t)
 		h := costRun(t)
 		costLink(t, h, idR, r.URL, false, false)
-		costSession(t, h, level)
+		costSession(t, h, c.level)
 		asEvent(h, "question", false)
 		rid := h.Rid
 		h.planOpen("the plan")
 		h.jobs = nil
-		if !h.planEnd(h.Sid, rid, "terminal") || len(h.jobs) != 1 {
-			t.Fatalf("jobs %+v", h.jobs)
+		question := &Job{Ev: h.newEvent("question", rid), Scope: "all", Hold: h.holdRelays("question", rid)}
+		if c.sent {
+			h.deliver(question)
 		}
-		h.jobs[0].H.deliver(&h.jobs[0])
-		if a := len(r.got("/v1/ingest")); (level == "none") != (a == 0) {
-			t.Errorf("the end at %s: %d", level, a)
+		if !h.planEnd(h.Sid, rid, "terminal") {
+			t.Fatal("no end")
+		}
+		for k := range h.jobs {
+			h.jobs[k].do()
+		}
+		if !c.sent {
+			h.deliver(question)
+		}
+		if a, e := len(r.got("/v1/ingest")), len(r.got("/v1/end")); a != c.asked || e != c.ends || sys.IsFile(h.owedFile(rid)) {
+			t.Errorf("%+v: %d asked, %d ends", c, a, e)
 		}
 	}
 }
@@ -417,25 +431,14 @@ func TestTunnelRoutingFast(t *testing.T) {
 		}
 	})
 	t.Run("seal", func(t *testing.T) {
-		h := costRun(t)
 		l := askLink(false)
-		l.TunnelRouting = true
-		for _, c := range []struct {
-			ev       string
-			noTunnel bool
-			want     bool
-		}{{"done", true, true}, {"done", false, false}, {"resolved", true, false}, {"usage", true, false}} {
-			e := h.newEvent(c.ev, h.Rid)
-			e.NoTunnel = c.noTunnel
-			if b, _ := h.seal(l, e); fast(b) != c.want {
-				t.Errorf("%s no tunnel %v: %s", c.ev, c.noTunnel, b[:min(len(b), 100)])
+		for _, c := range []struct{ fast, noTunnel, routing, want bool }{
+			{false, true, true, true}, {false, false, true, false}, {false, true, false, false}, {true, false, false, true},
+		} {
+			l.TunnelRouting = c.routing
+			if e := (&Event{Fast: c.fast, NoTunnel: c.noTunnel}); e.needsNow(l) != c.want {
+				t.Errorf("%+v", c)
 			}
-		}
-		e := h.newEvent("done", h.Rid)
-		e.NoTunnel = true
-		l.TunnelRouting = false
-		if b, _ := h.seal(l, e); fast(b) {
-			t.Error("fast to a link without tunnel_routing")
 		}
 	})
 }
@@ -472,12 +475,12 @@ func (d *disabledRelay) hits(path string) int {
 // is left alone for a minute; any other 503 is tried again as before.
 func TestServiceDisabled(t *testing.T) {
 	noWaits(t)
-	for _, word := range []string{"service_disabled", "service-disabled"} {
+	for _, word := range []string{"service-disabled"} {
 		t.Run(word, func(t *testing.T) {
 			d := newDisabled(t, word)
 			h, l := retryHome(t, d.URL, false)
 			h.retry = true
-			if a := h.post(context.Background(), l, "done", "{}", 0); a.code != 503 || a.tries != 1 || d.hits("/v1/ingest") != 1 {
+			if a := h.ingest(t.Context(), l, h.newEvent("done", h.Rid), 0); a.code != 503 || a.tries != 1 || d.hits("/v1/ingest") != 1 {
 				t.Fatalf("%+v, %d sent", a, d.hits("/v1/ingest"))
 			}
 			if h.loadLink(l.File) != nil {
@@ -496,17 +499,19 @@ func TestServiceDisabled(t *testing.T) {
 			}
 		})
 	}
-	t.Run("poll", func(t *testing.T) {
-		d := newDisabled(t, "service_disabled")
-		h, l := retryHome(t, d.URL, false)
-		start := time.Now()
-		v := h.poll(context.Background(), l, "0123456789abcdef", testNonce, time.Now().Add(30*time.Second), pollStep)
-		if v.r != "none" || d.hits("/v1/decision") != 1 || time.Since(start) > 5*time.Second {
-			t.Errorf("%+v after %d polls, %v", v, d.hits("/v1/decision"), time.Since(start))
+	t.Run("a request that waits", func(t *testing.T) {
+		d := newDisabled(t, "service-disabled")
+		r, _, cancel := routeRequest(t, "shared", nil)
+		defer cancel()
+		costLink(t, r.h, idR, d.URL, false, false)
+		l, _ := links.Load(r.h.Links[0], r.h.runDir())
+		r.links = []*reqLink{{l: l}}
+		if c, from, out, took := sendAndWait(r); c.act != "" || from != nil || out != "window" || d.hits("/v1/ingest") != 1 || d.hits("/v1/bell") != 0 || took > 5*time.Second {
+			t.Errorf("%+v %v %s after %v, %d asked", c, from, out, took, d.hits("/v1/ingest"))
 		}
 	})
 	t.Run("a tunnel", func(t *testing.T) {
-		d := newDisabled(t, "service_disabled")
+		d := newDisabled(t, "service-disabled")
 		h, l := retryHome(t, d.URL, true)
 		h.post(context.Background(), l, "done", "{}", 0)
 		if sys.IsFile(h.run(l.ID + ".paused")) {
