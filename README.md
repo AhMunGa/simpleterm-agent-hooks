@@ -100,7 +100,8 @@ Only such a file, unchanged since, or one that is to the byte what the program h
 of ours that you changed, by a space even, is yours from then on, and that agent counts as not connected.
 Anything else with SimpleTerm's name (a hook or a skill of your own, a link, a marketplace) is left as it is, and `setup`
 says that it is in the way. What you turn off in an agent (its plugin, one hook, all hooks) stays off: `setup` and updates
-leave it so, and `status` says so.
+leave it so, and `status` says so. What you take out of an agent (by its own command, or by deleting our files) stays
+out: updates leave it so, `status` says so, and your next `setup` puts it back, as turning SimpleTerm on in the app does.
 
 **Codex's approval.** Codex runs a hook only after its user approved it, and that approval is part of what you
 turn on with `setup`. Codex records it itself, over its own interface (`codex app-server`), in `config.toml` as its
@@ -927,7 +928,8 @@ writes nothing (`changed`: `false`).
 it, and Codex runs it), `half` (some of it, or another form of it: `setup` mends that), `missing`, `off` (the user turned
 our hooks, or all hooks, off in the agent: `setup` writes nothing there and asks the agent nothing, and it is no failure) or
 `unknown` (its files could not be read). With `on`, `why` is absent or `partly-off` (some of our hooks are turned off in
-Codex or Grok Build). With the others it is what keeps the agent from `on`: `incomplete`, `not-approved` (Codex does not run our hooks),
+Codex or Grok Build). With `off` it is absent, or `taken-out`: all of ours was there and the user took it out of the agent;
+`setup --if-on` leaves it so, and `setup` puts it back. With the others it is what keeps the agent from `on`: `incomplete`, `not-approved` (Codex does not run our hooks),
 `no-command` (its command was not found, also not by the user's own shell), `command-failed`, `agent-too-old`,
 `not-ours` (something of the user's is at our path or has our name: it is left alone), `old-plugin`, a word of **Errors** (`permission`, `no-space`,
 `read-only`, `symlink`, `not-a-file`, `not-own`). An agent with more than one folder on record is `on` when it is in each.
@@ -1069,6 +1071,25 @@ answer:  {"v":1,"type":"ready","hears":"all"}              or "some", with "why"
   line of the app's: a connection that is lost without a word stays open on the server for hours. A call to a network
   disk that is gone may never return; it ends 5 seconds later all the same. An update of the program does not end it; the
   next watch is the new one.
+
+## What a Windows server listens on and does
+
+`simpleterm-hook host ports` and `simpleterm-hook host stats` answer the app's Ports and Monitor tools on a Windows
+server, once each time the app asks. The app would start PowerShell for each answer otherwise, which takes one to two
+seconds of a processor every five or six seconds while such a tool shows. They read only, start no other program and
+need no administrator. On another system they end with 1 and print nothing: the app reads those with their own tools.
+
+```
+ports   ===SIMPLETERM_PORTS_WINDOWS===
+        L <address> <port> <process id> <program>          a socket that listens
+stats   ===SIMPLETERM_WIN_OS===                            caption, version, total_kb, free_kb, uptime_s
+        ===SIMPLETERM_WIN_DISK===                          disk <drive> <bytes> <free bytes> <label>, fixed drives
+        ===SIMPLETERM_WIN_CPU===                           cpu <group>,<number> <idle> <clock>, both in 100 ns; and _Total
+        ===SIMPLETERM_WIN_MEM===                           available, modified, standby (bytes); swap_total_mb, swap_used_mb
+```
+
+The lines are those of the app's own scripts. A name that may hold anything (a program, a drive's label, the system's
+caption) is Base64 of its UTF-8, and missing where there is none; a line whose value the system does not tell is left out.
 
 ## Context and rate limits
 
@@ -1452,6 +1473,7 @@ internal/wire/, jsonx/, text/          the event format and its encryption; JSON
 internal/links/, tabid/, usage/        link files and HTTP; the terminal tab; limits and their cache
 internal/ctl/                          ctl: OpenCode's background service for the app
 internal/watch/, fsevents/             watch: a repository's changes; macOS's file events without cgo
+internal/host/                         host: a Windows server's ports and numbers for the app
 internal/setup/                        setup, status, remove: one type per agent (agents.go), Codex's registration and approval (codex.go)
 internal/admin/, sys/, version/        doctor, self-update, the admin commands; the system; the version
 scripts/                               build-release.sh, release-notes.py, release-check.py, ci.py, pre-pr-check.sh, install.*

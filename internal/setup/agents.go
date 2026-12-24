@@ -35,8 +35,9 @@ type agent interface {
 	files() []file
 	folder() string
 	reads(p *place) bool
-	// off: what its user turned off in the agent, with reads alone.
+	// off: what its user turned off in the agent, with reads alone. gone: nothing of ours is in it.
 	off(p *place) offness
+	gone(p *place) bool
 	// registered, register and forget are what files alone do not do: ok, it is all there; part, some of
 	// it is.
 	registered(p *place) (ok, part bool, err error)
@@ -96,6 +97,13 @@ func (p plain) more(*place, *Agent)                        {}
 func (p plain) ask(*place) error                           { return nil }
 func (p plain) old(*host) [][]string                       { return nil }
 func (p plain) wasOurs(rel, text string) bool              { return false }
+
+func (p plain) gone(at *place) bool {
+	return !slices.ContainsFunc(at.all(), func(f file) bool {
+		what, _, err := at.see(f)
+		return err != nil || what != none
+	})
+}
 
 // from are the files of plugins/<dir> as they go below the folder to, in the order named.
 func from(dir, to string, names ...string) (out []file) {

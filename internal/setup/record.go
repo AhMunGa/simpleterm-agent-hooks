@@ -41,6 +41,10 @@ type placed struct {
 	Made []string `json:"made,omitempty"`
 	// Approved: the hooks that Codex said last it runs (codex.digest).
 	Approved string `json:"approved,omitempty"`
+	// Put: a run ended with all of ours there (takenOut).
+	Put bool `json:"put,omitempty"`
+	// Off: ours was turned off in Codex when remove took it out, and its setting with it (codex.forget).
+	Off bool `json:"off,omitempty"`
 }
 
 func (h *host) recordPath() string { return filepath.Join(h.st, "setup.json") }
@@ -259,6 +263,12 @@ func sweep(dir string, files []file) {
 	}
 }
 
+// takenOut: all of ours was there, and none of it is, though the agent's folder is: its user took it out, by the
+// agent's own command or by hand. It stays so until they turn SimpleTerm on again (Run). A run that broke off
+// did not put all of it there. An agent whose folder a run found gone is forgotten, and one that comes back is new.
+// Where every hook is off in the agent too, that counts: setup could not bring ours back there.
+func (p *place) takenOut() bool { return p.h.isOn() && p.rec.Put && p.gone(p) && p.off(p) != allOff }
+
 // standing is how one place is.
 type standing struct {
 	state string
@@ -268,6 +278,9 @@ type standing struct {
 
 // look tells how a place is, with reads alone.
 func (p *place) look() standing {
+	if p.takenOut() {
+		return standing{state: Off, why: errTakenOut}
+	}
 	out := standing{state: Missing}
 	fit, files := 0, p.all()
 	for _, f := range files {
@@ -341,6 +354,7 @@ func (p *place) put() error {
 		return errNotOurs
 	}
 	p.adopt()
+	p.rec.Put = p.rec.Put && p.look().state == On
 	var write []file
 	for _, f := range p.files() {
 		what, link, err := p.see(f)
@@ -395,6 +409,7 @@ func (p *place) put() error {
 			}
 		}
 	}
+	p.rec.Put = true
 	return p.h.save()
 }
 
@@ -434,6 +449,7 @@ func (p *place) drop(f file) error {
 func (p *place) take() error {
 	sweep(p.dir, p.all())
 	p.adopt() // (~/.simpleterm was deleted by hand, and the record with it)
+	p.rec.Put = false
 	err := p.forget(p)
 	for _, f := range slices.Backward(p.all()) {
 		err = errors.Join(err, p.drop(f))
@@ -450,7 +466,7 @@ func (p *place) take() error {
 		_, err := os.Lstat(p.at(d))
 		return errors.Is(err, fs.ErrNotExist)
 	})
-	if err == nil && len(p.rec.Files) == 0 && len(p.rec.Made) == 0 {
+	if err == nil && len(p.rec.Files) == 0 && len(p.rec.Made) == 0 && !p.rec.Off {
 		p.h.rec.Places = slices.DeleteFunc(p.h.rec.Places, func(r *placed) bool { return r == p.rec })
 	}
 	return err

@@ -13267,13 +13267,20 @@ def t_setup(s):
     rc, out, err = s.cli("setup")
     s.check("setup: in words", rc == 0 and out.startswith("Connected with SimpleTerm: Claude Code, Antigravity CLI, Grok Build, OpenCode, Copilot CLI.\n"), out + err)
     (s.home / ".grok/hooks/simpleterm.json").unlink()
+    (s.home / ".claude/skills/simpleterm/.claude-plugin/plugin.json").unlink()
     write(s.home / ".copilot/settings.json", '{"disableAllHooks":true}')
     rc, out, err = s.cli("doctor", "--json")
     c = {x["id"]: x for x in json.loads(out)["checks"]}
     s.check("doctor: an agent whose user turned all hooks off is told, and is no failure", c["agent.copilot-cli"]["state"] == "warn" and c["agent.copilot-cli"]["why"] == "turned_off", str(c)[:600])
     write(s.home / ".copilot/settings.json", mine[".copilot/settings.json"])
-    s.check("doctor: an agent without ours fails, with what to do", c["agent.grok-build"]["state"] == "fail" and c["agent.grok-build"]["why"] == "missing"
-            and c["agent.grok-build"]["fix"] == "simpleterm-hook setup" and c["agent.claude-code"]["state"] == "ok", str(c)[:600])
+    s.check("doctor: an agent with a part of ours fails, one that its user took ours out of does not, each with what to do",
+            [(c["agent." + a]["state"], c["agent." + a].get("why"), c["agent." + a].get("fix")) for a in ("claude-code", "grok-build")]
+            == [("fail", "incomplete", "simpleterm-hook setup"), ("warn", "taken_out", "simpleterm-hook setup")] and c["agent.opencode"]["state"] == "ok", str(c)[:600])
+    rc, out, err = s.cli("setup", "--if-on", "--json")
+    s.check("setup --if-on: mends the one and leaves the other out", rc == 0 and states(out)["claude-code"] == "on" and states(out)["grok-build"] == "off"
+            and files() == set(mine) | set(ours) - {".grok/hooks/simpleterm.json"}, out + err)
+    rc, out, err = s.cli("setup")
+    s.check("setup: puts it back", rc == 0 and files() == set(mine) | set(ours), out + err)
     turn = lambda sid: s.run("claude", json.dumps({"session_id": sid, "hook_event_name": "Stop", "cwd": "/x", "last_assistant_message": "ok"}), {"SIMPLETERM": "1"})[1]
     out = turn("open-1")
     s.check("on: a hook tells the terminal and the device", "simpleterm:state=done" in out and wait_for(lambda: ingests(s, "done"), 10), out)

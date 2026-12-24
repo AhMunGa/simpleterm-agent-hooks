@@ -84,6 +84,8 @@ func (r Report) Print(w io.Writer, command string) {
 	}
 	for _, a := range r.Agents {
 		switch {
+		case a.State == Off && a.Why == why(errTakenOut):
+			_, _ = fmt.Fprintln(w, names[a.Agent]+": off, you took SimpleTerm out of it. simpleterm-hook setup puts it back.")
 		case a.State == Off && command != "remove":
 			_, _ = fmt.Fprintln(w, names[a.Agent]+": off, you turned its hooks off in the agent.")
 		case a.State == On && a.Why != "":
