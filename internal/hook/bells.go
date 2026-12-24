@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,6 +42,9 @@ type owed struct {
 	// Sender is the process that asks or alerts just now. It alone knows who may show it, so nobody else says the end
 	// while it lives.
 	Sender int `json:"sender,omitempty"`
+	// Agent is the process that asked, 0 where nothing tells it, on machine Host.
+	Agent int    `json:"agent,omitempty"`
+	Host  string `json:"host,omitempty"`
 	// Teller is the process that says its end just now, since TellAt: the others leave it to that one.
 	Teller int   `json:"teller,omitempty"`
 	TellAt int64 `json:"tell_at,omitempty"`
@@ -121,35 +123,23 @@ func busyWith(pid int, since int64) bool {
 // due tells whether an end is to be said.
 func (o *owed) due() bool { return o.Why != "" && o.Why != o.Said && !o.Later && !o.sent() }
 
-// fate is how a request ended whose hook was killed over it and wrote down no end. Only once its time is over: then no
-// hook waits for it, on whatever machine this home is seen from. gone: its agent died with the hook; inWindow: that asks
-// in its own window. "": nothing here tells it, and the relay ends it by itself (if/relay-bell#ends).
-func (h *Hook) fate(o *owed) string {
-	if o.Why != "" || o.Bell == "" || o.sent() || time.Since(time.Unix(o.Until, 0)) < senderLife {
-		return ""
+// fallen tells whether agent and hook were killed together over request o, kept in file: nobody of theirs comes any more to
+// say its end. Only once its time is over, and never of what lives, of another machine that has this home too, or where
+// nothing tells: the relay itself ends that one (if/relay-bell#states).
+func (o *owed) fallen(file string) bool {
+	if o.Why != "" || o.Bell == "" || o.Host != hostName() || time.Since(time.Unix(o.Until, 0)) < senderLife {
+		return false
 	}
-	ws, _ := filepath.Glob(h.run("aw.*." + o.Rid))
-	if len(ws) == 0 {
-		return ""
+	// Started again since: no process of then is left, whoever has their numbers now.
+	if age, ok := sys.Age(file); ok && time.Now().Add(-age).Before(booted().Add(-5*time.Second)) {
+		return true
 	}
-	wait, out := filepath.Base(ws[0]), ""
-	fs, _ := filepath.Glob(h.run("live.*"))
-	for _, f := range fs {
-		w := strings.Fields(sys.Line(f, 1))
-		if len(w) < 6 {
-			continue
-		}
-		name, _ := byApp(w[2])
-		pid, _ := sys.Uint(w[1])
-		if name == "" || pid == 0 || !strings.HasPrefix(wait, "aw."+name+"."+sidKey(w[3])+".") {
-			continue
-		}
-		if agentRuns(h, w[2], int(pid)) {
-			return inWindow
-		}
-		out = "gone"
-	}
-	return out
+	return o.Agent > 0 && !alive(o.Agent) && !alive(o.Sender)
+}
+
+func hostName() string {
+	s, _ := os.Hostname()
+	return s
 }
 
 // relayOver writes down for the relays that what they were sent under rid came to out, and tells whether that is still
@@ -271,8 +261,7 @@ func (h *Hook) carryRound() (left int) {
 			_ = sys.Remove(h.run(e.Name()))
 			continue
 		}
-		if out := h.fate(&o); out != "" && h.relayOver(rid, out) {
-			h.log("relay fate rid="+rid, "why="+out)
+		if o.fallen(h.run(e.Name())) && h.relayOver(rid, "gone") {
 			o, _ = readOwed(h.run(e.Name()))
 		}
 		if !o.due() {
@@ -416,7 +405,7 @@ func (h *Hook) carryOn() {
 	es, _ := os.ReadDir(h.runDir())
 	for _, e := range es {
 		if rid, ok := strings.CutPrefix(e.Name(), "rl."); ok && wire.IsHex(rid, 16) {
-			if o, ok := readOwed(h.run(e.Name())); !ok || o.due() || time.Since(time.Unix(o.Until, 0)) > owedLife || h.fate(&o) != "" {
+			if o, ok := readOwed(h.run(e.Name())); !ok || o.due() || time.Since(time.Unix(o.Until, 0)) > owedLife || o.fallen(h.run(e.Name())) {
 				_ = sys.Write(f, "")
 				h.later(Job{Kind: "results"})
 				return
