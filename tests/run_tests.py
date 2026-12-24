@@ -25,6 +25,7 @@ import http.server
 import importlib.util
 import json
 import os
+import queue
 import re
 import select
 import shutil
@@ -12947,6 +12948,94 @@ def t_image_preview(s):
     s.check("image preview of one file that is no picture: 1, why on standard error", rc == 1 and out == "" and "format" in err, "%s %r" % (rc, err))
 
 
+def t_watch(s):
+    """watch: a repository's changes as lines (SimpleTerm if/git-watch), with git as it is installed. It ends with its
+    input, and without a word of the app; it writes nothing into the repository."""
+    s.setup([])
+    git = shutil.which("git")
+    if not git:
+        s.check("watch: git is installed", False)
+        return
+    env = s.env({"PATH": os.pathsep.join([str(s.bin), os.path.dirname(git), os.environ.get("PATH", "")]), "GIT_CONFIG_NOSYSTEM": "1",
+                 "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
+                 "GIT_COMMITTER_EMAIL": "t@example.invalid"})
+    repo = s.tmp / "나무 it's a repo"
+    repo.mkdir(parents=True)
+
+    def g(*a):
+        p = s.proc_run([git, "-C", str(repo)] + list(a), env=env, cwd=str(s.tmp), stdin=subprocess.DEVNULL)
+        return p.stdout.decode("utf-8", "replace").strip()
+    g("init", "-q")
+    (repo / ".gitignore").write_bytes(b"build/\n")
+    (repo / "a.txt").write_bytes(b"1\n")
+    g("add", "-A")
+    g("commit", "-qm", "one")
+    root = g("rev-parse", "--show-toplevel")
+
+    def begin(first, extra=None):
+        p = s.popen([str(BIN), "watch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    env=dict(env, **(extra or {})), cwd=str(s.tmp))
+        lines = queue.Queue()
+
+        def read():
+            for l in iter(p.stdout.readline, b""):
+                lines.put(json.loads(l.decode("utf-8")))
+            lines.put(None)
+        threading.Thread(target=read, daemon=True).start()
+        p.stdin.write(first)
+        p.stdin.flush()
+
+        def said(wait=20):
+            try:
+                return lines.get(timeout=wait)
+            except queue.Empty:
+                return "nothing"
+        return p, said
+    ask = ("\n\n" + json.dumps({"v": 1, "root": root}, ensure_ascii=False) + "\n").encode("utf-8")
+    files = lambda: sorted(str(p) for p in repo.rglob("*"))
+    before = files()
+    p, said = begin(ask)
+    ready = said()
+    s.check("watch: ready, and it hears all here", ready == {"v": 1, "type": "ready", "hears": "all"}, str(ready))
+    s.check("watch: nothing written into the repository", files() == before)
+    (repo / "build").mkdir()
+    (repo / "build" / "x").write_bytes(b"1")
+    quiet = said(1.5)
+    s.check("watch: nothing said of an ignored folder", quiet == "nothing", str(quiet))
+    (repo / "a.txt").write_bytes(b"2\n")
+    got = said()
+    s.check("watch: an edit is told", got == {"v": 1, "type": "changed"}, str(got))
+    g("commit", "-qam", "two")
+    quiet = said(1.5)
+    s.check("watch: told once until the app looks", quiet == "nothing", str(quiet))
+    p.stdin.write(b'{"v":1}\n')
+    p.stdin.flush()
+    got = said()
+    s.check("watch: the look sees what was heard and not told", got == {"v": 1, "type": "seen"}, str(got))
+    p.stdin.close()
+    p.stdin = None
+    try:
+        rc = p.wait(10)
+    except subprocess.TimeoutExpired:
+        rc = "still there"
+    s.check("watch: it ends when its input does", rc == 0, str(rc))
+    p, said = begin(ask, {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_WATCH_LEASE": "2"})
+    said()
+    got = said()
+    try:
+        rc = p.wait(10)
+    except subprocess.TimeoutExpired:
+        rc = "still there"
+    s.check("watch: without a word of the app it ends by itself, its input still open",
+            got == {"v": 1, "type": "end", "why": "lease"} and rc != "still there", "%s %s" % (got, rc))
+    for what, first, why in (("a request it does not know", b'{"v":2,"root":"/"}\n', "request"),
+                             ("a folder that is no repository", ("%s\n" % json.dumps({"v": 1, "root": str(s.tmp)})).encode(), "repository")):
+        p, said = begin(first)
+        got = said()
+        s.check("watch: %s: why, and the end" % what, got == {"v": 1, "type": "end", "why": why} and p.wait(10) != 0, str(got))
+    s.check("watch: an argument is misuse", s.cli("watch", root)[:2] == (2, ""))
+
+
 def t_usage_read(s):
     """usage read: the cache with what the agents' files say by now and the open sessions; under 4 KB; it starts the
     24 hours in which a turn's end may ask without a connected app."""
@@ -14498,7 +14587,7 @@ def t_watchdog(s):
 
 TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t_timeout, t_multi_link,
          t_tunnel, t_revoked, t_simpleterm_gating, t_hook_needs, t_local_answer, t_same_second_prompt, t_notifications, t_background_work, t_background_work_kinds, t_background_screen_values, t_background_screen_clear, t_question_while_background, t_copilot_session_end, t_usage_ask_deadline, t_service_shells, t_user_prompt_old_tasks, t_schedules, t_schedule_end, t_done_delay, t_background_events_and_badges, t_small_audit_fixes, t_codex_goal, t_agent_gone, t_run_limit, t_events,
-         t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_versions_rule, t_release_notes, t_changelog_rule, t_release_check, t_ci_gate, t_cli, t_image_preview, t_usage_read, t_usage_active, t_usage_vendor, t_setup, t_doctor, t_admin, t_install, t_opencode_sub,
+         t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_versions_rule, t_release_notes, t_changelog_rule, t_release_check, t_ci_gate, t_cli, t_image_preview, t_watch, t_usage_read, t_usage_active, t_usage_vendor, t_setup, t_doctor, t_admin, t_install, t_opencode_sub,
          t_usage_claude, t_usage_window, t_usage_claude_big, t_usage_claude_huge, t_usage_relay_policy, t_usage_delivery, t_usage_codex, t_notify,
          t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,

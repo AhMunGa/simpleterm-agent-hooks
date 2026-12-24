@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/admin"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/ctl"
@@ -17,6 +18,7 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/version"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/watch"
 )
 
 const help = `usage: simpleterm-hook <command>
@@ -40,6 +42,8 @@ const help = `usage: simpleterm-hook <command>
   remove [--json]                            take SimpleTerm out of every agent again
   image preview [--max <px>] [<file>]        a smaller copy of an image file, for the app
                                              (no file: the requests on standard input)
+  watch                                      tell the app that a git repository changed, until
+                                             standard input ends (the folder comes on it)
   doctor [--json] [--send-test]              find out why no alert arrives
   self-update [--check|--rollback|--install]
   version [--json]                           (--json: with the caps of the commands below)
@@ -258,6 +262,14 @@ func run(a []string) int {
 		return ctl.Run(a[1:], os.Stdin, os.Stdout, os.Stderr)
 	case "image":
 		return imageCmd(a[1:])
+	case "watch":
+		if len(a) > 1 {
+			return misuse()
+		}
+		if s, err := strconv.Atoi(sys.TestEnv("WATCH_LEASE")); err == nil {
+			watch.Lease(time.Duration(s) * time.Second)
+		}
+		return watch.Run(os.Stdin, os.Stdout)
 	case "state":
 		if _, ok := options(a[1:], "json", ""); !ok {
 			return misuse()
