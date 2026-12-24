@@ -565,6 +565,9 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   where nothing tells it. An alert shows it, as you may have no tab of that session. With Codex's shared
   server it is where the screen of the session runs: the one started as `resume <session>`, else the
   only one there is as it takes a prompt.
+- **Whose event it is** (`seat`, `chosen`): the session's number, 16 hex digits made with this host's own random salt, which
+  say nothing to anyone else, and when its bell was turned on or off last, where it was. By them a device that silenced the
+  session knows its push, and rings again once you turned it on somewhere else, also while its app is closed.
 - **Which model** (`mdl`, `eff`, SSH tunnel only, and the session record): the model and effort the
   session uses as far as the hook knows them, so the app can show them before the agent's own record
   names one: Claude Code's `SessionStart` and `PostModelSwitch` input (the effort an `/effort` set

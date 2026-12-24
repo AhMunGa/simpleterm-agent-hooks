@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/links"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/relay"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
@@ -106,6 +108,52 @@ func TestSeatsOfEvent(t *testing.T) {
 	script.App = "script"
 	if got := script.seatsOf(&Event{Ev: "permission"}); got != nil {
 		t.Errorf("a script's: %+v", got)
+	}
+}
+
+// Every event of a session says to every link which one it is, by the number that the relays hear, and since when its bell is
+// as it is: a phone whose app is closed keeps a session silent by that number, and lets it ring again by a later time.
+func TestEventSaysWhose(t *testing.T) {
+	said := func(set func(h *Hook), ev string) (string, string) {
+		t.Helper()
+		h := seatRun(t)
+		seatProcs(t, func(int) string { return "codex" }, func() int { return 0 })
+		set(h)
+		asEvent(h, ev, false)
+		var got []string
+		for _, tunnel := range []bool{false, true} {
+			p, _ := h.plain(&links.Link{ID: idR, Tunnel: tunnel}, h.newEvent(ev, h.Rid))
+			var j struct {
+				Seat   string
+				Chosen int64
+			}
+			if err := json.Unmarshal([]byte(p), &j); err != nil {
+				t.Fatal(err, p)
+			}
+			if j.Seat != "" && j.Seat != h.seatID("claude-code.s1") {
+				t.Errorf("%s: another's number %q", ev, j.Seat)
+			}
+			got = append(got, map[bool]string{true: "its own", false: "none"}[j.Seat != ""]+" "+itoa(j.Chosen))
+		}
+		return got[0], got[1]
+	}
+	line := func(text string) func(h *Hook) {
+		return func(h *Hook) { costAlerts(t, h, "v=1\n"+text) }
+	}
+	for name, c := range map[string]struct {
+		set      func(h *Hook)
+		ev, want string
+	}{
+		"nobody set its bell": {func(*Hook) {}, "permission", "its own 0"},
+		"picked":              {line("claude-code\ts1\t-\tneeds-reply\t900\t7\n"), "permission", "its own 7"},
+		"a done, turned off":  {line("claude-code\ts1\t-\tnone\t900\t8\n"), "done", "its own 8"},
+		"another one's line":  {line("claude-code\ts2\t-\tall\t900\t9\n"), "question", "its own 0"},
+		"a script's":          {func(h *Hook) { h.App = "script" }, "permission", "none 0"},
+		"no number is kept":   {func(h *Hook) { h.StDir += "/gone" }, "permission", "none 0"},
+	} {
+		if relay, tunnel := said(c.set, c.ev); relay != c.want || tunnel != c.want {
+			t.Errorf("%s: a relay reads %q, a tunnel %q, want %q", name, relay, tunnel, c.want)
+		}
 	}
 }
 

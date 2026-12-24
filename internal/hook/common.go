@@ -235,6 +235,7 @@ func (h *Hook) common() {
 	// (if/session-alerts-hook#levels).
 	if h.App != "script" {
 		h.alertSync()
+		h.AT = h.whose(h.AT)
 	}
 }
 

@@ -200,6 +200,19 @@ func (h *Hook) seatID(name string) string {
 	return wire.Sha256(s + "\n" + name)[:16]
 }
 
+// whose are the number of this session, the one by which the relays and the app know it, and when its bell was turned last
+// (if/event-v2#fields): a phone that keeps a session silent rings again where another device turned it on since, also while
+// its app is closed.
+func (h *Hook) whose(a []wire.Param) []wire.Param {
+	if !wire.IsID(h.Al.Sid) {
+		return a
+	}
+	if a = at(a, "seat", h.seatID(seatName(h.App, h.Al.Sid))); h.Al.At > 0 {
+		a = at(a, "chosen", itoa(h.Al.At))
+	}
+	return a
+}
+
 // hostID is this host's number: another one on each machine that has the same salt, where they share a home or one was
 // copied from the other. Else the word of one would stand for both.
 func (h *Hook) hostID() string { return h.seatID("host\n" + sys.Machine()) }
