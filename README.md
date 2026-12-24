@@ -1070,6 +1070,25 @@ answer:  {"v":1,"type":"ready","hears":"all"}              or "some", with "why"
   disk that is gone may never return; it ends 5 seconds later all the same. An update of the program does not end it; the
   next watch is the new one.
 
+## What a Windows server listens on and does
+
+`simpleterm-hook host ports` and `simpleterm-hook host stats` answer the app's Ports and Monitor tools on a Windows
+server, once each time the app asks. The app would start PowerShell for each answer otherwise, which takes one to two
+seconds of a processor every five or six seconds while such a tool shows. They read only, start no other program and
+need no administrator. On another system they end with 1 and print nothing: the app reads those with their own tools.
+
+```
+ports   ===SIMPLETERM_PORTS_WINDOWS===
+        L <address> <port> <process id> <program>          a socket that listens
+stats   ===SIMPLETERM_WIN_OS===                            caption, version, total_kb, free_kb, uptime_s
+        ===SIMPLETERM_WIN_DISK===                          disk <drive> <bytes> <free bytes> <label>, fixed drives
+        ===SIMPLETERM_WIN_CPU===                           cpu <group>,<number> <idle> <clock>, both in 100 ns; and _Total
+        ===SIMPLETERM_WIN_MEM===                           available, modified, standby (bytes); swap_total_mb, swap_used_mb
+```
+
+The lines are those of the app's own scripts. A name that may hold anything (a program, a drive's label, the system's
+caption) is Base64 of its UTF-8, and missing where there is none; a line whose value the system does not tell is left out.
+
 ## Context and rate limits
 
 The hooks report how much of the context window is used and, where the agent gives it, the
@@ -1452,6 +1471,7 @@ internal/wire/, jsonx/, text/          the event format and its encryption; JSON
 internal/links/, tabid/, usage/        link files and HTTP; the terminal tab; limits and their cache
 internal/ctl/                          ctl: OpenCode's background service for the app
 internal/watch/, fsevents/             watch: a repository's changes; macOS's file events without cgo
+internal/host/                         host: a Windows server's ports and numbers for the app
 internal/setup/                        setup, status, remove: one type per agent (agents.go), Codex's registration and approval (codex.go)
 internal/admin/, sys/, version/        doctor, self-update, the admin commands; the system; the version
 scripts/                               build-release.sh, release-notes.py, release-check.py, ci.py, pre-pr-check.sh, install.*
