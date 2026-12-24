@@ -171,7 +171,8 @@ func setupCmd(a []string) int {
 		ifOn, on := f["if-on"] != "", setup.Switch()
 		if p := (admin.Reply{}); !ifOn || on != nil && *on {
 			if p = admin.Prepare(); !p.OK() {
-				r = setup.Refused(p.Err)
+				detail, _ := p.Body["detail"].(string)
+				r = setup.Refused(p.Err, detail)
 				break
 			}
 		}

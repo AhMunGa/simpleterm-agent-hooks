@@ -2,6 +2,7 @@ package setup
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,8 +23,16 @@ import (
 // This test's own program stands in for Codex under the name codex: its plugin commands and the
 // three questions of its app-server, as measured on 0.177.4 and 0.180.0.
 func TestMain(m *testing.M) {
-	if strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == "codex" {
+	switch strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") {
+	case "codex":
+		if len(os.Args) == 2 && os.Args[1] == "--version" {
+			fmt.Println(cmp.Or(os.Getenv("SETUP_TEST_CODEX_IS"), "codex-cli 0.180.0"))
+			os.Exit(0)
+		}
 		os.Exit(standIn(os.Args[1:]))
+	case "copilot":
+		fmt.Println(os.Getenv("SETUP_TEST_COPILOT"))
+		os.Exit(0)
 	}
 	os.Exit(m.Run())
 }
@@ -380,6 +389,80 @@ func TestIfOn(t *testing.T) {
 	}
 }
 
+// An agent that was installed and never started has no folder of its own yet. Setup finds its command; remove
+// leaves nothing of what it made. A copilot can be AWS's.
+func TestNeverStarted(t *testing.T) {
+	h := everyone(t)
+	codexBin := find("codex")
+	for _, d := range []string{".claude", ".codex", ".gemini", ".grok", ".copilot", ".config"} {
+		if err := os.RemoveAll(h.in(d)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := filepath.Join(filepath.Dir(codexBin), strings.Replace(filepath.Base(codexBin), "codex", "copilot", 1))
+	if err := os.Link(codexBin, other); err != nil {
+		t.Skip("no hard link here: ", err)
+	}
+	find = func(n string) string {
+		return map[string]string{"codex": codexBin, "copilot": other, "claude": h.in("bin", "claude"), "agy": h.in("bin", "agy"), "opencode": h.in("bin", "opencode"),
+			"grok": h.in("bin", "grok")}[n] // (a grok on PATH is not known to be Grok Build)
+	}
+	if got := Look(); len(got) != 0 {
+		t.Errorf("reads alone found %+v", got)
+	}
+	for _, c := range []struct{ copilot, codex, want string }{
+		{"copilot version: v1.34.1", "", "claude-code codex antigravity opencode"},
+		{"GitHub Copilot CLI 1.0.118.\nRun 'copilot update' to check for updates.", "", "claude-code codex antigravity opencode copilot-cli"},
+		{"Cannot find GitHub Copilot CLI", "codex 1.2.0, a codec", "claude-code antigravity opencode"},
+	} {
+		copilot, want := c.copilot, c.want
+		t.Setenv("SETUP_TEST_COPILOT", copilot)
+		t.Setenv("SETUP_TEST_CODEX_IS", c.codex)
+		r := Run(false)
+		var got []string
+		for _, a := range r.Agents {
+			got = append(got, a.Agent)
+			if a.State != On {
+				t.Errorf("%+v", a)
+			}
+		}
+		if !r.Done("setup") || strings.Join(got, " ") != want {
+			t.Errorf("%s: %v", copilot, got)
+		}
+		if _, err := os.Lstat(h.in(".codex")); (err == nil) != strings.Contains(want, "codex") {
+			t.Errorf("%s: a folder for codex: %v", c.codex, err == nil)
+		}
+		if n := len(Look()); n != len(got) {
+			t.Errorf("reads alone then: %d", n)
+		}
+		if r := Remove(); !r.Done("remove") {
+			t.Errorf("%+v", r)
+		}
+		for _, d := range []string{".claude", ".gemini", ".copilot", ".config/opencode"} {
+			if _, err := os.Lstat(h.in(filepath.FromSlash(d))); err == nil {
+				t.Errorf("left %s", d)
+			}
+		}
+		_ = os.RemoveAll(h.in(".codex")) // (Codex's own settings stay)
+	}
+}
+
+// A run that could not be done says so as every admin command does, with the word for why.
+func TestRefused(t *testing.T) {
+	h := everyone(t)
+	put(t, filepath.Join(h.st, "run"), "in the way")
+	for _, r := range []Report{Run(false), Remove()} {
+		if r.OK || r.Error != "io" || r.Detail == "" || r.On != nil || len(r.Agents) != 0 || r.Done("setup") {
+			t.Errorf("%+v", r)
+		}
+	}
+	if s := read0(h.in(".claude", "skills", "simpleterm", "hooks", "hooks.json")); s != "" {
+		t.Error("wrote all the same")
+	}
+}
+
+func read0(p string) string { s, _, _ := read(p); return s }
+
 // before has the record say that setup of a version before put text at p.
 func before(t *testing.T, p, text string) {
 	t.Helper()
@@ -574,6 +657,18 @@ func TestOnAgain(t *testing.T) {
 			want(t, Run(false), nil)
 			if err := os.RemoveAll(h.st); err != nil {
 				t.Fatal(err)
+			}
+		},
+		"~/.simpleterm was deleted, and it was turned off": func(t *testing.T, h *host) {
+			want(t, Run(false), nil)
+			if err := os.RemoveAll(h.st); err != nil {
+				t.Fatal(err)
+			}
+			_ = Remove()
+			for _, a := range agents {
+				if p := h.place(a, a.dir(h)); a.folder() != "" && sys.IsDir(p.at(a.folder())) {
+					t.Errorf("left the folder %s", p.at(a.folder()))
+				}
 			}
 		},
 		"the agent's folder came from another server": func(t *testing.T, h *host) {

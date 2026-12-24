@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -38,6 +39,11 @@ type codex struct{ plain }
 
 func (c codex) dir(h *host) string { return h.accountDir("codex") }
 func (c codex) found(h *host) bool { return sys.IsDir(c.dir(h)) }
+
+// (Another program of that name would get a folder, and be "not connected" at every setup.)
+var reCodex = regexp.MustCompile(`(?m)^codex-cli \d+\.\d+`)
+
+func (c codex) hasCommand() bool { return c.says(reCodex) }
 
 // files: none in Codex's folder. The marketplace is in ~/.simpleterm, for every CODEX_HOME.
 func (c codex) files() []file         { return nil }

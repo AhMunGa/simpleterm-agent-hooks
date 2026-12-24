@@ -10,14 +10,16 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
   the section becomes the release's notes (scripts/release-notes.py), and release-binaries.yml refuses a tag without it.
 -->
 
-## Unreleased
+## 0.20.0 - 2026-12-24
 
 - **One command connects every coding agent:** `simpleterm-hook setup`, which the install script runs for you ([README](README.md#what-setup-does)).
+- **An agent you installed and have not started yet is connected too:** setup finds it by its command.
 - **`simpleterm-hook status` says how each agent is connected,** and `remove` takes SimpleTerm out of all of them; only its own files go.
 - **What you turn off in an agent stays off:** its plugin, one hook or all hooks; setup and updates leave it so, and `status` says so.
 - **A hook, skill or marketplace of your own with SimpleTerm's name is never touched:** setup goes by a record of what it put there.
 - **Codex needs no separate step:** its approval of our hooks is part of setup, and an update asks for it no more.
 - **Grok Build has a file of its own:** no more error lines about Claude Code's events in its hook list.
+- **Grok Build 2.x shows its title, model, effort and tokens,** as 1.x does; a session you took over from 1.x counts both.
 - **Copilot CLI and Codex tell a finished turn once:** with the plugin and a hooks file both there, it came twice.
 - **One key turns every usage ask off:** `usage_ask=off`, for Codex too; `usage_ask_codex` is gone.
 - **The plugin commands of each agent, `scan` and `reinstall set` are gone:** `setup` replaces them, and takes the old plugins away.

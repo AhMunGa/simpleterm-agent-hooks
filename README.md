@@ -30,7 +30,7 @@ it, and it ends by itself.
 | Codex | permission, plan, done, sign-in | allow, deny, deny with a reason: in the connected app, or from another device when no app is connected (Codex hides its prompt while a hook waits, up to 60 s) | Codex sends OSC 7501 itself | context, limits (the rollout and [asking Codex](#asking-the-agent-for-its-limits)), plan |
 | GitHub Copilot CLI | permission and question (alerts), plan, done, error, sign-in | not yet: its permission hook also runs for calls that never prompt, so it is not used until those can be told apart | no | premium requests, chat and completions quota (from its session events and its own cache) |
 | Antigravity CLI (`agy`) | question, plan, done, error, sign-in; commands, file writes and edits, reads outside the workspace, MCP calls in tmux, herdr and Zellij, or with `agy_wait` | opt-in (`agy_wait`, only while the app is not connected): allow, deny, deny with a reason, approve a plan | agy sends OSC 7501 itself | limits by [asking agy](#asking-the-agent-for-its-limits) (1.5.22 and later) |
-| Grok Build | permission, question and plan (alerts), idle question, done, error, sign-in | no: a Grok hook can block but not approve | no | session tokens and cost |
+| Grok Build | permission, question and plan (alerts), idle question, done, error, sign-in | no: a Grok hook can block but not approve | no | session tokens (1.x: and their cost) |
 | OpenCode 2.x | permission, question (input form, alert), done, error, sign-in | allow, always (the pattern), deny, deny with a reason; device or terminal, first answer wins | the TUI sends OSC 7501 itself | no |
 
 "Alert only" means the device shows that the agent is waiting; you answer in the terminal.
@@ -59,13 +59,13 @@ One line. The SimpleTerm app does the same when you turn it on for a server.
 macOS, Linux and the BSDs:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/AhMunGa/simpleterm-agent-hooks/v0.19.1/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/AhMunGa/simpleterm-agent-hooks/v0.20.0/scripts/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/AhMunGa/simpleterm-agent-hooks/v0.19.1/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/AhMunGa/simpleterm-agent-hooks/v0.20.0/scripts/install.ps1 | iex
 ```
 
 The script takes the file for your system from the newest [release](https://github.com/AhMunGa/simpleterm-agent-hooks/releases),
@@ -91,11 +91,13 @@ SimpleTerm's name, where the agent reads its user's hooks, and edits none of you
 
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `GROK_HOME` and `XDG_CONFIG_HOME` (OpenCode) move the agent's folder;
 `status`, a later `setup` and `remove` find it again without the variable. An agent that is open
-takes them once you start it again (OpenCode, Antigravity and Grok Build at once). An agent you install later is
-connected by the next `setup`; the app and `self-update` run it.
+takes them once you start it again (OpenCode, Antigravity and Grok Build at once). One you installed and never started
+is found by its command and gets its folder made. An agent you install later is connected by the next `setup`; the app
+and `self-update` run it.
 
 **What is yours stays.** `~/.simpleterm/setup.json` records each file that `setup` put somewhere, with its SHA-256 (folders below your home as `~/…`).
-Only such a file, unchanged since, or one that is to the byte what the program has built in is replaced or removed.
+Only such a file, unchanged since, or one that is to the byte what the program has built in is replaced or removed: one
+of ours that you changed, by a space even, is yours from then on, and that agent counts as not connected.
 Anything else with SimpleTerm's name (a hook or a skill of your own, a link, a marketplace) is left as it is, and `setup`
 says that it is in the way. What you turn off in an agent (its plugin, one hook, all hooks) stays off: `setup` and updates
 leave it so, and `status` says so.
@@ -565,7 +567,7 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   names one: Claude Code's `SessionStart` and `PostModelSwitch` input (the effort an `/effort` set
   for the session, else from `CLAUDE_CODE_EFFORT_LEVEL` or the settings; the session after a `/clear`
   has the model of the one before), Codex's input (the effort from the rollout or `config.toml`),
-  Grok Build's `summary.json`, Antigravity CLI's input (`modelName`), otherwise the end of the
+  Grok Build's `summary.json` (2.x: `grok-session-effort`), Antigravity CLI's input (`modelName`), otherwise the end of the
   agent's own record (Copilot CLI). OpenCode's plugin sends none: the app asks its service.
 - **Which terminal tab** (`tab`, SSH tunnel only, from 0.8.0): the app gives every shell it opens
   a marker in the environment (`LC_SIMPLETERM_TAB`), and the hook says what it can tell from it:
@@ -869,7 +871,7 @@ by comparing versions:
 
 ```
 $ simpleterm-hook version --json
-{"v":1,"version":"0.19.1","caps":["admin-v1","state","agents","link","conf","alerts"]}
+{"v":1,"version":"0.20.0","caps":["admin-v1","state","agents","link","conf","alerts"]}
 ```
 
 | Cap | Commands |
@@ -884,9 +886,9 @@ $ simpleterm-hook version --json
 | Command | Standard input | Answer (besides `v`, `ok`) |
 |---|---|---|
 | `state` | none | `version`, `caps`, `os`; `binary`: the version `~/.simpleterm/bin/simpleterm-hook` runs (`""`: none); `dir`, `private`: `~/.simpleterm` is there, the user's alone; `setup`: `{"on":true}`, or `false` after `remove`, no `on` when nobody was asked here; `agents` (below), by reads alone; `conf`, `alerts`: a file each (below); `values`: each key of `agent-hook.conf` that has a line, the value as read (`""`: an empty value; a byte that is not UTF-8 comes as U+FFFD, `conf` has the bytes); `settings`: `agent-hook.conf` as the hooks take it; `links`: `[{"id","state":"ok\|revoked\|invalid","why","kind":"relay\|tunnel","tunnelRouting","relay","symlink","private"}]`; `bells`: the sessions that alert now (as in a state), those that hold a place first, then the ones chosen last, 64 at most; `live`: the sessions known to live here, 64 at most, each `"<agent> <session> <waiting, running, idle or -> <terminal, ssh or -> <marker or ->"`: what it does now, with `+` and for how many seconds where that is known (`waiting`: a request stands at its window, also one no device was there to hear of; `-`: no more than its record says), where it began outside a tab of the app and a multiplexer, and where it runs. Nothing that was said in them, and none that has ended |
-| `setup` | none | `version`, `on`, `agents` (below). Makes `~/.simpleterm` (700, an existing one too) and `session-alerts` (`v=1` alone) when there is none, remembers in `~/.simpleterm/setup.json` that SimpleTerm is on here and what it put where, and puts our files into each agent. `--if-on`: unless it is on already, it changes nothing and makes no file or folder |
+| `setup` | none | `version`, `on`, `agents` (below). Makes `~/.simpleterm` (700, an existing one too) and `session-alerts` (`v=1` alone) when there is none, remembers in `~/.simpleterm/setup.json` that SimpleTerm is on here and what it put where, and puts our files into each agent. An agent it could not connect is in `agents` with its `why`, and the exit status is 1; `ok` is `true`, for the run was done. `--if-on`: unless it is on already, it changes nothing and makes no file or folder |
 | `status` | none | the same, changing nothing; it starts Codex's, Claude Code's and OpenCode's commands |
-| `remove` | none | the same, after taking our files out of every agent and remembering that SimpleTerm is off here: a hook that an agent still runs does nothing from then on. `~/.simpleterm`, the program and the links stay |
+| `remove` | none | the same, after taking our files out of every agent and remembering that SimpleTerm is off here: a hook that an agent still runs does nothing from then on. `~/.simpleterm`, the program and the links stay, and in Codex's `config.toml` its own record of the approvals |
 | `link put` | `{"linkId":"<32 hex>","conf":"<the file's text>"}` | `linkId`. Writes `links/<linkId>.conf` (600; `links` 700, made with `~/.simpleterm` when needed) and reads it back. The text must be a link file the hooks read, for that `linkId`: LF line ends and a final one, UTF-8, at most 4096 bytes and 512 per line |
 | `link set` | `{"linkId","tunnelRouting":true\|false}` | `linkId`, `changed`. The line the app changes after writing a link: whether the device takes the tunnel's route. It goes wherever it was and comes last, `tunnel_routing=1` (none for `false`). The file is 600 |
 | `link rm` | `{"linkId"}` or `{"linkIds":[...]}` (64 at most) | `removed`, `absent`: ids. Every id is checked before one file goes |
@@ -1077,7 +1079,7 @@ notification.
 | Codex | the last request's tokens (`baseline` 12000, as the Codex TUI counts) | from Codex | primary/secondary windows of each limit id, plan | the session rollout file (with its record's time) and [asking Codex](#asking-the-agent-for-its-limits) |
 | GitHub Copilot CLI | none | none | premium requests, chat and completions (items with a quota; 100 less the remaining percentage, monthly) | the session's `events.jsonl` (the newest model call) and Copilot's `copilot-user-cache.json` (the quota numbers only) |
 | Antigravity CLI | none | none | the windows `agy usage` shows | [asking agy](#asking-the-agent-for-its-limits) |
-| Grok Build | none | none | none; the session's tokens and cost | the session's `usage.json` |
+| Grok Build | none | none | none; the session's tokens, in 1.x their cost too | the session's `usage.json` (2.x: under `agent-host/sessions/`); the tokens of both where a session went from one to the other |
 | OpenCode | none | none | none | |
 
 Every window carries where it came from (`src`: `ask`, `file`, `vendor`) and when it was checked (`at`),
@@ -1304,7 +1306,8 @@ rm -rf ~/.simpleterm
 
 The first line takes SimpleTerm out of every agent. The second also deletes the program, the link files and the
 state; revoke the link in the app. What the agents keep themselves stays: Codex the approvals in its
-`config.toml` (`[hooks.state."simpleterm@simpleterm:…"]`), which count for nothing without the plugin.
+`config.toml` (`[hooks.state."simpleterm@simpleterm:…"]`), which count for nothing without the plugin. A clone that broke
+off under `~/.codex/.tmp` is Codex's own too: it clears it at its next start.
 
 ## Windows
 
