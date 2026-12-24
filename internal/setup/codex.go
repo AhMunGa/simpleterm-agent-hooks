@@ -273,12 +273,15 @@ func (c codex) isOff(p *place) bool {
 }
 
 // gone: the plugin, or the marketplace it is from, is no longer in Codex's settings. Its command for the one
-// leaves the other, and both leave the approvals of our hooks (measured, 0.180.0): without one of those the whole
-// file is another, one put back or written anew, and nobody took ours out.
+// leaves the other, and both leave the approvals of our hooks (measured, 0.180.0). With neither the marketplace nor
+// an approval the whole file is another, one put back or written anew, and nobody took ours out.
 func (c codex) gone(p *place) bool {
 	market, plugin, err := c.entries(p)
-	if err != nil || market && plugin {
+	if err != nil {
 		return false
+	}
+	if market {
+		return !plugin
 	}
 	m, _ := c.config(p)
 	return slices.ContainsFunc(ourHooks(), func(k hookAt) bool {

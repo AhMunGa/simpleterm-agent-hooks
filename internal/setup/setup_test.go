@@ -1055,6 +1055,15 @@ func TestStaysOffAndOut(t *testing.T) {
 		{"codex", "off", false, edit(conf, entry+"true", entry+"false")},
 		{"codex", "out", true, codexDoes("plugin", "remove", codexID)},
 		{"codex", "marketplace out", true, codexDoes("plugin", "marketplace", "remove", "simpleterm")},
+		{"codex", "out, the approvals too", true, func(t *testing.T, h *host) {
+			codexDoes("plugin", "remove", codexID)(t, h)
+			s, _, _ := read(h.in(conf))
+			at := strings.Index(s, "[hooks.state.")
+			if at < 0 || strings.Contains(s[at:], "[marketplaces.") {
+				t.Fatal(s)
+			}
+			put(t, h.in(conf), s[:at])
+		}},
 		{"antigravity", "off", false, write(filepath.Join(".gemini", "config", "config.json"), "{\"plugins\":{\"simpleterm-antigravity\":{\"enabled\":false}}}")},
 		{"antigravity", "out", true, gone(".gemini", "config", "plugins", "simpleterm-antigravity")},
 		{"grok-build", "off", false, write(filepath.Join(".grok", "disabled-hooks"), strings.Join(lines, "\n")+"\n")},
