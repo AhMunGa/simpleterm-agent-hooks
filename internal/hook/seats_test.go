@@ -24,7 +24,11 @@ import (
 // putSeat writes what this host keeps of a session.
 func putSeat(h *Hook, s seat) {
 	name := seatName(s.agent, s.sid)
-	_ = sys.Write(h.run(liveName(s.agent, s.sid, s.pid)), strings.Join([]string{itoa(s.seen), itoa(int64(s.pid)), s.agent, s.sid, cmp.Or(s.began, "-"), s.marker}, " ")+"\n")
+	pid := s.pid
+	if pid == 0 {
+		pid = -s.server
+	}
+	_ = sys.Write(h.run(liveName(s.agent, s.sid, s.pid)), strings.Join([]string{itoa(s.seen), itoa(int64(pid)), s.agent, s.sid, cmp.Or(s.began, "-"), s.marker}, " ")+"\n")
 	if s.at > 0 {
 		_ = sys.Write(h.run("spoke."+name), itoa(s.at)+" "+itoa(int64(s.sign))+"\n")
 	}
@@ -33,8 +37,9 @@ func putSeat(h *Hook, s seat) {
 // seatProcs has pids run the agents that at says, and this session's agent be own().
 func seatProcs(t *testing.T, at func(pid int) string, own func() int) {
 	t.Helper()
-	runs, process := agentRuns, agentProcess
-	t.Cleanup(func() { agentRuns, agentProcess = runs, process })
+	runs, process, server := agentRuns, agentProcess, agentServer
+	t.Cleanup(func() { agentRuns, agentProcess, agentServer = runs, process, server })
+	agentServer = func(*Hook) int { return 0 }
 	agentRuns = func(_ *Hook, agent string, pid int) bool { return at(pid) == agent }
 	agentProcess = func(*Hook) int { return own() }
 	t.Setenv("SIMPLETERM_HOOK_TEST_RELAY_LEVEL", "")
@@ -65,10 +70,13 @@ func TestPlaceTaken(t *testing.T) {
 		{"its agent is gone", seat{agent: "antigravity", pid: 44}, false},
 		{"another program has its number", seat{agent: "antigravity", pid: 42}, false},
 		{"none of its own, heard just now", seat{agent: "opencode"}, true},
-		{"none of its own, heard an hour ago", seat{agent: "opencode", seen: -3600}, false},
+		{"none of its own, heard an hour ago", seat{agent: "opencode", seen: -3600}, false}, // (picked: for a day, TestQuietPick)
 		{"none of its own, and the clock was ahead", seat{agent: "opencode", seen: 40 * 86400}, false},
 	} {
 		for _, chosen := range []bool{false, true} {
+			if chosen && c.s.seen == -3600 {
+				continue
+			}
 			t.Run(fmt.Sprintf("%s, chosen %v", c.name, chosen), func(t *testing.T) {
 				h, s := seatRun(t), c.s
 				seatProcs(t, at, func() int { return 0 })
@@ -123,7 +131,7 @@ func TestBells(t *testing.T) {
 		t.Errorf("%s\nwant %s", got, want)
 	}
 	s := h.seats()
-	if s == nil || s.Host != id("host") || len(s.Seats) != 3 || s.Seats[0].ID != id("codex.s8") || s.Seats[1] != (relay.Seat{ID: id("claude-code.s1"), Chosen: 5, Ago: s.Seats[1].Ago}) ||
+	if s == nil || s.Host != h.hostID() || len(s.Seats) != 3 || s.Seats[0].ID != id("codex.s8") || s.Seats[1] != (relay.Seat{ID: id("claude-code.s1"), Chosen: 5, Ago: s.Seats[1].Ago}) ||
 		s.Seats[2].ID != id("codex.s7") || s.Seats[2].Chosen != 0 || s.Seats[2].Ago < 60 {
 		t.Errorf("the relays hear %+v", s)
 	}
@@ -703,18 +711,25 @@ func (w *seatWorld) before(a, b *seatOne) (sure, maybe bool) {
 }
 
 // counts tells whether a session that says no more may take a place still: one with no process of its
-// own may for an hour, as nothing tells that it is over.
+// own may for an hour, a picked one for a day, as nothing tells that it is over.
 func (w *seatWorld) counts(s *seatOne) bool {
-	return s.lives || s.pid == 0 && max(w.h.Now-s.heard, s.heard-w.h.Now) < heardFor
+	return s.lives || s.pid == 0 && max(w.h.Now-s.heard, s.heard-w.h.Now) < s.quietFor()
 }
 
-// known tells whether the hook surely knows that it lives: by its process, heard with it last, or as it was heard within the
-// hour and the clock did not jump since.
+func (s *seatOne) quietFor() int64 {
+	if s.line != "" && s.line != "none" {
+		return pickedFor
+	}
+	return heardFor
+}
+
+// known tells whether the hook surely knows that it lives: by its process, heard with it last, or as it was heard within its
+// time and the clock did not jump since.
 func (w *seatWorld) known(s *seatOne) bool {
 	if s.pid > 0 && slices.ContainsFunc(w.all, func(o *seatOne) bool { return o != s && o.pid == s.pid && o.seen >= s.seen }) {
 		return false // its process was heard with another last
 	}
-	return s.lives && (s.pid > 0 || w.time-s.seen < 3000 && !slices.ContainsFunc(w.jumps, func(j int64) bool { return j > s.seen }))
+	return s.lives && (s.pid > 0 || w.time-s.seen < s.quietFor()-600 && !slices.ContainsFunc(w.jumps, func(j int64) bool { return j > s.seen }))
 }
 
 // An approval of a session that lives is silent only where three others stand before it that live, or

@@ -132,6 +132,12 @@ func (l *Look) Agent() int {
 	return l.d.self
 }
 
+// Server is the process of the agent that runs the hook, also of one that serves many sessions. 0 where none was found.
+func (l *Look) Server() int {
+	l.d.origin()
+	return l.d.self
+}
+
 // Runs tells whether process pid is that agent's, by the name it is known by here.
 func (l *Look) Runs(agent string, pid int) bool {
 	p, ok := l.d.p.Get(pid)

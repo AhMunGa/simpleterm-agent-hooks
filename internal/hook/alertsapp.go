@@ -3,6 +3,7 @@ package hook
 import (
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/links"
@@ -95,7 +96,7 @@ func (e AlertEdit) Check() error {
 // For each session in turn:
 //
 //  1. Nothing is written when the line that #match finds says the same already and no other line
-//     would go.
+//     would go, nor over a bell of this session that was set later: this app did not hear of it.
 //  2. Of the session lines that are read, those with the agent and the marker go (whatever their
 //     sid; for opencode only those with sid -), and with a known sid those with the agent and sid.
 //  3. The session's line comes last, with the level, the time and when it was picked. Level default
@@ -172,6 +173,15 @@ func EditAlerts(text string, e AlertEdit) (out string, changed bool, err error) 
 			}
 		}
 		if found != nil && found.level == s.Level && found.rest == s.rest() && len(drop) == 1 && drop[0] == found {
+			continue
+		}
+		picked := s.Chosen
+		if picked == 0 {
+			picked = s.At
+		}
+		if slices.ContainsFunc(drop, func(l *alertLine) bool {
+			return (l == found || l.sid == s.Sid || l.sid == "-") && l.picked() > picked
+		}) {
 			continue
 		}
 		for _, l := range drop {

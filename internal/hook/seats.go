@@ -24,8 +24,7 @@ import (
 // of all hosts, says no-seat to a fourth. Every other session is silent.
 //
 // One rule says what counts against a session that asks: a seat is taken only by a session known to live (living),
-// picked or not. In doubt it is not counted, and the one that asks rings: more than three for a while are too many, an
-// approval that nobody hears of is lost.
+// picked or not. The one that asks lives, and is counted from then on: no fourth rings.
 
 // maxSeats is how many sessions of an account ring; maxBells, how many the app is told of: the lines of sessions long
 // gone stay for a month (#continuity).
@@ -33,8 +32,9 @@ const maxSeats, maxBells = 3, 64
 
 // untoldBefore is by how much a prompt that nothing says a person gave counts as an earlier one: the
 // hooks of Codex's shared server and of OpenCode 2.x's service are never told. heardFor is how long
-// after its last hook event a session with no process of its own is known to live.
-const untoldBefore, heardFor = 3600, 3600
+// after its last hook event a session with no process of its own is known to live, pickedFor one that
+// the user picked: Codex runs so by default, and a pick outlasts lunch.
+const untoldBefore, heardFor, pickedFor = 3600, 3600, 86400
 
 // level is the level this session alerts at, on every device. A test build (-tags hooktest) takes
 // SIMPLETERM_HOOK_TEST_RELAY_LEVEL for a session without a line, also in a run without
@@ -112,7 +112,9 @@ func lineOf(ls []Bell, s seat, had []bool) (Bell, bool) {
 			own, had[k] = k, true
 		case l.Marker == "-" || l.Marker != s.pane:
 		case l.Sid == "-":
-			next, last, had[k] = k, k, true
+			if last, had[k] = k, true; next < 0 || l.At >= ls[next].At {
+				next = k
+			}
 		case !served: // of the conversation that the pane had before
 			last = k
 		}
@@ -120,8 +122,8 @@ func lineOf(ls []Bell, s seat, had []bool) (Bell, bool) {
 	switch {
 	case own >= 0:
 		l := ls[own]
-		if !served && next > own && l.Marker != s.pane {
-			l.Level = ls[next].Level // set where it runs now
+		if !served && next >= 0 && l.Marker != s.pane && laterPick(ls[next].At, next, l.At, own) {
+			l.Level, l.At = ls[next].Level, ls[next].At // set where it runs now
 		}
 		return l, true
 	case last >= 0:
@@ -130,6 +132,10 @@ func lineOf(ls []Bell, s seat, had []bool) (Bell, bool) {
 	}
 	return Bell{}, false
 }
+
+// laterPick tells whether what was picked at a, in line i, stands over what was picked at b in line j: the later one, and
+// of two at once the one written last (if/session-alerts-file#places).
+func laterPick(a int64, i int, b int64, j int) bool { return a > b || a == b && i > j }
 
 // seated are those of bells that this host tells the relays of: no fourth one here can have a seat.
 func seated(bs []Bell) []Bell {
@@ -194,62 +200,125 @@ func (h *Hook) seatID(name string) string {
 	return wire.Sha256(s + "\n" + name)[:16]
 }
 
+// whose are the number of this session, the one by which the relays and the app know it, and when its bell was turned last
+// (if/event-v2#fields): a phone that keeps a session silent rings again where another device turned it on since, also while
+// its app is closed.
+func (h *Hook) whose(a []wire.Param) []wire.Param {
+	if !wire.IsID(h.Al.Sid) {
+		return a
+	}
+	if a = at(a, "seat", h.seatID(seatName(h.App, h.Al.Sid))); h.Al.At > 0 {
+		a = at(a, "chosen", itoa(h.Al.At))
+	}
+	return a
+}
+
+// hostID is this host's number: another one on each machine that has the same salt, where they share a home or one was
+// copied from the other. Else the word of one would stand for both.
+func (h *Hook) hostID() string { return h.seatID("host\n" + sys.Machine()) }
+
 // seats are the sessions of this host as the relays hear of them (if/relay-seats#said), nil where nothing can be said.
 func (h *Hook) seats() *relay.Seats {
-	host := h.seatID("host")
+	host := h.hostID()
 	if host == "" {
 		return nil
 	}
+	// Not before the last prompt it knows of, where the clock was set back since: each keeps the second it was spoken to
+	// (if/relay-seats#said).
+	now := clock()
+	if last := time.Unix(h.lastSpoken(), 0); last.After(now) {
+		now = last
+	}
 	c := *h // (sends side by side ask)
 	c.alertLevel(false, false, false)
-	out := &relay.Seats{Host: host, Seats: []relay.Seat{}}
+	out := &relay.Seats{Host: host, At: now.UnixMilli(), Seats: []relay.Seat{}}
 	for _, b := range seated(c.bells()) {
-		out.Seats = append(out.Seats, relay.Seat{ID: b.Seat, Chosen: b.At, Ago: max(time.Now().Unix()-b.Spoke, 0)})
+		out.Seats = append(out.Seats, relay.Seat{ID: b.Seat, Chosen: b.At, Ago: max(now.Unix()-b.Spoke, 0)})
 	}
 	return out
 }
 
-// seatsOf is what goes with event e, nil for one that no level holds back either (holdRelays) and for a session that is
-// not among them: those ring by themselves.
+// clock is the time now, also in a child that began long ago (h.Now is when its hook did).
+func clock() time.Time {
+	if n := testInt("NOW", 0); n > 0 {
+		return time.Unix(n, 0)
+	}
+	return time.Now()
+}
+
+// seatsOf is what goes with event e, nil for one that no level holds back either (holdRelays): those ring by themselves.
+// Whose it is goes with it also where that one is not among them: it lost its seat, or its bell was turned off, since it
+// asked, and the relay has to say no-seat.
 func (h *Hook) seatsOf(e *Event) *relay.Seats {
 	if noLevel(e.Ev) || h.App == "script" || !wire.IsID(h.Al.Sid) {
 		return nil
 	}
-	s, own := h.seats(), h.seatID(seatName(h.App, h.Al.Sid))
-	if s == nil || !slices.ContainsFunc(s.Seats, func(x relay.Seat) bool { return x.ID == own }) {
-		return nil
+	s := h.seats()
+	if s != nil {
+		s.Seat = h.seatID(seatName(h.App, h.Al.Sid))
 	}
-	s.Seat = own
 	return s
 }
 
 // heardFile is what relay url took last (seatsKey).
 func (h *Hook) heardFile(url string) string { return h.run("seats." + wire.Key(url)) }
 
-// seatsKey is what of a list makes it another one: not when they were spoken to alone.
+// seatsKey is what of a list makes it another one: who is in it, when each was picked, and of one that nobody picked when it
+// was spoken to last. The order over all hosts goes by that.
 func seatsKey(s *relay.Seats) string {
 	k := s.Host
 	for _, x := range s.Seats {
 		k += " " + x.ID + ":" + itoa(x.Chosen)
+		if x.Chosen == 0 {
+			k += ":" + itoa(s.At/1000-x.Ago)
+		}
 	}
 	return k
 }
 
-// tookSeats tells whether a relay counts what went with a call: it does for a link that it served.
-func tookSeats(r relay.Reply) bool {
-	for _, v := range r.Links {
-		if v != "" && v != "limited" && v != "revoked" && v != "unauthorized" {
-			return r.Code == 200
+// tookSeats are the links that relay is done with, sorted: those for which it counts what went with a call, and those that it
+// does not know or that were cut: telling it again would change nothing for them. None where it had no room for the only
+// ones that it serves: it has not heard the list.
+func tookSeats(r relay.Reply) (ids []string) {
+	served, later := false, false
+	for id, v := range r.Links {
+		switch {
+		case r.Code != 200 || v == "":
+		case v == "limited":
+			later = true
+		default:
+			ids = append(ids, id)
+			served = served || v != "revoked" && v != "unauthorized"
 		}
 	}
-	return false
+	if later && !served {
+		return nil
+	}
+	slices.Sort(ids)
+	return ids
 }
 
-func (h *Hook) heard(url string, s *relay.Seats) {
-	if f := h.heardFile(url); s != nil && sys.Line(f, 1) != seatsKey(s) {
-		_ = sys.Write(f, seatsKey(s)+"\n")
+// heard writes down that relay url took s for the links ids: the list, and every link that it knows this host by. It counts
+// a host by all of them (if/relay-seats#order), so a new one is told of although the list is the same.
+func (h *Hook) heard(url string, ids []string, s *relay.Seats) {
+	if s == nil || len(ids) == 0 {
+		return
+	}
+	f := h.heardFile(url)
+	was := strings.Fields(sys.Line(f, 2))
+	all := append(slices.Clone(was), ids...)
+	slices.Sort(all)
+	all = slices.Compact(all)
+	if n := len(all) - maxHeard; n > 0 {
+		all = slices.Clone(ids) // links long gone
+	}
+	if sys.Line(f, 1) != seatsKey(s) || !slices.Equal(all, was) {
+		_ = sys.Write(f, seatsKey(s)+"\n"+strings.Join(all, " ")+"\n")
 	}
 }
+
+// maxHeard is how many links of a relay are kept as told: a phone that installs the app anew is another one each time.
+const maxHeard = 64
 
 // seatsDue are the relays, each with its links, that heard otherwise last than what may ring here now, s
 // (if/relay-seats#told). One that was told of nothing and has nothing to hear is left alone.
@@ -262,7 +331,10 @@ func (h *Hook) seatsDue() (s *relay.Seats, due [][]*links.Link) {
 		return nil, nil
 	}
 	for _, same := range all {
-		if was := sys.Line(h.heardFile(same[0].URL), 1); was != seatsKey(s) && (was != "" || len(s.Seats) > 0) {
+		f := h.heardFile(same[0].URL)
+		was, ids := sys.Line(f, 1), strings.Fields(sys.Line(f, 2))
+		isNew := slices.ContainsFunc(same, func(l *links.Link) bool { return !slices.Contains(ids, l.ID) })
+		if (was != seatsKey(s) || isNew) && (was != "" || len(s.Seats) > 0) {
 			due = append(due, same)
 		}
 	}
@@ -277,6 +349,14 @@ func (h *Hook) seatsLater() {
 }
 
 func (h *Hook) tellSeats() {
+	// One at a time: what another child just told is not due any more. An agent that exits waits for no other.
+	wait := 10 * time.Second
+	if h.leaving() {
+		wait = 0
+	}
+	if unlock, err := sys.Lock(h.run("tell.lock"), wait); err == nil {
+		defer unlock()
+	}
 	s, due := h.seatsDue()
 	var wg sync.WaitGroup
 	for _, same := range due {
@@ -286,20 +366,23 @@ func (h *Hook) tellSeats() {
 			for _, l := range same {
 				h.saidOf(l, r)
 			}
-			if tookSeats(r) {
-				h.heard(same[0].URL, s)
-			}
+			h.heard(same[0].URL, tookSeats(r), s)
 		})
 	}
 	wg.Wait()
 }
 
 // TellSeats has a child of simpleterm-hook alerts set and state do that, and say what earlier hooks still owe: nobody else
-// comes by on a host that started again until an agent runs there.
-func TellSeats() {
+// comes by on a host that started again until an agent runs there. onlyWrote: it said that the user wrote to one, as a prompt
+// in a terminal does (seatsSoon).
+func TellSeats(onlyWrote bool) {
 	if h := New("notify", ""); h != nil {
 		h.refreshLinks()
-		h.seatsLater()
+		if onlyWrote {
+			h.seatsSoon()
+		} else {
+			h.seatsLater()
+		}
 		h.carryOn()
 		h.flush()
 	}
@@ -316,6 +399,7 @@ func Live() []string {
 	if h == nil {
 		return nil
 	}
+	h.alertLevel(false, false, false)
 	return h.live()
 }
 
@@ -378,10 +462,12 @@ func (h *Hook) asking() map[string]int64 {
 // read: run/live.<its agent's process>, by every hook event (seen, that process, whose it is, where it
 // began and its marker), and run/spoke.<session>, by a prompt alone (at, sign). A process has one file, and the
 // conversation it was heard with last (/clear, a new one) is in it, whatever the clock says. A session
-// with no process of its own has one for itself, with 0.
+// with no process of its own has one for itself, with the process that serves it, as -<number>, or 0.
 type seat struct {
 	seen, at           int64
-	pid                int
+	pid                int  // 0: it has no process of its own
+	server             int  // then the one that serves it with others, 0 where that is not known
+	isOld              bool // no process is known, and the system was started again since it was heard
 	sign               tabid.Sign
 	agent, sid, marker string
 	began              string // terminal, ssh, or - for a tab of the app, a multiplexer and what is not known
@@ -407,8 +493,10 @@ func (s seat) order() int64 {
 
 // living are the sessions known to live, the one spoken to last first. The session whose hook this is
 // does. Another one does while its agent's process runs that agent; one with no process of its own,
-// within an hour of its last hook event. OpenCode and Antigravity CLI never tell a session's end, Codex
-// not when its terminal was closed.
+// within an hour of its last hook event, or a day where the user picked it (by h.Al.Lines), unless something
+// tells that it is over (gone): Antigravity CLI never tells a session's end, OpenCode only that one was deleted,
+// Codex not when the terminal of one with a process of its own was closed; its shared server does, a minute after the
+// last screen went (thread_unload_delay_secs; measured with 0.180.0).
 func (h *Hook) living() (out []seat) {
 	own := seatName(h.App, h.Al.Sid)
 	fs, _ := filepath.Glob(h.run("live.*"))
@@ -419,9 +507,16 @@ func (h *Hook) living() (out []seat) {
 			continue
 		}
 		seen, _ := sys.Uint(w[0])
-		pid, _ := sys.Uint(w[1])
-		s := seat{seen: seen, pid: int(pid), agent: w[2], sid: w[3], began: w[4], marker: strings.Join(w[5:], " ")}
+		s := seat{seen: seen, agent: w[2], sid: w[3], began: w[4], marker: strings.Join(w[5:], " ")}
+		if n, isServer := strings.CutPrefix(w[1], "-"); isServer {
+			v, _ := sys.Uint(n)
+			s.server = int(v)
+		} else {
+			v, _ := sys.Uint(n)
+			s.pid = int(v)
+		}
 		name := seatName(s.agent, s.sid)
+		s.isOld = s.pid == 0 && s.server == 0 && beforeBoot(f)
 		s.at, s.sign = h.spoken(name)
 		all = append(all, s)
 	}
@@ -433,22 +528,23 @@ func (h *Hook) living() (out []seat) {
 		all = append(all, s)
 	}
 	slices.SortFunc(all, func(a, b seat) int { return cmp.Compare(b.seen, a.seen) })
-	had, pane := map[string]bool{}, map[string]bool{}
+	had, pane, last := map[string]bool{}, map[string]bool{}, map[string]string{}
 	for _, s := range all {
 		name := seatName(s.agent, s.sid)
+		if last[s.marker] == "" {
+			last[s.marker] = s.agent // heard there last, whether it lives or not
+		}
+		if s.pane = s.marker; pane[s.agent+"\t"+s.pane] {
+			s.pane = "-"
+		}
 		switch {
 		case had[name]: // it went on in another process
 			continue
 		case name == own:
-		case s.pid == 0 && max(h.Now-s.seen, s.seen-h.Now) >= heardFor:
-			continue
-		case s.pid > 0 && !agentRuns(h, s.agent, s.pid):
+		case h.gone(s, last[s.marker]):
 			continue
 		}
 		had[name] = true
-		if s.pane = s.marker; pane[s.agent+"\t"+s.pane] {
-			s.pane = "-"
-		}
 		pane[s.agent+"\t"+s.pane] = true
 		if pane[s.marker] {
 			s.marker = "-" // another session is in that pane now
@@ -460,9 +556,37 @@ func (h *Hook) living() (out []seat) {
 	return out
 }
 
+// gone tells whether session s, another one than this hook's, is over, or too long quiet to be known to live. last is the
+// agent that was heard last in its pane.
+func (h *Hook) gone(s seat, last string) bool {
+	if s.pid > 0 {
+		return !agentRuns(h, s.agent, s.pid)
+	}
+	if s.server > 0 && !agentRuns(h, s.agent, s.server) {
+		return true
+	}
+	// (One of its own agent may be another tab of the same screen: OpenCode.)
+	return s.isOld || s.marker != "-" && last != s.agent || max(h.Now-s.seen, s.seen-h.Now) >= h.quietFor(s)
+}
+
+// beforeBoot tells whether file f was written before this system started. Only for what no process tells: on Linux the start
+// moves when a machine that slept (a virtual one, WSL) sets its clock.
+func beforeBoot(f string) bool {
+	age, ok := sys.Age(f)
+	return ok && time.Now().Add(-age).Before(booted().Add(-5*time.Second))
+}
+
+// quietFor is for how many seconds after its last hook event session s, which has no process of its own, is known to live.
+func (h *Hook) quietFor(s seat) int64 {
+	if l, ok := lineOf(h.Al.Lines, s, make([]bool, len(h.Al.Lines))); ok && l.Level != "none" {
+		return pickedFor
+	}
+	return heardFor
+}
+
 // agentRuns tells whether process pid runs that agent, and not another program that got its number;
 // agentProcess is the process of this session's agent, 0 where nothing tells it and where it serves
-// many sessions. (Variables for the tests.)
+// many sessions. agentServer is that one then. (Variables for the tests.)
 var agentRuns = func(h *Hook, agent string, pid int) bool {
 	name, _ := byApp(agent)
 	return name != "" && alive(pid) && h.look().Runs(name, pid)
@@ -473,6 +597,13 @@ var agentProcess = func(h *Hook) int {
 		return 0
 	}
 	return h.look().Agent()
+}
+
+var agentServer = func(h *Hook) int {
+	if p := h.look().Server(); p > 0 && agentRuns(h, h.App, p) {
+		return p
+	}
+	return 0
 }
 
 // spoken is when a person last spoke to the session, 0 for never.
@@ -502,17 +633,41 @@ func (h *Hook) spokenTo(atMost tabid.Sign) {
 		return
 	}
 	h.spoke(seatName(h.App, h.Al.Sid), sign)
+	h.seatsSoon()
+}
+
+// seatsSoon has the child tell the relays of a person's prompt, or of a session that goes on. The person waits for this
+// hook: whether it changes anything the child looks (tellSoon).
+func (h *Hook) seatsSoon() {
+	if len(h.relayLinks()) > 0 {
+		h.jobs = slices.DeleteFunc(h.jobs, func(j Job) bool { return j.Kind == "seats" && len(j.A) > 0 })
+		h.later(Job{Kind: "seats", A: []string{"soon"}})
+	}
+}
+
+// tellSoon waits a moment first. Where somebody wrote again meanwhile the child of that prompt tells it: a queue of
+// prompts that is emptied is one call, with the last word.
+func (h *Hook) tellSoon() {
+	was := h.lastSpoken()
+	time.Sleep(testSeconds("SEATS_WAIT", 3))
+	if h.lastSpoken() == was {
+		h.tellSeats()
+	}
+}
+
+// lastSpoken is when a person last spoke to any session here: another number after each prompt (spoke).
+func (h *Hook) lastSpoken() (last int64) {
+	fs, _ := filepath.Glob(h.run("spoke.*"))
+	for _, f := range fs {
+		at, _ := h.spoken(strings.TrimPrefix(filepath.Base(f), "spoke."))
+		last = max(last, at)
+	}
+	return last
 }
 
 // spoke writes down that a session was spoken to now, after every other one, also while the clock is behind what it was.
 func (h *Hook) spoke(name string, sign tabid.Sign) {
-	now := seat{at: h.Now, sign: sign}
-	fs, _ := filepath.Glob(h.run("spoke.*"))
-	for _, f := range fs {
-		at, _ := h.spoken(strings.TrimPrefix(filepath.Base(f), "spoke."))
-		now.at = max(now.at, at+1)
-	}
-	was := seat{}
+	now, was := seat{at: max(h.Now, h.lastSpoken()+1), sign: sign}, seat{}
 	// One of which nothing is told does not take away what a person's before it gives.
 	if was.at, was.sign = h.spoken(name); was.at == 0 || now.order() >= was.order() {
 		_ = sys.Write(h.run("spoke."+name), itoa(now.at)+" "+itoa(int64(now.sign))+"\n")
@@ -549,16 +704,27 @@ func (h *Hook) placeSeen(anew bool) {
 	name := seatName(h.App, id)
 	pid := agentProcess(h)
 	f := h.run(liveName(h.App, id, pid))
-	if w := strings.Fields(sys.Line(f, 1)); len(w) > 3 && w[3] == id && !anew {
-		if seen, _ := sys.Uint(w[0]); h.Now >= seen && h.Now-seen < 30 {
+	w := strings.Fields(sys.Line(f, 1))
+	isKnown, quiet := len(w) > 3 && w[3] == id && (w[1] != "0" || !beforeBoot(f)), int64(0)
+	if isKnown {
+		seen, _ := sys.Uint(w[0])
+		if quiet = h.Now - seen; !anew && quiet >= 0 && quiet < 30 {
 			return
 		}
 	}
 	if origin(h).Headless {
 		return // no conversation
 	}
+	// It goes on after it was over, or counted so: with its pick, or what a person wrote to it, it takes its place again.
+	num := strconv.Itoa(pid)
+	if pid == 0 {
+		num = strconv.Itoa(-agentServer(h))
+	}
+	if h.starts() || !isKnown || w[1] != num || pid == 0 && quiet >= heardFor {
+		h.seatsSoon()
+	}
 	at, _ := h.began()
-	_ = sys.Write(f, strings.Join([]string{itoa(h.Now), strconv.Itoa(pid), h.App, id, cmp.Or(at, "-"), h.alertMarker()}, " ")+"\n")
+	_ = sys.Write(f, strings.Join([]string{itoa(h.Now), num, h.App, id, cmp.Or(at, "-"), h.alertMarker()}, " ")+"\n")
 	// (turnCleanup goes by its time.)
 	now := time.Now()
 	_ = os.Chtimes(h.run("spoke."+name), now, now)

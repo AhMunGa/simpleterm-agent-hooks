@@ -28,6 +28,7 @@ type alertState struct {
 	Mk     string // the session's marker, "-": none
 	Bg     bool
 	Found  string // the level of its line, "-": none
+	At     int64  // when the user set that by its bell, 0: never
 	Lines  []Bell
 }
 
@@ -83,15 +84,31 @@ func (l *alertLine) write() {
 	l.text = strings.Join([]string{l.agent, l.sid, l.mk, l.level, l.atText}, "\t") + l.rest
 }
 
-// bell is the line for bells. One that does not say when it was picked was when it was written.
+// bell is the line for bells.
 func (l *alertLine) bell() Bell {
-	b := Bell{Agent: l.agent, Sid: l.sid, Marker: l.mk, Level: l.level, At: l.at}
+	return Bell{Agent: l.agent, Sid: l.sid, Marker: l.mk, Level: l.level, At: l.picked()}
+}
+
+// picked is when the user set the line's bell. One that does not say it was set when it was written.
+func (l *alertLine) picked() int64 {
 	if f := strings.Split(l.rest, "\t"); len(f) > 1 {
 		if at, ok := sys.Uint(f[1]); ok {
-			b.At = at
+			return at
 		}
 	}
-	return b
+	return l.at
+}
+
+// pick gives the line the level and the time of another one's bell; further fields stay.
+func (l *alertLine) pick(of *alertLine) {
+	at, f := of.picked(), strings.Split(l.rest, "\t")
+	l.level = of.level
+	if len(f) > 1 {
+		f[1] = itoa(at)
+		l.rest = strings.Join(f, "\t")
+	} else {
+		l.rest = "\t" + itoa(at)
+	}
 }
 
 func (l *alertLine) touch(now int64) { l.at, l.atText = now, itoa(now) }
@@ -118,6 +135,7 @@ type alertIn struct {
 type alertOut struct {
 	use     string // yes, no, later (a newer format)
 	level   string // of the session's line, "-": none
+	at      int64  // when that was picked, 0: there is none
 	lines   []Bell
 	changed bool
 	olds    [][2]string
@@ -172,13 +190,14 @@ func alertRun(in alertIn) (out alertOut) {
 			}
 			if s < 0 {
 				pane = i
-			} else if ls[s].mk != in.mk && i > s && l.sid == "-" {
+			} else if ls[s].mk != in.mk && l.sid == "-" && laterPick(l.picked(), i, ls[s].picked(), s) &&
+				(next < 0 || laterPick(l.picked(), i, ls[next].picked(), next)) {
 				next = i
 			}
 		}
 	}
 	if i := cmp.Or(next+1, s+1, pane+1) - 1; i >= 0 {
-		out.level = ls[i].level
+		out.level, out.at = ls[i].level, ls[i].picked()
 	}
 	var kept *alertLine // the session's line after a change: no cap takes it
 	again := func(i int) int {
@@ -198,7 +217,7 @@ func alertRun(in alertIn) (out alertOut) {
 		case s >= 0 && ls[s].mk != in.mk:
 			ls[s].mk = in.mk
 			if next >= 0 {
-				ls[s].level = ls[next].level
+				ls[s].pick(ls[next])
 				ls[next].gone = true
 			}
 			s = again(s)
@@ -363,7 +382,7 @@ func (h *Hook) alertLevel(move, clean, refresh bool) {
 // alertPass reads the file for this session and sets the level. It tells whether a change is
 // due, and with write makes it.
 func (h *Hook) alertPass(f string, move, clean, refresh, write bool) bool {
-	h.Al.Found, h.Al.Lines = "-", nil
+	h.Al.Found, h.Al.At, h.Al.Lines = "-", 0, nil
 	size := sys.Size(f)
 	if size < 0 {
 		return false
@@ -381,7 +400,7 @@ func (h *Hook) alertPass(f string, move, clean, refresh, write bool) bool {
 	in := alertIn{text: text, cut: size > alertsMax && !strings.HasSuffix(text, "\n"), agent: h.App, sid: h.Al.Sid,
 		mk: h.Al.Mk, bg: h.Al.Bg, now: h.Now, move: move, clean: clean, refresh: refresh}
 	out := alertRun(in)
-	h.Al.Found, h.Al.Lines = out.level, out.lines
+	h.Al.Found, h.Al.At, h.Al.Lines = out.level, out.at, out.lines
 	if !out.changed && !clean {
 		return false
 	}
@@ -498,15 +517,12 @@ func (h *Hook) alertCounts() (c [3]int64, ok bool) {
 	return c, true
 }
 
-// alertParams are a state's alerts (the level the session alerts at), seat (its number for the relays), bells (every
-// session of this host that may alert, for the app's list) and alerts_skipped (if/event-v2-turn#state-alerts).
+// alertParams are a state's alerts (the level the session alerts at), bells (every session of this host that may alert,
+// for the app's list) and alerts_skipped (if/event-v2-turn#state-alerts).
 func (h *Hook) alertParams() []wire.Param {
 	h.common()
 	h.alertLevel(false, false, false)
 	ps := at(at(nil, "alerts", h.level()), "bells", strings.Join(bellTexts(h.bells()), "\n"))
-	if wire.IsID(h.Al.Sid) {
-		ps = at(ps, "seat", h.seatID(seatName(h.App, h.Al.Sid)))
-	}
 	if c, ok := h.alertCounts(); ok {
 		ps = at(ps, "askip", itoa(c[0])+" "+itoa(c[1])+" "+itoa(c[2]))
 	}

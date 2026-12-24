@@ -67,7 +67,9 @@ func (openCode) prompts(h *Hook) prompting {
 
 func (openCode) early(h *Hook) reach {
 	// The plugin runs this program from the server process of the session (ctl/owner.go).
-	ctl.NoteServer(h.RawSid, os.Getppid())
+	if h.Ev != evEnd {
+		ctl.NoteServer(h.RawSid, os.Getppid())
+	}
 	if h.Ev == evAnswered {
 		return reachWaits
 	}
@@ -133,6 +135,9 @@ func (openCode) on(h *Hook) {
 		// (Esc): no succeeded follows. The turn ends as an interrupt, idle with turn.end
 		// interrupt and no alert, as at Claude Code's Esc and Grok's StopCancelled.
 		h.interrupted()
+	case evEnd:
+		// It was deleted (session.deleted). OpenCode tells no other end.
+		h.sessionOver()
 	}
 }
 

@@ -283,7 +283,7 @@ func TestKilledTogether(t *testing.T) {
 					booted = func() time.Time { return time.Now().Add(time.Minute) }
 				}
 				if by == "the app" {
-					TellSeats()
+					TellSeats(false)
 				} else {
 					h.carryOn()
 					h.flush()

@@ -131,7 +131,7 @@ func (o *owed) fallen(file string) bool {
 		return false
 	}
 	// Started again since: no process of then is left, whoever has their numbers now.
-	if age, ok := sys.Age(file); ok && time.Now().Add(-age).Before(booted().Add(-5*time.Second)) {
+	if beforeBoot(file) {
 		return true
 	}
 	return o.Agent > 0 && !alive(o.Agent) && !alive(o.Sender)

@@ -7,14 +7,16 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 - No commit subjects, hashes or internal names that need the code to understand; details go in README.md, linked.
 - What is not released yet goes under "## Unreleased"; a release renames it "## <version> - <YYYY-MM-DD>".
 - The version of internal/version/version.go has its section, with at least one bullet, before its tag is pushed:
-- **A fourth session stays silent also where `~/.simpleterm/session-alerts` is a link,** as dotfile managers make it, or a very large file.
   the section becomes the release's notes (scripts/release-notes.py), and release-binaries.yml refuses a tag without it.
 -->
 
 ## Unreleased
 
 - **Three sessions ring your phone at most, over all your servers:** first those you pick by their bell in the app, then those you wrote to last ([README](README.md#what-it-sends)).
+- **A fourth session stays silent also where `~/.simpleterm/session-alerts` is a link,** as dotfile managers make it, or a very large file.
+- **A session you picked keeps its place over a break:** one of Codex or OpenCode still rings after quiet hours, for a day, unless it is over.
 - **What you write from the app's chat counts too,** in whatever pane the agent runs.
+- **A session you silenced on one device rings there again once you turn it on on another,** also while its app is closed.
 - **An answer from your phone is never lost:** a hook killed over it, a relay that is away or a server that restarts tells how it ended later.
 - **A notification goes when it is answered,** also when the hook that sent it was killed; what you answer at once at your desk rings no phone.
 - **It needs the new app and SimpleTerm's new server,** or your own relay updated: the app connects this server again.

@@ -3,6 +3,8 @@ package wire
 import (
 	"encoding/json"
 	"fmt"
+	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -43,10 +45,11 @@ func claudeQuestion(q, h string, opts ...string) Spec {
 		{K: "sid", V: "872e63d5-f55f-46fa-93db-a0062d1259fb"}, {K: "pv", V: "0.15.0"}, {K: "mux", V: "tmux"}, {K: "pane", V: "%12"}})
 }
 
-// build makes a decidable copy, with the longest wait_sec there is (simpleterm ask --timeout 3600):
-// every budget below holds with it.
+// build makes a decidable copy, with the longest wait_sec there is (simpleterm ask --timeout 3600) and, as every event of a
+// session, with its number and when its bell was turned: every budget below holds with them.
 func build(t *testing.T, sp Spec, ev, msg string, tunnel bool) (string, map[string]any) {
 	t.Helper()
+	sp.Lines = append(slices.Clone(sp.Lines), jsonx.Line{P: "seat", T: 's', V: "0123456789abcdef"}, jsonx.Line{P: "chosen", T: 'r', V: "1793232000"})
 	p, _ := Build(&Event{Rid: "0123456789abcdef", Ev: ev, App: "claude-code", Host: "dev-box", Cwd: "my-project", HasMsg: true,
 		Msg: msg, TS: "1793232000", Spec: &sp, Tunnel: tunnel, Decide: true, Nonce: "ffeeddccbbaa99887766554433221100", WaitSec: maxWaitSec})
 	var j map[string]any
@@ -299,6 +302,7 @@ func worstSpec(text string) Spec {
 	add := func(p string, t byte, v string) { ls = append(ls, jsonx.Line{P: p, T: t, V: v}) }
 	add("fmt", 'r', "2")
 	add("pv", 's', "0.15.0")
+	add("av", 's', strings.Repeat("9", 32))
 	add("sid", 's', strings.Repeat("s", 128))
 	add("mux", 's', "herdr")
 	add("pane", 's', strings.Repeat("p", 64))
@@ -344,6 +348,8 @@ func worstSpec(text string) Spec {
 	for k := range 40 {
 		add("req.others."+strconv.Itoa(k), 's', "st-"+strings.Repeat("0", 12)+strconv.Itoa(1000+k))
 	}
+	add("seat", 's', strings.Repeat("a", 16))
+	add("chosen", 'r', strconv.Itoa(math.MaxInt64)) // (a file's line can say any time)
 	add("turn", 'o', "")
 	add("turn.end", 's', "done")
 	add("turn.last", 's', text)
@@ -365,6 +371,7 @@ func TestWorstCaseBudgets(t *testing.T) {
 		"korean":  "한글",
 		"escapes": "\\\"\\n\\u00e9\\ud83d\\ude00",
 		"emoji":   "😀a",
+		"longest": "\\u00e9", // six bytes a character: host, cwd and msg are as long as they can be
 		"code":    "\\n```go\\nx := 1",
 	} {
 		text := strings.Repeat(unit, 9000)
@@ -373,8 +380,11 @@ func TestWorstCaseBudgets(t *testing.T) {
 			for _, decide := range []bool{true, false} {
 				sp := worstSpec(text)
 				e := &Event{Rid: "0123456789abcdef", Ev: "question", App: "claude-code", Host: big, Cwd: big, HasMsg: true, Msg: big,
-					HasTitle: true, Title: big, TS: "1793232000", Spec: &sp, Tunnel: tunnel, Decide: decide,
-					Nonce: "ffeeddccbbaa99887766554433221100", WaitSec: maxWaitSec}
+					TS: "1793232000", Spec: &sp, Tunnel: tunnel, Decide: decide,
+					Nonce: "ffeeddccbbaa99887766554433221100", WaitSec: maxWaitSec, XFlags: ",\"stop_hook_active\":true"}
+				if decide && !tunnel {
+					e.Bell = strings.Repeat("b", 64)
+				}
 				p, _ := Build(e)
 				q, _ := Build(e)
 				budget := RelayMax
@@ -388,6 +398,11 @@ func TestWorstCaseBudgets(t *testing.T) {
 				if _, ok := j["cut"]; !ok {
 					t.Errorf("%s, tunnel %v: no cut", name, tunnel)
 				}
+				// Whose it is and when its bell was turned: never cut, or a phone would ring by the wrong rule.
+				if j["seat"] != strings.Repeat("a", 16) || j["chosen"] == nil {
+					t.Errorf("%s, tunnel %v, decide %v: seat %v, chosen %v", name, tunnel, decide, j["seat"], j["chosen"])
+				}
+				t.Logf("%s, tunnel %v, decide %v: %d bytes", name, tunnel, decide, len(p))
 				// Never cut: on every decidable copy, on no other.
 				if w, ok := j["wait_sec"]; ok != decide || (decide && w != float64(maxWaitSec)) {
 					t.Errorf("%s, tunnel %v, decide %v: wait_sec %v", name, tunnel, decide, w)

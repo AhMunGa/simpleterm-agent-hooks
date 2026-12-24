@@ -715,6 +715,7 @@ class Suite:
             # An event that nobody waits on goes to a relay 4 s after it happened, once the app had its time to say that it
             # showed it (if/relay-seen#seen): t_relay_seen checks that.
             "SIMPLETERM_HOOK_TEST_SEEN": "0",
+            "SIMPLETERM_HOOK_TEST_SEATS_WAIT": "0.1",
         }
         if IS_WIN:
             env.update(win_env(self.home, self.tmp, self.bin))
@@ -4618,6 +4619,8 @@ def v2_run_case(s, case, conf=None, want_n=0):
                 # The number of a session for the relays is made from this run's own salt.
                 text = re.sub(r'(-reply|all) 0 \d+ ([0-9a-f]{16})', r'\1 0 @NOW@ \2', text)
                 text = re.sub(r'("seat":"|@NOW@ )[0-9a-f]{16}\b', r'\1@SEAT@', text)
+                # Its line is written as the case runs.
+                text = re.sub(r'"chosen":\d+', '"chosen":@NOW@', text)
                 got.append("%s %s %s" % (V2_LINK_NAMES.get(link, link), ev, text))
         return sorted(got), outs
     finally:
@@ -5791,7 +5794,8 @@ def t_v2_param_keys(s):
         inp.update(extra_keys)
         s.run("claude", json.dumps(inp), fixed)
         recs = s.records("/v1/ingest")
-        plains.append(recs[0].get("plain") if recs else None)
+        # (Each run has a home of its own, so another number.)
+        plains.append(re.sub(r'"seat":"[0-9a-f]{16}"', '"seat":"@SEAT@"', recs[0]["plain"]) if recs else None)
     s.check("param keys: an input key @ changes nothing in the request", plains[0] and plains[0] == plains[1],
             "%s | %s" % (str(plains[0])[:300], str(plains[1])[:300]))
 
@@ -10514,7 +10518,9 @@ def t_opencode_tabs(s):
     rec.mkdir(parents=True, exist_ok=True)
     for name in ("ses_del.json", "ses_del.beat", "ses_keep.json"):
         (rec / name).write_text("{}\n")
-    run([ev("session.deleted", sessionID="ses_del")], wait=2000)
+    calls, rows = run([ev("session.deleted", sessionID="ses_del")], wait=2000)
+    s.check("opencode tabs: session.deleted is told to the hook once, as the session's end",
+            [(r[1].get("session_id"), r[1].get("hook_event_name")) for r in rows] == [("ses_del", "SessionEnd")], str(rows)[:400])
     s.check("opencode tabs: session.deleted removes the session's record", sorted(p.name for p in rec.iterdir()) == ["ses_keep.json"],
             str(sorted(p.name for p in rec.iterdir())))
     # No plugin RPC (a build without it): the hook gets no oc_tab and the service's environment, as with 0.9.0.
@@ -12203,7 +12209,7 @@ def t_alerts_relay(s):
         raw = [r.get("plain") for r in tctl("/_ctl/records")["records"] if r["path"] == "/v1/ingest" and r["body"]["ev"] == "state"
                and (r.get("plain_json") or {}).get("sid") == "sa1"]
         s.check("alerts: a state carries alerts and alerts_skipped after st", bool(raw) and
-                re.search(r'"st":"running","alerts":"needs-reply","seat":"([0-9a-f]{16})","bells":\["claude-code sa1 needs-reply \d+ \d+ \1"\],"alerts_skipped":\{"done":3,"error":0,"info":1\}', raw[-1]), str(raw)[:400])
+                re.search(r'"st":"running","alerts":"needs-reply","seat":"([0-9a-f]{16})","chosen":\d+,"bells":\["claude-code sa1 needs-reply \d+ \d+ \1"\],"alerts_skipped":\{"done":3,"error":0,"info":1\}', raw[-1]), str(raw)[:400])
         s.check("alerts: the relay gets no state", "state" not in relay("sa1"), str(relay("sa1")))
         # sub_start and sub_stop carry alerts too.
         sub = lambda name: json.dumps({"session_id": "sa1", "cwd": "/w", "hook_event_name": name, "agent_id": "ag1", "agent_type": "explore"})
@@ -12265,12 +12271,18 @@ def t_alerts_relay(s):
         bells = [p.get("bells") for e, p in tunnel("sd2") if e == "state"][-1:]
         s.check("alerts S4: a state says who may ring here, in the order of the seats, to the tunnel alone",
                 [re.sub(r" [0-9a-f]{16}$", " #", b) for b in (bells or [[]])[0]] == ["claude-code %s needs-reply %d %d #" % x for x in (("pk2", 8, 0), ("pk1", 7, 0), ("sd2", 0, 0))]
-                and all("bells" not in p and "seat" not in p for e, p in evs(s.records(), "sd2")), str(bells))
+                and all("bells" not in p for e, p in evs(s.records(), "sd2")), str(bells))
         # What the relay hears with the request: the three, and whose it is (if/relay-seats#said).
         r = [r["body"] for r in s.records("/v1/ingest") if (r.get("plain_json") or {}).get("sid") == "sd2"][-1]
         ids = [b.split(" ")[5] for b in (bells or [[]])[0]]
         s.check("alerts S4: the relay hears the three sessions and whose the event is", [x["id"] for x in r.get("seats", [])] == ids[:3] and r.get("seat") == ids[2]
                 and [x["chosen"] for x in r["seats"]] == [8, 7, 0] and re.fullmatch("[0-9a-f]{16}", r.get("host", "")) is not None, str(r)[:500])
+        # Inside the push the app reads the same number, and since when a bell is as it is (if/event-v2#fields).
+        perm("pk2", 1032)
+        s.settle("one that was picked asks")
+        whose = {sid: (evs(s.records(), sid) or [(None, {})])[-1][1] for sid in ("sd2", "pk2")}
+        s.check("alerts S4: the push says whose it is, and when its bell was turned", (whose["sd2"].get("seat"), whose["sd2"].get("chosen")) == (ids[2], None)
+                and (whose["pk2"].get("seat"), whose["pk2"].get("chosen")) == (ids[0], 8), str(whose)[:500])
         # (No process is known of these sessions: one lives for an hour after its last event, here at 1031.)
         picked(4500)
         run("claude", cc_event("sd2", "PostToolUse", tool_name="Read", tool_input={}), {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_NOW": "4600"})
@@ -12282,7 +12294,8 @@ def t_alerts_relay(s):
         s.settle("the place is given up")
         s.check("alerts S4: the end of that session gives it up", len(relay("sd1")) > len(first), str(relay("sd1")))
         told = [r["body"]["seats"] for r in s.records("/v1/seats")]
-        s.check("alerts S4: and the relay heard so at once", len(told) == 1 and ids[2] not in [x["id"] for x in told[0]] and len(told[0]) == 3, str(told)[:400])
+        # (The calls before it are of the prompts, where no request had told of them yet.)
+        s.check("alerts S4: and the relay heard so at once", len(told) in (1, 2, 3) and ids[2] not in [x["id"] for x in told[-1]] and len(told[-1]) == 3, str(told)[:400])
         prompt("sd3", 4730)
         had = relay("sd1")
         perm("sd1", 4740)
@@ -14250,9 +14263,11 @@ def route_links(s, tctl=None, route=None, tunnel_opts=None, relays=((LINK_A, Non
 
 
 def by_link(recs):
+    """The events by the link they came for; not a list of sessions (/v1/seats), which is of a host and may come at any time."""
     out = {}
     for r in recs:
-        out.setdefault(r["link"], []).append(r)
+        if "link" in r:
+            out.setdefault(r["link"], []).append(r)
     return out
 
 

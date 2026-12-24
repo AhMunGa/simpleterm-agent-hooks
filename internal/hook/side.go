@@ -94,9 +94,7 @@ func (h *Hook) toRelay(ctx context.Context, e relay.Event, limit time.Duration) 
 	end := time.Now().Add(limit)
 	for try := 1; ; try++ {
 		r := relay.Ingest(ctx, e, time.Until(end))
-		if tookSeats(r) {
-			h.heard(e.To[0].Link.URL, e.Seats)
-		}
+		h.heard(e.To[0].Link.URL, tookSeats(r), e.Seats)
 		var again []relay.Env
 		for _, t := range e.To {
 			a := h.saidOf(t.Link, r)
