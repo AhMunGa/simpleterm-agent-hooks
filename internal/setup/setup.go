@@ -9,7 +9,8 @@
 // as ours.
 //
 // What its user turned off in an agent stays off: setup leaves that agent as it is, asks it nothing and
-// tells it as off, which is no failure.
+// tells it as off, which is no failure. What they took out of an agent stays out: an update leaves it so and
+// tells it as off too, and only their own setup puts it back.
 package setup
 
 import (
@@ -29,7 +30,7 @@ const (
 	On      = "on"      // all of ours is there, as this program has it, and the agent runs it
 	Half    = "half"    // some of it, or another form of it: setup mends that
 	Missing = "missing" // the agent is here, nothing of ours
-	Off     = "off"     // its user turned ours, or every hook, off in the agent
+	Off     = "off"     // its user turned ours, or every hook, off in the agent, or took ours out of it (taken-out)
 	Unknown = "unknown" // it could not be read
 )
 
@@ -37,7 +38,7 @@ const (
 type Agent struct {
 	Agent     string `json:"agent"` // the app value of its events (SimpleTerm if/event-v2#fields)
 	State     string `json:"state"`
-	Why       string `json:"why,omitempty"`        // what keeps it from on (the codes of why); with on: partly-off
+	Why       string `json:"why,omitempty"`        // what keeps it from on (the codes of why); with on: partly-off; with off: taken-out, or none
 	DaemonOff bool   `json:"daemon_off,omitempty"` // Codex: its shared server is turned off
 	Bin       string `json:"bin,omitempty"`        // the agent's command where its installer puts it
 }
@@ -88,6 +89,7 @@ var (
 	errApproval   = errors.New("the agent does not run our hooks")
 	errIncomplete = errors.New("not all of it is there")
 	errPartOff    = errors.New("some of our hooks are turned off in the agent")
+	errTakenOut   = errors.New("its user took ours out of the agent")
 )
 
 // words are the codes of why, in the order in which they are told where more than one holds.
@@ -95,7 +97,7 @@ var words = []struct {
 	err  error
 	word string
 }{{errNotOurs, "not-ours"}, {errNoCommand, "no-command"}, {errCommand, "command-failed"}, {errOldPlugin, "old-plugin"}, {errOldAgent, "agent-too-old"},
-	{errApproval, "not-approved"}, {errIncomplete, "incomplete"}, {errPartOff, "partly-off"}, {sys.ErrSymlink, "symlink"}, {sys.ErrNotFile, "not-a-file"},
+	{errApproval, "not-approved"}, {errIncomplete, "incomplete"}, {errPartOff, "partly-off"}, {errTakenOut, "taken-out"}, {sys.ErrSymlink, "symlink"}, {sys.ErrNotFile, "not-a-file"},
 	{sys.ErrNotOwn, "not-own"}, {sys.ErrBusy, "busy"}}
 
 // why is the word for what kept an agent from on.
@@ -255,8 +257,8 @@ func (h *host) report() Report {
 
 // Run puts ours into every agent of this host and remembers that SimpleTerm is on here. ifOn: only
 // where it is on already (the app's update without a tap, the program's own): an agent that came
-// since gets it too, and a host where it was turned off, or never turned on, stays as it is, without a
-// file or folder more.
+// since gets it too, one that its user took ours out of does not, and a host where it was turned off, or never
+// turned on, stays as it is, without a file or folder more.
 func Run(ifOn bool) Report {
 	h, ok := here()
 	if !ok {
@@ -279,6 +281,9 @@ func Run(ifOn bool) Report {
 		for _, a := range agents {
 			// (One that was installed and never started has no folder yet.)
 			for _, p := range h.places(a, !a.found(h) && a.hasCommand()) {
+				if ifOn && p.takenOut() {
+					continue
+				}
 				if err := p.put(); err != nil && bad[a.app()] == nil {
 					bad[a.app()] = err
 				}

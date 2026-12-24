@@ -100,7 +100,8 @@ Only such a file, unchanged since, or one that is to the byte what the program h
 of ours that you changed, by a space even, is yours from then on, and that agent counts as not connected.
 Anything else with SimpleTerm's name (a hook or a skill of your own, a link, a marketplace) is left as it is, and `setup`
 says that it is in the way. What you turn off in an agent (its plugin, one hook, all hooks) stays off: `setup` and updates
-leave it so, and `status` says so.
+leave it so, and `status` says so. What you take out of an agent (by its own command, or by deleting our files) stays
+out: updates leave it so, `status` says so, and your next `setup` puts it back, as turning SimpleTerm on in the app does.
 
 **Codex's approval.** Codex runs a hook only after its user approved it, and that approval is part of what you
 turn on with `setup`. Codex records it itself, over its own interface (`codex app-server`), in `config.toml` as its
@@ -923,7 +924,8 @@ writes nothing (`changed`: `false`).
 it, and Codex runs it), `half` (some of it, or another form of it: `setup` mends that), `missing`, `off` (the user turned
 our hooks, or all hooks, off in the agent: `setup` writes nothing there and asks the agent nothing, and it is no failure) or
 `unknown` (its files could not be read). With `on`, `why` is absent or `partly-off` (some of our hooks are turned off in
-Codex or Grok Build). With the others it is what keeps the agent from `on`: `incomplete`, `not-approved` (Codex does not run our hooks),
+Codex or Grok Build). With `off` it is absent, or `taken-out`: all of ours was there and the user took it out of the agent;
+`setup --if-on` leaves it so, and `setup` puts it back. With the others it is what keeps the agent from `on`: `incomplete`, `not-approved` (Codex does not run our hooks),
 `no-command` (its command was not found, also not by the user's own shell), `command-failed`, `agent-too-old`,
 `not-ours` (something of the user's is at our path or has our name: it is left alone), `old-plugin`, a word of **Errors** (`permission`, `no-space`,
 `read-only`, `symlink`, `not-a-file`, `not-own`). An agent with more than one folder on record is `on` when it is in each.

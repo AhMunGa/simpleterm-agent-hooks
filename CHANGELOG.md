@@ -10,6 +10,11 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
   the section becomes the release's notes (scripts/release-notes.py), and release-binaries.yml refuses a tag without it.
 -->
 
+## Unreleased
+
+- **What you take out of an agent stays out:** an update no longer puts it back; `status` says so, and `setup` or turning SimpleTerm on in the app does.
+- **Codex keeps SimpleTerm off if you turned it off there,** also after you turn SimpleTerm off and on again for the whole host.
+
 ## 0.20.0 - 2026-12-24
 
 - **One command connects every coding agent:** `simpleterm-hook setup`, which the install script runs for you ([README](README.md#what-setup-does)).
