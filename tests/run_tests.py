@@ -1048,7 +1048,7 @@ def t_background(s):
     rc, out, err, el = s.run("claude", stop)
     s.check("background: hook returns before the relay answers (well within its %d s delay)" % delay, el < delay / 2, "%.2fs" % el)
     s.check("background: no stdout without SIMPLETERM", out == "", out)
-    rec = wait_for(lambda: [r for r in s.records("/v1/ingest") if r.get("status") == 200], 30)
+    rec = wait_for(lambda: [r for r in s.records("/v1/ingest") if r.get("responded")], 30)
     s.check("background: ingest completed after exit", rec, str(s.records())[:300])
     if rec:
         p = rec[0].get("plain_json") or {}
@@ -4614,8 +4614,9 @@ def v2_run_case(s, case, conf=None, want_n=0):
             link, ev, rid = f.name.split(".")[:3]
             if rid in (V2_RID, V2_URID):
                 text = f.read_bytes().decode("utf-8", "replace").replace(pv, '"pv":"@PV@"')
-                # A place left over says when its session got its prompt: this run's clock.
-                text = re.sub(r' free \d+ ', ' free @NOW@ ', text)
+                # The number of a session for the relays is made from this run's own salt.
+                text = re.sub(r'(-reply|all) 0 \d+ ([0-9a-f]{16})', r'\1 0 @NOW@ \2', text)
+                text = re.sub(r'("seat":"|@NOW@ )[0-9a-f]{16}\b', r'\1@SEAT@', text)
                 got.append("%s %s %s" % (V2_LINK_NAMES.get(link, link), ev, text))
         return sorted(got), outs
     finally:
@@ -12203,7 +12204,7 @@ def t_alerts_relay(s):
         raw = [r.get("plain") for r in tctl("/_ctl/records")["records"] if r["path"] == "/v1/ingest" and r["body"]["ev"] == "state"
                and (r.get("plain_json") or {}).get("sid") == "sa1"]
         s.check("alerts: a state carries alerts and alerts_skipped after st", bool(raw) and
-                re.search(r'"st":"running","alerts":"needs-reply","bells":\["claude-code sa1 needs-reply hand \d+ 1"\],"alerts_skipped":\{"done":3,"error":0,"info":1\}', raw[-1]), str(raw)[:400])
+                re.search(r'"st":"running","alerts":"needs-reply","seat":"([0-9a-f]{16})","bells":\["claude-code sa1 needs-reply \d+ \d+ \1"\],"alerts_skipped":\{"done":3,"error":0,"info":1\}', raw[-1]), str(raw)[:400])
         s.check("alerts: the relay gets no state", "state" not in relay("sa1"), str(relay("sa1")))
         # sub_start and sub_stop carry alerts too.
         sub = lambda name: json.dumps({"session_id": "sa1", "cwd": "/w", "hook_event_name": name, "agent_id": "ag1", "agent_type": "explore"})
@@ -12233,15 +12234,20 @@ def t_alerts_relay(s):
         s.settle("error")
         s.check("alerts: an error kept back counts as error", counts("sa1") == "3 1 1\n" and "error" not in relay("sa1"),
                 str((counts("sa1"), relay("sa1"))))
-        # S4: a session without a line alerts where a place is left for it: it was spoken to here (its prompt) and no other
-        # took the last place since. The state says at which level.
+        # S4: a session without a line alerts where a seat is left for it: it was spoken to here (its prompt) and no other
+        # took the last one since. Two sessions were picked. The state says at which level.
         prompt = lambda sid, now: run("claude", cc_event(sid, "UserPromptSubmit", prompt="go on"), {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_NOW": str(now)})
         perm = lambda sid, now: run("claude", v2_perm(session=sid), {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_NOW": str(now)})
 
         def said(sid):
             return [p.get("alerts") for e, p in tunnel(sid) if e == "state"][-1:]
+
+        def picked(now):
+            for sid in ("pk1", "pk2"):
+                run("claude", cc_event(sid, "PostToolUse", tool_name="Read", tool_input={}), {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_NOW": str(now)})
         setup()
-        level("v=1\n" + AL_AGENTS + "places\t1\tv=1\n")
+        level("v=1\n" + AL_AGENTS + "claude-code\tpk1\t-\tneeds-reply\t1000\t7\nclaude-code\tpk2\t-\tneeds-reply\t1000\t8\n")
+        picked(990)
         prompt("sd1", 1000)
         perm("sd1", 1010)
         perm("sd2", 1011)
@@ -12258,9 +12264,16 @@ def t_alerts_relay(s):
         s.check("alerts S4: spoken to after it, another session has the place", relay("sd1") == first
                 and relay("sd2") != [], str((relay("sd1"), relay("sd2"))))
         bells = [p.get("bells") for e, p in tunnel("sd2") if e == "state"][-1:]
-        s.check("alerts S4: a state says who alerts here now, to the tunnel alone", bells == [["claude-code sd2 needs-reply free 1020 1"]]
-                and all("bells" not in p for e, p in evs(s.records(), "sd2")), str(bells))
+        s.check("alerts S4: a state says who may ring here, in the order of the seats, to the tunnel alone",
+                [re.sub(r" [0-9a-f]{16}$", " #", b) for b in (bells or [[]])[0]] == ["claude-code %s needs-reply %d %d #" % x for x in (("pk2", 8, 0), ("pk1", 7, 0), ("sd2", 0, 0))]
+                and all("bells" not in p and "seat" not in p for e, p in evs(s.records(), "sd2")), str(bells))
+        # What the relay hears with the request: the three, and whose it is (if/relay-seats#said).
+        r = [r["body"] for r in s.records("/v1/ingest") if (r.get("plain_json") or {}).get("sid") == "sd2"][-1]
+        ids = [b.split(" ")[5] for b in (bells or [[]])[0]]
+        s.check("alerts S4: the relay hears the three sessions and whose the event is", [x["id"] for x in r.get("seats", [])] == ids[:3] and r.get("seat") == ids[2]
+                and [x["chosen"] for x in r["seats"]] == [8, 7, 0] and re.fullmatch("[0-9a-f]{16}", r.get("host", "")) is not None, str(r)[:500])
         # (No process is known of these sessions: one lives for an hour after its last event, here at 1031.)
+        picked(4500)
         run("claude", cc_event("sd2", "PostToolUse", tool_name="Read", tool_input={}), {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_NOW": "4600"})
         perm("sd1", 4700)
         s.settle("any event of a session keeps its place")
@@ -12269,11 +12282,14 @@ def t_alerts_relay(s):
         perm("sd1", 4720)
         s.settle("the place is given up")
         s.check("alerts S4: the end of that session gives it up", len(relay("sd1")) > len(first), str(relay("sd1")))
+        told = [r["body"]["seats"] for r in s.records("/v1/seats")]
+        s.check("alerts S4: and the relay heard so at once", len(told) == 1 and ids[2] not in [x["id"] for x in told[0]] and len(told[0]) == 3, str(told)[:400])
         prompt("sd3", 4730)
         had = relay("sd1")
         perm("sd1", 4740)
         s.settle("a third one has it")
         s.check("alerts S4: a third one took the place", relay("sd1") == had, str(relay("sd1")))
+        picked(4730 + 3600)
         perm("sd1", 4730 + 3601)
         s.settle("nothing was heard of it for an hour")
         s.check("alerts S4: one that is not known to live holds no place", len(relay("sd1")) > len(had), str(relay("sd1")))
@@ -12501,20 +12517,25 @@ def t_relay_cost(s):
         s.check("relay cost: no tunnel link: the relay link with tunnel_routing=1 gets fast, the other waits for seen",
                 fast.get(LINK_A["id"]) is True and LINK_B["id"] in fast and fast.get(LINK_B["id"]) is None, str(fast))
 
-        # 503 service-disabled: one try (the background child tries another 503 again), then nothing to that link for a
-        # minute; the other relay link gets each event.
-        s.setup([(LINK_A, {"refuse": {"done": 503}, "refuse_error": "service-disabled"}), (LINK_B, {})])
+        # 503 service-disabled: one try (the background child tries another 503 again), then nothing to that relay for a
+        # minute; a link of another relay gets each event.
+        rel, rctl = s.spawn_mock()
+        s.setup([(LINK_A, {"refuse": {"done": 503}, "refuse_error": "service-disabled"}), (LINK_B, {"relay_url": rctl.url})])
+        rctl("/_ctl/config", {"links": {LINK_B["id"]: LINK_B}})
+        there = lambda: ingests(s, "done", rctl)
         al_all(s, ("claude-code", "rc-off1"), ("claude-code", "rc-off2"))
         stop("rc-off1", 400)
-        wait_for(lambda: count(ingests(s, "done"), LINK_B["id"]) >= 1, 15)
+        wait_for(lambda: len(there()) >= 1, 15)
         s.settle("service-disabled")
         stop("rc-off2", 401)
-        wait_for(lambda: count(ingests(s, "done"), LINK_B["id"]) >= 2, 15)
+        wait_for(lambda: len(there()) >= 2, 15)
         s.settle("the next done")
-        d = ingests(s, "done")
-        s.check("relay cost: 503 service-disabled: one try, then nothing to that link; the other gets both",
-                count(d, LINK_A["id"]) == 1 and count(d, LINK_B["id"]) == 2 and "service-disabled" in s.log_text(),
-                "%d %d %s" % (count(d, LINK_A["id"]), count(d, LINK_B["id"]), s.log_text()[-400:]))
+        d, o = ingests(s, "done"), there()
+        rel.terminate()
+        rel.wait(5)
+        s.check("relay cost: 503 service-disabled: one try, then nothing to that relay; the other one gets both",
+                count(d, LINK_A["id"]) == 1 and len(o) == 2 and "service-disabled" in s.log_text(),
+                "%d %d %s" % (count(d, LINK_A["id"]), len(o), s.log_text()[-400:]))
     finally:
         tun.terminate()
         tun.wait(5)
@@ -12836,11 +12857,11 @@ def t_admin(s):
                 rc == 1 and a["error"] == code and (st / "agent-hook.conf").read_bytes() == raw, out[:300])
     rc, a, out = admin("alerts", "set", body={"agents": ["codex"], "set": [{"agent": "codex", "sid": "s1", "marker": "tab 3", "level": "none", "at": 1793232000}]})
     s.check("admin: alerts set", rc == 0 and (st / "session-alerts").read_text() == "v=1\nagent\tcodex\tv=1\ncodex\ts1\ttab 3\tnone\t1793232000\n", out[:300])
-    rc, a, out = admin("alerts", "set", body={"places": 2, "set": [{"agent": "codex", "sid": "s2", "marker": "tab 4", "level": "all", "at": 1793232001, "by": "hand", "byAt": 1793231000}]})
-    s.check("admin: alerts set with places and why", rc == 0 and (st / "session-alerts").read_text() == "v=1\nagent\tcodex\tv=1\ncodex\ts1\ttab 3\tnone\t1793232000\n"
-            "places\t2\tv=1\ncodex\ts2\ttab 4\tall\t1793232001\thand\t1793231000\n", out[:300])
-    rc, a, out = admin("alerts", "set", body={"places": 4})
-    s.check("admin: alerts set with more places than there are: refused", rc == 1 and a["error"] == "invalid-places", out[:300])
+    rc, a, out = admin("alerts", "set", body={"set": [{"agent": "codex", "sid": "s2", "marker": "tab 4", "level": "all", "at": 1793232001, "chosen": 1793231000}]})
+    s.check("admin: alerts set with when it was picked", rc == 0 and a["bells"] == ["codex s2 all 1793231000 0 -"] and (st / "session-alerts").read_text() == "v=1\nagent\tcodex\tv=1\ncodex\ts1\ttab 3\tnone\t1793232000\n"
+            "codex\ts2\ttab 4\tall\t1793232001\t1793231000\n", out[:300])
+    rc, a, out = admin("alerts", "set", body={"set": [{"agent": "codex", "sid": "s2", "marker": "tab 4", "level": "all", "chosen": 1793231000000}]})
+    s.check("admin: alerts set with a time in milliseconds: refused", rc == 1 and a["error"] == "invalid-chosen", out[:300])
     (st / "session-alerts").write_text("v=1\nagent\tcodex\tv=1\ncodex\ts1\ttab 3\tnone\t1793232000\n")
     rc, a, out = admin("alerts", "set", body={"set": [{"agent": "codex", "sid": "s1", "marker": "tab 3", "level": "default"}]})
     s.check("admin: alerts set default takes the session's line away", rc == 0 and a["changed"] is True

@@ -15,6 +15,7 @@ links in the body of a call:
   POST /v1/end                    one record for every link: what its device comes to show, as the tunnel's `resolved`
                                   says it (ev resolved, res.out and res.rrid; a window is recorded as /v1/end); a window
                                   that an answer was not read before is answered with it (unread)
+  POST /v1/seats                  one record: which sessions of that host may ring (if/relay-seats)
 
 It also plays the device: for a link configured with a decision it decrypts the
 envelope with `openssl` (the enc key is part of the test config), checks the MAC
@@ -169,7 +170,7 @@ class Handler(BaseHTTPRequestHandler):
                 STATE["requests"].clear()
                 STATE["dropped"].clear()
             return self._send(200, {"ok": True})
-        if url.path not in ("/v1/ingest", "/v1/end"):
+        if url.path not in ("/v1/ingest", "/v1/end", "/v1/seats"):
             return self._send(404, {"ok": False, "error": "not-found"})
         received = time.time()
         try:
@@ -177,6 +178,11 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             call = {}
         if isinstance(call.get("links"), list):
+            if url.path == "/v1/seats":
+                with LOCK:
+                    STATE["records"].append({"path": url.path, "received": received, "body": {k: v for k, v in call.items() if k != "links"},
+                                             "links": [x["id"] for x in call["links"]]})
+                return self._send(200, {"ok": True, "links": {x["id"]: "taken" for x in call["links"]}})
             return self._relay_ingest(call, received, len(raw)) if url.path == "/v1/ingest" else self._relay_end(call, received)
         lid, link = self._auth()
         rec = {
@@ -288,7 +294,7 @@ class Handler(BaseHTTPRequestHandler):
                 STATE["dropped"].add(call["drop"].get("id"))
         code = next((c for _, link, _ in links if link for c in [self._refusal(link, ev)] if c), None)
         for lid, link, x in links:
-            body = {k: call[k] for k in ("v", "rid", "ev", "wait", "fast", "drop") if k in call}
+            body = {k: call[k] for k in ("v", "rid", "ev", "wait", "fast", "drop", "host", "seats", "seat") if k in call}
             rec = {"path": "/v1/ingest", "link": lid, "received": received, "auth_ok": bool(link), "ua": self.headers.get("User-Agent", ""),
                    "size": size, "body": dict(body, env=x.get("env")), "of": len(links)}
             recs.append(rec)

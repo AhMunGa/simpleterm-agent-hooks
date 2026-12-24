@@ -2,6 +2,7 @@ package hook
 
 import (
 	"cmp"
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,23 +11,24 @@ import (
 	"time"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/links"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/relay"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
-// Which sessions of this host may alert (if/session-alerts-hook#places). Three of the user's
-// account do, one of them its end too: the app chooses them, writes a line for each on its host
-// and, in the places line, how many of this host may alert in all. What its lines leave of that goes
-// to the sessions that a person spoke to last here (spokenTo). Every other session is silent.
+// Which sessions may ring the user's devices (if/session-alerts-hook#places, if/relay-seats). Three of an account do,
+// whatever hosts they run on: those the user picked by their bell in the app, the latest first, then those that a person
+// spoke to last (spokenTo). This host knows its own and tells its relays the first three of them; the relay, which hears
+// of all hosts, says no-seat to a fourth. Every other session is silent.
 //
-// One rule says what counts against a session that asks: a place is taken only by a session known to
-// live (living), chosen by the app or not. In doubt it is not counted, and the one that asks alerts:
-// more than three for a while are too many, an approval that nobody hears of is lost.
+// One rule says what counts against a session that asks: a seat is taken only by a session known to live (living),
+// picked or not. In doubt it is not counted, and the one that asks rings: more than three for a while are too many, an
+// approval that nobody hears of is lost.
 
-// maxPlaces is how many sessions alert where no app has said how many; maxBells, how many the app is told
-// of: the lines of sessions long gone stay for a month (#continuity).
-const maxPlaces, maxBells = 3, 64
+// maxSeats is how many sessions of an account ring; maxBells, how many the app is told of: the lines of sessions long
+// gone stay for a month (#continuity).
+const maxSeats, maxBells = 3, 64
 
 // untoldBefore is by how much a prompt that nothing says a person gave counts as an earlier one: the
 // hooks of Codex's shared server and of OpenCode 2.x's service are never told. heardFor is how long
@@ -39,65 +41,79 @@ const untoldBefore, heardFor = 3600, 3600
 // event, but the cases of the levels themselves. A released program never reads it
 // (t_release_build).
 func (h *Hook) level() string {
-	if h.Al.Found != "-" {
-		return h.Al.Found
+	if h.Al.Found == "none" {
+		return "none"
 	}
-	if v := os.Getenv("SIMPLETERM_HOOK_TEST_RELAY_LEVEL"); sys.Testing && links.IsLevel(v) {
+	if v := os.Getenv("SIMPLETERM_HOOK_TEST_RELAY_LEVEL"); h.Al.Found == "-" && sys.Testing && links.IsLevel(v) {
 		return v
 	}
-	for _, b := range h.bells() {
-		if b.Agent == h.App && b.Sid != "-" && recName(b.Sid) == recName(h.Al.Sid) {
-			return b.Level
-		}
+	bs, own := h.bells(), seatName(h.App, h.Al.Sid)
+	switch k := slices.IndexFunc(bs, func(b Bell) bool { return b.Lives && seatName(b.Agent, b.Sid) == own }); {
+	case k >= maxSeats, k < 0 && h.Al.Found == "-":
+		return "none"
+	case h.Al.Found == "-":
+		return bs[k].Level
 	}
-	return "none"
+	return h.Al.Found
 }
 
-// bells are the sessions of this host that alert now, each with its level: those the app chose, with
-// whether they hold a place, and those in the places left over.
-func (h *Hook) bells() (out []Chosen) {
-	left := h.Al.Places
-	if left < 0 {
-		left = maxPlaces
+// bells are the sessions of this host that may ring: the picked ones, and of the others those among the first three, in the
+// order in which they have seats (if/relay-seats#order); after them the picks whose session is not known to live, for the
+// app's list.
+func (h *Hook) bells() (out []Bell) {
+	living, had := h.living(), make([]bool, len(h.Al.Lines))
+	for _, s := range living {
+		b := Bell{Agent: s.agent, Sid: s.sid, Marker: s.marker, Level: "needs-reply", Spoke: max(s.order(), 0)}
+		byID, byPane := -1, -1
+		for k, l := range h.Al.Lines {
+			switch {
+			case l.Agent != s.agent:
+			case l.Sid != "-" && recName(l.Sid) == recName(s.sid):
+				byID, had[k] = k, true
+			case l.Sid == "-" && l.Marker == s.marker:
+				byPane, had[k] = k, true
+			}
+		}
+		// (Two lines can name one: by its id, and by the pane it runs in now.)
+		if k := cmp.Or(byID+1, byPane+1) - 1; k >= 0 {
+			b.Level, b.At = h.Al.Lines[k].Level, h.Al.Lines[k].At
+		} else if s.at == 0 {
+			continue
+		}
+		if b.Level != "none" {
+			b.Lives, b.Seat = true, h.seatID(seatName(s.agent, s.sid))
+			out = append(out, b)
+		}
 	}
-	seats := h.living()
-	lined := map[string]bool{}
-	for _, l := range h.Al.Lines {
-		k := slices.IndexFunc(seats, func(s seat) bool {
-			return s.agent == l.Agent && (l.Sid == "-" && s.marker == l.Marker || recName(s.sid) == recName(l.Sid))
-		})
-		if k >= 0 {
-			// (Two lines can name one: by its id, and by the pane it runs in now.)
-			name := seatName(seats[k].agent, seats[k].sid)
-			l.Holds, l.Marker = l.Level != "none" && !lined[name], seats[k].marker
-			lined[name] = true
-		} else if l.Sid != "-" {
+	slices.SortStableFunc(out, func(a, b Bell) int { return cmp.Or(cmp.Compare(b.At, a.At), cmp.Compare(b.Spoke, a.Spoke)) })
+	// Of those that nobody picked no fourth can ring, and a host may have a hundred: every state carries this list.
+	for n := maxSeats; n < len(out); n++ {
+		if out[n].At == 0 {
+			out = out[:n]
+		}
+	}
+	var gone []Bell
+	for k, l := range h.Al.Lines {
+		if had[k] || l.Level == "none" {
+			continue
+		}
+		if l.Sid != "-" {
 			l.Marker = "-" // its pane may be another's by now
 		}
-		if l.Holds {
-			left--
-		}
-		if l.Level != "none" {
-			out = append(out, l)
-		}
+		gone = append(gone, l)
 	}
-	for _, s := range seats {
-		if left > 0 && s.at > 0 && !lined[seatName(s.agent, s.sid)] {
-			out = append(out, Chosen{Agent: s.agent, Sid: s.sid, Marker: s.marker, Level: "needs-reply", By: "free", ByAt: s.at, Holds: true})
-			left--
-		}
-	}
-	// Those that hold a place, then the ones chosen last.
-	slices.SortStableFunc(out, func(a, b Chosen) int {
-		switch {
-		case a.Holds && b.Holds:
-			return 0
-		case a.Holds != b.Holds:
-			return map[bool]int{true: -1, false: 1}[a.Holds]
-		}
-		return cmp.Compare(b.ByAt, a.ByAt)
-	})
+	slices.SortStableFunc(gone, func(a, b Bell) int { return cmp.Compare(b.At, a.At) })
+	out = append(out, gone...)
 	return out[:min(len(out), maxBells)]
+}
+
+// seated are those of bells that this host tells the relays of: no fourth one here can have a seat.
+func seated(bs []Bell) []Bell {
+	n := 0
+	for n < min(len(bs), maxSeats) && bs[n].Lives {
+		n++
+	}
+	return bs[:n]
 }
 
 // Bells are they for simpleterm-hook state.
@@ -110,17 +126,137 @@ func Bells() []string {
 	return bellTexts(h.bells())
 }
 
-// bellTexts are they as the app reads them: <agent> <sid> <level> <why> <when> <1: it holds a place>, and
-// the marker where there is one: the app may know a pane and not its session yet.
-func bellTexts(bs []Chosen) (w []string) {
+// bellTexts are they as the app reads them: <agent> <sid> <level> <when it was picked, 0> <when a person last spoke to it,
+// 0> <its number for the relays, ->, and the marker where there is one: the app may know a pane and not its session yet.
+func bellTexts(bs []Bell) (w []string) {
 	for _, b := range bs {
-		s := strings.Join([]string{b.Agent, b.Sid, b.Level, b.By, itoa(b.ByAt), map[bool]string{true: "1", false: "0"}[b.Holds]}, " ")
+		s := strings.Join([]string{b.Agent, b.Sid, b.Level, itoa(b.At), itoa(b.Spoke), cmp.Or(b.Seat, "-")}, " ")
 		if b.Marker != "" && b.Marker != "-" {
 			s += " " + b.Marker
 		}
 		w = append(w, s)
 	}
 	return w
+}
+
+// --- what the relays hear
+
+// salt is this host's own random number: every number of a session, and that of the host, is made with it, so that they
+// are always the same and say nothing. "" where it cannot be kept: then the relays hear of no seats, and what this host
+// lets ring does.
+func (h *Hook) salt() string {
+	f := filepath.Join(h.StDir, "seat-salt")
+	for range 2 {
+		if s := sys.Line(f, 1); wire.IsHex(s, 32) {
+			return s
+		}
+		if !sys.Claim(f, wire.RandHex(16)+"\n") {
+			_ = sys.Replace(f, wire.RandHex(16)+"\n", 0o600) // not one of ours
+		}
+	}
+	return ""
+}
+
+func (h *Hook) seatID(name string) string {
+	s := h.salt()
+	if s == "" {
+		return ""
+	}
+	return wire.Sha256(s + "\n" + name)[:16]
+}
+
+// seats are the sessions of this host as the relays hear of them (if/relay-seats#said), nil where nothing can be said.
+func (h *Hook) seats() *relay.Seats {
+	host := h.seatID("host")
+	if host == "" {
+		return nil
+	}
+	c := *h // (sends side by side ask)
+	c.alertLevel(false, false, false)
+	out := &relay.Seats{Host: host, Seats: []relay.Seat{}}
+	for _, b := range seated(c.bells()) {
+		out.Seats = append(out.Seats, relay.Seat{ID: b.Seat, Chosen: b.At, Ago: max(time.Now().Unix()-b.Spoke, 0)})
+	}
+	return out
+}
+
+// seatsOf is what goes with event e, nil for one that no level holds back either (holdRelays) and for a session that is
+// not among them: those ring by themselves.
+func (h *Hook) seatsOf(e *Event) *relay.Seats {
+	if noLevel(e.Ev) || h.App == "script" || !wire.IsID(h.Al.Sid) {
+		return nil
+	}
+	s, own := h.seats(), h.seatID(seatName(h.App, h.Al.Sid))
+	if s == nil || !slices.ContainsFunc(s.Seats, func(x relay.Seat) bool { return x.ID == own }) {
+		return nil
+	}
+	s.Seat = own
+	return s
+}
+
+// heardFile is what relay url took last (seatsKey).
+func (h *Hook) heardFile(url string) string { return h.run("seats." + wire.Key(url)) }
+
+// seatsKey is what of a list makes it another one: not when they were spoken to alone.
+func seatsKey(s *relay.Seats) string {
+	k := s.Host
+	for _, x := range s.Seats {
+		k += " " + x.ID + ":" + itoa(x.Chosen)
+	}
+	return k
+}
+
+func (h *Hook) heard(url string, s *relay.Seats) {
+	if f := h.heardFile(url); s != nil && sys.Line(f, 1) != seatsKey(s) {
+		_ = sys.Write(f, seatsKey(s)+"\n")
+	}
+}
+
+// seatsDue are the relays, each with its links, that heard otherwise last than what may ring here now, s
+// (if/relay-seats#told). One that was told of nothing and has nothing to hear is left alone.
+func (h *Hook) seatsDue() (s *relay.Seats, due [][]*links.Link) {
+	all := relay.By(h.relayLinks(), func(l *links.Link) *links.Link { return l })
+	if len(all) == 0 {
+		return nil, nil
+	}
+	if s = h.seats(); s == nil {
+		return nil, nil
+	}
+	for _, same := range all {
+		if was := sys.Line(h.heardFile(same[0].URL), 1); was != seatsKey(s) && (was != "" || len(s.Seats) > 0) {
+			due = append(due, same)
+		}
+	}
+	return s, due
+}
+
+// seatsLater has the child tell them, where one is due.
+func (h *Hook) seatsLater() {
+	if _, due := h.seatsDue(); len(due) > 0 {
+		h.later(Job{Kind: "seats"})
+	}
+}
+
+func (h *Hook) tellSeats() {
+	s, due := h.seatsDue()
+	for _, same := range due {
+		r := relay.Tell(context.Background(), s, same, 5*time.Second)
+		h.log("seats n="+strconv.Itoa(len(s.Seats)), "link="+same[0].Short(), "http="+code3(r.Code))
+		for _, l := range same {
+			h.saidOf(l, r)
+		}
+		if r.Code == 200 {
+			h.heard(same[0].URL, s)
+		}
+	}
+}
+
+// TellSeats has a child of simpleterm-hook alerts set and state do that.
+func TellSeats() {
+	if h := New("notify", ""); h != nil {
+		h.seatsLater()
+		h.flush()
+	}
 }
 
 // maxLive is how many sessions state names at most, those spoken to last.
@@ -314,18 +450,41 @@ func (h *Hook) spokenTo(atMost tabid.Sign) {
 	if sign = min(sign, atMost); sign == tabid.Nobody {
 		return
 	}
-	// After every prompt there was, also while the clock is behind what it was.
+	h.spoke(seatName(h.App, h.Al.Sid), sign)
+}
+
+// spoke writes down that a session was spoken to now, after every other one, also while the clock is behind what it was.
+func (h *Hook) spoke(name string, sign tabid.Sign) {
 	now := seat{at: h.Now, sign: sign}
 	fs, _ := filepath.Glob(h.run("spoke.*"))
 	for _, f := range fs {
 		at, _ := h.spoken(strings.TrimPrefix(filepath.Base(f), "spoke."))
 		now.at = max(now.at, at+1)
 	}
-	name := seatName(h.App, h.Al.Sid)
 	was := seat{}
 	// One of which nothing is told does not take away what a person's before it gives.
 	if was.at, was.sign = h.spoken(name); was.at == 0 || now.order() >= was.order() {
 		_ = sys.Write(h.run("spoke."+name), itoa(now.at)+" "+itoa(int64(now.sign))+"\n")
+	}
+}
+
+// Wrote is for what the user wrote to sessions in the app: its chat sends by ways that no hook can tell from a script's
+// (tmux send-keys to a pane nobody has in front). One that is not known by its id is the one that lives at the marker.
+func Wrote(to []AlertSet) {
+	h := New("notify", "")
+	if h == nil {
+		return
+	}
+	living := h.living()
+	for _, s := range to {
+		if s.Sid == "-" {
+			k := slices.IndexFunc(living, func(l seat) bool { return l.agent == s.Agent && l.marker == s.Marker })
+			if k < 0 {
+				continue
+			}
+			s.Sid = living[k].sid
+		}
+		h.spoke(seatName(s.Agent, s.Sid), tabid.Person)
 	}
 }
 

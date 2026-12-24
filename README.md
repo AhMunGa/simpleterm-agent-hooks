@@ -687,24 +687,28 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   list and its list of agents: the last words and times are there as it connects. 30 days, 200
   records at most. They stay on this machine.
 - **Which sessions alert** (SimpleTerm `if/session-alerts-hook`, `if/session-alerts-file`, issue
-  AhMunGa/simple-term#1997): three sessions of your account at most, one of them at its end too. The
-  app chooses them by what you write in it or by the bell of a session, and keeps the choice on each
-  server in `~/.simpleterm/session-alerts`, so it holds while the app is closed: a line per session
-  with its level, and `places`, how many sessions of this server may alert in all. **All** sends
+  AhMunGa/simple-term#1997): three sessions of your account at most, whatever servers they run on, one of them at its end
+  too. First those whose bell you switched on in the app, the latest first, then those you wrote to last. The bells stand on each
+  server in `~/.simpleterm/session-alerts`, so they hold while the app is closed: a line per session
+  with its level and when you picked it. **All** sends
   everything; **needs reply** sends only waits (permission, question, plan, sign-in), a `done` whose
   last message asks you something and an `error`, which stops the agent as well; **none** sends
   nothing to the relay. SSH tunnels and terminal signals always get everything, and `resolved` always
   reaches the relay links that got the request. The level of a session is for every device.
-  - A place that no line takes goes to the sessions without a line that got a prompt of yours last,
-    at needs reply: so a session you began at your computer alerts too. A prompt counts in a tmux,
-    herdr or Zellij pane that somebody has in front as it comes, in a terminal window of this machine,
+  - **The relay counts over all your servers** (SimpleTerm `if/relay-seats`): with each alert, and when it
+    changes, this server tells its relays of its first three sessions, as a random number each, when you
+    picked it and how long ago you wrote to it, and nothing else of them. To a session outside the three
+    the relay answers `no-seat`: no phone rings, the app's list shows that it waits, and the agent asks at its
+    own window. A relay of your own counts for itself.
+  - A seat that no bell takes goes to the sessions that got a prompt of yours last,
+    at needs reply: so a session you began at your computer alerts too. A prompt counts in a tab of the app and
+    from its chat, in a tmux, herdr or Zellij pane that somebody has in front as it comes, in a terminal window of this machine,
     in another SSH login with an interactive shell, and in Orca. One of a run without a prompt of its
     own (`claude -p`, `codex exec`), of a terminal that a script opened, of another agent's session or
-    of a session marked as a worker does not count, nor one in a tab of the app, which chooses those
-    itself. Where nothing says who gave it (Codex's shared server, OpenCode 2.x, Claude Code that a
+    of a session marked as a worker does not count. Where nothing says who gave it (Codex's shared server, OpenCode 2.x, Claude Code that a
     program runs through its SDK, a scheduled run of Antigravity CLI, a tmux pane in front with no key in the last 5 s), it counts as one of an hour
     earlier.
-  - **A place is taken only by a session known to live,** chosen in the app or not: its agent's process
+  - **A seat is taken only by a session known to live,** picked in the app or not: its agent's process
     still runs that agent, and it is the session of that process heard last; or, where it has no
     process of its own (Codex's servers, an editor's too, OpenCode), it told something within the last hour. The
     session that asks lives. In
@@ -713,8 +717,8 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   - What is kept: `~/.simpleterm/run/live.<agent>.+<process>` (the session its agent's process was
     heard with last, when, and its pane; `live.<agent>.<session>` where it has no process of its own),
     which goes at its end, and `spoke.<agent>.<session>` (when you last wrote to it, and whether
-    something says that it was you). Both go 30 days after its last event.
-  - Without the file, or without `places` in it, there are three places. Every other session is silent.
+    something says that it was you). Both go 30 days after its last event. `~/.simpleterm/seat-salt`: the random
+    number that the numbers of the sessions are made with; it never leaves this machine.
   - A script's alerts (`simpleterm notify`, `simpleterm ask`) belong to no session: they always go.
 
   The hook keeps a session's line with the session across `/clear`, a resume and a move between a tab
@@ -723,8 +727,8 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   `~/.simpleterm/relay-skip/<agent>/<session>` (done, error, info; 7 days) and logged in
   `~/.simpleterm/relay-skip/log` (event, agent and level only, the last 5000 lines). Every `state`,
   `sub_start` and `sub_stop` carries `alerts` (the level the session alerts at) and, through the SSH
-  tunnel, `bells` (every session of this server that alerts now, `"<agent> <session> <level> <why> <when> <1 or 0> <marker>"`:
-  `hand` its bell, `written` you wrote to it in the app, `free` a place left over; 1: it holds a place;
+  tunnel, `seat` (the session's number for the relays) and `bells` (the sessions of this server that may alert, those you picked and the first three of the others, in the order in
+  which they have seats, `"<agent> <session> <level> <when you picked it, 0> <when you last wrote to it, 0> <seat, or - for one not known to live> <marker>"`;
   the marker says where it runs, if that is known), and, with a
   session id, `alerts_skipped` (those counts), after `st`.
 - **Relay cooldown**: a session's `done` that asks you nothing reaches the relay links once within
@@ -883,7 +887,7 @@ $ simpleterm-hook version --json
 
 | Command | Standard input | Answer (besides `v`, `ok`) |
 |---|---|---|
-| `state` | none | `version`, `caps`, `os`; `binary`: the version `~/.simpleterm/bin/simpleterm-hook` runs (`""`: none); `dir`, `private`: `~/.simpleterm` is there, the user's alone; `setup`: `{"on":true}`, or `false` after `remove`, no `on` when nobody was asked here; `agents` (below), by reads alone; `conf`, `alerts`: a file each (below); `values`: each key of `agent-hook.conf` that has a line, the value as read (`""`: an empty value; a byte that is not UTF-8 comes as U+FFFD, `conf` has the bytes); `settings`: `agent-hook.conf` as the hooks take it; `links`: `[{"id","state":"ok\|revoked\|invalid","why","kind":"relay\|tunnel","tunnelRouting","relay","symlink","private"}]`; `bells`: the sessions that alert now (as in a state), those that hold a place first, then the ones chosen last, 64 at most; `live`: the sessions known to live here, 64 at most, each `"<agent> <session> <waiting, running, idle or -> <terminal, ssh or -> <marker or ->"`: what it does now, with `+` and for how many seconds where that is known (`waiting`: a request stands at its window, also one no device was there to hear of; `-`: no more than its record says), where it began outside a tab of the app and a multiplexer, and where it runs. Nothing that was said in them, and none that has ended |
+| `state` | none | `version`, `caps`, `os`; `binary`: the version `~/.simpleterm/bin/simpleterm-hook` runs (`""`: none); `dir`, `private`: `~/.simpleterm` is there, the user's alone; `setup`: `{"on":true}`, or `false` after `remove`, no `on` when nobody was asked here; `agents` (below), by reads alone; `conf`, `alerts`: a file each (below); `values`: each key of `agent-hook.conf` that has a line, the value as read (`""`: an empty value; a byte that is not UTF-8 comes as U+FFFD, `conf` has the bytes); `settings`: `agent-hook.conf` as the hooks take it; `links`: `[{"id","state":"ok\|revoked\|invalid","why","kind":"relay\|tunnel","tunnelRouting","relay","symlink","private"}]`; `bells`: the sessions that may alert (as in a state), 64 at most; `live`: the sessions known to live here, 64 at most, each `"<agent> <session> <waiting, running, idle or -> <terminal, ssh or -> <marker or ->"`: what it does now, with `+` and for how many seconds where that is known (`waiting`: a request stands at its window, also one no device was there to hear of; `-`: no more than its record says), where it began outside a tab of the app and a multiplexer, and where it runs. Nothing that was said in them, and none that has ended |
 | `setup` | none | `version`, `on`, `agents` (below). Makes `~/.simpleterm` (700, an existing one too) and `session-alerts` (`v=1` alone) when there is none, remembers in `~/.simpleterm/setup.json` that SimpleTerm is on here and what it put where, and puts our files into each agent. An agent it could not connect is in `agents` with its `why`, and the exit status is 1; `ok` is `true`, for the run was done. `--if-on`: unless it is on already, it changes nothing and makes no file or folder |
 | `status` | none | the same, changing nothing; it starts Codex's, Claude Code's and OpenCode's commands |
 | `remove` | none | the same, after taking our files out of every agent and remembering that SimpleTerm is off here: a hook that an agent still runs does nothing from then on. `~/.simpleterm`, the program and the links stay, and in Codex's `config.toml` its own record of the approvals |
@@ -891,7 +895,7 @@ $ simpleterm-hook version --json
 | `link set` | `{"linkId","tunnelRouting":true\|false}` | `linkId`, `changed`. The line the app changes after writing a link: whether the device takes the tunnel's route. It goes wherever it was and comes last, `tunnel_routing=1` (none for `false`). The file is 600 |
 | `link rm` | `{"linkId"}` or `{"linkIds":[...]}` (64 at most) | `removed`, `absent`: ids. Every id is checked before one file goes |
 | `conf set` | `{"set":{"<key>":"<value>",...}}`: a value as the app writes it, `null` or `""` for the default | `changed`, `file`, `values`, `settings`. Changes keys of `agent-hook.conf` (below) |
-| `alerts set` | `{"agents":["<agent>",...],"set":[{"agent","sid","marker","level","at","by","byAt"},...],"places":0-3}`, at least one of them (32 agents, 16 sessions at most) | `changed`, `file`, `bells` (as in a state). The app's write of `session-alerts` (SimpleTerm `if/session-alerts-file#writing-app`): the agent lines that are missing, the level of each session with its pane's and sid's other lines removed (`at` defaults to now; a `marker` of `-` leaves the one the line has; `by` is `hand` or `written` with its time `byAt`, in seconds, for the app alone; one that is turned off stays so when it was only `written` to), and how many sessions of this server may alert in all. The level `default` removes the session's lines |
+| `alerts set` | `{"agents":["<agent>",...],"set":[{"agent","sid","marker","level","at","chosen"},...],"wrote":[{"agent","sid","marker"},...]}`, at least one of them (32 agents, 16 sessions at most) | `changed`, `file`, `bells` (as in a state). The app's write of `session-alerts` (SimpleTerm `if/session-alerts-file#writing-app`): the agent lines that are missing, the level of each session with its pane's and sid's other lines removed (`at` defaults to now; a `marker` of `-` leaves the one the line has; `chosen`: when the user picked it or turned it off, in seconds by the app's clock). The level `default` removes the session's lines. `wrote`: the sessions the user wrote to in the app just now, by a way that no hook can tell from a script's; nothing is written in the file for them. The relays hear of a change at once |
 
 A file in an answer is `{"exists","symlink","error","size","mode","data","cut"}`: its bytes in base64 (at most the
 file's limit; `cut`: it is longer), so a comment in another code page (CP949, say) and Windows line ends come back as
@@ -944,7 +948,7 @@ set: the new file takes the access list of its folder, the user's profile, as ev
 **Errors.** `bad-json` (no JSON object), `bad-request` (`field` names what is missing or wrong), `too-large`,
 `invalid-key`, `invalid-value` and `window` (`conf set`; `key` names the key),
 `invalid-linkId` (not 32 lowercase hex characters: never a path), `invalid-conf` (`why`: `too-large`,
-`encoding`, `final-lf`, `line`, `version`, `fields`, `relay`, `link`), `invalid-sid`, `invalid-marker`, `invalid-level`, `invalid-by`, `invalid-places` (`alerts set`), `later-format` (`session-alerts` of a
+`encoding`, `final-lf`, `line`, `version`, `fields`, `relay`, `link`), `invalid-sid`, `invalid-marker`, `invalid-level`, `invalid-chosen`, `invalid-set` (`alerts set`), `later-format` (`session-alerts` of a
 later `v=`), `not-set-up`, `no-home`, `absent`, `not-a-link`, `symlink`, `dangling`, `not-a-file`, `not-own`, `busy` (the lock was held for
 2 s), `verify-failed` (the file did not read back as written) and `io` (`detail`: `permission`, `no-space`
 (the disk or your quota is full), `read-only`, `not-found`, `exists` or `failed`). `path` names a file under `~`.

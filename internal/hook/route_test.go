@@ -21,6 +21,7 @@ import (
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/links"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/relay"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
@@ -44,6 +45,7 @@ type fakeLink struct {
 	decide string            // allow or deny on every request; "" pending
 	asked  map[string]string // of a relay: link to the rid it waits under
 	early  bool              // of a relay: the answer is in the bell only when the time is over
+	noSeat bool              // of a relay: /v1/seats fails
 }
 
 const testNonce = "ffeeddccbbaa99887766554433221100" // askHome's
@@ -73,7 +75,7 @@ func (f *fakeLink) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var call relayCall
-	relay := json.Unmarshal(b, &call) == nil && len(call.Links) > 0
+	isRelay := json.Unmarshal(b, &call) == nil && len(call.Links) > 0
 	switch r.URL.Path {
 	case "/v1/ingest":
 		select {
@@ -81,7 +83,7 @@ func (f *fakeLink) serve(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		}
-		if relay {
+		if isRelay {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			links := map[string]string{}
@@ -120,6 +122,13 @@ func (f *fakeLink) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		_, _ = io.WriteString(w, "{\"ok\":true,\"links\":{}}")
+	case "/v1/seats":
+		var fails bool
+		if f.set(func(f *fakeLink) { fails = f.noSeat }); fails {
+			w.WriteHeader(500)
+			return
+		}
+		_, _ = io.WriteString(w, "{\"ok\":true,\"links\":{}}")
 	case "/v1/decision":
 		if decide == "" {
 			select {
@@ -143,6 +152,8 @@ type relayCall struct {
 	Read                       []string
 	Drop                       *struct{ Bell, Link, ID string }
 	Links                      []struct{ ID, Key, Rid string }
+	Host, Seat                 string
+	Seats                      []relay.Seat
 }
 
 // signed is the dmac of a device's decision on request rid.

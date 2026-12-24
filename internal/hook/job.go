@@ -159,6 +159,8 @@ func (j *Job) do() {
 	case "results":
 		h.sendResults(j.To)
 		h.carry()
+	case "seats":
+		h.tellSeats()
 	case "fail":
 		h.runFailWatch(j)
 	case "mayask":

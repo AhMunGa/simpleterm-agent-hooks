@@ -86,13 +86,17 @@ func costSession(t *testing.T, h *Hook, level string) {
 	costAlerts(t, h, "v=1\nclaude-code\ts1\t-\t"+level+"\t"+itoa(h.Now)+"\n")
 }
 
-// Which events of session s1 go to the relays: by its line; without one by the places that the
-// lines of this host leave, for the sessions the user spoke to last; none for every other.
+// Which events of session s1 go to the relays: by its line, and by the seats: the picked ones first, the latest before
+// the earlier, then those a person spoke to last; none for a fourth.
 func TestLevels(t *testing.T) {
 	const needs, all = "question permission auth asks error", "question permission auth asks error done"
 	now := time.Now().Unix()
 	line := func(sid, level string) string {
 		return "claude-code\t" + sid + "\t-\t" + level + "\t" + itoa(now) + "\n"
+	}
+	// Picked so many seconds ago.
+	pick := func(sid string, ago int64) string {
+		return strings.TrimSuffix(line(sid, "needs-reply"), "\n") + "\t" + itoa(now-ago) + "\n"
 	}
 	for _, f := range []struct {
 		name, text string
@@ -104,22 +108,20 @@ func TestLevels(t *testing.T) {
 	}{
 		{"its line: all", "v=1\n" + line("s1", "all"), "", "", "", "all", all},
 		{"its line: needs-reply", "v=1\n" + line("s1", "needs-reply"), "", "", "", "needs-reply", needs},
-		{"its line: none, though spoken to", "v=1\nplaces\t3\tv=1\n" + line("s1", "none"), "s1", "", "", "none", ""},
-		{"no line, never spoken to", "v=1\nplaces\t3\tv=1\n", "", "", "", "none", ""},
-		{"no line, the last one spoken to", "v=1\nplaces\t1\tv=1\n", "s1 s2", "", "", "needs-reply", needs},
-		{"no line, another was spoken to after it", "v=1\nplaces\t1\tv=1\n", "s2 s1", "", "", "none", ""},
-		{"no places here", "v=1\nplaces\t0\tv=1\n", "s1", "", "", "none", ""},
-		{"the lines take the places", "v=1\nplaces\t2\tv=1\n" + line("s2", "all") + line("s3", "needs-reply"), "s1", "", "", "none", ""},
-		{"a session with a line ended", "v=1\nplaces\t2\tv=1\n" + line("s2", "all") + line("s3", "needs-reply"), "s1", "s3", "", "needs-reply", needs},
-		{"one that is off takes none, and one with a line stands in nobody's way",
-			"v=1\nplaces\t2\tv=1\n" + line("s2", "none") + line("s3", "needs-reply"), "s2 s3 s1", "", "", "needs-reply", needs},
+		{"its line: none, though spoken to", "v=1\n" + line("s1", "none"), "s1", "", "", "none", ""},
+		{"no line, never spoken to", "v=1\n", "", "", "", "none", ""},
+		{"no line, the last one spoken to", "v=1\n", "s1 s2 s3 s4", "", "", "needs-reply", needs},
+		{"three were picked", "v=1\n" + pick("s2", 9) + pick("s3", 8) + pick("s4", 7), "s1", "", "", "none", ""},
+		{"three were picked, and one of them ended", "v=1\n" + pick("s2", 9) + pick("s3", 8) + pick("s4", 7), "s1", "s3", "", "needs-reply", needs},
+		{"one that is off takes none", "v=1\n" + line("s2", "none") + pick("s3", 9), "s2 s3 s4 s1", "", "", "needs-reply", needs},
+		{"picked, the last of four", "v=1\n" + pick("s1", 1) + pick("s2", 9) + pick("s3", 8) + pick("s4", 7), "s2 s3 s4", "", "", "needs-reply", needs},
+		{"picked, and three others after it", "v=1\n" + pick("s1", 10) + pick("s2", 9) + pick("s3", 8) + pick("s4", 7), "s1", "", "", "none", ""},
 		{"no file: three", "", "s2 s3 s1", "", "", "needs-reply", needs},
 		{"no file: not a fourth", "", "s2 s3 s4 s1", "", "", "none", ""},
-		{"a file that says no places: three less the lines", "v=1\n" + line("s2", "all") + line("s3", "all"), "s4 s1", "", "", "none", ""},
 		{"a later format", "v=2\n" + line("s1", "none"), "s1", "", "", "needs-reply", needs},
-		{"one of which nothing is told comes after a person's of the same hour", "v=1\nplaces\t1\tv=1\n", "- s2", "", "s1", "none", ""},
-		{"and before one of an hour ago", "v=1\nplaces\t1\tv=1\n", strings.Repeat("- ", 61) + "s2", "", "s1", "needs-reply", needs},
-		{"and takes what they leave", "v=1\nplaces\t2\tv=1\n", "s2", "", "s1", "needs-reply", needs},
+		{"one of which nothing is told comes after a person's of the same hour", "v=1\n", "- s2 s3 s4", "", "s1", "none", ""},
+		{"and before one of an hour ago", "v=1\n", "- s2 s3 " + strings.Repeat("- ", 61) + "s4", "", "s1", "needs-reply", needs},
+		{"and takes what they leave", "v=1\n", "s2 s3", "", "s1", "needs-reply", needs},
 	} {
 		t.Run(f.name, func(t *testing.T) {
 			h := costRun(t)

@@ -10,8 +10,8 @@ import (
 )
 
 // What the app writes to session-alerts (if/session-alerts-file#writing-app), done here for
-// simpleterm-hook alerts set: the agent lines it adds, the sessions chosen to alert or turned off,
-// and how many of this host may alert. The hooks' own moves are alertRun.
+// simpleterm-hook alerts set: the agent lines it adds, and the sessions the user picked by their bell or turned off. The
+// hooks' own moves are alertRun.
 
 // levelDefault in an edit takes the session's line away; no line has it.
 const levelDefault = "default"
@@ -21,26 +21,22 @@ const levelDefault = "default"
 type AlertSet struct {
 	Agent, Sid, Marker, Level string
 	At                        int64 // the line's time, seconds
-	// Why it was chosen, for the app alone: "hand" (its bell) or "written" (the user wrote to it in
-	// the app), and when; "" for none.
-	By   string
-	ByAt int64
+	Chosen                    int64 // when the user picked it, by the app's clock (0: when the line is written)
 }
 
 // rest is the end of the session's line.
 func (s *AlertSet) rest() string {
-	if s.By == "" {
+	if s.Chosen == 0 {
 		return ""
 	}
-	return "\t" + s.By + "\t" + itoa(s.ByAt)
+	return "\t" + itoa(s.Chosen)
 }
 
-// AlertEdit is one write of the app's: agent lines to add where they are missing, sessions'
-// levels in turn, and how many sessions of this host may alert (nil: as it is).
+// AlertEdit is one write of the app's: agent lines to add where they are missing, and sessions'
+// levels in turn.
 type AlertEdit struct {
 	Agents []string
 	Set    []AlertSet
-	Places *int
 }
 
 // Why EditAlerts refuses an edit.
@@ -50,8 +46,8 @@ var (
 	ErrAlertsSession = errors.New("invalid-sid")    // neither a session id nor -, or - without a marker (or for opencode)
 	ErrAlertsMarker  = errors.New("invalid-marker") // empty, over 300 bytes, a TAB, CR or LF
 	ErrAlertsLevel   = errors.New("invalid-level")  // not all, needs-reply, none or default
-	ErrAlertsPlaces  = errors.New("invalid-places") // not 0 to maxPlaces, or more sessions than one edit takes
-	ErrAlertsBy      = errors.New("invalid-by")     // not hand or written, or a time that is not in seconds
+	ErrAlertsSet     = errors.New("invalid-set")    // more sessions than one edit takes
+	ErrAlertsChosen  = errors.New("invalid-chosen") // a time that is not in seconds
 )
 
 // WriteLock is the lock that the hooks' rewrites of session-alerts and the app's writes through
@@ -62,9 +58,8 @@ func WriteLock(stDir string) string { return filepath.Join(stDir, "run", "write.
 // maxAlertSets is how many sessions.
 const maxAlertAgents, maxAlertSets = 32, 16
 
-// appAgent tells whether v names an agent in a line of the app's: "agent" and "places" start
-// lines of another kind.
-func appAgent(v string) bool { return isAgentName(v) && v != "agent" && v != "places" }
+// appAgent tells whether v names an agent in a line of the app's: "agent" starts lines of another kind.
+func appAgent(v string) bool { return isAgentName(v) && v != "agent" }
 
 // Check tells why the edit cannot be made, nil when it can.
 func (e AlertEdit) Check() error {
@@ -76,8 +71,8 @@ func (e AlertEdit) Check() error {
 			return ErrAlertsAgent
 		}
 	}
-	if e.Places != nil && (*e.Places < 0 || *e.Places > maxPlaces) || len(e.Set) > maxAlertSets {
-		return ErrAlertsPlaces
+	if len(e.Set) > maxAlertSets {
+		return ErrAlertsSet
 	}
 	for _, s := range e.Set {
 		switch {
@@ -89,8 +84,8 @@ func (e AlertEdit) Check() error {
 			return ErrAlertsMarker
 		case s.Level != levelDefault && !links.IsLevel(s.Level):
 			return ErrAlertsLevel
-		case s.By != "" && s.By != "hand" && s.By != "written", s.ByAt < 0, s.ByAt > 99999999999:
-			return ErrAlertsBy
+		case s.Chosen < 0, s.Chosen > 99999999999:
+			return ErrAlertsChosen
 		}
 	}
 	return nil
@@ -100,15 +95,14 @@ func (e AlertEdit) Check() error {
 // For each session in turn:
 //
 //  1. Nothing is written when the line that #match finds says the same already and no other line
-//     would go, nor for a session that is turned off and was only written to: the device where that
-//     was done may not know yet that another turned it off.
+//     would go.
 //  2. Of the session lines that are read, those with the agent and the marker go (whatever their
 //     sid; for opencode only those with sid -), and with a known sid those with the agent and sid.
-//  3. The session's line comes last, with the level, the time and why it was chosen. Level default
+//  3. The session's line comes last, with the level, the time and when it was picked. Level default
 //     writes none.
 //
 // The agent lines that are missing, of the agents in e.Agents and of the sessions, come before
-// them, and the places line is replaced. Then the caps (#caps): lines that are not read go first,
+// them. Then the caps (#caps): lines that are not read go first,
 // then the session lines seen longest ago, never a line written now or one of another kind.
 //
 // A text that is empty or whose first line does not start with v= has no lines and is replaced; a
@@ -150,21 +144,6 @@ func EditAlerts(text string, e AlertEdit) (out string, changed bool, err error) 
 			ls = append(ls, readAlertLine("agent\t"+a+"\tv=1"))
 		}
 	}
-	if e.Places != nil {
-		line := "places\t" + itoa(int64(*e.Places)) + "\tv=1"
-		has := false
-		for _, l := range ls {
-			if l.agent != "places" {
-				continue
-			}
-			if has = has || l.text == line; l.text != line {
-				l.gone, changed = true, true
-			}
-		}
-		if !has {
-			ls, changed = append(ls, readAlertLine(line)), true
-		}
-	}
 	kept := map[*alertLine]bool{}
 	for _, s := range e.Set {
 		mine := func(l *alertLine) bool { return l.session && !l.gone && l.agent == s.Agent }
@@ -192,9 +171,7 @@ func EditAlerts(text string, e AlertEdit) (out string, changed bool, err error) 
 				drop = append(drop, l)
 			}
 		}
-		same := found != nil && (found.sid == s.Sid || found.sid == "-" || s.Sid == "-")
-		if found != nil && (same && found.level == "none" && s.By == "written" ||
-			found.level == s.Level && found.rest == s.rest() && len(drop) == 1 && drop[0] == found) {
+		if found != nil && found.level == s.Level && found.rest == s.rest() && len(drop) == 1 && drop[0] == found {
 			continue
 		}
 		for _, l := range drop {

@@ -134,7 +134,7 @@ func (h *Hook) inline() {
 	var wg sync.WaitGroup
 	for k := range jobs {
 		switch jobs[k].Kind {
-		case "send", "state", "results":
+		case "send", "state", "results", "seats":
 			jobs[k].H.leaving = true
 			wg.Go(jobs[k].do)
 		default:
@@ -355,6 +355,7 @@ func (h *Hook) sessionOver() {
 	}
 	h.sessEnd()
 	h.placeLeft()
+	h.seatsLater() // its seat is another's now
 }
 
 // sessionEnd tells it at once, and a watch for a failed turn ends with it: the agent is exiting.

@@ -38,7 +38,22 @@ type Event struct {
 	Wait    int64
 	Fast    bool
 	Drop    *Drop
+	Seats   *Seats
 	To      []Env
+}
+
+// Seats are the sessions of a host that may ring, all of them, and the one that an event is of (if/relay-seats#said).
+type Seats struct {
+	Host  string `json:"host"`
+	Seats []Seat `json:"seats"`
+	Seat  string `json:"seat,omitempty"`
+}
+
+// Seat is one of them: when the user picked it (0: never), and how many seconds ago a person last spoke to it.
+type Seat struct {
+	ID     string `json:"id"`
+	Chosen int64  `json:"chosen"`
+	Ago    int64  `json:"ago"`
 }
 
 // Over is the end of a request (if/relay-bell#ends). By and ID name the answer that was used, Read those that were judged.
@@ -129,7 +144,8 @@ func Ingest(ctx context.Context, e Event, limit time.Duration) Reply {
 		Wait  int64  `json:"wait,omitempty"`
 		Fast  bool   `json:"fast,omitempty"`
 		Drop  *Drop  `json:"drop,omitempty"`
-	}{V: 1, Rid: e.Rid, Ev: e.Ev, Wait: e.Wait, Fast: e.Fast, Drop: e.Drop}
+		*Seats
+	}{V: 1, Rid: e.Rid, Ev: e.Ev, Wait: e.Wait, Fast: e.Fast, Drop: e.Drop, Seats: e.Seats}
 	for _, t := range e.To {
 		body.Links = append(body.Links, link{t.Link.ID, t.Link.Secret, json.RawMessage(t.Env)})
 	}
@@ -137,6 +153,26 @@ func Ingest(ctx context.Context, e Event, limit time.Duration) Reply {
 		return Reply{Code: 400, Err: "nobody"}
 	}
 	return call(ctx, e.To[0].Link.URL+"/v1/ingest", body, limit)
+}
+
+// Tell says which sessions of this host may ring to links that are all of one relay.
+func Tell(ctx context.Context, s *Seats, to []*links.Link, limit time.Duration) Reply {
+	type link struct {
+		ID  string `json:"id"`
+		Key string `json:"key"`
+	}
+	body := struct {
+		V     int    `json:"v"`
+		Links []link `json:"links"`
+		*Seats
+	}{V: 1, Seats: s}
+	for _, l := range to {
+		body.Links = append(body.Links, link{l.ID, l.Secret})
+	}
+	if len(to) == 0 {
+		return Reply{Code: 400, Err: "nobody"}
+	}
+	return call(ctx, to[0].URL+"/v1/seats", body, limit)
 }
 
 // End says how a request ended to links that are all of one relay.

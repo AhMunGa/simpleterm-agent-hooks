@@ -58,6 +58,10 @@ func (h *Hook) toRelays(ctx context.Context, e *Event, ls []*links.Link, q askin
 	}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	var seats *relay.Seats
+	if len(all) > 0 {
+		seats = h.seatsOf(e)
+	}
 	for _, same := range relay.By(all, func(o one) *links.Link { return o.Link }) {
 		for _, fast := range [...]bool{true, false} {
 			var to []relay.Env
@@ -70,7 +74,7 @@ func (h *Hook) toRelays(ctx context.Context, e *Event, ls []*links.Link, q askin
 				continue
 			}
 			wg.Go(func() {
-				got := h.toRelay(ctx, relay.Event{Rid: e.Rid, Ev: e.Ev, Wait: q.wait, Fast: fast, Drop: q.drop, To: to}, limit)
+				got := h.toRelay(ctx, relay.Event{Rid: e.Rid, Ev: e.Ev, Wait: q.wait, Fast: fast, Drop: q.drop, Seats: seats, To: to}, limit)
 				mu.Lock()
 				defer mu.Unlock()
 				for id, a := range got {
@@ -89,6 +93,9 @@ func (h *Hook) toRelay(ctx context.Context, e relay.Event, limit time.Duration) 
 	end := time.Now().Add(limit)
 	for try := 1; ; try++ {
 		r := relay.Ingest(ctx, e, time.Until(end))
+		if r.Code == 200 {
+			h.heard(e.To[0].Link.URL, e.Seats)
+		}
 		var again []relay.Env
 		for _, t := range e.To {
 			a := h.saidOf(t.Link, r)
@@ -153,7 +160,7 @@ func (h *Hook) relayAlert(e *Event, ls []*links.Link) (took int) {
 			return
 		}
 		for id, a := range h.toRelays(context.Background(), e, some, asking{}, 0) {
-			if said[id] = a; a.ok() {
+			if said[id] = a; a.ok() && a.push != "no-seat" {
 				took++
 			}
 		}
