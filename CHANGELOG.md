@@ -12,6 +12,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 
 ## Unreleased
 
+- **The app's Git screen shows a change within a second or two,** whoever made it, and no longer asks the server at intervals ([how](README.md#watching-a-repository)).
 - **Windows servers do far less for the app's Ports and Monitor tools:** the program answers them, where PowerShell started every few seconds ([README](README.md#what-a-windows-server-listens-on-and-does)).
 
 ## 0.20.0 - 2026-12-24
