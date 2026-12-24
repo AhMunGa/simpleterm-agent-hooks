@@ -82,6 +82,8 @@ func Examine(sendTest bool) Doctor {
 			add(id, "warn", "unreadable", "")
 		case s.On == nil || !*s.On:
 			add(id, "warn", "not_set_up", "simpleterm-hook setup")
+		case a.State == setup.Off && a.Why != "":
+			add(id, "warn", strings.ReplaceAll(a.Why, "-", "_"), "simpleterm-hook setup")
 		case a.State == setup.Off:
 			add(id, "warn", "turned_off", "turn SimpleTerm's hooks on in this agent")
 		case a.State != setup.On:

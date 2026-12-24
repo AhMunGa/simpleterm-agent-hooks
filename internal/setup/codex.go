@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -183,10 +184,34 @@ func (c codex) register(p *place) error {
 			return errCommand
 		}
 	}
+	if p.rec.Off {
+		return c.turnOff(p)
+	}
 	if ok, err := c.approved(p); err != nil || ok {
 		return err
 	}
 	return c.approve(p, true)
+}
+
+// turnOff has Codex write that our plugin is off, as its user had it before remove: taking a plugin out takes that
+// setting with it, and putting it in turns it on (measured, 0.180.0). Nothing is approved: its user turns it on
+// there.
+func (c codex) turnOff(p *place) error {
+	x := c.executable()
+	if x == "" {
+		return errNoCommand
+	}
+	s, err := serve(x, "CODEX_HOME="+p.dir)
+	if err != nil {
+		return errCommand
+	}
+	defer s.end()
+	if s.call("config/batchWrite", map[string]any{"reloadUserConfig": true, "edits": []any{map[string]any{
+		"keyPath": "plugins.\"" + codexID + "\".enabled", "mergeStrategy": "upsert", "value": false}}}, nil) != nil || !c.isOff(p) {
+		return errCommand
+	}
+	p.rec.Off = false
+	return nil
 }
 
 // do runs a command of Codex's for one of its folders.
@@ -202,6 +227,7 @@ func (c codex) forget(p *place) error {
 	if err != nil {
 		return err
 	}
+	off := c.isOff(p)
 	if plugin {
 		if err := c.do(p, "plugin", "remove", codexID); err != nil {
 			return err
@@ -217,6 +243,7 @@ func (c codex) forget(p *place) error {
 		return errCommand
 	}
 	p.rec.Approved = ""
+	p.rec.Off = p.rec.Off || off
 	for _, other := range p.h.places(c, false) {
 		if other.rec != p.rec {
 			if m, pl, _ := c.entries(other); m || pl {
@@ -239,9 +266,32 @@ func (c codex) more(p *place, a *Agent) {
 	a.DaemonOff = a.DaemonOff || m["features"+sep+"daemon_auto_start"] == "false"
 }
 
+// isOff: its user turned our plugin off, a setting that goes with the plugin.
+func (c codex) isOff(p *place) bool {
+	m, _ := c.config(p)
+	return m["plugins"+sep+codexID+sep+"enabled"] == "false"
+}
+
+// gone: the plugin, or the marketplace it is from, is no longer in Codex's settings. Its command for the one
+// leaves the other, and both leave the approvals of our hooks (measured, 0.180.0). With neither the marketplace nor
+// an approval the whole file is another, one put back or written anew, and nobody took ours out.
+func (c codex) gone(p *place) bool {
+	market, plugin, err := c.entries(p)
+	if err != nil {
+		return false
+	}
+	if market {
+		return !plugin
+	}
+	m, _ := c.config(p)
+	return slices.ContainsFunc(ourHooks(), func(k hookAt) bool {
+		return tomlStr(m["hooks"+sep+"state"+sep+k.key()+sep+"trusted_hash"]) != ""
+	})
+}
+
 func (c codex) off(p *place) offness {
 	m, _ := c.config(p)
-	if m["plugins"+sep+codexID+sep+"enabled"] == "false" || m["features"+sep+"hooks"] == "false" {
+	if c.isOff(p) || m["features"+sep+"hooks"] == "false" {
 		return allOff
 	}
 	return offOf(ourHooks(), func(k hookAt) bool { return m["hooks"+sep+"state"+sep+k.key()+sep+"enabled"] == "false" })

@@ -126,7 +126,7 @@ func standIn(a []string) int {
 			Params struct {
 				Edits []struct {
 					KeyPath, MergeStrategy string
-					Value                  map[string]map[string]string
+					Value                  json.RawMessage
 				}
 			}
 		}
@@ -177,7 +177,16 @@ func standIn(a []string) int {
 				continue
 			}
 			for _, e := range q.Params.Edits {
-				for k, v := range e.Value {
+				if e.KeyPath == "plugins.\""+codexID+"\".enabled" {
+					head := "[plugins.\"" + codexID + "\"]"
+					cut(head)
+					text, _, _ = read(conf)
+					add(head + "\nenabled = " + string(e.Value) + "\n")
+					continue
+				}
+				var hooks map[string]map[string]string
+				_ = json.Unmarshal(e.Value, &hooks)
+				for k, v := range hooks {
 					head := "[hooks.state.\"" + k + "\"]"
 					off := toml(text)["hooks"+sep+"state"+sep+k+sep+"enabled"] == "false"
 					cut(head)
@@ -374,10 +383,9 @@ func TestIfOn(t *testing.T) {
 	}
 	put(t, h.in(".copilot", "settings.json"), "{}")
 	want(t, Run(true), nil)
-	// Halfway: one file gone, one agent's not written yet.
+	// Halfway: one file gone.
 	_ = os.Remove(h.in(".claude", "skills", "simpleterm", ".claude-plugin", "plugin.json"))
-	_ = os.RemoveAll(h.in(".config", "opencode", "plugins", "simpleterm"))
-	want(t, Report{OK: true, Agents: Look()}, map[string]string{"claude-code": Half + " incomplete", "opencode": Missing})
+	want(t, Report{OK: true, Agents: Look()}, map[string]string{"claude-code": Half + " incomplete"})
 	want(t, Run(true), nil)
 	_ = Remove()
 	r := Run(true)
@@ -997,6 +1005,206 @@ func TestOff(t *testing.T) {
 	put(t, h.in(".codex", "config.toml"), "[features]\nhooks = false\n")
 	want(t, Run(false), map[string]string{"codex": Off})
 	put(t, h.in(".codex", "config.toml"), "")
+	want(t, Run(true), nil)
+}
+
+// What its user turned off in an agent, or took out of it, stays so: an update changes nothing there. Their own
+// setup puts back what was taken out, and leaves off what is off, also after SimpleTerm was off on this host.
+func TestStaysOffAndOut(t *testing.T) {
+	conf := filepath.Join(".codex", "config.toml")
+	write := func(rel, s string) func(t *testing.T, h *host) {
+		return func(t *testing.T, h *host) { put(t, h.in(rel), s) }
+	}
+	edit := func(rel, a, b string) func(t *testing.T, h *host) {
+		return func(t *testing.T, h *host) {
+			s, _, _ := read(h.in(rel))
+			if !strings.Contains(s, a) {
+				t.Fatalf("no %q in %s", a, s)
+			}
+			put(t, h.in(rel), strings.Replace(s, a, b, 1))
+		}
+	}
+	gone := func(rel ...string) func(t *testing.T, h *host) {
+		return func(t *testing.T, h *host) {
+			p := h.in(rel...)
+			_, err := os.Lstat(p)
+			if err = errors.Join(err, os.RemoveAll(p)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	codexDoes := func(args ...string) func(t *testing.T, h *host) {
+		return func(t *testing.T, h *host) {
+			if err := h.run(byName("codex"), []string{"CODEX_HOME=" + h.in(".codex")}, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var lines []string
+	for _, k := range hooksIn(byName("grok-build").files()[0].text) {
+		lines = append(lines, "global/simpleterm:"+snake(k.event)+"["+fmt.Sprint(k.group)+"].hooks["+fmt.Sprint(k.n)+"]")
+	}
+	entry := "[plugins.\"" + codexID + "\"]\nenabled = "
+	for _, c := range []struct {
+		app, name string
+		out       bool
+		do        func(t *testing.T, h *host)
+	}{
+		{"claude-code", "off", false, write(filepath.Join(".claude", "settings.json"), "{\"enabledPlugins\":{\"simpleterm@skills-dir\":false}}")},
+		{"claude-code", "out", true, gone(".claude", "skills", "simpleterm")},
+		{"codex", "off", false, edit(conf, entry+"true", entry+"false")},
+		{"codex", "out", true, codexDoes("plugin", "remove", codexID)},
+		{"codex", "marketplace out", true, codexDoes("plugin", "marketplace", "remove", "simpleterm")},
+		{"codex", "out, the approvals too", true, func(t *testing.T, h *host) {
+			codexDoes("plugin", "remove", codexID)(t, h)
+			s, _, _ := read(h.in(conf))
+			at := strings.Index(s, "[hooks.state.")
+			if at < 0 || strings.Contains(s[at:], "[marketplaces.") {
+				t.Fatal(s)
+			}
+			put(t, h.in(conf), s[:at])
+		}},
+		{"antigravity", "off", false, write(filepath.Join(".gemini", "config", "config.json"), "{\"plugins\":{\"simpleterm-antigravity\":{\"enabled\":false}}}")},
+		{"antigravity", "out", true, gone(".gemini", "config", "plugins", "simpleterm-antigravity")},
+		{"grok-build", "off", false, write(filepath.Join(".grok", "disabled-hooks"), strings.Join(lines, "\n")+"\n")},
+		{"grok-build", "out", true, gone(".grok", "hooks", "simpleterm.json")},
+		{"opencode", "off", false, write(filepath.Join(".config", "opencode", "opencode.json"), "{\"plugins\":[\"-simpleterm\"]}")},
+		{"opencode", "out", true, gone(".config", "opencode", "plugins", "simpleterm")},
+		{"copilot-cli", "off", false, write(filepath.Join(".copilot", "settings.json"), "{\"disableAllHooks\":true}")},
+		{"copilot-cli", "out", true, gone(".copilot", "hooks", "simpleterm.json")},
+	} {
+		t.Run(c.app+" "+c.name, func(t *testing.T) {
+			h := everyone(t)
+			want(t, Run(false), nil)
+			c.do(t, h)
+			is, then := map[string]string{c.app: Off}, map[string]string{c.app: Off}
+			if c.out {
+				is[c.app], then = Off+" taken-out", nil
+			}
+			was := tree(t, h)
+			want(t, Report{OK: true, Agents: Look()}, is)
+			want(t, Status(), is)
+			for range 2 {
+				r := Run(true)
+				want(t, r, is)
+				if !r.Done("setup") {
+					t.Error("a failure")
+				}
+			}
+			for p, s := range tree(t, h) {
+				if was[p] != s {
+					t.Errorf("an update wrote %s", p)
+				}
+			}
+			if r := Remove(); !r.Done("remove") {
+				t.Errorf("%+v", r)
+			}
+			want(t, Run(false), then)
+			want(t, Run(true), then)
+			if c.out {
+				c.do(t, h)
+				want(t, Run(true), is)
+				want(t, Run(false), nil)
+			}
+		})
+	}
+}
+
+// Codex, turned on again by its user there after SimpleTerm came back off: the next update has it approved.
+func TestCodexOnAgain(t *testing.T) {
+	h := everyone(t)
+	want(t, Run(false), nil)
+	conf, entry := h.in(".codex", "config.toml"), "[plugins.\""+codexID+"\"]\nenabled = "
+	s, _, _ := read(conf)
+	put(t, conf, strings.Replace(s, entry+"true", entry+"false", 1))
+	_ = Remove()
+	want(t, Run(false), map[string]string{"codex": Off})
+	if s, _, _ = read(conf); !strings.Contains(s, entry+"false") {
+		t.Fatalf("not there to be turned on: %s", s)
+	}
+	put(t, conf, strings.Replace(s, entry+"false", entry+"true", 1))
+	want(t, Run(true), nil)
+	_ = Remove()
+	want(t, Run(false), nil)
+}
+
+// Taken out, and every hook off in the agent as well: off is what is told, for setup would bring nothing back. Once
+// they are on again there, it is taken out.
+func TestOutAndOff(t *testing.T) {
+	h := everyone(t)
+	want(t, Run(false), nil)
+	if err := os.Remove(h.in(".copilot", "hooks", "simpleterm.json")); err != nil {
+		t.Fatal(err)
+	}
+	put(t, h.in(".copilot", "settings.json"), "{\"disableAllHooks\":true}")
+	want(t, Run(true), map[string]string{"copilot-cli": Off})
+	want(t, Run(false), map[string]string{"copilot-cli": Off})
+	put(t, h.in(".copilot", "settings.json"), "{}")
+	want(t, Run(true), map[string]string{"copilot-cli": Off + " taken-out"})
+	want(t, Run(false), nil)
+}
+
+// What was not taken out comes back: what a run that broke off had not written yet, ours in an agent that was away
+// with its whole folder and is there again, and in a Codex whose settings are another file.
+func TestGoneIsNotTakenOut(t *testing.T) {
+	h := everyone(t)
+	was := saveFile
+	t.Cleanup(func() { saveFile = was })
+	saveFile = func(path string, b []byte, o sys.SaveOpts) (string, error) {
+		if strings.Contains(path, "skills") {
+			return "", fs.ErrPermission
+		}
+		return was(path, b, o)
+	}
+	want(t, Run(false), map[string]string{"claude-code": Missing + " permission"})
+	saveFile = was
+	want(t, Run(true), nil)
+	if err := os.RemoveAll(h.in(".claude")); err != nil {
+		t.Fatal(err)
+	}
+	if r := Run(true); len(r.Agents) != 5 {
+		t.Fatalf("%+v", r)
+	}
+	put(t, h.in(".claude", "settings.json"), "{}")
+	want(t, Run(true), nil)
+	put(t, h.in(".codex", "config.toml"), "# mine, from before\nmodel = 'x'\n")
+	want(t, Report{OK: true, Agents: Look()}, map[string]string{"codex": Missing})
+	want(t, Run(true), nil)
+	if err := os.RemoveAll(h.in(".codex")); err != nil {
+		t.Fatal(err)
+	}
+	put(t, h.in(".codex", "config.toml"), "")
+	want(t, Run(true), nil)
+}
+
+// Their own setup, killed half way: what it was to put back and had not yet, the next update does.
+func TestPutBackAndKilled(t *testing.T) {
+	h := everyone(t)
+	want(t, Run(false), nil)
+	if err := h.run(byName("codex"), []string{"CODEX_HOME=" + h.in(".codex")}, "plugin", "remove", codexID); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{h.in(".gemini", "config", "plugins", "simpleterm-antigravity"), h.in(".grok", "hooks", "simpleterm.json")} {
+		if err := os.RemoveAll(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := map[string]string{"codex": Off + " taken-out", "antigravity": Off + " taken-out", "grok-build": Off + " taken-out"}
+	want(t, Run(true), out)
+	was := agents
+	t.Cleanup(func() { agents = was })
+	agents = slices.Clone(was)
+	at := slices.IndexFunc(was, func(a agent) bool { return a.app() == "codex" })
+	agents[at] = stop{was[at], func() { panic("killed") }}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("not killed")
+			}
+		}()
+		Run(false)
+	}()
+	agents = was
 	want(t, Run(true), nil)
 }
 
