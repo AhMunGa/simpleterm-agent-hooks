@@ -56,6 +56,7 @@ func (h *Hook) toRelays(ctx context.Context, e *Event, ls []*links.Link, q askin
 	if limit <= 0 || limit > 20*time.Second {
 		limit = 20 * time.Second
 	}
+	limit = h.inTime(limit)
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	var seats *relay.Seats
@@ -93,7 +94,7 @@ func (h *Hook) toRelay(ctx context.Context, e relay.Event, limit time.Duration) 
 	end := time.Now().Add(limit)
 	for try := 1; ; try++ {
 		r := relay.Ingest(ctx, e, time.Until(end))
-		if r.Code == 200 {
+		if tookSeats(r) {
 			h.heard(e.To[0].Link.URL, e.Seats)
 		}
 		var again []relay.Env
@@ -265,20 +266,21 @@ func (r *request) askRelays(rt route, waitOv string) {
 	e := r.event(h.Rid, true, waitOv, rt.fast)
 	o := owed{Rid: h.Rid, Bell: r.bell, Until: r.deadline.Unix(), Sender: selfPid()}
 	for _, k := range left {
-		k.ask(e)
+		k.ask(e, h.offFor(k.l))
 		o.To = append(o.To, owe{File: k.l.File, ID: k.l.ID, Rid: k.rid})
 		// The guard of simpleterm ask hears of it before it goes.
 		if r.added != nil {
 			r.added(k)
 		}
 	}
-	h.owes(o)
+	r.rec, r.unwritten = o, h.owes(o) != nil
 	r.askAgain()
 }
 
-// ask: the link is to be asked with e now.
-func (k *reqLink) ask(e *Event) {
-	k.ev, k.rid, k.nonce, k.dec, k.took, k.tries, k.next = e, e.Rid, e.Nonce, true, false, 0, time.Now()
+// ask: the link is to be asked with e now, or once its relay is tried again (offFor).
+func (k *reqLink) ask(e *Event, off time.Duration) {
+	k.ev, k.rid, k.nonce, k.dec, k.took, k.tries, k.next = e, e.Rid, e.Nonce, true, false, 0, time.Now().Add(off)
+	k.unasked = off > 0
 }
 
 // askAgain asks the relay links whose time has come: those of one relay in one call.
@@ -301,7 +303,7 @@ func (r *request) askAgain() {
 				rest = append(rest, k)
 				continue
 			}
-			k.inflight, k.next = true, time.Time{}
+			k.inflight, k.unasked, k.next = true, false, time.Time{}
 			same, ls = append(same, k), append(ls, k.l)
 		}
 		// The send gets a copy of the run: the loop's goes on (a replay's new time).
@@ -327,6 +329,11 @@ func (r *request) relaySaid(k *reqLink) {
 	switch {
 	case k.ans.push == "sent":
 		k.waiting = true
+	case k.ans.off && r.mode == "shared":
+		// Its operator switched it off, maybe for minutes, and the window asks all along.
+		if at := time.Now().Add(relayPause + links.Jitter(time.Second)); at.Before(r.deadline) {
+			k.next = at
+		}
 	case k.ans.again():
 		k.tries++
 		if at := time.Now().Add(links.Jitter(min(time.Second<<min(k.tries, 4), pollBackoffMax))); at.Before(r.deadline) {
@@ -398,7 +405,7 @@ func (r *request) answers(all []relay.Answer) {
 // askAnew asks a relay link again whose answer id does not fit any more (reject): under a rid of its own from now on,
 // which is written down before.
 func (r *request) askAnew(k *reqLink, id string) {
-	k.ask(r.event(wire.RandHex(8), true, k.ev.WaitOv, false))
+	k.ask(r.event(wire.RandHex(8), true, k.ev.WaitOv, false), 0)
 	k.drop = &relay.Drop{Bell: r.bell, Link: k.l.ID, ID: id}
 	r.h.owing(r.h.Rid, func(o *owed) bool {
 		for n := range o.To {
@@ -411,8 +418,9 @@ func (r *request) askAnew(k *reqLink, id string) {
 	r.askAgain()
 }
 
-// lastWait is how long the relays are told that the time is over before the background goes on with it.
-var lastWait = 8 * time.Second
+// lastWait is how long the relays are told that the time is over before the background goes on with it; lastShort, where
+// none said that it sent the request: nobody has an answer for it, and an agent may stand still meanwhile (hidden).
+var lastWait, lastShort = 8 * time.Second, 2 * time.Second
 
 // lastCall tells the relays that the time is over, and hands use every answer that was given until then: one that use
 // takes ends it.
@@ -420,7 +428,11 @@ func (r *request) lastCall(use func(gotVerdict) bool) {
 	if r.bell == "" {
 		return
 	}
-	for end := time.Now().Add(lastWait); ; {
+	limit := lastWait
+	if !slices.ContainsFunc(r.links, func(k *reqLink) bool { return k.ev != nil && (k.waiting || k.ans.push == "sent") }) {
+		limit = min(limit, lastShort)
+	}
+	for end := time.Now().Add(limit); ; {
 		for g, ok := r.verdict(); ok; g, ok = r.verdict() {
 			if use(g) {
 				return
@@ -462,7 +474,7 @@ func (r *request) lastCall(use func(gotVerdict) bool) {
 
 // mayShow tells whether relay link k may show the request (if/relay-bell#ends).
 func (k *reqLink) mayShow() bool {
-	return k.ev != nil && (k.inflight || !k.took || k.lost || k.rejects > 0 || k.ans.mayShow())
+	return k.ev != nil && !k.unasked && (k.inflight || !k.took || k.lost || k.rejects > 0 || k.ans.mayShow())
 }
 
 // relaysOver writes down how the request ended for its relays, "": another hook does, with who may show it and what was
@@ -474,7 +486,8 @@ func (r *request) relaysOver(out string, from *reqLink) (due bool) {
 		// An alert, which stays while the agent's window asks.
 		return out != "" && out != inWindow && h.relayOver(h.Rid, out)
 	}
-	h.owing(h.Rid, func(o *owed) bool {
+	is := func(o *owed) bool {
+		due = false
 		o.Read, o.Sender = r.read, 0
 		if out != "" && (o.Why == "" || o.Why == inWindow) {
 			o.Why, o.Told = out, nil
@@ -502,6 +515,22 @@ func (r *request) relaysOver(out string, from *reqLink) (due bool) {
 			o.Rid = "" // nobody has it
 		}
 		return true
-	})
+	}
+	if _, ok := h.owing(h.Rid, is); !ok && (r.unwritten || sys.IsFile(h.owedFile(h.Rid))) {
+		// No later hook can read how it ended: this run says it (finish).
+		rid := r.rec.Rid
+		is(&r.rec)
+		r.rec.Rid, r.bare = rid, due
+	}
 	return due
+}
+
+// relaysUnused takes back that an answer was used: the agent did not get it.
+func (r *request) relaysUnused() {
+	was := func(o *owed) bool {
+		o.Why, o.By, o.ID, o.Told, o.Said = "", "", "", nil, ""
+		return true
+	}
+	was(&r.rec)
+	r.h.owing(r.h.Rid, was)
 }

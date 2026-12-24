@@ -370,6 +370,7 @@ func Ask(o AskOpts) int {
 	cancel()
 	// The ends go first, then the guard is told: a program killed between the two leaves
 	// both, and a second end changes nothing (if/relay-resolved#relay step 5).
+	h.carryOn()
 	h.flush()
 	if a.guard != nil {
 		_, _ = a.guard.WriteString("end\n")
@@ -805,9 +806,9 @@ func (h *Hook) askGuard(j *Job) {
 		a.Ev.TS = now
 	}
 	h.sendResults(to)
-	if h.relayOver(h.Rid, "gone") {
-		h.carry()
-	}
+	// (It may have written down how it ended, and said nothing.)
+	h.relayOver(h.Rid, "gone")
+	h.carry()
 }
 
 // guardFile tells whether a file the program named is a link file of this home.

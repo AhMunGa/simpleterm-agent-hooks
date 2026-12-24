@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/links"
@@ -146,11 +147,16 @@ func bellTexts(bs []Bell) (w []string) {
 // lets ring does.
 func (h *Hook) salt() string {
 	f := filepath.Join(h.StDir, "seat-salt")
-	for range 2 {
-		if s := sys.Line(f, 1); wire.IsHex(s, 32) {
+	for try := range 6 {
+		switch s := sys.Line(f, 1); {
+		case wire.IsHex(s, 32):
 			return s
-		}
-		if !sys.Claim(f, wire.RandHex(16)+"\n") {
+		case sys.Claim(f, wire.RandHex(16)+"\n"):
+		case !sys.IsFile(f):
+			return ""
+		case try < 4:
+			time.Sleep(20 * time.Millisecond) // another run writes it just now
+		default:
 			_ = sys.Replace(f, wire.RandHex(16)+"\n", 0o600) // not one of ours
 		}
 	}
@@ -206,6 +212,16 @@ func seatsKey(s *relay.Seats) string {
 	return k
 }
 
+// tookSeats tells whether a relay counts what went with a call: it does for a link that it served.
+func tookSeats(r relay.Reply) bool {
+	for _, v := range r.Links {
+		if v != "" && v != "limited" && v != "revoked" && v != "unauthorized" {
+			return r.Code == 200
+		}
+	}
+	return false
+}
+
 func (h *Hook) heard(url string, s *relay.Seats) {
 	if f := h.heardFile(url); s != nil && sys.Line(f, 1) != seatsKey(s) {
 		_ = sys.Write(f, seatsKey(s)+"\n")
@@ -239,21 +255,26 @@ func (h *Hook) seatsLater() {
 
 func (h *Hook) tellSeats() {
 	s, due := h.seatsDue()
+	var wg sync.WaitGroup
 	for _, same := range due {
-		r := relay.Tell(context.Background(), s, same, 5*time.Second)
-		h.log("seats n="+strconv.Itoa(len(s.Seats)), "link="+same[0].Short(), "http="+code3(r.Code))
-		for _, l := range same {
-			h.saidOf(l, r)
-		}
-		if r.Code == 200 {
-			h.heard(same[0].URL, s)
-		}
+		wg.Go(func() {
+			r := relay.Tell(context.Background(), s, same, h.inTime(5*time.Second))
+			h.log("seats n="+strconv.Itoa(len(s.Seats)), "link="+same[0].Short(), "http="+code3(r.Code))
+			for _, l := range same {
+				h.saidOf(l, r)
+			}
+			if tookSeats(r) {
+				h.heard(same[0].URL, s)
+			}
+		})
 	}
+	wg.Wait()
 }
 
 // TellSeats has a child of simpleterm-hook alerts set and state do that.
 func TellSeats() {
 	if h := New("notify", ""); h != nil {
+		h.refreshLinks()
 		h.seatsLater()
 		h.flush()
 	}

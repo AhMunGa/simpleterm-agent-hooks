@@ -78,10 +78,10 @@ type Reply struct {
 	Unread []Answer
 }
 
-// Again tells whether the same call is worth sending again: no answer, a limit, or a relay that stumbles. A switch that is
+// Again tells whether the same call is worth sending again: no answer or another's (a redirect), a limit, or a relay that stumbles. A switch that is
 // off (service-disabled, status-disabled) says so itself.
 func (r Reply) Again() bool {
-	return r.Code == 0 || r.Code == 408 || r.Code == 429 || (r.Code >= 500 && !r.Off())
+	return r.Code == 0 || (r.Code > 200 && r.Code < 400) || r.Code == 408 || r.Code == 429 || (r.Code >= 500 && !r.Off())
 }
 
 // Off tells whether the operator of the relay has switched off what was asked.

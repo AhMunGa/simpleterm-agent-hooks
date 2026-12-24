@@ -21,7 +21,10 @@ const (
 )
 
 // print writes the hook's answer to the agent.
-func (h *Hook) print(s string) { _, _ = os.Stdout.WriteString(s + "\n") }
+func (h *Hook) print(s string) error {
+	_, err := os.Stdout.WriteString(s + "\n")
+	return err
+}
 
 // --- a link's decision --------------------------------------------------------------
 

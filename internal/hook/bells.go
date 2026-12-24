@@ -71,7 +71,7 @@ const (
 func (h *Hook) owedFile(rid string) string { return h.run("rl." + rid) }
 
 // owes writes a record.
-func (h *Hook) owes(o owed) {
+func (h *Hook) owes(o owed) error {
 	b, err := json.Marshal(o)
 	if err == nil {
 		err = sys.Write(h.owedFile(o.Rid), string(b))
@@ -79,6 +79,7 @@ func (h *Hook) owes(o owed) {
 	if err != nil {
 		h.log("relay record rid="+o.Rid, "err="+cleanID(err.Error()))
 	}
+	return err
 }
 
 func readOwed(file string) (o owed, ok bool) {
@@ -87,7 +88,7 @@ func readOwed(file string) (o owed, ok bool) {
 }
 
 // owing changes record rid in one step: fn has it as it is now and says whether to keep the change; a record that it
-// leaves without a rid goes. false: there is none.
+// leaves without a rid goes. false: there is none, or it could not be written.
 func (h *Hook) owing(rid string, fn func(o *owed) bool) (o owed, ok bool) {
 	f := h.owedFile(rid)
 	if !sys.IsFile(f) {
@@ -103,10 +104,9 @@ func (h *Hook) owing(rid string, fn func(o *owed) bool) (o owed, ok bool) {
 	}
 	if o.Rid == "" {
 		_ = sys.Remove(f)
-	} else {
-		h.owes(o)
+		return o, true
 	}
-	return o, true
+	return o, h.owes(o) == nil
 }
 
 // sent tells whether somebody else sends it just now.
@@ -190,8 +190,14 @@ var (
 )
 
 // carry says every end there is. What no relay took goes on for ten minutes, by one process for the whole host; what is
-// left then, a later hook finds (carryOn). Said twice, an end changes nothing.
+// left then, a later hook finds (carryOn). Said twice, an end changes nothing. An agent that exits is held for one round
+// (inline), and not for long where a relay does not answer.
 func (h *Hook) carry() {
+	if h.leaving() {
+		h.leaveBy = time.Now().Add(h.inTime(4 * time.Second))
+		h.behind = h.carryRound() > 0
+		return
+	}
 	f, end := h.run("carry"), time.Now().Add(carryFor)
 	for h.carryRound() > 0 {
 		if !sys.Take(f, strconv.Itoa(selfPid()), func(p string) bool {
@@ -236,15 +242,19 @@ func (h *Hook) carryRound() (left int) {
 		if !o.due() {
 			continue
 		}
+		if h.leaving() && time.Until(h.leaveBy) < time.Second {
+			left++
+			continue
+		}
 		mine := false
-		o, ok = h.owing(rid, func(now *owed) bool {
+		o, _ = h.owing(rid, func(now *owed) bool {
 			if mine = now.due() && !busyWith(now.Teller, now.TellAt); mine {
 				now.Teller, now.TellAt = selfPid(), time.Now().Unix()
 			}
 			return mine
 		})
 		// Another one is at it: whether it lives to the end of that is seen in the next round.
-		if ok && o.due() && (!mine || !h.sayOver(&o, away)) {
+		if o.due() && (!mine || !h.sayOver(&o, away)) {
 			left++
 		}
 	}
@@ -303,7 +313,7 @@ func (h *Hook) sayOver(o *owed, away map[string]bool) bool {
 func (h *Hook) sayTo(o owed, to []relay.Shown) (took, answers bool) {
 	url, why := to[0].Link.URL, o.Why
 	for range 4 {
-		r := h.sayEnd(context.Background(), &o, to, carryLimit)
+		r := h.sayEnd(context.Background(), &o, to, h.inTime(carryLimit))
 		if r.Again() || r.Off() || failed(r) {
 			return false, r.Code != 0
 		}

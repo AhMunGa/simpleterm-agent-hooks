@@ -126,6 +126,9 @@ func OnEnd(fn func()) (stop func()) {
 // IgnoreHup does nothing here.
 func IgnoreHup() {}
 
+// KeepOnPipe: such a write fails here anyway.
+func KeepOnPipe() (stop func()) { return func() {} }
+
 // OnStop calls fn once when this process is asked to stop: Ctrl+C or Ctrl+Break, and the
 // console closing, the user logging off or the system shutting down (which Go reports as
 // SIGTERM; Windows ends the process a few seconds later).

@@ -211,7 +211,8 @@ var retrySleep = func(ctx context.Context, d time.Duration) bool {
 //	405, 413               refused for good: not tried again
 //	410 revoked            the same, and every link of the call is marked
 //	429 rate-limited       tried again
-//	503 service-disabled   not tried again; the links get nothing for relayPause (run/<id>.paused)
+//	503 service-disabled   the links get nothing for relayPause (run/<id>.paused); a request whose window asks meanwhile
+//	                       goes to them after that
 //	503 status-disabled    not tried again; the links get no status push for relayPause (run/<id>.status-paused), what
 //	                       waits for the person still goes
 //	no answer, 408, 5xx    tried again
@@ -224,6 +225,16 @@ func retryOK(code int) bool { return code == 0 || code == 408 || code >= 500 }
 // says nothing.
 const leaveWait = 2 * time.Second
 
+func (h *Hook) leaving() bool { return !h.leaveBy.IsZero() }
+
+// inTime is limit, but no longer than an agent that exits is held.
+func (h *Hook) inTime(limit time.Duration) time.Duration {
+	if h.leaving() {
+		return min(limit, max(time.Until(h.leaveBy), time.Second))
+	}
+	return limit
+}
+
 // retryMin is the least time a retry needs left before the post's limit to be worth trying.
 const retryMin = time.Second
 
@@ -233,7 +244,7 @@ func (h *Hook) post(ctx context.Context, l *links.Link, ev, body string, limit t
 	if limit <= 0 || limit > 5*time.Second {
 		limit = 5 * time.Second
 	}
-	if h.leaving {
+	if h.leaving() {
 		limit = min(limit, leaveWait)
 	}
 	code, resp := l.Do(ctx, "POST", "/v1/ingest", body, limit, 4096)
@@ -298,7 +309,7 @@ func (h *Hook) loadLink(file string) *links.Link {
 // relayPause is how long a relay link that answered 503 service_disabled is not sent to: its
 // operator turned relay pushes off, and an event meanwhile would only be refused again. The
 // relay reads that switch about a minute late.
-const relayPause = 60 * time.Second
+var relayPause = 60 * time.Second
 
 // statusEvent tells whether a relay's status switch refuses event ev: the kinds a device may
 // mute.
@@ -329,12 +340,18 @@ func (h *Hook) relayOff(l *links.Link) {
 }
 
 // relayIsOff tells whether relay link l answered service_disabled within relayPause.
-func (h *Hook) relayIsOff(l *links.Link) bool {
+func (h *Hook) relayIsOff(l *links.Link) bool { return h.offFor(l) > 0 }
+
+// offFor is how long it is still left alone for that.
+func (h *Hook) offFor(l *links.Link) time.Duration {
 	if l.Tunnel {
-		return false
+		return 0
 	}
 	a, ok := sys.Age(h.run(l.ID + ".paused"))
-	return ok && a > -time.Minute && a < relayPause
+	if !ok || a <= -time.Minute || a >= relayPause {
+		return 0
+	}
+	return min(relayPause-a, relayPause)
 }
 
 func (h *Hook) loadLinks() (tunnels, relays []*links.Link) {

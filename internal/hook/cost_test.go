@@ -473,8 +473,9 @@ func (d *disabledRelay) hits(path string) int {
 	return d.n[path]
 }
 
-// A relay's 503 service_disabled is not tried again, ends a wait on it at once, and the link
-// is left alone for a minute; any other 503 is tried again as before.
+// A relay's 503 service_disabled is not tried again, and the link is left alone for a minute; any other 503 is tried again
+// as before. A wait on it ends at once where the agent asks in its own window only after the hook; elsewhere the request
+// goes there once that minute is over, one that began in it too.
 func TestServiceDisabled(t *testing.T) {
 	noWaits(t)
 	for _, word := range []string{"service-disabled"} {
@@ -503,7 +504,7 @@ func TestServiceDisabled(t *testing.T) {
 	}
 	t.Run("a request that waits", func(t *testing.T) {
 		d := newDisabled(t, "service-disabled")
-		r, _, cancel := routeRequest(t, "shared", nil)
+		r, _, cancel := routeRequest(t, "hidden", nil)
 		defer cancel()
 		costLink(t, r.h, idR, d.URL, false, false)
 		l, _ := links.Load(r.h.Links[0], r.h.runDir())
@@ -512,6 +513,57 @@ func TestServiceDisabled(t *testing.T) {
 			t.Errorf("%+v %v %s after %v, %d asked", c, from, out, took, d.hits("/v1/ingest"))
 		}
 	})
+	for _, began := range []string{"before", "after"} {
+		t.Run("switched off for a moment, asked "+began, func(t *testing.T) {
+			was := relayPause
+			relayPause = 400 * time.Millisecond
+			t.Cleanup(func() { relayPause = was })
+			s := newRelayScript(t, reply{503, "service-disabled"}, reply{200, ""})
+			r, _, cancel := routeRequest(t, "shared", nil)
+			defer cancel()
+			l := costLink(t, r.h, idR, s.URL, false, false)
+			k, want := &reqLink{l: l}, 2
+			if began == "after" {
+				// It heard so from another request a moment ago.
+				r.h.relayOff(l)
+				want = 1
+				s.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+					b, _ := io.ReadAll(q.Body)
+					s.mu.Lock()
+					s.paths = append(s.paths, q.URL.Path)
+					s.mu.Unlock()
+					_, _ = io.WriteString(w, saidSent(b))
+				})
+			}
+			r.links, r.deadline = []*reqLink{k}, time.Now().Add(4*time.Second)
+			r.askRelays(route{}, "")
+			if began == "after" && (s.n() != 0 || k.mayShow()) {
+				t.Error("asked while it is off, or taken for one that shows it")
+			}
+			for end := time.Now().Add(3 * time.Second); time.Now().Before(end) && !k.waiting; {
+				r.askAgain()
+				select {
+				case d := <-r.replays:
+					r.replayDone(d)
+				case <-time.After(20 * time.Millisecond):
+				}
+				if r.answerable(true) != 1 {
+					t.Fatal("the hook gave up on it")
+				}
+			}
+			n := 0
+			s.mu.Lock()
+			for _, p := range s.paths {
+				if p == "/v1/ingest" {
+					n++
+				}
+			}
+			s.mu.Unlock()
+			if !k.waiting || n != want {
+				t.Errorf("waiting %v after %d calls, want %d", k.waiting, n, want)
+			}
+		})
+	}
 	t.Run("a tunnel", func(t *testing.T) {
 		d := newDisabled(t, "service-disabled")
 		h, l := retryHome(t, d.URL, true)

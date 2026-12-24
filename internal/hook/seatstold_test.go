@@ -1,10 +1,17 @@
 package hook
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/relay"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
 )
@@ -149,5 +156,107 @@ func TestNoSeat(t *testing.T) {
 	e.TS = "1"
 	if took := h.relayAlert(e, h.relayLinks()); took != 0 {
 		t.Errorf("an alert nobody was told of counts as taken: %d", took)
+	}
+}
+
+// The app's own calls tell them too: they start with no links in hand.
+func TestSeatsToldByTheApp(t *testing.T) {
+	runJobsHere(t)
+	r, h := newFake(t), seatRun(t)
+	seatProcs(t, func(int) string { return "codex" }, func() int { return 0 })
+	costLink(t, h, idR, r.URL, false, false)
+	putSeat(h, seat{agent: "codex", sid: "s2", pid: 7, marker: "-", seen: time.Now().Unix(), at: time.Now().Unix(), sign: tabid.Person})
+	for _, want := range []int{1, 1} {
+		if TellSeats(); len(r.got("/v1/seats")) != want {
+			t.Errorf("told %d times, want %d", len(r.got("/v1/seats")), want)
+		}
+	}
+	_ = sys.Remove(h.run(liveName("codex", "s2", 7)))
+	if TellSeats(); len(r.got("/v1/seats")) != 2 || len(r.calls("/v1/seats")[1].Seats) != 0 {
+		t.Errorf("killed: %+v", r.calls("/v1/seats"))
+	}
+}
+
+// A call that no link of it was served by told nothing: it is due still.
+func TestSeatsNotTaken(t *testing.T) {
+	for said, want := range map[string]bool{"sent": true, "taken": true, "no-seat": true, "limited": false, "revoked": false, "unauthorized": false, "": false} {
+		if got := tookSeats(relay.Reply{Code: 200, Links: map[string]string{idR: said, idR2: "limited"}}); got != want {
+			t.Errorf("%q: %v", said, got)
+		}
+	}
+}
+
+// Relays are asked side by side, and each call looks who lives here: with the machine's own process table.
+func TestSeatsSideBySide(t *testing.T) {
+	h := seatRun(t)
+	t.Setenv("SIMPLETERM_HOOK_TEST_RELAY_LEVEL", "")
+	for k, pid := range []int{os.Getpid(), os.Getppid(), 1} {
+		putSeat(h, seat{agent: "codex", sid: "c" + strconv.Itoa(k), pid: pid, marker: "-", seen: h.Now, at: h.Now, sign: tabid.Person})
+	}
+	h.look()
+	var wg sync.WaitGroup
+	for range 8 {
+		c := *h
+		wg.Go(func() {
+			if c.seatsOf(&Event{Ev: "permission"}) == nil {
+				_ = c.bells()
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// An agent that exits is not held up by a relay that does not answer: one round, and what is left is for a child.
+func TestLeavingIsShort(t *testing.T) {
+	hang := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+	}))
+	t.Cleanup(hang.Close)
+	for name, c := range map[string]struct {
+		url  string
+		most time.Duration
+	}{"refused": {closedURL(t), time.Second}, "no answer": {hang.URL, 6 * time.Second}} {
+		t.Run(name, func(t *testing.T) {
+			h := costRun(t)
+			defer func() {
+				if h.limit != nil {
+					h.limit.Stop()
+				}
+			}()
+			for n, id := range []string{idR, idR2} {
+				rid := strings.Repeat(strconv.Itoa(n+1), 16)
+				f := costLink(t, h, id, c.url, false, false).File
+				_ = h.owes(owed{Rid: rid, To: []owe{{File: f, ID: id, Rid: rid, May: true}}, Until: time.Now().Unix(), Why: "terminal"})
+			}
+			h.later(Job{Kind: "results"})
+			began := time.Now()
+			h.inline()
+			if took := time.Since(began); took > c.most {
+				t.Errorf("held for %v", took)
+			}
+			if len(h.jobs) != 1 || h.jobs[0].Kind != "results" || h.jobs[0].H.leaving() {
+				t.Errorf("left for a child: %+v", h.jobs)
+			}
+		})
+	}
+}
+
+// Where nothing can be written down the run itself says how it ended, once the agent has its answer.
+func TestEndUnwritten(t *testing.T) {
+	ra := newFake(t)
+	r, k, cancel := routeRequest(t, "shared", map[string]*fakeLink{"ra": ra})
+	defer cancel()
+	if err := os.Mkdir(r.h.owedFile(r.h.Rid), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r.askRelays(route{}, "")
+	r.replayDone(<-r.replays)
+	if !k["ra"].waiting {
+		t.Fatal("not asked")
+	}
+	r.finish("terminal", nil, "")
+	if c := ra.calls("/v1/end"); len(c) != 1 || c[0].Why != "terminal" || c[0].Rid != k["ra"].rid {
+		t.Errorf("its end: %+v", c)
 	}
 }

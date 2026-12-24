@@ -284,10 +284,12 @@ them, else it asks every 3 seconds, after a minute every 10. How the request end
   `rid`, which the relay takes once. Any other 4xx says the same again and is not repeated, nor is an SSH tunnel (its port
   may be another program's by then).
 - **A relay that is away holds nobody up.** Where the agent asks in its own window only after the hook (Codex,
-  Antigravity CLI), the hook gives up when no link has the request after 10 seconds.
-- **When the time is over** the hook tells the relay so, for 8 seconds at most: an answer you gave until then still counts.
+  Antigravity CLI), the hook gives up when no link has the request after 10 seconds. As an agent exits, it is held for 8
+  seconds at most, and by a relay that does not answer for 4; the rest is said later.
+- **When the time is over** the hook tells the relay so, for 8 seconds at most, or 2 where no link had the request: an
+  answer you gave until then still counts.
 - **What the relay's operator switched off.** A 503 `service-disabled` sends that relay's links nothing for a minute
-  (`run/<link id>.paused`). A 503 `status-disabled` (`done`, `error`, `info`, `notify` alone) keeps only those back for a
+  (`run/<link id>.paused`); a request that the agent asks in its own window meanwhile goes to them after that. A 503 `status-disabled` (`done`, `error`, `info`, `notify` alone) keeps only those back for a
   minute (`run/<link id>.status-paused`): approvals, questions and sign-ins still go. A link the relay says is `revoked` is
   used no more.
 

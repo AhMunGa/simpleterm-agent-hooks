@@ -247,6 +247,30 @@ func TestUsedBeforeGiven(t *testing.T) {
 	_ = wr.Close()
 }
 
+// An answer that the agent did not take was not used, whatever was written down before: it closed the pipe.
+func TestAnswerNotTaken(t *testing.T) {
+	ra := newFake(t)
+	ra.decide = "allow"
+	h := costRun(t)
+	t.Setenv("SIMPLETERM_HOOK_TEST_BELL", strings.Repeat("be", 32))
+	costLink(t, h, idR, ra.URL, false, false)
+	h.Tool, h.Ev = "Bash", evAsk
+	asEvent(h, "permission", false)
+	rd, wr, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = rd.Close()
+	old := os.Stdout
+	os.Stdout = wr
+	defer func() { os.Stdout = old }()
+	h.wait("permission", "shared")
+	_ = wr.Close()
+	if o, ok := readOwed(h.owedFile(h.Rid)); !ok || o.Why == "" || o.Why == "applied" || o.By != "" || o.ID != "" {
+		t.Errorf("written down: %+v", o)
+	}
+}
+
 const testRid = "0123456789abcdef"
 
 // An end is said by one at a time, however many come by, and a window's once: it stands for hours.

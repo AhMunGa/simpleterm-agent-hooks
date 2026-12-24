@@ -33,7 +33,9 @@ type reqLink struct {
 	drop  *relay.Drop // the answer that this asking refuses
 	next  time.Time   // when it is asked again, zero: not
 	tries int
-	lost  bool // a try got no answer: it may show the request
+	// unasked: its relay was switched off when the request began, and it was not tried yet.
+	unasked bool
+	lost    bool // a try got no answer: it may show the request
 }
 
 type gotVerdict struct {
@@ -75,6 +77,9 @@ type request struct {
 	usedID string          // the one that was used
 	told   []string        // the relays that took a window (lastCall)
 	due    bool            // an end is still to be said to relays
+	rec    owed            // what was to be written down of it (askRelays)
+	// unwritten: it could not be; bare: nor how it ended, so this run says that itself (finish).
+	unwritten, bare bool
 }
 
 // stopped tells whether the agent ended this wait: it signalled the program, or ended the
@@ -171,13 +176,22 @@ func (h *Hook) wait(ev, mode string) {
 	// bridge when its prompt was answered): print nothing, leave the decision to it.
 	stop := sys.OnEnd(cancel)
 	defer stop()
+	// An agent that is gone is an error of the write then, and not this run's end (print).
+	defer sys.KeepOnPipe()()
 	go r.watch(cancel)
 	// The first look at the agent's window, before anything is sent: a link can take
 	// seconds to answer, and an answer at the terminal in that time would leave no look
 	// with the window open.
 	r.w.answered()
 	for _, f := range h.Links {
-		if l := h.loadLink(f); l != nil {
+		l := h.loadLink(f)
+		if l == nil && r.mode == "shared" {
+			// One whose relay is switched off is tried again while the window asks (if/relay-bell#hook).
+			if off, _ := links.Load(f, h.runDir()); off != nil && h.relayIsOff(off) {
+				l = off
+			}
+		}
+		if l != nil {
 			r.links = append(r.links, &reqLink{l: l})
 		}
 	}
@@ -210,7 +224,12 @@ func (h *Hook) wait(ev, mode string) {
 		if s := h.agent().give(h, c); s != "" {
 			r.relaysOver("applied", from)
 			h.answer()
-			h.print(s)
+			if h.print(s) != nil {
+				_, _, out = r.ended()
+				r.relaysUnused()
+				r.finish(out, nil, "")
+				return
+			}
 			h.log("permission", c.act)
 			r.finish("applied", from, c.act)
 			return
@@ -680,6 +699,9 @@ func (r *request) finish(out string, from *reqLink, act string) {
 			r.keep()
 		}
 		to = r.ends(out, from, act)
+	}
+	if due && r.bare {
+		due = !r.h.sayOver(&r.rec, map[string]bool{})
 	}
 	if len(to) > 0 || due {
 		r.h.later(Job{Kind: "results", To: to})

@@ -9925,8 +9925,6 @@ def t_v2_tab(s):
                      "env": {"NOTE": "x\nLC_SIMPLETERM_TAB=" + MK_C, "LC_SIMPLETERM_TAB": MK_B, "PATH": "/usr/bin"}, "fd": {0: "/dev/pts/2"}}}
         case("tb-cx-linux", {}, {"st": "a", "tm": MK_B}, linux=lcx, **cx)
         case("tb-cx-linux-unbound", {}, {"st": "c", "why": "daemon", "n": 2, "cl": [MK_A, MK_B]}, linux=lcx, **cx)
-        # Every session at all: a relay link gets their dones at the program's own default too.
-        al_all(s, *[(HOOK_APP.get(agent, agent), sid) for sid, agent, *_ in cases])
         for sid, agent, inp, env, *_ in cases:
             s.run(agent, inp, env)
 
@@ -12876,6 +12874,24 @@ def t_admin(s):
             and a["values"] == {"claude_wait": "60", "usage_ask": "off"}
             and "sha256" not in a["conf"] and a["alerts"]["exists"] is True and "alertsDefault" not in a
             and a["setup"] == {"on": True} and "poll_wait" not in a["settings"], out[:600])
+    # What the user picks or writes in the app the relay hears at once, and what ended by itself as the app connects (if/relay-seats#told).
+    told = lambda: [r["body"]["seats"] for r in s.records("/v1/seats")]
+    s.run("codex", json.dumps({"session_id": "adm1", "cwd": "/w", "hook_event_name": "SessionStart", "source": "startup"}), {"SIMPLETERM_HOOK_TEST": "1"})
+    admin("alerts", "set", body={"wrote": [{"agent": "codex", "sid": "adm1", "marker": "-"}]})
+    wait_for(lambda: len(told()) >= 1, 15)
+    s.settle("the first word")
+    admin("alerts", "set", body={"set": [{"agent": "codex", "sid": "adm1", "marker": "-", "level": "all", "chosen": 1793231000}]})
+    wait_for(lambda: len(told()) >= 2, 15)
+    s.settle("the pick")
+    admin("state")
+    s.settle("nothing new")
+    for f in (st / "run").glob("live.codex.*"):
+        f.unlink()
+    admin("state")
+    wait_for(lambda: len(told()) >= 3, 15)
+    s.settle("it is gone")
+    got = [[x["chosen"] for x in t] for t in told()]
+    s.check("admin: the relay hears of a session written to in the app, of a pick, and of one that is gone", got == [[0], [1793231000], []], str(told())[:500])
     rc, a, out = admin("link", "rm", body={"linkIds": [LINK_A["id"], LINK_B["id"]]})
     s.check("admin: link rm", rc == 0 and a["removed"] == [LINK_A["id"]] and a["absent"] == [LINK_B["id"]] and not p.exists(), out[:300])
 

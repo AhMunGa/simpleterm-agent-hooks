@@ -107,7 +107,8 @@ type Hook struct {
 	askReport usage.Report
 	answered  int32       // atomic: the agent has its answer (Antigravity always gets one)
 	limit     *time.Timer // ends the run (guard)
-	leaving   bool        // the agent is exiting and waits for this run (inline)
+	leaveBy   time.Time   // the agent is exiting and waits for this run until then (inline)
+	behind    bool        // what is owed was not all taken by then (carry)
 	tail      string
 	tailRead  bool // tail holds the end of the agent's record (recTail)
 	mdlRead   bool // Mdl and Eff are filled (modelInfo)

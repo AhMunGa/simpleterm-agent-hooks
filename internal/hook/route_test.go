@@ -128,7 +128,11 @@ func (f *fakeLink) serve(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(500)
 			return
 		}
-		_, _ = io.WriteString(w, "{\"ok\":true,\"links\":{}}")
+		took := map[string]string{}
+		for _, l := range call.Links {
+			took[l.ID] = "taken"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "links": took})
 	case "/v1/decision":
 		if decide == "" {
 			select {
