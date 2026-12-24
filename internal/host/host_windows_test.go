@@ -161,3 +161,24 @@ func TestStats(t *testing.T) {
 		t.Errorf("%.2f busy with one of %s processors at work", busy, theirs[7])
 	}
 }
+
+// Both ways to the memory's lists say the same.
+func TestMemoryLists(t *testing.T) {
+	began := time.Now()
+	modified, standby, ok := memoryLists()
+	quick := time.Since(began)
+	began = time.Now()
+	m, s, has := memoryCounters()
+	t.Logf("asked: %v in %v; counted: %v in %v", ok, quick, has, time.Since(began))
+	if !has {
+		t.Fatal("no counters")
+	}
+	if !ok {
+		t.Skip("not an administrator")
+	}
+	t.Logf("modified %d and %d, standby %d and %d (MB)", modified>>20, m>>20, standby>>20, s>>20)
+	near := func(a, b, within uint64) bool { return max(a, b)-min(a, b) <= within }
+	if !near(standby, s, s/10+64<<20) || !near(modified, m, m/2+256<<20) {
+		t.Error("they differ")
+	}
+}
