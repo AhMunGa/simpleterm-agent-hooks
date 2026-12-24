@@ -247,6 +247,62 @@ func TestUsedBeforeGiven(t *testing.T) {
 	_ = wr.Close()
 }
 
+// Agent and hook were killed over a request at once, or the host started again. Whoever comes by next says how it ended,
+// once its time is over: another session's hook, or the app that reads the host. Nobody says anything of what may live.
+func TestKilledTogether(t *testing.T) {
+	runJobsHere(t)
+	wasAlive, wasBooted := alive, booted
+	t.Cleanup(func() { alive, booted = wasAlive, wasBooted })
+	const dead, lives = 1<<30 + 1, 1<<30 + 2 // no process has these, this one neither
+	alive = func(pid int) bool { return pid == lives || pid == os.Getpid() }
+	killed := owed{Rid: testRid, Bell: strings.Repeat("be", 32), Until: time.Now().Add(-2 * time.Minute).Unix(), Sender: dead, Agent: dead + 9, Host: hostName()}
+	for name, c := range map[string]struct {
+		is    func(o *owed)
+		again bool // the host started again
+		want  string
+	}{
+		"both are gone":            {func(*owed) {}, false, "gone"},
+		"the agent lives":          {func(o *owed) { o.Agent = lives }, false, ""},
+		"the hook lives":           {func(o *owed) { o.Sender = lives }, false, ""}, // its machine slept
+		"its time is not over":     {func(o *owed) { o.Until = time.Now().Unix() - 10 }, true, ""},
+		"nothing tells of it":      {func(o *owed) { o.Agent = 0 }, false, ""},
+		"the host started again":   {func(o *owed) { o.Agent, o.Sender = 0, lives }, true, "gone"},
+		"it is of another machine": {func(o *owed) { o.Host = "another" }, true, ""},
+		"an alert":                 {func(o *owed) { o.Bell = "" }, true, ""},
+		"the answer was used":      {func(o *owed) { o.Why, o.By, o.ID = "applied", idR, strings.Repeat("ab", 16) }, false, "applied"},
+	} {
+		for _, by := range []string{"a later hook", "the app"} {
+			t.Run(name+", "+by, func(t *testing.T) {
+				booted = func() time.Time { return time.Now().Add(-time.Hour) }
+				r, h := newFake(t), costRun(t)
+				o := killed
+				o.To = []owe{{File: costLink(t, h, idR, r.URL, false, false).File, ID: idR, Rid: testRid}}
+				c.is(&o)
+				_ = h.owes(o)
+				if c.again {
+					booted = func() time.Time { return time.Now().Add(time.Minute) }
+				}
+				if by == "the app" {
+					TellSeats()
+				} else {
+					h.carryOn()
+					h.flush()
+				}
+				e := r.calls("/v1/end")
+				if c.want == "" {
+					if len(e) != 0 {
+						t.Errorf("said %+v", e)
+					}
+					return
+				}
+				if len(e) != 1 || e[0].Why != c.want || e[0].Rid != testRid || sys.IsFile(h.owedFile(testRid)) {
+					t.Fatalf("said %+v, want %s, record there %v", e, c.want, sys.IsFile(h.owedFile(testRid)))
+				}
+			})
+		}
+	}
+}
+
 // An answer that the agent did not take was not used, whatever was written down before: it closed the pipe.
 func TestAnswerNotTaken(t *testing.T) {
 	ra := newFake(t)

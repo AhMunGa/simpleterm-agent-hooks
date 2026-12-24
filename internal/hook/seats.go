@@ -271,11 +271,13 @@ func (h *Hook) tellSeats() {
 	wg.Wait()
 }
 
-// TellSeats has a child of simpleterm-hook alerts set and state do that.
+// TellSeats has a child of simpleterm-hook alerts set and state do that, and say what earlier hooks still owe: nobody else
+// comes by on a host that started again until an agent runs there.
 func TellSeats() {
 	if h := New("notify", ""); h != nil {
 		h.refreshLinks()
 		h.seatsLater()
+		h.carryOn()
 		h.flush()
 	}
 }

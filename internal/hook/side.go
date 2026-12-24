@@ -264,7 +264,7 @@ func (r *request) askRelays(rt route, waitOv string) {
 	}
 	r.bell = newBell()
 	e := r.event(h.Rid, true, waitOv, rt.fast)
-	o := owed{Rid: h.Rid, Bell: r.bell, Until: r.deadline.Unix(), Sender: selfPid()}
+	o := owed{Rid: h.Rid, Bell: r.bell, Until: r.deadline.Unix(), Sender: selfPid(), Agent: r.pid, Host: hostName()}
 	for _, k := range left {
 		k.ask(e, h.offFor(k.l))
 		o.To = append(o.To, owe{File: k.l.File, ID: k.l.ID, Rid: k.rid})

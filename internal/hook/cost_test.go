@@ -518,7 +518,11 @@ func TestServiceDisabled(t *testing.T) {
 			was := relayPause
 			relayPause = 400 * time.Millisecond
 			t.Cleanup(func() { relayPause = was })
-			s := newRelayScript(t, reply{503, "service-disabled"}, reply{200, ""})
+			said := []reply{{503, "service-disabled"}, {200, ""}}
+			if began == "after" {
+				said = said[1:]
+			}
+			s := newRelayScript(t, said...)
 			r, _, cancel := routeRequest(t, "shared", nil)
 			defer cancel()
 			l := costLink(t, r.h, idR, s.URL, false, false)
@@ -533,13 +537,6 @@ func TestServiceDisabled(t *testing.T) {
 				if got := r.h.linksFor(r.patient()); len(got) != 1 || got[0].l.ID != l.ID {
 					t.Fatalf("the request leaves the link out: %+v", got)
 				}
-				s.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
-					b, _ := io.ReadAll(q.Body)
-					s.mu.Lock()
-					s.paths = append(s.paths, q.URL.Path)
-					s.mu.Unlock()
-					_, _ = io.WriteString(w, saidSent(b))
-				})
 			}
 			r.links, r.deadline = []*reqLink{k}, time.Now().Add(4*time.Second)
 			r.askRelays(route{}, "")
