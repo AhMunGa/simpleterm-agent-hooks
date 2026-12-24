@@ -23,7 +23,7 @@ func newEars() (ears, error) {
 
 func (e *streams) deep() bool            { return true }
 func (e *streams) drop(string)           {}
-func (e *streams) crowded() bool         { return false }
+func (e *streams) roomier() bool         { return false }
 func (e *streams) heard() <-chan []sound { return e.out }
 
 func (e *streams) add(dir string) error {
@@ -42,7 +42,7 @@ func (e *streams) add(dir string) error {
 		}
 	})
 	if err != nil {
-		return errSystem
+		return errFiles
 	}
 	e.open = append(e.open, s)
 	return nil

@@ -27,11 +27,14 @@ const (
 // inotify is one instance, with a watch for each folder. Its watches are taken from the user's
 // own limit, which their editors need too.
 type inotify struct {
-	fd    int
-	f     *os.File
-	limit int
-	out   chan []sound
-	done  chan struct{}
+	fd   int
+	f    *os.File
+	age  age
+	out  chan []sound
+	done chan struct{}
+
+	granted int // how many folders it may listen to before it asks for more
+	refused int // how many it had when it got no more
 
 	mu   sync.Mutex
 	dirs map[int32]string
@@ -40,10 +43,16 @@ type inotify struct {
 
 // use is what a user has of inotify.
 type use struct {
-	ours      int // folders other runs of this program listen to
-	before    int // those of them that began before this one
-	all       int // all folders
+	others    []run // other runs of this program
+	all       int   // folders all programs listen to
 	instances int
+}
+
+// run is another run of this program.
+type run struct {
+	age     age
+	folders int
+	begins  bool // not long ago: it may still be on its way through its folders
 }
 
 // limits are what a user may have: folders and instances. Tests set them.
@@ -62,18 +71,39 @@ var limits = func() (int, int) {
 // allowed is how many folders all runs of this program may listen to together.
 func allowed(folders int) int { return min(folders/4, maxFolders) }
 
-// room is how many folders this run may listen to: what the others of its kind leave of their
-// share (one for each Git screen of each device), and half of what is free at most.
-func (u use) room() int {
+const (
+	// few folders may each run listen to outside of the share: a git folder, a small work tree.
+	few = 64
+	// many is how many it asks for at once at most, after ever more of them.
+	many = 1000
+)
+
+func batch(held int) int { return min(max(held, few), many) }
+
+// room is how many folders a run that holds some may listen to more: what the others of its kind leave
+// of their share (one for each Git screen of each device), and half of what is free at most. Runs that
+// begin together count one another before each batch and leave room for the others' next one, so that
+// together they never hold more than the share.
+func (u use) room(held int) int {
 	folders, instances := limits()
 	if u.instances > instances/2 {
 		return 0
 	}
-	return max(0, min(allowed(folders)-u.ours, (folders-u.all)/2))
+	share := allowed(folders) - held
+	for _, r := range u.others {
+		share -= r.folders
+		if r.begins {
+			share -= batch(r.folders)
+		}
+	}
+	return max(0, min(max(share, few-held), (folders-u.all)/2))
 }
 
-// age orders processes by when they began.
+// age orders processes by when they began, in hundredths of a second.
 type age struct{ ticks, pid int }
+
+// begins is how long a run counts as one that may still be on its way.
+const begins = 1000
 
 func ageOf(pid int) age {
 	b, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
@@ -92,7 +122,10 @@ func (a age) before(b age) bool { return a.ticks < b.ticks || a.ticks == b.ticks
 func inUse() use {
 	var u use
 	self := os.Getpid()
-	me := ageOf(self)
+	b, _ := os.ReadFile("/proc/uptime")
+	up, _, _ := strings.Cut(string(b), " ")
+	seconds, _ := strconv.ParseFloat(up, 64)
+	now := int(seconds * 100)
 	ps, _ := os.ReadDir("/proc")
 	for _, p := range ps {
 		pid, err := strconv.Atoi(p.Name())
@@ -117,10 +150,8 @@ func inUse() use {
 		u.all += folders
 		if folders > 0 && pid != self {
 			if name, _ := os.ReadFile(dir + "/comm"); strings.TrimSpace(string(name)) == ownName {
-				u.ours += folders
-				if ageOf(pid).before(me) {
-					u.before += folders
-				}
+				a := ageOf(pid)
+				u.others = append(u.others, run{a, folders, now-a.ticks < begins})
 			}
 		}
 	}
@@ -131,7 +162,7 @@ func inUse() use {
 var ownName = "simpleterm-hook"
 
 func newEars() (ears, error) {
-	room := inUse().room()
+	room := min(few, inUse().room(0))
 	if room == 0 {
 		return nil, errLimit
 	}
@@ -142,7 +173,7 @@ func newEars() (ears, error) {
 		}
 		return nil, errSystem
 	}
-	e := &inotify{fd: fd, f: os.NewFile(uintptr(fd), "inotify"), limit: room, out: make(chan []sound),
+	e := &inotify{fd: fd, f: os.NewFile(uintptr(fd), "inotify"), granted: room, age: ageOf(os.Getpid()), out: make(chan []sound),
 		done: make(chan struct{}), dirs: map[int32]string{}, ids: map[string]int32{}}
 	go e.read()
 	return e, nil
@@ -157,24 +188,54 @@ func (e *inotify) count() int {
 func (e *inotify) deep() bool            { return false }
 func (e *inotify) heard() <-chan []sound { return e.out }
 
-// crowded: those that began at the same moment did not see each other. The ones that began last step
-// back, and not all of them.
-func (e *inotify) crowded() bool {
-	folders, _ := limits()
-	return inUse().before+e.count() > allowed(folders)
+// yield is how long a run that finds no room waits for each that began after it: that one gives way
+// first, and leaves its room to the others.
+const yield = 100 * time.Millisecond
+
+// grant asks for a batch of folders more, before they are taken.
+func (e *inotify) grant(held int) error {
+	for began := time.Now(); ; time.Sleep(pause) {
+		u := inUse()
+		if want := batch(held); u.room(held) >= want {
+			e.granted = held + want
+			return nil
+		}
+		younger := 0
+		for _, r := range u.others {
+			if e.age.before(r.age) {
+				younger++
+			}
+		}
+		if time.Since(began) >= time.Duration(younger)*yield {
+			return errLimit
+		}
+	}
+}
+
+func (e *inotify) roomier() bool {
+	held := e.count()
+	return inUse().room(held) >= e.refused-held+batch(e.refused)
 }
 
 func (e *inotify) add(dir string) error {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	if _, has := e.ids[dir]; has {
+	_, has := e.ids[dir]
+	held := len(e.dirs)
+	e.mu.Unlock()
+	if has {
 		return nil
 	}
-	if len(e.dirs) >= e.limit {
-		return errLimit
+	if held >= e.granted {
+		if err := e.grant(held); err != nil {
+			e.refused = held
+			return err
+		}
 	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	wd, err := syscall.InotifyAddWatch(e.fd, dir, heardBits)
 	if errors.Is(err, syscall.ENOSPC) {
+		e.refused = held
 		return errLimit
 	}
 	if err != nil {
@@ -198,6 +259,10 @@ func (e *inotify) drop(dir string) {
 			delete(e.ids, d)
 			delete(e.dirs, id)
 		}
+	}
+	// What it let go of is another's.
+	if held := len(e.dirs); held+many < e.granted {
+		e.granted = max(held, few)
 	}
 }
 

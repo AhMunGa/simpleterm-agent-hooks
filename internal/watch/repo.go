@@ -220,7 +220,8 @@ func (r *repo) exceptions(ctx context.Context) (map[string]bool, bool) {
 	kept := map[string]bool{}
 	for _, f := range words(out) {
 		kept[f] = true
-		for _, d := range above(f) {
+		// With f itself when it is a folder: a repository that is tracked as one.
+		for _, d := range above(f + "/x") {
 			kept[d] = false
 		}
 	}

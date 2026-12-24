@@ -56,7 +56,7 @@ func newEars() (ears, error) {
 
 func (e *changes) deep() bool            { return true }
 func (e *changes) drop(string)           {}
-func (e *changes) crowded() bool         { return false }
+func (e *changes) roomier() bool         { return false }
 func (e *changes) heard() <-chan []sound { return e.out }
 
 func (e *changes) close() {
@@ -139,7 +139,7 @@ func (e *changes) add(dir string) error {
 	f := &folder{e: e, dir: dir, h: h, stop: make(chan struct{}), ended: make(chan struct{})}
 	if f.lock = f.newOplock(); f.lock == nil {
 		_ = syscall.CloseHandle(h)
-		return errSystem
+		return errFiles
 	}
 	e.mu.Lock()
 	e.folders = append(e.folders, f)

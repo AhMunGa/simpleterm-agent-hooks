@@ -60,7 +60,9 @@ type watcher struct {
 
 	next time.Time // not learned anew before
 	held time.Time // git is at work: looked at again then
-	many time.Time // whether there are too many runs is looked at once more then
+
+	short bool      // there was no room for all of the work tree
+	tried time.Time // to find some
 
 	old    map[string]*echo // paths the app was told of, and git was not at work since
 	repeat map[string]*echo // those that changed again
@@ -126,6 +128,9 @@ type doubt struct {
 // hear of it and so sets no pace: a tenth of one processor at most.
 const share = 10
 
+// retry is how often a run that found no room for its work tree looks for some, when the app looks.
+var retry = time.Minute
+
 // maxAsks bounds the paths git is asked about before a line: with more of them the app looks.
 const maxAsks = 5000
 
@@ -171,7 +176,7 @@ func (w *watcher) open() error {
 	if err != nil {
 		return err
 	}
-	w.places, w.why = nil, ""
+	w.places, w.why, w.short, w.tried = nil, "", false, time.Now()
 	if err := w.addSubmodules(r); err != nil {
 		w.why = reason(err)
 	}
@@ -312,18 +317,7 @@ func (w *watcher) openEach() error {
 			return err
 		}
 	}
-	w.many = time.Now().Add(twice)
-	w.stepBack()
 	return nil
-}
-
-// twice: a run that began earlier than this one may still be on its way through its folders.
-const twice = 3 * time.Second
-
-func (w *watcher) stepBack() {
-	if w.why == "" && w.ears.crowded() {
-		w.leaveTrees("limit")
-	}
 }
 
 // hearGit listens to the folders in the git folders that hold what the app shows. One that is
@@ -391,6 +385,7 @@ func (w *watcher) walk(r *repo, dirs []string) (news bool, err error) {
 			}
 			// First, so that no folder is made between the two unheard.
 			if err := w.ears.add(path); errors.Is(err, errLimit) {
+				w.short = true
 				w.leaveTrees("limit")
 				return true, nil
 			} else if err != nil {
@@ -517,6 +512,12 @@ func (w *watcher) looks(at time.Time) {
 		w.hint()
 	}
 	maps.DeleteFunc(w.repeat, func(_ string, e *echo) bool { return !young(e.rang) })
+	// Those that had the room may be gone.
+	if w.short && time.Since(w.tried) >= retry {
+		if w.tried = time.Now(); w.ears.roomier() {
+			w.anew = true
+		}
+	}
 	// What comes now is waited for as after any other line.
 	if w.first = w.last; !young(w.last) {
 		w.first = time.Time{}
@@ -786,9 +787,6 @@ func (w *watcher) due() time.Time {
 			}
 		}
 	}
-	if !w.many.IsZero() && w.many.Before(at) {
-		at = w.many
-	}
 	if w.anew {
 		learn := w.next
 		if s := w.settled(); s.After(learn) {
@@ -831,11 +829,6 @@ func (w *watcher) act(now time.Time) error {
 		}
 		w.maybe, w.fresh, w.index, w.regit, w.old = nil, nil, nil, false, nil
 		w.stir()
-	}
-	if !w.many.IsZero() && !now.Before(w.many) {
-		w.many = time.Time{}
-		w.stepBack()
-		w.announce()
 	}
 	if !w.armed {
 		return nil

@@ -529,6 +529,20 @@ func TestRepositoriesInTheWorkTree(t *testing.T) {
 	}
 }
 
+// A repository that is tracked although its folder is ignored, and named by no .gitmodules.
+func TestATrackedRepositoryThatIsIgnored(t *testing.T) {
+	b := newBox(t)
+	b.write(".gitignore", "lib/\n")
+	b.git("clone", "-q", b.clone(), "lib")
+	b.git("add", "-f", ".gitignore", "lib")
+	b.git("commit", "-qm", "lib")
+	a := watchBox(t, b.dir)
+	a.expect("ready")
+	a.step(b, "edit in it", func() { b.write("lib/a.txt", "changed") })
+	a.step(b, "edit deeper in it", func() { b.write("lib/src/deep/b.txt", "changed") })
+	a.rests()
+}
+
 // However repositories lie in one another, a watch comes to rest.
 func TestRests(t *testing.T) {
 	for _, s := range []struct {
@@ -608,7 +622,7 @@ type silence struct{}
 func (silence) deep() bool            { return true }
 func (silence) add(string) error      { return nil }
 func (silence) drop(string)           {}
-func (silence) crowded() bool         { return false }
+func (silence) roomier() bool         { return false }
 func (silence) heard() <-chan []sound { return nil }
 func (silence) close()                {}
 

@@ -64,6 +64,19 @@ func TestLeavesTheUsersLimitAlone(t *testing.T) {
 		a.looks()
 	}
 
+	// Room comes back, and it is found when the app looks, once in a while.
+	defer func(r time.Duration) { retry = r }(retry)
+	retry = 300 * time.Millisecond
+	a.settle()
+	setLimits(t, 100_000, 128)
+	time.Sleep(retry)
+	a.looks()
+	if l := a.expect("ready"); l.Hears != "all" {
+		t.Errorf("%+v", l)
+	}
+	a.expect("changed")
+	a.step(b, "edit where it did not hear", func() { b.write("many/7/f", "changed") })
+
 	// No instance is taken where the user is short of them: the first watch has one.
 	setLimits(t, 100_000, 1)
 	if l := watchBox(t, b.dir).expect("end"); l.Why != "limit" {
@@ -75,18 +88,24 @@ func TestSharesTheLimitWithItsOwnKind(t *testing.T) {
 	folders := 40_000
 	setLimits(t, folders, 128)
 	for _, c := range []struct {
-		u    use
-		room int
+		u          use
+		held, room int
 	}{
-		{use{}, 10_000},
-		{use{ours: 4_000, all: 4_000}, 6_000},
-		{use{ours: 9_990, all: 20_000}, 10},
-		{use{ours: 10_500, all: 20_000}, 0},
-		{use{all: 38_000}, 1_000}, // the editor has nearly all of them
-		{use{instances: 100}, 0},
+		{use{}, 0, 10_000},
+		{use{others: []run{{folders: 4_000}}, all: 4_000}, 0, 6_000},
+		{use{others: []run{{folders: 4_000}}, all: 5_000}, 1_000, 5_000},
+		// One that began just now may take more: room is left for that.
+		{use{others: []run{{folders: 4_000, begins: true}}, all: 5_000}, 1_000, 4_000},
+		{use{others: []run{{folders: 200, begins: true}}, all: 200}, 0, 9_600},
+		// The git folder is always heard.
+		{use{others: []run{{folders: 10_500}}, all: 20_000}, 0, few},
+		{use{others: []run{{folders: 10_500}}, all: 20_000}, few, 0},
+		{use{all: 38_000}, 0, 1_000}, // the editor has nearly all of them
+		{use{all: 40_000}, 0, 0},
+		{use{instances: 100}, 0, 0},
 	} {
-		if got := c.u.room(); got != c.room {
-			t.Errorf("%+v leaves %d, not %d", c.u, got, c.room)
+		if got := c.u.room(c.held); got != c.room {
+			t.Errorf("%+v leaves %d to one that holds %d, not %d", c.u, got, c.held, c.room)
 		}
 	}
 	if allowed(1_000_000) != maxFolders {
@@ -117,20 +136,12 @@ func TestSharesTheLimitWithItsOwnKind(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = c.Process.Kill(); _ = c.Wait() }()
-	var before int
-	if _, err := fmt.Fscanf(out, "ready %d\n", &before); err != nil {
+	var held int
+	if _, err := fmt.Fscanf(out, "ready %d\n", &held); err != nil {
 		t.Fatal(err)
 	}
-	if u := inUse(); u.ours != 1 || u.before != 0 {
-		t.Errorf("counts %d folders of another run, not 1, and %d of an earlier one, not 0", u.ours, u.before)
-	}
-	// Two that began together do not both step back.
-	if before != 1 {
-		t.Errorf("the later one counts %d folders of the earlier one, not 1", before)
-	}
-	setLimits(t, 4, 128)
-	if allowed(4) != 1 || e.crowded() {
-		t.Error("the earlier one steps back for the later one")
+	if o := inUse().others; held != 1 || len(o) != 1 || o[0].folders != 1 || !o[0].begins || !ageOf(os.Getpid()).before(o[0].age) {
+		t.Errorf("counts %+v, and the other %d", o, held)
 	}
 }
 
@@ -147,7 +158,11 @@ func TestHelperListens(t *testing.T) {
 	if err := e.add(d); err != nil {
 		t.Fatal(err)
 	}
-	fmt.Printf("ready %d\n", inUse().before)
+	held := 0
+	for _, o := range inUse().others {
+		held += o.folders
+	}
+	fmt.Printf("ready %d\n", held)
 	time.Sleep(time.Minute)
 }
 

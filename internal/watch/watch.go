@@ -177,6 +177,7 @@ const (
 	errNoRepository = why("repository") // no work tree there, or not one of its own
 	errNoGit        = why("no-git")
 	errSystem       = why("system") // nothing to listen with on this system
+	errFiles        = why("files")  // the disk this work tree is on does not tell
 	errLimit        = why("limit")  // the system gives the user no more
 	errGone         = why("gone")
 )
