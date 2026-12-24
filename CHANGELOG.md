@@ -7,6 +7,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 - No commit subjects, hashes or internal names that need the code to understand; details go in README.md, linked.
 - What is not released yet goes under "## Unreleased"; a release renames it "## <version> - <YYYY-MM-DD>".
 - The version of internal/version/version.go has its section, with at least one bullet, before its tag is pushed:
+- **A fourth session stays silent also where `~/.simpleterm/session-alerts` is a link,** as dotfile managers make it, or a very large file.
   the section becomes the release's notes (scripts/release-notes.py), and release-binaries.yml refuses a tag without it.
 -->
 
