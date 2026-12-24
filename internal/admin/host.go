@@ -276,7 +276,7 @@ func HostState() State {
 	out.Alerts, _ = readFile(filepath.Join(d, "session-alerts"), maxConf)
 	out.Bells = append(out.Bells, hook.Bells()...)
 	out.Live = append(out.Live, hook.Live()...)
-	hook.TellSeats()
+	hook.TellSeats(false)
 	out.Links = linkStates(filepath.Join(d, "links"), filepath.Join(d, "run"))
 	return out
 }
@@ -760,6 +760,6 @@ func AlertsSet(in io.Reader) Reply {
 		return refuse("verify-failed", "path", tilde(p))
 	}
 	hook.Wrote(wrote.Set)
-	hook.TellSeats()
+	hook.TellSeats(!changed && len(wrote.Set) > 0)
 	return done(map[string]any{"changed": changed, "file": f, "bells": append([]string{}, hook.Bells()...)})
 }

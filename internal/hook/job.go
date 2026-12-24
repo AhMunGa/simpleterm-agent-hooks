@@ -160,7 +160,11 @@ func (j *Job) do() {
 		h.sendResults(j.To)
 		h.carry()
 	case "seats":
-		h.tellSeats()
+		if len(j.A) > 0 {
+			h.tellSoon()
+		} else {
+			h.tellSeats()
+		}
 	case "fail":
 		h.runFailWatch(j)
 	case "mayask":

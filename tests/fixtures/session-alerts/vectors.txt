@@ -118,7 +118,7 @@ W19 app sets claude-code (no sid), marker tmux %2, to all, now 150
 W20 hook, running event of claude-code s1, marker tmux %2, now 200
    before the result of W19
    lookup claude-code | s1 | tmux %2 -> all   (app and hook, newer choice)
-   after  "v=1\nclaude-code\ts1\ttmux %2\tall\t100\n"
+   after  "v=1\nclaude-code\ts1\ttmux %2\tall\t100\t150\n"
 W21 hook, running event of claude-code s1, marker tmux %3, now 200
    before the result of W19
    after  "v=1\nclaude-code\t-\ttmux %2\tall\t150\nclaude-code\ts1\ttmux %3\tnone\t100\n"
@@ -145,7 +145,7 @@ W28 hook, state ended of opencode ses_a, marker tmux %3, now 200
    after  unchanged
 W29 hook, running event of claude-code s1, marker tmux %2, now 200
    before "v=1\nclaude-code\t-\ttmux %2\tall\t90\nclaude-code\ts1\ttmux %1\tnone\t100\n"
-   lookup claude-code | s1 | tmux %2 -> none  (the - line is before the sid line)
+   lookup claude-code | s1 | tmux %2 -> none  (the - line was picked before the sid line)
    after  "v=1\nclaude-code\t-\ttmux %2\tall\t90\nclaude-code\ts1\ttmux %2\tnone\t100\n"
 W30 hook, running event of claude-code s1, marker tmux %1, now 200
    before "v=1\nclaude-code\ts1\ttmux %1\tall\t100\nclaude-code\ts0\ttmux %1\tnone\t150\n"

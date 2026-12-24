@@ -775,7 +775,13 @@ export default {
         return;
       }
       if (event.type === "session.deleted") {
-        removeRecord(d.sessionID || (d.info && d.info.id));
+        const gone = d.sessionID || (d.info && d.info.id);
+        removeRecord(gone);
+        // It alerts no more, and its place is another session's (SimpleTerm if/session-alerts-hook#places).
+        if (gone && firstSeen(event.id)) {
+          const cwd = event.location?.directory || home;
+          runHook({ hook_event_name: "SessionEnd", session_id: String(gone), cwd, oc: "2" }, cwd).catch(() => {});
+        }
         return;
       }
       if (event.type === "permission.asked") openRequest(d.sessionID, d.id);
