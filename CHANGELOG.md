@@ -10,6 +10,10 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
   the section becomes the release's notes (scripts/release-notes.py), and release-binaries.yml refuses a tag without it.
 -->
 
+## Unreleased
+
+- **The app's Git screen shows a change within a second or two,** whoever made it, and no longer asks the server at intervals ([how](README.md#watching-a-repository)).
+
 ## 0.20.0 - 2026-12-24
 
 - **One command connects every coding agent:** `simpleterm-hook setup`, which the install script runs for you ([README](README.md#what-setup-does)).
@@ -34,7 +38,6 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 - **The app shows what each agent said last as soon as it opens,** from the session's record on your own host, wherever you began it.
 - **The app can list every session that runs on your host,** also one you began in a terminal window there, and says which waits for you and since when.
 - **A request says since when it waits, also after the app was closed,** so the one that waited longest is on top.
-- **The app's Git screen shows a change within a second or two,** whoever made it, and no longer asks the server at intervals ([how](README.md#watching-a-repository)).
 
 ## 0.19.1 - 2026-12-23
 
