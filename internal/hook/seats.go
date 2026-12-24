@@ -258,7 +258,7 @@ func (h *Hook) tellSeats() {
 	var wg sync.WaitGroup
 	for _, same := range due {
 		wg.Go(func() {
-			r := relay.Tell(context.Background(), s, same, h.inTime(5*time.Second))
+			r := relay.Tell(context.Background(), s, same, h.inTime(4*time.Second))
 			h.log("seats n="+strconv.Itoa(len(s.Seats)), "link="+same[0].Short(), "http="+code3(r.Code))
 			for _, l := range same {
 				h.saidOf(l, r)

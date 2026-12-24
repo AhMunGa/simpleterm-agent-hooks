@@ -271,6 +271,41 @@ func TestAnswerNotTaken(t *testing.T) {
 	}
 }
 
+// The real program lives through that too, and has its phone told: a write to a closed standard output ends most programs.
+func TestAnswerNotTakenProgram(t *testing.T) {
+	exe, err := program()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ra, home := newFake(t), t.TempDir()
+	ra.decide = "allow"
+	st := filepath.Join(home, ".simpleterm")
+	if err := sys.MkPrivate(st, filepath.Join(st, "run"), filepath.Join(st, "links")); err != nil {
+		t.Fatal(err)
+	}
+	linkFile(t, filepath.Join(st, "links"), idR, ra.URL, false)
+	rd, wr, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = rd.Close()
+	c := exec.Command(exe, "hook", "claude")
+	c.Stdin = strings.NewReader("{\"hook_event_name\":\"PermissionRequest\",\"session_id\":\"s1\",\"cwd\":\"/w\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"echo 1\"}}")
+	c.Stdout = wr
+	c.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "LANG=en_US.UTF-8", "TMPDIR=" + home, "SIMPLETERM_HOOK_TEST=1", "SIMPLETERM_HOOK_TEST_IDBIN=none",
+		"SIMPLETERM_HOOK_TEST_RELAY_LEVEL=all", "SIMPLETERM_HOOK_TEST_NONCE=" + testNonce, "SIMPLETERM_HOOK_TEST_BELL=" + strings.Repeat("be", 32)}
+	if err := c.Run(); err != nil {
+		t.Errorf("the program ended with %v", err)
+	}
+	_ = wr.Close()
+	for end := time.Now().Add(8 * time.Second); time.Now().Before(end) && len(ra.calls("/v1/end")) == 0; {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if e := ra.calls("/v1/end"); len(e) == 0 || e[0].Why == "applied" || e[0].Why == "" {
+		t.Errorf("its phone hears %+v", e)
+	}
+}
+
 const testRid = "0123456789abcdef"
 
 // An end is said by one at a time, however many come by, and a window's once: it stands for hours.

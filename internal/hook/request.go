@@ -48,6 +48,7 @@ type gotVerdict struct {
 type request struct {
 	h        *Hook
 	ev, mode string
+	alone    bool // simpleterm ask without a terminal: only a device can answer
 	id, win  string
 	base     string // the terminal-answer notes there were
 	deadline time.Time
@@ -75,6 +76,7 @@ type request struct {
 	queue  []gotVerdict    // answers that wait for the loop
 	read   []string        // the ids of all that were judged
 	usedID string          // the one that was used
+	given  bool            // and the agent has it
 	told   []string        // the relays that took a window (lastCall)
 	due    bool            // an end is still to be said to relays
 	rec    owed            // what was to be written down of it (askRelays)
@@ -183,18 +185,7 @@ func (h *Hook) wait(ev, mode string) {
 	// seconds to answer, and an answer at the terminal in that time would leave no look
 	// with the window open.
 	r.w.answered()
-	for _, f := range h.Links {
-		l := h.loadLink(f)
-		if l == nil && r.mode == "shared" {
-			// One whose relay is switched off is tried again while the window asks (if/relay-bell#hook).
-			if off, _ := links.Load(f, h.runDir()); off != nil && h.relayIsOff(off) {
-				l = off
-			}
-		}
-		if l != nil {
-			r.links = append(r.links, &reqLink{l: l})
-		}
-	}
+	r.links = h.linksFor(r.patient())
 	// A tunnel that opens while the request waits gets it too, where the hook waits on the
 	// tunnels (agy's relay and plan modes do not). Waited for after a lost connection only where
 	// the agent's own window shows meanwhile.
@@ -231,6 +222,7 @@ func (h *Hook) wait(ev, mode string) {
 				return
 			}
 			h.log("permission", c.act)
+			r.given = true
 			r.finish("applied", from, c.act)
 			return
 		}
@@ -242,6 +234,27 @@ func (h *Hook) wait(ev, mode string) {
 	h.undecided()
 	r.finish(out, nil, "")
 }
+
+// linksFor are the links of a request. patient: one whose relay is switched off is among them, and tried once that may be
+// over (if/relay-bell#hook).
+func (h *Hook) linksFor(patient bool) (out []*reqLink) {
+	for _, f := range h.Links {
+		l := h.loadLink(f)
+		if l == nil && patient {
+			if off, _ := links.Load(f, h.runDir()); off != nil && h.relayIsOff(off) {
+				l = off
+			}
+		}
+		if l != nil {
+			out = append(out, &reqLink{l: l})
+		}
+	}
+	return out
+}
+
+// patient tells whether the user is asked where the request came from all the while: then the hook holds nobody up, and
+// goes on trying a relay that is away.
+func (r *request) patient() bool { return r.mode == "shared" && !r.alone }
 
 func (r *request) left() time.Duration {
 	return min(max(time.Until(r.deadline), time.Second), 20*time.Second)
@@ -467,7 +480,7 @@ func (r *request) loop() (c choice, from *reqLink, out string) {
 			return r.ended()
 		}
 		r.askAgain()
-		waiting := r.answerable(r.mode == "shared") > 0 || r.reconnecting()
+		waiting := r.answerable(r.patient()) > 0 || r.reconnecting()
 		switch {
 		case local() || h.heldEnded():
 			h.log("permission answered-at-terminal")
@@ -701,7 +714,9 @@ func (r *request) finish(out string, from *reqLink, act string) {
 		to = r.ends(out, from, act)
 	}
 	if due && r.bare {
-		due = !r.h.sayOver(&r.rec, map[string]bool{})
+		c := *r.h
+		c.leaveBy = time.Now().Add(lastShort) // (an agent may read its answer only at the hook's end)
+		due = !c.sayOver(&r.rec, map[string]bool{})
 	}
 	if len(to) > 0 || due {
 		r.h.later(Job{Kind: "results", To: to})

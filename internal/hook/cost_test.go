@@ -527,6 +527,12 @@ func TestServiceDisabled(t *testing.T) {
 				// It heard so from another request a moment ago.
 				r.h.relayOff(l)
 				want = 1
+				if got := r.h.linksFor(false); len(got) != 0 {
+					t.Error("one that nobody is patient for has the link too")
+				}
+				if got := r.h.linksFor(r.patient()); len(got) != 1 || got[0].l.ID != l.ID {
+					t.Fatalf("the request leaves the link out: %+v", got)
+				}
 				s.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
 					b, _ := io.ReadAll(q.Body)
 					s.mu.Lock()

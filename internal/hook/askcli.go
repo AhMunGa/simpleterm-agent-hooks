@@ -430,12 +430,7 @@ func (a *asker) run(ctx context.Context, cancel func()) int {
 	h, o := a.h, a.o
 	ev := a.prep()
 	h.refreshLinks()
-	var ls []*reqLink
-	for _, f := range h.Links {
-		if l := h.loadLink(f); l != nil {
-			ls = append(ls, &reqLink{l: l})
-		}
-	}
+	ls := h.linksFor(a.tty)
 	if len(ls) == 0 && !a.tty {
 		a.fail("no linked device (~/.simpleterm/links) and no terminal to ask on; nobody can answer")
 		return AskUnreachable
@@ -446,7 +441,7 @@ func (a *asker) run(ctx context.Context, cancel func()) int {
 	}
 	a.tell(head + "\n")
 	deadline := h.T0.Add(time.Duration(o.Timeout) * time.Second)
-	r := &request{h: h, ev: ev, mode: "shared", id: h.Spec.S("req.id"), win: h.Spec.S("req.win"), deadline: deadline,
+	r := &request{h: h, ev: ev, mode: "shared", alone: !a.tty, id: h.Spec.S("req.id"), win: h.Spec.S("req.win"), deadline: deadline,
 		ctx: ctx, got: make(chan gotVerdict, 4*links.Max), w: untold{}, parent: os.Getppid(), links: ls}
 	a.r = r
 	r.ready()

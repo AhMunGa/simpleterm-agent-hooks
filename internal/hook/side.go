@@ -329,7 +329,7 @@ func (r *request) relaySaid(k *reqLink) {
 	switch {
 	case k.ans.push == "sent":
 		k.waiting = true
-	case k.ans.off && r.mode == "shared":
+	case k.ans.off && r.patient():
 		// Its operator switched it off, maybe for minutes, and the window asks all along.
 		if at := time.Now().Add(relayPause + links.Jitter(time.Second)); at.Before(r.deadline) {
 			k.next = at
@@ -489,6 +489,9 @@ func (r *request) relaysOver(out string, from *reqLink) (due bool) {
 	is := func(o *owed) bool {
 		due = false
 		o.Read, o.Sender = r.read, 0
+		if out == "applied" && !r.given {
+			o.Sender = selfPid() // nobody says so before the agent has it (print)
+		}
 		if out != "" && (o.Why == "" || o.Why == inWindow) {
 			o.Why, o.Told = out, nil
 			switch {
