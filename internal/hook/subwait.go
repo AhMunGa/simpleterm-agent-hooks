@@ -221,31 +221,28 @@ func (h *Hook) stands(rid, rec string) {
 	}
 }
 
-// hold keeps the sub-agent's request that this hook waits with itself.
+// hold keeps the request that this hook waits with itself, for whoever finds this hook killed: its session's
+// (its sub-agent's) next ending hook tells the end then.
 func (h *Hook) hold(id string) {
-	if h.SubID == "" || h.AwSid == "" {
+	if h.AwSid == "" {
 		return
 	}
-	// The links it goes to, for whoever finds this hook killed. No relay link gets it.
-	var to []waitLink
-	for _, f := range h.Links {
-		if l, _ := links.Load(f, h.runDir()); l != nil && l.Tunnel {
-			to = append(to, waitLink{h.Rid, f})
-		}
-	}
 	h.Follows, h.holds = selfPid(), true
-	h.writeWait(h.Rid, id, h.agent().handed(h), to)
+	h.writeWait(h.Rid, id, h.agent().handed(h), h.tunnelWaits(h.Rid))
 	h.Follows, h.holds, h.held = 0, false, true
 }
 
-// heldEnded tells whether the request that hold kept is over already: its sub-agent ended, and the links
-// know (over).
+// heldEnded tells whether the request that hold kept is over already: its session went on (its sub-agent
+// ended), and the links are told (over).
 func (h *Hook) heldEnded() bool { return h.held && !sys.IsFile(h.waitFile(h.Rid)) }
 
-// letGo: the hook that held the request ended it, and tells its links itself.
-func (h *Hook) letGo() {
+// letGo: the hook that held the request ended it, and tells its links itself. false: another hook was first.
+func (h *Hook) letGo() bool {
 	if !h.held {
-		return
+		return true
+	}
+	if h.SubID == "" {
+		return h.putAway(h.waitFile(h.Rid), "") == nil
 	}
 	key, _ := h.session()
 	unlock := h.subLock(key)
@@ -254,6 +251,7 @@ func (h *Hook) letGo() {
 	if err == nil {
 		h.settle(key, "")
 	}
+	return err == nil
 }
 
 // putAway moves or, to "", removes a record. The error of one that is there no more is another hook's doing;

@@ -11,14 +11,13 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
-// Waits a phone can only show (if/relay-wait-ends#alert-only, #window): the session's
-// next ending hook tells the links (tunnels and relays) that they are over. Record
+// Waits a phone can only show (if/relay-wait-ends#alert-only, #window), and those whose hook still waits for the
+// answer (hold): the session's next ending hook tells that they are over. Record
 // run/aw.<agent>.<session>.<m|a<subagent>>.<rid>: line 1 the req.id, 2 how the waiting
-// call's tool end is known, then "l <rid> <link file>" for each link the wait went to,
+// call's tool end is known, then "l <rid> <link file>" for each tunnel the wait went to,
 // then for match t one "f <field> <digest>" per top-level field of the tool input, and "s ..." and
-// "w ..." for what a sub-agent asks (subwait.go).
-// Written before the alert goes out, never after its answer: an end that overtakes the
-// alert is kept by the relay (if/relay-resolved#relay).
+// "w ..." for what a sub-agent asks (subwait.go). The relays it went to are in run/rl.<rid> (bells.go).
+// Written before anything goes out.
 
 func cleanID(v string) string {
 	b := make([]byte, 0, min(len(v), 200))
@@ -39,24 +38,42 @@ func (h *Hook) keepAlert(rid, match string) {
 	if h.AwSid == "" || h.Spec == nil {
 		return
 	}
-	// Only the links the alert goes to are kept: the tunnels, and the relay links whose level
-	// lets it through. The send's own answer for this rid, never a second read of the file.
-	// Every alert kept here is a question.
-	hold := h.holdRelays("question", rid)
-	var to []waitLink
-	for _, f := range h.Links {
-		if l, _ := links.Load(f, h.runDir()); l == nil || !hold[l.ID] {
-			to = append(to, waitLink{rid, f})
-		}
-	}
+	h.keepRelays(rid)
 	// An alert without a request is named by its own rid (if/event-v2-request#res).
 	id := h.Spec.S("req.id")
 	first(&id, rid)
-	h.writeWait(rid, id, match, to)
+	h.writeWait(rid, id, match, h.tunnelWaits(rid))
 }
 
-// keep keeps the copies of a request that is handed back to the agent's window: each link
-// told it went there (the tunnels' cards stay too), with the rid it carried there.
+// keepRelays writes down the relay links that alert rid, a question, is about to go to: those whose
+// level lets it through. The send's own answer for this rid, never a second read of the file. false:
+// there is none.
+func (h *Hook) keepRelays(rid string) bool {
+	hold := h.holdRelays("question", rid)
+	o := owed{Rid: rid, Until: time.Now().Unix(), Later: true}
+	for _, l := range h.relayLinks() {
+		if !hold[l.ID] {
+			o.To = append(o.To, owe{File: l.File, ID: l.ID, Rid: rid})
+		}
+	}
+	if len(o.To) > 0 {
+		h.owes(o)
+	}
+	return len(o.To) > 0
+}
+
+// tunnelWaits are the tunnels, as a record of what rid goes to names them.
+func (h *Hook) tunnelWaits(rid string) (to []waitLink) {
+	for _, f := range h.Links {
+		if tunnelKind(f) {
+			to = append(to, waitLink{rid, f})
+		}
+	}
+	return to
+}
+
+// keep keeps the copies of a request that is handed back to the agent's window: each tunnel
+// told it went there (its card stays), with the rid it carried there.
 func (r *request) keep() {
 	h := r.h
 	if h.AwSid == "" {
@@ -81,6 +98,10 @@ func (h *Hook) writeWait(rid, id, match string, to []waitLink) {
 	b.WriteString(fields)
 	if h.SubID != "" {
 		h.stands(rid, b.String())
+		return
+	}
+	// A request that this hook held and that is over meanwhile is not kept again.
+	if h.heldEnded() {
 		return
 	}
 	_ = sys.Write(h.waitFile(rid), b.String())
@@ -191,7 +212,7 @@ func hasWaits(runDir, agent string) bool {
 
 // endWaits ends the kept waits of this hook's session and sub-agent in the background
 // (gone from the main session: every wait of the session; req: that request's waits in
-// any session). One older than the relay keeps a request (1 hour) is dropped unsent.
+// any session).
 func (h *Hook) endWaits(out string, toolEnd bool, req string) {
 	pre := "aw." + h.Agent + "."
 	if req == "" {
@@ -221,11 +242,11 @@ func (h *Hook) endWaits(out string, toolEnd bool, req string) {
 }
 
 // over ends the waits kept in files: each link they went to hears out. Of several that end one, the
-// first does. One older than the relay keeps a request (1 hour) is dropped unsent.
+// first does. One older than anybody can be told of (owedLife) is dropped unsent.
 func (h *Hook) over(files []string, out string) {
 	var to []Addressed
 	var c *Hook
-	n, subs := 0, map[string]subGone{}
+	n, due, subs := 0, false, map[string]subGone{}
 	for _, f := range files {
 		rec, err := sys.Head(f, 65536)
 		if err != nil {
@@ -255,10 +276,11 @@ func (h *Hook) over(files []string, out string) {
 				subs[w.key] = subJust
 			}
 		}
-		if age > time.Hour {
+		if age > owedLife {
 			continue
 		}
 		n++
+		due = h.relayOver(f[strings.LastIndexByte(f, '.')+1:], out) || due
 		if sub {
 			// Its session's, though a hook of the sub-agent may end it.
 			c = h.asSession(w.id)
@@ -275,7 +297,7 @@ func (h *Hook) over(files []string, out string) {
 	if n > 0 {
 		h.log("wait-end out="+out, "n="+strconv.Itoa(n))
 	}
-	if len(to) > 0 {
+	if len(to) > 0 || due {
 		c.jobs = nil
 		c.later(Job{Kind: "results", To: to})
 		h.jobs = append(h.jobs, c.jobs...)
@@ -285,7 +307,7 @@ func (h *Hook) over(files []string, out string) {
 	}
 }
 
-// results tell each link of the wait in rec that it came to out.
+// results tell each tunnel of the wait in rec that it came to out.
 func (h *Hook) results(rec, out string) (to []Addressed) {
 	id := cleanID(sys.LineOf(rec, 1))
 	sys.Lines(rec, func(l string) {

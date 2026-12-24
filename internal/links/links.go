@@ -5,6 +5,7 @@ package links
 import (
 	"context"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -269,9 +270,25 @@ func Parse(file, text string) (l *Link, why string) {
 // Revoked is the mark of a link its relay has ended.
 func Revoked(runDir, id string) string { return filepath.Join(runDir, id+".revoked") }
 
+// Jitter is a pause as it is waited: a random 0.75 to 1.25 of d, so that the hooks of many hosts do not come to a relay
+// in step. A variable: tests wait no random time.
+var Jitter = func(d time.Duration) time.Duration { return d*3/4 + rand.N(d/2+1) }
+
+// Agent is what this program calls itself.
+const Agent = "simpleterm-hook/1"
+
 var clients struct {
 	sync.Once
 	local, remote *http.Client
+}
+
+// Proxy is how a request to u goes out: never over a proxy to this machine, the user's proxy to a relay.
+func Proxy(u string) func(*http.Request) (*url.URL, error) {
+	_ = client(u) // ALL_PROXY is read
+	if strings.HasPrefix(u, "http://") {
+		return nil
+	}
+	return http.ProxyFromEnvironment
 }
 
 // client: no proxy ever for this machine (a tunnel, or a relay under test), the
@@ -312,22 +329,29 @@ func client(u string) *http.Client {
 // Do sends one request and gives the HTTP status (0: no answer) and the first
 // max bytes of the answer.
 func (l *Link) Do(ctx context.Context, method, path, body string, limit time.Duration, max int64) (int, string) {
+	return Call(ctx, method, l.URL+path, l.ID+"."+l.Secret, body, limit, max)
+}
+
+// Call is Do to any address under a relay's or a tunnel's: bearer is what it is asked with, "" for nothing.
+func Call(ctx context.Context, method, url, bearer, body string, limit time.Duration, max int64) (int, string) {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	var rd io.Reader
 	if body != "" {
 		rd = strings.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, l.URL+path, rd)
+	req, err := http.NewRequestWithContext(ctx, method, url, rd)
 	if err != nil {
 		return 0, ""
 	}
-	req.Header.Set("Authorization", "Bearer "+l.ID+"."+l.Secret)
-	req.Header.Set("User-Agent", "simpleterm-hook/1")
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	req.Header.Set("User-Agent", Agent)
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := client(l.URL).Do(req)
+	resp, err := client(url).Do(req)
 	if err != nil {
 		return 0, ""
 	}

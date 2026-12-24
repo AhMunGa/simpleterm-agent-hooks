@@ -7,6 +7,16 @@ and serves the relay's host endpoints (protocol v1):
   POST /v1/ingest                 records the request, answers {"ok":true,"push":...}
   GET  /v1/decision?rid=&wait=    long-polls; answers pending or decided
 
+as the app's end of a tunnel (if/ssh-tunnel-http), and as a relay (if/relay-http, if/relay-bell), told apart by the
+links in the body of a call:
+
+  POST /v1/ingest                 one record for every link of the call, answers {"ok":true,"links":{id: what push says}}
+  GET  /v1/bell                   the answers of the devices to the request of that bell, no sockets (426)
+  POST /v1/end                    one record for every link: what its device comes to show, as the tunnel's `resolved`
+                                  says it (ev resolved, res.out and res.rrid; a window is recorded as /v1/end); a window
+                                  that an answer was not read before is answered with it (unread)
+  POST /v1/seats                  one record: which sessions of that host may ring (if/relay-seats)
+
 It also plays the device: for a link configured with a decision it decrypts the
 envelope with `openssl` (the enc key is part of the test config), checks the MAC
 and `nh == sha256(nonce)`, and signs the decision with the link's mac key
@@ -47,7 +57,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 LOCK = threading.Lock()
-STATE = {"links": {}, "records": [], "requests": {}, "busy": 0}
+STATE = {"links": {}, "records": [], "requests": {}, "busy": 0, "dropped": set()}
 OPENSSL = "openssl"
 
 
@@ -158,10 +168,22 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 STATE["records"].clear()
                 STATE["requests"].clear()
+                STATE["dropped"].clear()
             return self._send(200, {"ok": True})
-        if url.path != "/v1/ingest":
+        if url.path not in ("/v1/ingest", "/v1/end", "/v1/seats"):
             return self._send(404, {"ok": False, "error": "not-found"})
         received = time.time()
+        try:
+            call = json.loads(raw)
+        except ValueError:
+            call = {}
+        if isinstance(call.get("links"), list):
+            if url.path == "/v1/seats":
+                with LOCK:
+                    STATE["records"].append({"path": url.path, "received": received, "body": {k: v for k, v in call.items() if k != "links"},
+                                             "links": [x["id"] for x in call["links"]]})
+                return self._send(200, {"ok": True, "links": {x["id"]: "taken" for x in call["links"]}})
+            return self._relay_ingest(call, received, len(raw)) if url.path == "/v1/ingest" else self._relay_end(call, received)
         lid, link = self._auth()
         rec = {
             "path": url.path,
@@ -246,8 +268,148 @@ class Handler(BaseHTTPRequestHandler):
         route = dict(link.get("route") or {})
         return self._send(200, dict({"ok": True, "push": push}, **route))
 
+    def _refusal(self, link, ev):
+        """The HTTP code an event is refused with (refuse, refuse_seq), or None."""
+        refuse = (link.get("refuse") or {}).get(ev)
+        if not refuse:
+            with LOCK:
+                seq = (link.get("refuse_seq") or {}).get(ev) or []
+                refuse = seq.pop(0) if seq else None
+        return int(refuse) if refuse else None
+
+    def _links(self, call):
+        """The links of a relay call: [(id, their config or None when unknown or with another key, their entry)]."""
+        out = []
+        for x in call["links"]:
+            with LOCK:
+                link = STATE["links"].get(x.get("id"))
+            out.append((x.get("id"), link if link and link["secret"] == x.get("key") else None, x))
+        return out
+
+    def _relay_ingest(self, call, received, size):
+        ev, rid = call.get("ev"), call.get("rid")
+        links, said, recs = self._links(call), {}, []
+        if call.get("drop"):
+            with LOCK:
+                STATE["dropped"].add(call["drop"].get("id"))
+        code = next((c for _, link, _ in links if link for c in [self._refusal(link, ev)] if c), None)
+        for lid, link, x in links:
+            body = {k: call[k] for k in ("v", "rid", "ev", "wait", "fast", "drop", "host", "seats", "seat") if k in call}
+            rec = {"path": "/v1/ingest", "link": lid, "received": received, "auth_ok": bool(link), "ua": self.headers.get("User-Agent", ""),
+                   "size": size, "body": dict(body, env=x.get("env")), "of": len(links)}
+            recs.append(rec)
+            if not link or link.get("revoked"):
+                said[lid] = "revoked" if link else "unauthorized"
+                rec["status"] = 410 if link else 401
+                continue
+            plain, rec["mac_ok"] = decrypt(x["env"], link["enc"], link["mac"])
+            rec["plain"] = plain
+            p = json.loads(plain) if plain else {}
+            if plain:
+                rec["plain_json"] = p
+            if call.get("wait"):
+                # An answer to it can be checked, and read: a nonce and a bell of its own.
+                rec["nh_ok"] = len(p.get("nonce") or "") == 32 and len(p.get("bell") or "") == 64
+            if code:
+                rec["status"] = code
+                continue
+            with LOCK:
+                req = {"created": received, "nonce": p.get("nonce"), "ev": ev, "req_id": (p.get("req") or {}).get("id"), "plain": p, "bell": p.get("bell") if call.get("wait") else None}
+                if call.get("wait") and link.get("decisions"):
+                    plan = link["decisions"].pop(0)
+                    req["decision"], req["after"] = plan.get("decision"), plan.get("after", 0)
+                    if "dext" in plan:
+                        req["dext"] = plan["dext"]
+                # A request that comes again (the same rid) is the one that is there.
+                STATE["requests"].setdefault((lid, rid), req)
+                push = link.get("push", "sent")
+                if link.get("push_seq"):
+                    push = link["push_seq"].pop(0)
+            said[lid] = rec["push"] = push
+            rec["status"] = 200
+        with LOCK:
+            STATE["records"].extend(recs)
+        time.sleep(max([float(link.get("ingest_delay", 0)) for _, link, _ in links if link] or [0]))
+        with LOCK:
+            for rec in recs:
+                rec["responded"] = time.time()
+        if code:
+            word = next((link.get("refuse_error") for _, link, _ in links if link and link.get("refuse_error")), "refused")
+            return self._send(code, {"ok": False, "error": word})
+        return self._send(200, {"ok": True, "links": said})
+
+    def _answers(self, bell):
+        """What the devices left in a bell until now, [{link, id, decision, dmac, dext, at}], one for each link: to the
+        request it was asked last."""
+        with LOCK:
+            asked = {}
+            for (lid, rid), req in STATE["requests"].items():
+                if bell and req.get("bell") == bell:
+                    asked[lid] = (rid, req, STATE["links"].get(lid) or {})
+            dropped = set(STATE["dropped"])
+        out = []
+        for lid, (rid, req, link) in asked.items():
+            decision = req["decision"] if "decision" in req else link.get("decision")
+            after = req["after"] if "after" in req else link.get("after", 0)
+            x = {"link": lid, "id": hashlib.sha256((lid + rid).encode()).hexdigest()[:32], "at": int((req["created"] + float(after)) * 1000)}
+            if not decision or time.time() < req["created"] + float(after) or x["id"] in dropped:
+                continue
+            d, mac_key = ("allow", "ff" * 32) if decision == "bad_dmac" else (decision, link["mac"])
+            x.update(decision=d, dmac=dmac_for(mac_key, rid, d, req["nonce"]))
+            spec = req["dext"] if "dext" in req else link.get("dext")
+            if spec:
+                x["dext"] = seal_dext(dext_plain(spec, rid, req["nonce"], d, req.get("req_id")), link["enc"], link["mac"],
+                                      iv_hex=spec.get("iv"), bad_mac=spec.get("bad_mac", False))
+            out.append(x)
+        return sorted(out, key=lambda x: x["at"])
+
+    def _relay_end(self, call, received):
+        with LOCK:
+            hang = max([float((STATE["links"].get(x.get("id")) or {}).pop("end_delay", 0)) for x in call["links"]] or [0])  # once
+        time.sleep(hang)
+        why, unread = call.get("why"), []
+        if why == "window":
+            unread = [x for x in self._answers(call.get("bell")) if x["id"] not in (call.get("read") or [])]
+        if unread:
+            return self._send(200, {"ok": True, "unread": unread})
+        said = {}
+        for lid, link, x in self._links(call):
+            if not link or link.get("revoked"):
+                said[lid] = "revoked" if link else "unauthorized"
+                continue
+            said[lid] = "skipped" if why == "window" else "sent"
+            rid = x.get("rid") or call["rid"]
+            out = "other" if why == "applied" and call.get("by") != lid else why
+            with LOCK:
+                asked = (STATE["requests"].get((lid, rid)) or {}).get("plain") or {}  # the card it closes, if it has one
+            body = {"ev": "resolved", "rid": call["rid"], "rrid": rid}
+            if out == "applied":
+                body["applied"] = True  # it was answered there: no closing push
+            rec = {"path": "/v1/end" if why == "window" else "/v1/ingest", "link": lid, "received": received, "responded": time.time(), "auth_ok": True,
+                   "status": 200, "end": {k: v for k, v in call.items() if k != "links"}, "body": body,
+                   "plain_json": dict({k: asked[k] for k in ("app", "sid", "cwd") if k in asked}, ev="resolved",
+                                      # (An alert without a request is named by its own rid, if/event-v2-request#res.)
+                                      res={"scope": "req", "req": (asked.get("req") or {}).get("id") or (rid if asked else None), "rrid": rid, "out": out})}
+            with LOCK:
+                STATE["records"].append(rec)
+        return self._send(200, {"ok": True, "links": said})
+
+    def _bell(self):
+        if self.headers.get("Upgrade"):
+            return self._send(426, {"ok": False, "error": "no-sockets"})
+        bell = self.headers.get("Authorization", "")[7:]
+        with LOCK:
+            asked = [lid for (lid, _), req in STATE["requests"].items() if req.get("bell") == bell]
+            STATE["records"].append({"path": "/v1/bell", "link": asked[-1] if asked else None, "received": time.time(), "bell": bell})
+            code = next((STATE["links"][lid]["decision_http"] for lid in asked if STATE["links"].get(lid, {}).get("decision_http")), None)
+        if code:
+            return self._send(int(code), {"ok": False, "error": "refused"})
+        return self._send(200, {"ok": True, "answers": {x["link"]: x for x in self._answers(bell)}})
+
     def _get(self):
         url = urlparse(self.path)
+        if url.path == "/v1/bell":
+            return self._bell()
         if url.path == "/_ctl/busy":
             with LOCK:
                 return self._send(200, {"busy": STATE["busy"]})

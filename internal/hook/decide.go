@@ -21,7 +21,10 @@ const (
 )
 
 // print writes the hook's answer to the agent.
-func (h *Hook) print(s string) { _, _ = os.Stdout.WriteString(s + "\n") }
+func (h *Hook) print(s string) error {
+	_, err := os.Stdout.WriteString(s + "\n")
+	return err
+}
 
 // --- a link's decision --------------------------------------------------------------
 
@@ -55,19 +58,17 @@ const (
 	pollBackoffMax = 16 * time.Second
 )
 
-// poll long-polls one link for the decision on a request until the deadline. What
-// /v1/decision answers (if/relay-http) and what the hook does:
+// poll long-polls a tunnel for the decision on a request until the deadline. What
+// /v1/decision answers (if/ssh-tunnel-http) and what the hook does:
 //
 //	200 pending              asks again (a second apart at least)
 //	200 decided              the decision
 //	400, 401, 403, 404,
 //	405, 409, 410, 413       no decision comes there: the wait on this link ends (410 revoked
 //	                         marks the link revoked)
-//	429 rate-limited,
-//	429 too-many-waiters     asks again 2 s later, then 4, 8 and 16 s while 429s go on
-//	503 service-disabled     the wait on this link ends; the link gets nothing for relayPause
-//	no answer                a tunnel's connection ended: the wait on it ends; a relay: again 2 s later
-//	408, other 5xx           asks again 2 s later (a 408 comes from a proxy, never the relay)
+//	429                      asks again 2 s later, then 4, 8 and 16 s while 429s go on
+//	no answer                its connection ended: the wait on it ends
+//	408, 5xx                 asks again 2 s later
 //
 // step is one long poll's seconds (pollWait), read by the caller before the poll goes beside it.
 func (h *Hook) poll(ctx context.Context, l *links.Link, rid, nonce string, deadline time.Time, step int64) verdict {
@@ -102,22 +103,11 @@ func (h *Hook) poll(ctx context.Context, l *links.Link, rid, nonce string, deadl
 				}
 				continue
 			}
-			v := verdict{r: "invalid", x: "none"}
-			if d := g["decision"]; (d == "allow" || d == "deny") && wire.DecisionOK(l.Mac, rid, d, nonce, g["dmac"]) {
-				v.r = d
-				if g["dext.v"]+g["dext.iv"]+g["dext.ct"]+g["dext.mac"] != "" {
-					v.x = "bad"
-					if p, ok := wire.OpenDext(l.Enc, l.Mac, g["dext.v"], g["dext.iv"], g["dext.ct"], g["dext.mac"]); ok {
-						v.x, v.p = "ok", p
-					}
-				}
-			}
-			h.log("decision link="+l.Short(), "result="+v.r, "dext="+v.x)
-			return v
+			return h.decided(l, rid, nonce, g["decision"], g["dmac"], g["dext.v"], g["dext.iv"], g["dext.ct"], g["dext.mac"])
 		case code == 408:
-			// A proxy's Request Timeout during a long poll: no answer, as a 5xx.
+			// Later, as after a 5xx.
 		case code == 429:
-			// Too many polls of this link, or of the relay: ask again later, later each time.
+			// Too many polls: ask again later, later each time.
 			limited++
 			d := min(pollAgain<<min(limited-1, 4), pollBackoffMax)
 			h.log("decision link="+l.Short(), "http=429", "again-in="+strconv.FormatInt(d.Milliseconds()/1000, 10)+"s")
@@ -133,24 +123,30 @@ func (h *Hook) poll(ctx context.Context, l *links.Link, rid, nonce string, deadl
 			return none
 		case code == 0:
 			// The app's connection ended: nothing will answer there.
-			if l.Tunnel {
-				h.log("decision link="+l.Short(), "tunnel-gone")
-				return verdict{r: "none", x: "none", gone: true}
-			}
-		case code == 503:
-			// Relay pushes are off: no decision comes there, and a poll every 2 seconds until
-			// the deadline would only be refused again.
-			if !l.Tunnel && disabled(code, resp) {
-				h.log("decision link="+l.Short(), "http=503 service-disabled")
-				h.relayOff(l)
-				return none
-			}
+			h.log("decision link="+l.Short(), "tunnel-gone")
+			return verdict{r: "none", x: "none", gone: true}
 		}
 		if !pause(pollAgain) {
 			break
 		}
 	}
 	return none
+}
+
+// decided is an answer as a link brought it, opened (if/event-decision).
+func (h *Hook) decided(l *links.Link, rid, nonce, decision, dmac, xv, iv, ct, mac string) verdict {
+	v := verdict{r: "invalid", x: "none"}
+	if (decision == "allow" || decision == "deny") && wire.DecisionOK(l.Mac, rid, decision, nonce, dmac) {
+		v.r = decision
+		if xv+iv+ct+mac != "" {
+			v.x = "bad"
+			if p, ok := wire.OpenDext(l.Enc, l.Mac, xv, iv, ct, mac); ok {
+				v.x, v.p = "ok", p
+			}
+		}
+	}
+	h.log("decision link="+l.Short(), "result="+v.r, "dext="+v.x)
+	return v
 }
 
 // --- the agent and its terminal -------------------------------------------------------

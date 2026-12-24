@@ -86,13 +86,17 @@ func costSession(t *testing.T, h *Hook, level string) {
 	costAlerts(t, h, "v=1\nclaude-code\ts1\t-\t"+level+"\t"+itoa(h.Now)+"\n")
 }
 
-// Which events of session s1 go to the relays: by its line; without one by the places that the
-// lines of this host leave, for the sessions the user spoke to last; none for every other.
+// Which events of session s1 go to the relays: by its line, and by the seats: the picked ones first, the latest before
+// the earlier, then those a person spoke to last; none for a fourth.
 func TestLevels(t *testing.T) {
 	const needs, all = "question permission auth asks error", "question permission auth asks error done"
 	now := time.Now().Unix()
 	line := func(sid, level string) string {
 		return "claude-code\t" + sid + "\t-\t" + level + "\t" + itoa(now) + "\n"
+	}
+	// Picked so many seconds ago.
+	pick := func(sid string, ago int64) string {
+		return strings.TrimSuffix(line(sid, "needs-reply"), "\n") + "\t" + itoa(now-ago) + "\n"
 	}
 	for _, f := range []struct {
 		name, text string
@@ -104,22 +108,20 @@ func TestLevels(t *testing.T) {
 	}{
 		{"its line: all", "v=1\n" + line("s1", "all"), "", "", "", "all", all},
 		{"its line: needs-reply", "v=1\n" + line("s1", "needs-reply"), "", "", "", "needs-reply", needs},
-		{"its line: none, though spoken to", "v=1\nplaces\t3\tv=1\n" + line("s1", "none"), "s1", "", "", "none", ""},
-		{"no line, never spoken to", "v=1\nplaces\t3\tv=1\n", "", "", "", "none", ""},
-		{"no line, the last one spoken to", "v=1\nplaces\t1\tv=1\n", "s1 s2", "", "", "needs-reply", needs},
-		{"no line, another was spoken to after it", "v=1\nplaces\t1\tv=1\n", "s2 s1", "", "", "none", ""},
-		{"no places here", "v=1\nplaces\t0\tv=1\n", "s1", "", "", "none", ""},
-		{"the lines take the places", "v=1\nplaces\t2\tv=1\n" + line("s2", "all") + line("s3", "needs-reply"), "s1", "", "", "none", ""},
-		{"a session with a line ended", "v=1\nplaces\t2\tv=1\n" + line("s2", "all") + line("s3", "needs-reply"), "s1", "s3", "", "needs-reply", needs},
-		{"one that is off takes none, and one with a line stands in nobody's way",
-			"v=1\nplaces\t2\tv=1\n" + line("s2", "none") + line("s3", "needs-reply"), "s2 s3 s1", "", "", "needs-reply", needs},
+		{"its line: none, though spoken to", "v=1\n" + line("s1", "none"), "s1", "", "", "none", ""},
+		{"no line, never spoken to", "v=1\n", "", "", "", "none", ""},
+		{"no line, the last one spoken to", "v=1\n", "s1 s2 s3 s4", "", "", "needs-reply", needs},
+		{"three were picked", "v=1\n" + pick("s2", 9) + pick("s3", 8) + pick("s4", 7), "s1", "", "", "none", ""},
+		{"three were picked, and one of them ended", "v=1\n" + pick("s2", 9) + pick("s3", 8) + pick("s4", 7), "s1", "s3", "", "needs-reply", needs},
+		{"one that is off takes none", "v=1\n" + line("s2", "none") + pick("s3", 9), "s2 s3 s4 s1", "", "", "needs-reply", needs},
+		{"picked, the last of four", "v=1\n" + pick("s1", 1) + pick("s2", 9) + pick("s3", 8) + pick("s4", 7), "s2 s3 s4", "", "", "needs-reply", needs},
+		{"picked, and three others after it", "v=1\n" + pick("s1", 10) + pick("s2", 9) + pick("s3", 8) + pick("s4", 7), "s1", "", "", "none", ""},
 		{"no file: three", "", "s2 s3 s1", "", "", "needs-reply", needs},
 		{"no file: not a fourth", "", "s2 s3 s4 s1", "", "", "none", ""},
-		{"a file that says no places: three less the lines", "v=1\n" + line("s2", "all") + line("s3", "all"), "s4 s1", "", "", "none", ""},
 		{"a later format", "v=2\n" + line("s1", "none"), "s1", "", "", "needs-reply", needs},
-		{"one of which nothing is told comes after a person's of the same hour", "v=1\nplaces\t1\tv=1\n", "- s2", "", "s1", "none", ""},
-		{"and before one of an hour ago", "v=1\nplaces\t1\tv=1\n", strings.Repeat("- ", 61) + "s2", "", "s1", "needs-reply", needs},
-		{"and takes what they leave", "v=1\nplaces\t2\tv=1\n", "s2", "", "s1", "needs-reply", needs},
+		{"one of which nothing is told comes after a person's of the same hour", "v=1\n", "- s2 s3 s4", "", "s1", "none", ""},
+		{"and before one of an hour ago", "v=1\n", "- s2 s3 " + strings.Repeat("- ", 61) + "s4", "", "s1", "needs-reply", needs},
+		{"and takes what they leave", "v=1\n", "s2 s3", "", "s1", "needs-reply", needs},
 	} {
 		t.Run(f.name, func(t *testing.T) {
 			h := costRun(t)
@@ -198,7 +200,7 @@ func TestSubAgentAlert(t *testing.T) {
 		t.Helper()
 		var x, y, z int
 		for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
-			if x, y, z = len(ra.got("/v1/ingest")), len(rb.got("/v1/ingest")), len(tun.got("/v1/ingest")); x == a && y == b && z == c {
+			if x, y, z = len(ra.got("/v1/ingest"))+len(ra.got("/v1/end")), len(rb.got("/v1/ingest"))+len(rb.got("/v1/end")), len(tun.got("/v1/ingest")); x == a && y == b && z == c {
 				return
 			}
 		}
@@ -248,30 +250,44 @@ func TestLevelRequest(t *testing.T) {
 	if left := r.relays(route{}, r.holds()); len(left) != 0 {
 		t.Errorf("left %v", left)
 	}
-	r.pass("relay", true, "", 5*time.Second, false)
-	if a := len(ra.got("/v1/ingest")); a != 0 || k["ra"].marked || k["ra"].told() {
-		t.Errorf("sent %d; marked %v, told %v", a, k["ra"].marked, k["ra"].told())
+	r.askRelays(route{}, "")
+	if r.relaysOver("terminal", nil) || ra.n() != 0 || k["ra"].ev != nil || sys.IsFile(r.h.owedFile(r.h.Rid)) {
+		t.Errorf("sent %d; %+v", ra.n(), k["ra"])
 	}
 }
 
-// The end of a plan question goes to no device whose question the level kept back (the record's
-// line 6).
+// The end of a plan question goes to no device whose question the level kept back, and to none where
+// nobody has begun to send the question: that is taken back.
 func TestLevelPlanEnd(t *testing.T) {
-	for _, level := range []string{"none", "all"} {
+	for _, c := range []struct {
+		level string
+		sent  bool
+		asked int
+		ends  int
+	}{{"none", true, 0, 0}, {"all", true, 1, 1}, {"all", false, 0, 0}} {
 		r := newFake(t)
 		h := costRun(t)
 		costLink(t, h, idR, r.URL, false, false)
-		costSession(t, h, level)
+		costSession(t, h, c.level)
 		asEvent(h, "question", false)
 		rid := h.Rid
 		h.planOpen("the plan")
 		h.jobs = nil
-		if !h.planEnd(h.Sid, rid, "terminal") || len(h.jobs) != 1 {
-			t.Fatalf("jobs %+v", h.jobs)
+		question := &Job{Ev: h.newEvent("question", rid), Scope: "all", Hold: h.holdRelays("question", rid)}
+		if c.sent {
+			h.deliver(question)
 		}
-		h.jobs[0].H.deliver(&h.jobs[0])
-		if a := len(r.got("/v1/ingest")); (level == "none") != (a == 0) {
-			t.Errorf("the end at %s: %d", level, a)
+		if !h.planEnd(h.Sid, rid, "terminal") {
+			t.Fatal("no end")
+		}
+		for k := range h.jobs {
+			h.jobs[k].do()
+		}
+		if !c.sent {
+			h.deliver(question)
+		}
+		if a, e := len(r.got("/v1/ingest")), len(r.got("/v1/end")); a != c.asked || e != c.ends || sys.IsFile(h.owedFile(rid)) {
+			t.Errorf("%+v: %d asked, %d ends", c, a, e)
 		}
 	}
 }
@@ -417,25 +433,14 @@ func TestTunnelRoutingFast(t *testing.T) {
 		}
 	})
 	t.Run("seal", func(t *testing.T) {
-		h := costRun(t)
 		l := askLink(false)
-		l.TunnelRouting = true
-		for _, c := range []struct {
-			ev       string
-			noTunnel bool
-			want     bool
-		}{{"done", true, true}, {"done", false, false}, {"resolved", true, false}, {"usage", true, false}} {
-			e := h.newEvent(c.ev, h.Rid)
-			e.NoTunnel = c.noTunnel
-			if b, _ := h.seal(l, e); fast(b) != c.want {
-				t.Errorf("%s no tunnel %v: %s", c.ev, c.noTunnel, b[:min(len(b), 100)])
+		for _, c := range []struct{ fast, noTunnel, routing, want bool }{
+			{false, true, true, true}, {false, false, true, false}, {false, true, false, false}, {true, false, false, true},
+		} {
+			l.TunnelRouting = c.routing
+			if e := (&Event{Fast: c.fast, NoTunnel: c.noTunnel}); e.needsNow(l) != c.want {
+				t.Errorf("%+v", c)
 			}
-		}
-		e := h.newEvent("done", h.Rid)
-		e.NoTunnel = true
-		l.TunnelRouting = false
-		if b, _ := h.seal(l, e); fast(b) {
-			t.Error("fast to a link without tunnel_routing")
 		}
 	})
 }
@@ -468,16 +473,17 @@ func (d *disabledRelay) hits(path string) int {
 	return d.n[path]
 }
 
-// A relay's 503 service_disabled is not tried again, ends a wait on it at once, and the link
-// is left alone for a minute; any other 503 is tried again as before.
+// A relay's 503 service_disabled is not tried again, and the link is left alone for a minute; any other 503 is tried again
+// as before. A wait on it ends at once where the agent asks in its own window only after the hook; elsewhere the request
+// goes there once that minute is over, one that began in it too.
 func TestServiceDisabled(t *testing.T) {
 	noWaits(t)
-	for _, word := range []string{"service_disabled", "service-disabled"} {
+	for _, word := range []string{"service-disabled"} {
 		t.Run(word, func(t *testing.T) {
 			d := newDisabled(t, word)
 			h, l := retryHome(t, d.URL, false)
 			h.retry = true
-			if a := h.post(context.Background(), l, "done", "{}", 0); a.code != 503 || a.tries != 1 || d.hits("/v1/ingest") != 1 {
+			if a := h.ingest(t.Context(), l, h.newEvent("done", h.Rid), 0); a.code != 503 || a.tries != 1 || d.hits("/v1/ingest") != 1 {
 				t.Fatalf("%+v, %d sent", a, d.hits("/v1/ingest"))
 			}
 			if h.loadLink(l.File) != nil {
@@ -496,17 +502,76 @@ func TestServiceDisabled(t *testing.T) {
 			}
 		})
 	}
-	t.Run("poll", func(t *testing.T) {
-		d := newDisabled(t, "service_disabled")
-		h, l := retryHome(t, d.URL, false)
-		start := time.Now()
-		v := h.poll(context.Background(), l, "0123456789abcdef", testNonce, time.Now().Add(30*time.Second), pollStep)
-		if v.r != "none" || d.hits("/v1/decision") != 1 || time.Since(start) > 5*time.Second {
-			t.Errorf("%+v after %d polls, %v", v, d.hits("/v1/decision"), time.Since(start))
+	t.Run("a request that waits", func(t *testing.T) {
+		d := newDisabled(t, "service-disabled")
+		r, _, cancel := routeRequest(t, "hidden", nil)
+		defer cancel()
+		costLink(t, r.h, idR, d.URL, false, false)
+		l, _ := links.Load(r.h.Links[0], r.h.runDir())
+		r.links = []*reqLink{{l: l}}
+		if c, from, out, took := sendAndWait(r); c.act != "" || from != nil || out != "window" || d.hits("/v1/ingest") != 1 || d.hits("/v1/bell") != 0 || took > 5*time.Second {
+			t.Errorf("%+v %v %s after %v, %d asked", c, from, out, took, d.hits("/v1/ingest"))
 		}
 	})
+	for _, began := range []string{"before", "after"} {
+		t.Run("switched off for a moment, asked "+began, func(t *testing.T) {
+			was := relayPause
+			relayPause = 400 * time.Millisecond
+			t.Cleanup(func() { relayPause = was })
+			s := newRelayScript(t, reply{503, "service-disabled"}, reply{200, ""})
+			r, _, cancel := routeRequest(t, "shared", nil)
+			defer cancel()
+			l := costLink(t, r.h, idR, s.URL, false, false)
+			k, want := &reqLink{l: l}, 2
+			if began == "after" {
+				// It heard so from another request a moment ago.
+				r.h.relayOff(l)
+				want = 1
+				if got := r.h.linksFor(false); len(got) != 0 {
+					t.Error("one that nobody is patient for has the link too")
+				}
+				if got := r.h.linksFor(r.patient()); len(got) != 1 || got[0].l.ID != l.ID {
+					t.Fatalf("the request leaves the link out: %+v", got)
+				}
+				s.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+					b, _ := io.ReadAll(q.Body)
+					s.mu.Lock()
+					s.paths = append(s.paths, q.URL.Path)
+					s.mu.Unlock()
+					_, _ = io.WriteString(w, saidSent(b))
+				})
+			}
+			r.links, r.deadline = []*reqLink{k}, time.Now().Add(4*time.Second)
+			r.askRelays(route{}, "")
+			if began == "after" && (s.n() != 0 || k.mayShow()) {
+				t.Error("asked while it is off, or taken for one that shows it")
+			}
+			for end := time.Now().Add(3 * time.Second); time.Now().Before(end) && !k.waiting; {
+				r.askAgain()
+				select {
+				case d := <-r.replays:
+					r.replayDone(d)
+				case <-time.After(20 * time.Millisecond):
+				}
+				if r.answerable(true) != 1 {
+					t.Fatal("the hook gave up on it")
+				}
+			}
+			n := 0
+			s.mu.Lock()
+			for _, p := range s.paths {
+				if p == "/v1/ingest" {
+					n++
+				}
+			}
+			s.mu.Unlock()
+			if !k.waiting || n != want {
+				t.Errorf("waiting %v after %d calls, want %d", k.waiting, n, want)
+			}
+		})
+	}
 	t.Run("a tunnel", func(t *testing.T) {
-		d := newDisabled(t, "service_disabled")
+		d := newDisabled(t, "service-disabled")
 		h, l := retryHome(t, d.URL, true)
 		h.post(context.Background(), l, "done", "{}", 0)
 		if sys.IsFile(h.run(l.ID + ".paused")) {

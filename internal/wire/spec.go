@@ -851,6 +851,7 @@ func MakeSpec(facts []jsonx.Line, params ...[]Param) Spec {
 	}
 	x.s1("st", P["st"])
 	x.s1("alerts", P["alerts"])
+	x.s1("seat", P["seat"])
 	if P["bells"] != "" {
 		x.ids("bells", strings.Split(P["bells"], "\n"))
 	}

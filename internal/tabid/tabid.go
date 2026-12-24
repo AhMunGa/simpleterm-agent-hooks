@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
@@ -157,6 +158,7 @@ func (l *Look) Detect(in Input) Tab {
 // ps.
 type memo struct {
 	sys.Procs
+	mu   sync.Mutex // relays are asked side by side, and each asks who lives
 	got  map[int]memoProc
 	args map[int]string
 }
@@ -171,6 +173,8 @@ func newMemo(p sys.Procs) *memo {
 }
 
 func (m *memo) Get(pid int) (sys.Proc, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if g, ok := m.got[pid]; ok {
 		return g.p, g.ok
 	}
@@ -180,6 +184,8 @@ func (m *memo) Get(pid int) (sys.Proc, bool) {
 }
 
 func (m *memo) Args(pid int) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if a, ok := m.args[pid]; ok {
 		return a
 	}

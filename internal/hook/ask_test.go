@@ -170,6 +170,8 @@ func askHome(t *testing.T) string {
 	t.Setenv("SIMPLETERM_HOOK_TEST_IDBIN", "none")
 	t.Setenv("SIMPLETERM_HOOK_TEST_RID", "0123456789abcdef")
 	t.Setenv("SIMPLETERM_HOOK_TEST_NONCE", "ffeeddccbbaa99887766554433221100")
+	// An alert goes to the relays at once.
+	t.Setenv("SIMPLETERM_HOOK_TEST_SEEN", "0")
 	t.Setenv("SIMPLETERM_HOOK_TEST_TS", "1793232000")
 	t.Setenv("SIMPLETERM_HOOK_TEST_TMS", "1793232000123")
 	placeEnv(t)

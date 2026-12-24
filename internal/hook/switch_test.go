@@ -1,7 +1,6 @@
 package hook
 
 import (
-	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,7 +21,6 @@ func TestRelaySwitches(t *testing.T) {
 		push        string
 	}{
 		{"service-disabled", "service-disabled", true, "http503"},
-		{"service_disabled", "service_disabled", true, "http503"},
 		{"status-disabled", "status-disabled", false, "status-disabled"},
 		{"another 503", "unavailable", false, "http503"},
 	} {
@@ -37,7 +35,7 @@ func TestRelaySwitches(t *testing.T) {
 			t.Cleanup(srv.Close)
 			h, l := retryHome(t, srv.URL, false)
 			h.retry = true
-			a := h.post(context.Background(), l, "done", "{}", 0)
+			a := h.ingest(t.Context(), l, h.newEvent("done", h.Rid), 0)
 			tries := int32(1)
 			if !c.paused && c.push == "http503" {
 				tries = 3 // any other 503 is tried again

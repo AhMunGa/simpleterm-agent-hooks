@@ -231,6 +231,7 @@ func askRequest(t *testing.T, ls ...*reqLink) (*request, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &request{h: h, ev: ev, mode: "shared", id: h.Spec.S("req.id"), win: h.Spec.S("req.win"), ctx: ctx,
 		got: make(chan gotVerdict, 4*links.Max), w: untold{}, links: ls, deadline: time.Now().Add(30 * time.Second)}
+	r.ready()
 	return r, cancel
 }
 
@@ -244,7 +245,7 @@ func TestReplay(t *testing.T) {
 	plain := t.TempDir()
 	t.Setenv("SIMPLETERM_HOOK_TEST_PLAIN", plain)
 	srv := newTunnel(t, plain, true)
-	relay := &reqLink{l: askLink(false), waiting: true, took: true, ans: answer{code: 200, push: "sent"}, dec: true, marked: true}
+	relay := &reqLink{l: askLink(false), waiting: true, took: true, ans: answer{code: 200, push: "sent"}, dec: true, ev: &Event{}}
 	r, cancel := askRequest(t, relay)
 	defer cancel()
 	r.relink(true)
@@ -302,9 +303,9 @@ func TestReplay(t *testing.T) {
 	if k := strings.Index(p, ",\"replay\":true"); k < strings.Index(p, "\"req\":") || k > strings.Index(p, ",\"ts\":") {
 		t.Errorf("replay's place: %s", p)
 	}
-	// Its end: applied to the tunnel whose decision counted, other to the relay that waited.
+	// Its end: applied to the tunnel whose decision counted (a relay's is written down: relaysOver).
 	to := r.ends("applied", from, c.act)
-	if len(to) != 2 {
+	if len(to) != 1 {
 		t.Fatalf("ends %+v", to)
 	}
 	for _, a := range to {
@@ -361,7 +362,7 @@ func TestReplayOnce(t *testing.T) {
 // A replay on its way when the request ends hears the end: the app may show it.
 func TestEndsInflight(t *testing.T) {
 	askHome(t)
-	relay := &reqLink{l: askLink(false), took: true, ans: answer{code: 200, push: "sent"}, marked: true}
+	relay := &reqLink{l: askLink(false), took: true, ans: answer{code: 200, push: "sent"}, ev: &Event{}}
 	tl := askLink(true)
 	tl.ID, tl.File = strings.Repeat("9", 32), "t9"
 	gone := &reqLink{l: tl, inflight: true}
@@ -373,7 +374,7 @@ func TestEndsInflight(t *testing.T) {
 	for _, a := range to {
 		files = append(files, a.File)
 	}
-	if strings.Join(files, " ") != "x t9" {
+	if strings.Join(files, " ") != "t9" {
 		t.Errorf("ends to %v", files)
 	}
 }

@@ -12,6 +12,11 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 
 ## Unreleased
 
+- **Three sessions ring your phone at most, over all your servers:** first those you pick by their bell in the app, then those you wrote to last ([README](README.md#what-it-sends)).
+- **What you write from the app's chat counts too,** in whatever pane the agent runs.
+- **An answer from your phone is never lost:** a hook killed over it, a relay that is away or a server that restarts tells how it ended later.
+- **A notification goes when it is answered,** also when the hook that sent it was killed; what you answer at once at your desk rings no phone.
+- **It needs the new app and SimpleTerm's new server,** or your own relay updated: the app connects this server again.
 - **The app's Git screen shows a change within a second or two,** whoever made it, and no longer asks the server at intervals ([how](README.md#watching-a-repository)).
 
 ## 0.20.0 - 2026-12-24
