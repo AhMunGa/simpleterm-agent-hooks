@@ -62,22 +62,14 @@ func (h *Hook) level() string {
 // order in which they have seats (if/relay-seats#order); after them the picks whose session is not known to live, for the
 // app's list.
 func (h *Hook) bells() (out []Bell) {
-	living, had := h.living(), make([]bool, len(h.Al.Lines))
+	living, had, mine := h.living(), make([]bool, len(h.Al.Lines)), seatName(h.App, h.Al.Sid)
 	for _, s := range living {
 		b := Bell{Agent: s.agent, Sid: s.sid, Marker: s.marker, Level: "needs-reply", Spoke: max(s.order(), 0)}
-		byID, byPane := -1, -1
-		for k, l := range h.Al.Lines {
-			switch {
-			case l.Agent != s.agent:
-			case l.Sid != "-" && recName(l.Sid) == recName(s.sid):
-				byID, had[k] = k, true
-			case l.Sid == "-" && l.Marker == s.marker:
-				byPane, had[k] = k, true
-			}
+		if seatName(s.agent, s.sid) == mine && h.Al.Mk != "" {
+			s.pane = h.Al.Mk
 		}
-		// (Two lines can name one: by its id, and by the pane it runs in now.)
-		if k := cmp.Or(byID+1, byPane+1) - 1; k >= 0 {
-			b.Level, b.At = h.Al.Lines[k].Level, h.Al.Lines[k].At
+		if l, ok := lineOf(h.Al.Lines, s, had); ok {
+			b.Level, b.At = l.Level, l.At
 		} else if s.at == 0 {
 			continue
 		}
@@ -106,6 +98,37 @@ func (h *Hook) bells() (out []Bell) {
 	slices.SortStableFunc(gone, func(a, b Bell) int { return cmp.Compare(b.At, a.At) })
 	out = append(out, gone...)
 	return out[:min(len(out), maxBells)]
+}
+
+// lineOf is the line of session s, as alertRun finds it for the session whose hook this is: each hook has to see the same
+// order, also where no line moves with its session (session-alerts is a link, or too large). had marks those that are of no
+// session else.
+func lineOf(ls []Bell, s seat, had []bool) (Bell, bool) {
+	own, next, last, served := -1, -1, -1, servedApp(s.agent)
+	for k, l := range ls {
+		switch {
+		case l.Agent != s.agent:
+		case l.Sid != "-" && recName(l.Sid) == recName(s.sid):
+			own, had[k] = k, true
+		case l.Marker == "-" || l.Marker != s.pane:
+		case l.Sid == "-":
+			next, last, had[k] = k, k, true
+		case !served: // of the conversation that the pane had before
+			last = k
+		}
+	}
+	switch {
+	case own >= 0:
+		l := ls[own]
+		if !served && next > own && l.Marker != s.pane {
+			l.Level = ls[next].Level // set where it runs now
+		}
+		return l, true
+	case last >= 0:
+		had[last] = true
+		return ls[last], true
+	}
+	return Bell{}, false
 }
 
 // seated are those of bells that this host tells the relays of: no fourth one here can have a seat.
@@ -362,6 +385,7 @@ type seat struct {
 	sign               tabid.Sign
 	agent, sid, marker string
 	began              string // terminal, ssh, or - for a tab of the app, a multiplexer and what is not known
+	pane               string // as marker, which of two sessions in one pane only the one heard last keeps; this the last of each agent (lineOf)
 }
 
 func seatName(agent, sid string) string { return agent + "." + recName(sid) }
@@ -422,6 +446,10 @@ func (h *Hook) living() (out []seat) {
 			continue
 		}
 		had[name] = true
+		if s.pane = s.marker; pane[s.agent+"\t"+s.pane] {
+			s.pane = "-"
+		}
+		pane[s.agent+"\t"+s.pane] = true
 		if pane[s.marker] {
 			s.marker = "-" // another session is in that pane now
 		}
