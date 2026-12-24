@@ -10,7 +10,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
   the section becomes the release's notes (scripts/release-notes.py), and release-binaries.yml refuses a tag without it.
 -->
 
-## Unreleased
+## 0.20.0 - 2026-12-24
 
 - **One command connects every coding agent:** `simpleterm-hook setup`, which the install script runs for you ([README](README.md#what-setup-does)).
 - **An agent you installed and have not started yet is connected too:** setup finds it by its command.

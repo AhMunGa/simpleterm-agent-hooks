@@ -838,6 +838,10 @@ class Suite:
         # nothing new for WIN_QUIET seconds.
         quiet = WIN_QUIET if IS_WIN else 0
         since, seen = None, None
+        # Elsewhere once nothing ran at two looks in a row. `ps` takes the list first and each command line after: a
+        # background child that starts another for its last send and ends in between is there without the command that
+        # names it as this suite's, and the other is not in the list.
+        nothing = False
         while True:
             left = self.running(skip)
             if left is not None:
@@ -846,7 +850,10 @@ class Suite:
                     left = {0: None}
                 if not left:
                     if not quiet:
-                        return True
+                        if nothing:
+                            return True
+                        nothing = True
+                        continue
                     n = self.record_count()
                     if self.pending():
                         since = None
@@ -855,7 +862,7 @@ class Suite:
                     elif time.monotonic() - since >= quiet:
                         return True
                 else:
-                    since = None
+                    since, nothing = None, False
             if time.monotonic() >= end:
                 break
             time.sleep(0.2)
