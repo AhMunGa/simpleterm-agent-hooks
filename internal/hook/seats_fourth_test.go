@@ -3,10 +3,12 @@ package hook
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/relay"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 )
 
@@ -79,7 +81,12 @@ func TestFourthIsSilent(t *testing.T) {
 					h.alertLevel(move, false, false)
 					level = h.level()
 					s := h.seatsOf(&Event{Ev: "permission"})
-					return level, s != nil && s.Seat == h.seatID(seatName(app, sid))
+					own := h.seatID(seatName(app, sid))
+					if s == nil || s.Seat != own {
+						t.Errorf("%s does not say whose it is: %+v", sid, s)
+						return level, false
+					}
+					return level, slices.ContainsFunc(s.Seats, func(x relay.Seat) bool { return x.ID == own })
 				}
 				// (c0 was picked first of the three: it is the fourth where s1 was picked after them.)
 				want := map[string]bool{"s1": first, "c0": !first, "c1": true, "c2": true}

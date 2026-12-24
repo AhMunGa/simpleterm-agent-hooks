@@ -45,6 +45,7 @@ type Event struct {
 // Seats are the sessions of a host that may ring, all of them, and the one that an event is of (if/relay-seats#said).
 type Seats struct {
 	Host  string `json:"host"`
+	At    int64  `json:"at"` // when that was read, milliseconds by this host's clock: of two words the later one counts
 	Seats []Seat `json:"seats"`
 	Seat  string `json:"seat,omitempty"`
 }

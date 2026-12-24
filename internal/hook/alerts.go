@@ -83,15 +83,31 @@ func (l *alertLine) write() {
 	l.text = strings.Join([]string{l.agent, l.sid, l.mk, l.level, l.atText}, "\t") + l.rest
 }
 
-// bell is the line for bells. One that does not say when it was picked was when it was written.
+// bell is the line for bells.
 func (l *alertLine) bell() Bell {
-	b := Bell{Agent: l.agent, Sid: l.sid, Marker: l.mk, Level: l.level, At: l.at}
+	return Bell{Agent: l.agent, Sid: l.sid, Marker: l.mk, Level: l.level, At: l.picked()}
+}
+
+// picked is when the user set the line's bell. One that does not say it was set when it was written.
+func (l *alertLine) picked() int64 {
 	if f := strings.Split(l.rest, "\t"); len(f) > 1 {
 		if at, ok := sys.Uint(f[1]); ok {
-			b.At = at
+			return at
 		}
 	}
-	return b
+	return l.at
+}
+
+// pick gives the line the level and the time of another one's bell; further fields stay.
+func (l *alertLine) pick(of *alertLine) {
+	at, f := of.picked(), strings.Split(l.rest, "\t")
+	l.level = of.level
+	if len(f) > 1 {
+		f[1] = itoa(at)
+		l.rest = strings.Join(f, "\t")
+	} else {
+		l.rest = "\t" + itoa(at)
+	}
 }
 
 func (l *alertLine) touch(now int64) { l.at, l.atText = now, itoa(now) }
@@ -172,7 +188,8 @@ func alertRun(in alertIn) (out alertOut) {
 			}
 			if s < 0 {
 				pane = i
-			} else if ls[s].mk != in.mk && i > s && l.sid == "-" {
+			} else if ls[s].mk != in.mk && l.sid == "-" && laterPick(l.picked(), i, ls[s].picked(), s) &&
+				(next < 0 || laterPick(l.picked(), i, ls[next].picked(), next)) {
 				next = i
 			}
 		}
@@ -198,7 +215,7 @@ func alertRun(in alertIn) (out alertOut) {
 		case s >= 0 && ls[s].mk != in.mk:
 			ls[s].mk = in.mk
 			if next >= 0 {
-				ls[s].level = ls[next].level
+				ls[s].pick(ls[next])
 				ls[next].gone = true
 			}
 			s = again(s)

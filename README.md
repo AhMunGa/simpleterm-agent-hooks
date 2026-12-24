@@ -700,7 +700,7 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   reaches the relay links that got the request. The level of a session is for every device.
   - **The relay counts over all your servers** (SimpleTerm `if/relay-seats`): with each alert, and when it
     changes, this server tells its relays of its first three sessions, as a random number each, when you
-    picked it and how long ago you wrote to it, and nothing else of them. To a session outside the three
+    picked it and how long ago you wrote to it, and nothing else of them. To a session outside the three, also one that lost its seat since it asked,
     the relay answers `no-seat`: no phone rings, the app's list shows that it waits, and the agent asks at its
     own window. A relay of your own counts for itself.
   - A seat that no bell takes goes to the sessions that got a prompt of yours last,
@@ -713,15 +713,13 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
     earlier.
   - **A seat is taken only by a session known to live,** picked in the app or not: its agent's process
     still runs that agent, and it is the session of that process heard last; or, where it has no
-    process of its own (Codex's servers, an editor's too, OpenCode), it told something within the last hour. The
-    session that asks lives. In
-    doubt it holds none, and the session that asks alerts. So more than three may alert for a while:
-    too many are better than an approval nobody hears of.
+    process of its own (Codex's servers, an editor's too, OpenCode), it told something within the last hour, or
+    within a day where you picked it. The session that asks lives, and is counted from then on: no fourth rings.
   - What is kept: `~/.simpleterm/run/live.<agent>.+<process>` (the session its agent's process was
     heard with last, when, and its pane; `live.<agent>.<session>` where it has no process of its own),
     which goes at its end, and `spoke.<agent>.<session>` (when you last wrote to it, and whether
     something says that it was you). Both go 30 days after its last event. `~/.simpleterm/seat-salt`: the random
-    number that the numbers of the sessions are made with; it never leaves this machine.
+    number that the numbers of the sessions and of this machine are made with; it never leaves this machine.
   - A script's alerts (`simpleterm notify`, `simpleterm ask`) belong to no session: they always go.
 
   The hook keeps a session's line with the session across `/clear`, a resume and a move between a tab
@@ -898,7 +896,7 @@ $ simpleterm-hook version --json
 | `link set` | `{"linkId","tunnelRouting":true\|false}` | `linkId`, `changed`. The line the app changes after writing a link: whether the device takes the tunnel's route. It goes wherever it was and comes last, `tunnel_routing=1` (none for `false`). The file is 600 |
 | `link rm` | `{"linkId"}` or `{"linkIds":[...]}` (64 at most) | `removed`, `absent`: ids. Every id is checked before one file goes |
 | `conf set` | `{"set":{"<key>":"<value>",...}}`: a value as the app writes it, `null` or `""` for the default | `changed`, `file`, `values`, `settings`. Changes keys of `agent-hook.conf` (below) |
-| `alerts set` | `{"agents":["<agent>",...],"set":[{"agent","sid","marker","level","at","chosen"},...],"wrote":[{"agent","sid","marker"},...]}`, at least one of them (32 agents, 16 sessions at most) | `changed`, `file`, `bells` (as in a state). The app's write of `session-alerts` (SimpleTerm `if/session-alerts-file#writing-app`): the agent lines that are missing, the level of each session with its pane's and sid's other lines removed (`at` defaults to now; a `marker` of `-` leaves the one the line has; `chosen`: when the user picked it or turned it off, in seconds by the app's clock). The level `default` removes the session's lines. `wrote`: the sessions the user wrote to in the app just now, by a way that no hook can tell from a script's; nothing is written in the file for them. The relays hear of a change at once |
+| `alerts set` | `{"agents":["<agent>",...],"set":[{"agent","sid","marker","level","at","chosen"},...],"wrote":[{"agent","sid","marker"},...]}`, at least one of them (32 agents, 16 sessions at most) | `changed`, `file`, `bells` (as in a state). The app's write of `session-alerts` (SimpleTerm `if/session-alerts-file#writing-app`): the agent lines that are missing, the level of each session with its pane's and sid's other lines removed (`at` defaults to now; a `marker` of `-` leaves the one the line has; `chosen`: when the user picked it or turned it off, in seconds by the app's clock; a line of the session that was chosen later stays). The level `default` removes the session's lines. `wrote`: the sessions the user wrote to in the app just now, by a way that no hook can tell from a script's; nothing is written in the file for them. The relays hear of a change at once |
 
 A file in an answer is `{"exists","symlink","error","size","mode","data","cut"}`: its bytes in base64 (at most the
 file's limit; `cut`: it is longer), so a comment in another code page (CP949, say) and Windows line ends come back as

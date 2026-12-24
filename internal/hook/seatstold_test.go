@@ -38,7 +38,7 @@ func TestSeatsTold(t *testing.T) {
 	h.deliver(&Job{Kind: "send", Ev: h.newEvent("question", h.Rid), Scope: "all", Hold: h.holdRelays("question", h.Rid)})
 	for _, r := range []*fakeLink{ra, rb} {
 		c := r.calls("/v1/ingest")
-		if len(c) != 1 || c[0].Host != h.seatID("host") || c[0].Seat != h.seatID("claude-code.s1") || len(c[0].Seats) != 1 || c[0].Seats[0].ID != c[0].Seat || c[0].Seats[0].Chosen != 0 {
+		if len(c) != 1 || c[0].Host != h.hostID() || c[0].Seat != h.seatID("claude-code.s1") || len(c[0].Seats) != 1 || c[0].Seats[0].ID != c[0].Seat || c[0].Seats[0].Chosen != 0 {
 			t.Fatalf("the event carries %+v", c)
 		}
 	}
@@ -84,7 +84,8 @@ func TestSeatsNothingToTell(t *testing.T) {
 	}
 }
 
-// Events that are of no session carry no seat, and one of a session that is not among the three told of rings by itself.
+// Events that are of no session carry no seat. One of a session that is not among the three says all the same whose it is:
+// the relay has to know, or it rings.
 func TestSeatsOfEvent(t *testing.T) {
 	h := seatRun(t)
 	seatProcs(t, func(int) string { return "codex" }, func() int { return 0 })
@@ -95,7 +96,7 @@ func TestSeatsOfEvent(t *testing.T) {
 		}
 	}
 	_ = sys.Remove(h.run("spoke.claude-code.s1"))
-	if got := h.seatsOf(&Event{Ev: "permission"}); got != nil {
+	if got := h.seatsOf(&Event{Ev: "permission"}); got == nil || len(got.Seats) != 0 || got.Seat != h.seatID("claude-code.s1") || got.At == 0 {
 		t.Errorf("not among them: %+v", got)
 	}
 	script := *h
@@ -180,7 +181,7 @@ func TestSeatsToldByTheApp(t *testing.T) {
 // A call that no link of it was served by told nothing: it is due still.
 func TestSeatsNotTaken(t *testing.T) {
 	for said, want := range map[string]bool{"sent": true, "taken": true, "no-seat": true, "limited": false, "revoked": false, "unauthorized": false, "": false} {
-		if got := tookSeats(relay.Reply{Code: 200, Links: map[string]string{idR: said, idR2: "limited"}}); got != want {
+		if got := tookSeats(relay.Reply{Code: 200, Links: map[string]string{idR: said, idR2: "limited"}}); (len(got) == 1 && got[0] == idR) != want || !want && len(got) > 0 {
 			t.Errorf("%q: %v", said, got)
 		}
 	}
