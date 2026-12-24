@@ -15,8 +15,7 @@ import (
 )
 
 // ~/.simpleterm/session-alerts holds the level (all, needs-reply, none) of the agent
-// sessions the user or the app chose, and how many sessions of this host may alert; the
-// app writes it (if/session-alerts-file, if/session-alerts-hook). The level decides only
+// sessions the user picked by their bell or turned off; the app writes it (if/session-alerts-file, if/session-alerts-hook). The level decides only
 // what goes to relay links; tunnels get every event, and every state carries the level and
 // what it kept back. A failed read or write never fails the hook: it goes on with what it
 // read, else as with no line. A session without a line: level (seats.go).
@@ -29,27 +28,22 @@ type alertState struct {
 	Mk     string // the session's marker, "-": none
 	Bg     bool
 	Found  string // the level of its line, "-": none
-	By     string // why it has that line (Chosen.By), "" without one
-	Places int64  // how many sessions of this host may alert, -1: the file does not say
-	Lines  []Chosen
+	Lines  []Bell
 }
 
-// Chosen is a session line of the file (exported fields: a job carries the run, gob-encoded).
-type Chosen struct {
+// Bell is a session that may alert, or a line of the file (exported fields: a job carries the run, gob-encoded).
+type Bell struct {
 	Agent, Sid, Marker, Level string
-	// Why: hand (its bell), written (the user wrote to it in the app) or free (a place left over),
-	// and when.
-	By   string
-	ByAt int64
-	// Holds: it takes one of the places, as it is known to live (living).
-	Holds bool
+	At                        int64  // when the user picked it by its bell, 0: never
+	Spoke                     int64  // when a person last spoke to it, 0: never
+	Lives                     bool   // it is known to (living)
+	Seat                      string // its number for the relays, "": it does not live, or this host can keep none (salt)
 }
 
 type alertLine struct {
 	text                  string
 	session               bool
-	agent, sid, mk, level string // agent is "agent" or "places" for a line of that kind
-	places                int64  // of a places line that is read, else -1
+	agent, sid, mk, level string // agent is "agent" for a line of that kind
 	named                 string // an agent line that is read: its agent
 	at                    int64
 	atText, rest          string
@@ -59,17 +53,8 @@ type alertLine struct {
 // readAlertLine reads one line after the header (if/session-alerts-file#fields): a session
 // line, an agent line, or a line that is not read (session false, agent "").
 func readAlertLine(t string) *alertLine {
-	l := &alertLine{text: t, places: -1}
+	l := &alertLine{text: t}
 	f := strings.Split(t, "\t")
-	if f[0] == "places" {
-		if n, ok := int64(0), false; len(f) == 3 && f[2] == "v=1" {
-			if n, ok = sys.Uint(f[1]); ok && n <= maxPlaces {
-				l.places = n
-			}
-		}
-		l.agent = "places"
-		return l
-	}
 	if f[0] == "agent" {
 		if len(f) == 3 && f[2] == "v=1" && isAgentName(f[1]) {
 			l.named = f[1]
@@ -98,15 +83,15 @@ func (l *alertLine) write() {
 	l.text = strings.Join([]string{l.agent, l.sid, l.mk, l.level, l.atText}, "\t") + l.rest
 }
 
-// chosen is the line for bells. One without a reason was chosen by hand, when it was written.
-func (l *alertLine) chosen() Chosen {
-	c := Chosen{Agent: l.agent, Sid: l.sid, Marker: l.mk, Level: l.level, By: "hand", ByAt: l.at}
-	if f := strings.Split(l.rest, "\t"); len(f) > 2 && (f[1] == "hand" || f[1] == "written") {
-		if at, ok := sys.Uint(f[2]); ok {
-			c.By, c.ByAt = f[1], at
+// bell is the line for bells. One that does not say when it was picked was when it was written.
+func (l *alertLine) bell() Bell {
+	b := Bell{Agent: l.agent, Sid: l.sid, Marker: l.mk, Level: l.level, At: l.at}
+	if f := strings.Split(l.rest, "\t"); len(f) > 1 {
+		if at, ok := sys.Uint(f[1]); ok {
+			b.At = at
 		}
 	}
-	return c
+	return b
 }
 
 func (l *alertLine) touch(now int64) { l.at, l.atText = now, itoa(now) }
@@ -133,9 +118,7 @@ type alertIn struct {
 type alertOut struct {
 	use     string // yes, no, later (a newer format)
 	level   string // of the session's line, "-": none
-	by      string
-	places  int64 // -1: no line says
-	lines   []Chosen
+	lines   []Bell
 	changed bool
 	olds    [][2]string
 	text    string
@@ -148,7 +131,7 @@ func alertRun(in alertIn) (out alertOut) {
 	if lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
 	}
-	out = alertOut{use: "no", level: "-", places: -1}
+	out = alertOut{use: "no", level: "-"}
 	if len(lines) == 0 || lines[0] != "v=1" {
 		if len(lines) > 0 && strings.HasPrefix(lines[0], "v=") {
 			out.use = "later"
@@ -162,17 +145,13 @@ func alertRun(in alertIn) (out alertOut) {
 	}
 	ls := make([]*alertLine, 0, len(lines)+1)
 	for _, t := range lines {
-		l := readAlertLine(t)
-		ls = append(ls, l)
-		if l.places >= 0 {
-			out.places = l.places
-		}
+		ls = append(ls, readAlertLine(t))
 	}
 	// The session lines as they are when the run is over, moved or not.
 	defer func() {
 		for _, l := range ls {
 			if l.session && !l.gone {
-				out.lines = append(out.lines, l.chosen())
+				out.lines = append(out.lines, l.bell())
 			}
 		}
 	}()
@@ -199,7 +178,7 @@ func alertRun(in alertIn) (out alertOut) {
 		}
 	}
 	if i := cmp.Or(next+1, s+1, pane+1) - 1; i >= 0 {
-		out.level, out.by = ls[i].level, ls[i].chosen().By
+		out.level = ls[i].level
 	}
 	var kept *alertLine // the session's line after a change: no cap takes it
 	again := func(i int) int {
@@ -384,7 +363,7 @@ func (h *Hook) alertLevel(move, clean, refresh bool) {
 // alertPass reads the file for this session and sets the level. It tells whether a change is
 // due, and with write makes it.
 func (h *Hook) alertPass(f string, move, clean, refresh, write bool) bool {
-	h.Al.Found, h.Al.By, h.Al.Places, h.Al.Lines = "-", "", -1, nil
+	h.Al.Found, h.Al.Lines = "-", nil
 	size := sys.Size(f)
 	if size < 0 {
 		return false
@@ -402,7 +381,7 @@ func (h *Hook) alertPass(f string, move, clean, refresh, write bool) bool {
 	in := alertIn{text: text, cut: size > alertsMax && !strings.HasSuffix(text, "\n"), agent: h.App, sid: h.Al.Sid,
 		mk: h.Al.Mk, bg: h.Al.Bg, now: h.Now, move: move, clean: clean, refresh: refresh}
 	out := alertRun(in)
-	h.Al.Found, h.Al.By, h.Al.Places, h.Al.Lines = out.level, out.by, out.places, out.lines
+	h.Al.Found, h.Al.Lines = out.level, out.lines
 	if !out.changed && !clean {
 		return false
 	}
@@ -519,16 +498,24 @@ func (h *Hook) alertCounts() (c [3]int64, ok bool) {
 	return c, true
 }
 
-// alertParams are a state's alerts (the level the session alerts at), bells (every session of this
-// host that alerts now, for the app's list) and alerts_skipped (if/event-v2-turn#state-alerts).
+// alertParams are a state's alerts (the level the session alerts at), seat (its number for the relays), bells (every
+// session of this host that may alert, for the app's list) and alerts_skipped (if/event-v2-turn#state-alerts).
 func (h *Hook) alertParams() []wire.Param {
 	h.common()
 	h.alertLevel(false, false, false)
 	ps := at(at(nil, "alerts", h.level()), "bells", strings.Join(bellTexts(h.bells()), "\n"))
+	if wire.IsID(h.Al.Sid) {
+		ps = at(ps, "seat", h.seatID(seatName(h.App, h.Al.Sid)))
+	}
 	if c, ok := h.alertCounts(); ok {
 		ps = at(ps, "askip", itoa(c[0])+" "+itoa(c[1])+" "+itoa(c[2]))
 	}
 	return ps
+}
+
+// noLevel tells whether ev is of no session: neither its level nor the seats hold it back.
+func noLevel(ev string) bool {
+	return ev == "resolved" || ev == "notify" || ev == "test" || ev == "usage"
 }
 
 // holds are the ids of the relay links that do not get an event.
@@ -553,8 +540,7 @@ func (h *Hook) relayLinks() (out []*links.Link) {
 // back is logged and counted. One answer per event (its request
 // and its notify-only copy ask again): run/alh.<rid>, the event and the ids held.
 func (h *Hook) holdRelays(ev, rid string) holds {
-	switch ev {
-	case "resolved", "notify", "test", "usage":
+	if noLevel(ev) {
 		return nil
 	}
 	// A script's request (simpleterm ask) is of no agent session: no level applies to it.

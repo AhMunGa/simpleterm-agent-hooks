@@ -9,6 +9,7 @@ import (
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/links"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/relay"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
@@ -110,15 +111,24 @@ func (h *Hook) testLink(l *links.Link, t *LinkTest, test bool) {
 		limit = 3 * time.Second
 	}
 	t0 := time.Now()
-	code, body := l.Do(context.Background(), "GET", "/v1/decision?rid="+wire.RandHex(8)+"&wait=0", "", limit, 4096)
+	var code int
+	var word string
+	if l.Tunnel {
+		var body string
+		code, body = l.Do(context.Background(), "GET", "/v1/decision?rid="+wire.RandHex(8)+"&wait=0", "", limit, 4096)
+		word = jsonx.GetMap(body, "error")["error"]
+	} else {
+		// A window that is over, of a request nobody has: nothing is written and nobody rings.
+		r := relay.End(context.Background(), relay.Over{Rid: wire.RandHex(8), Why: inWindow, To: []relay.Shown{{Link: l}}}, limit)
+		code, word = r.Code, r.Links[l.ID]
+	}
 	t.HTTP, t.MS = code, time.Since(t0).Milliseconds()
-	word := jsonx.GetMap(body, "error")["error"]
 	switch {
 	case code == 0:
 		t.State = "no_answer"
-	case code == 410:
+	case code == 410 || word == "revoked":
 		t.State = "revoked"
-	case code == 401 || code == 403:
+	case code == 401 || code == 403 || word == "unauthorized":
 		t.State = "refused"
 	case code == 200 || (code == 404 && (word == "not-found" || word == "unknown")):
 		t.State = "ok"

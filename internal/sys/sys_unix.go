@@ -79,6 +79,14 @@ func OnEnd(fn func()) (stop func()) {
 // IgnoreHup keeps this process when its terminal closes.
 func IgnoreHup() { signal.Ignore(syscall.SIGHUP) }
 
+// KeepOnPipe has a write to a pipe that nobody reads any more fail, instead of ending this program, until the function it
+// gives is called. (Not ignored: programs that this one starts would ignore it too.)
+func KeepOnPipe() (stop func()) {
+	c := make(chan os.Signal, 1)
+	signal.Notify(c, syscall.SIGPIPE)
+	return func() { signal.Stop(c) }
+}
+
 // OnStop calls fn once when this process is asked to stop: TERM, INT (Ctrl+C) or HUP (its
 // terminal or SSH connection closed). A signal it was started with ignored stays ignored, which
 // Notify would take back: HUP under nohup, INT for a background job of a script.

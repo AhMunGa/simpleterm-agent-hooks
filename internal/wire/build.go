@@ -36,6 +36,9 @@ type Event struct {
 	// decision ("wait_sec" after replay, before cut; never cut, so a decidable copy always tells
 	// the app how long its buttons count).
 	WaitSec int64
+	// Bell: on a relay link, the name under which the answer to a request that waits is left there ("bell", after every
+	// other field; if/relay-bell#document).
+	Bell string
 }
 
 // Meta is what the request looked like on one link after the cuts; a decision
@@ -223,7 +226,7 @@ type lim struct{ tunnel, relay int }
 var strLim = map[string]lim{
 	"dir": {1024, -1}, "cfg": {0, -1}, "cfg.path": {1024, -1}, "avs": {0, -1}, "tid": {0, -1}, "pm": {0, -1},
 	"mdl": {0, -1}, "eff": {0, -1},
-	"tms": {0, -1}, "req.nid": {0, -1}, "msock": {256, -1}, "tab": {0, -1}, "bg": {0, -1}, "bells": {0, -1},
+	"tms": {0, -1}, "req.nid": {0, -1}, "msock": {256, -1}, "tab": {0, -1}, "bg": {0, -1}, "bells": {0, -1}, "seat": {0, -1},
 	"req.tool": {128, 128}, "req.ask.cmd": {8192, 1500}, "req.ask.desc": {1024, 200},
 	"req.ask.path": {1024, 256}, "req.ask.file": {1024, 256}, "req.ask.files.#": {1024, 256},
 	"req.ask.change": {0, -1}, "req.ask.change.old": {12288, -1}, "req.ask.change.new": {12288, -1},
@@ -344,7 +347,11 @@ func (b *builder) plain() string {
 		}
 		s.WriteByte('}')
 	}
-	s.WriteString(e.UsageV2 + ",\"ts\":" + e.TS + "}")
+	s.WriteString(e.UsageV2 + ",\"ts\":" + e.TS)
+	if e.Decide && e.Bell != "" {
+		s.WriteString(",\"bell\":\"" + e.Bell + "\"")
+	}
+	s.WriteString("}")
 	return s.String()
 }
 

@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -71,6 +72,7 @@ func Run(agent, mode string, args []string, stdin io.Reader) {
 	// Where it cannot be made the states still go to the screen.
 	_ = sys.MkPrivate(h.StDir, h.runDir())
 	h.handle()
+	h.carryOn()
 }
 
 // ours tells whether this run is reported (AhMunGa/simple-term#1590). An agent that another
@@ -107,8 +109,8 @@ func subordinate() bool {
 	return os.Getenv("SIMPLETERM_SUBAGENT") == "1" || os.Getenv("SIMPLETERM_TEAM") != ""
 }
 
-// belled tells whether the user chose this session in the app, by its bell or by writing to it: it
-// has a line that lets something through (if/session-alerts-file).
+// belled tells whether the user picked this session by its bell in the app: it has a line that lets something through
+// (if/session-alerts-file).
 func (h *Hook) belled() bool {
 	h.alertSession()
 	h.Al.Mk = h.alertMarker()
@@ -128,20 +130,28 @@ func (h *Hook) finish() {
 func (h *Hook) inline() {
 	jobs := h.jobs
 	h.jobs = nil
-	// A relay may hold a request for some seconds.
-	h.allow(9 * time.Second)
+	// A relay may hold a call for some seconds.
+	by := time.Now().Add(leaveFor)
+	h.allow(leaveFor + time.Second)
 	var wg sync.WaitGroup
 	for k := range jobs {
 		switch jobs[k].Kind {
-		case "send", "state", "results":
-			jobs[k].H.leaving = true
+		case "send", "state", "results", "seats":
+			jobs[k].H.leaveBy = by
 			wg.Go(jobs[k].do)
 		default:
 			h.jobs = append(h.jobs, jobs[k])
 		}
 	}
 	wg.Wait()
+	// What a relay did not take is for a child, if the agent leaves it alive; else for a later hook (carryOn).
+	if slices.ContainsFunc(jobs, func(j Job) bool { return j.H.behind }) {
+		h.later(Job{Kind: "results"})
+	}
 }
+
+// leaveFor is how long an agent that exits is held at most.
+const leaveFor = 8 * time.Second
 
 // once is true for the first delivery of an event within 30 seconds: a copy of the plugin
 // configured another way runs the same hook again, with the same timestamp.
@@ -354,6 +364,7 @@ func (h *Hook) sessionOver() {
 	}
 	h.sessEnd()
 	h.placeLeft()
+	h.seatsLater() // its seat is another's now
 }
 
 // sessionEnd tells it at once, and a watch for a failed turn ends with it: the agent is exiting.
@@ -416,6 +427,9 @@ func Notify(o NotifyOpts) int {
 	}
 	defer h.finish()
 	h.refreshLinks()
+	if len(h.Links) > 0 {
+		h.carryOn()
+	}
 	st := os.Getenv("SIMPLETERM") == "1"
 	if len(h.Links) == 0 && !st {
 		if o.Strict {

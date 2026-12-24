@@ -2,6 +2,7 @@ package hook
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -46,7 +47,7 @@ func newScripted(t *testing.T, codes ...int) *scripted {
 		}
 		w.WriteHeader(code)
 		if code == 200 {
-			_, _ = io.WriteString(w, "{\"ok\":true,\"push\":\"sent\"}")
+			_, _ = io.WriteString(w, saidSent(b))
 			return
 		}
 		_, _ = io.WriteString(w, "{\"ok\":false,\"error\":\"x"+strconv.Itoa(code)+"\"}")
@@ -61,20 +62,33 @@ func (s *scripted) got() []string {
 	return append([]string(nil), s.bodies...)
 }
 
+// saidSent is the answer of a tunnel, or of a relay to each of its links: sent.
+func saidSent(body []byte) string {
+	var c relayCall
+	if json.Unmarshal(body, &c) != nil || len(c.Links) == 0 {
+		return "{\"ok\":true,\"push\":\"sent\"}"
+	}
+	all := []string{}
+	for _, l := range c.Links {
+		all = append(all, "\""+l.ID+"\":\"sent\"")
+	}
+	return "{\"ok\":true,\"links\":{" + strings.Join(all, ",") + "}}"
+}
+
 // noWaits makes the pauses between tries none, and records them.
 func noWaits(t *testing.T) *[]time.Duration {
 	t.Helper()
 	var mu sync.Mutex
 	waits := &[]time.Duration{}
-	oldS, oldJ := retrySleep, retryJitter
-	retryJitter = func(d time.Duration) time.Duration { return d }
+	oldS, oldJ := retrySleep, links.Jitter
+	links.Jitter = func(d time.Duration) time.Duration { return d }
 	retrySleep = func(ctx context.Context, d time.Duration) bool {
 		mu.Lock()
 		*waits = append(*waits, d)
 		mu.Unlock()
 		return ctx.Err() == nil
 	}
-	t.Cleanup(func() { retrySleep, retryJitter = oldS, oldJ })
+	t.Cleanup(func() { retrySleep, links.Jitter = oldS, oldJ })
 	return waits
 }
 
@@ -96,7 +110,6 @@ func retryHome(t *testing.T, url string, tunnel bool) (*Hook, *links.Link) {
 }
 
 func TestPostRetries(t *testing.T) {
-	const body = "{\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"done\",\"env\":{}}"
 	for _, c := range []struct {
 		name   string
 		codes  []int
@@ -113,7 +126,7 @@ func TestPostRetries(t *testing.T) {
 		{"403", []int{403}, false, true, 1, 403},
 		{"410", []int{410}, false, true, 1, 410},
 		{"413", []int{413}, false, true, 1, 413},
-		{"429", []int{429}, false, true, 1, 429},
+		{"429 then 200", []int{429}, false, true, 2, 200},
 		{"a tunnel's 502", []int{502}, true, true, 1, 502},
 		{"in the hook itself", []int{502}, false, false, 1, 502},
 	} {
@@ -122,14 +135,14 @@ func TestPostRetries(t *testing.T) {
 			s := newScripted(t, c.codes...)
 			h, l := retryHome(t, s.URL, c.tunnel)
 			h.retry = c.retry
-			a := h.post(context.Background(), l, "done", body, 0)
+			a := h.ingest(t.Context(), l, h.newEvent("done", h.Rid), 0)
 			got := s.got()
 			if len(got) != c.tries || a.code != c.code || a.tries != c.tries {
 				t.Fatalf("%d tries (%d), code %d; want %d, %d", len(got), a.tries, a.code, c.tries, c.code)
 			}
 			// The same sealed body, so the same rid: the relay takes it once.
 			for _, b := range got {
-				if b != body {
+				if b != got[0] || !strings.Contains(b, "\"rid\":\"0123456789abcdef\",\"ev\":\"done\"") {
 					t.Errorf("another body: %s", b)
 				}
 			}
@@ -149,11 +162,11 @@ func TestPostRetriesNoAnswer(t *testing.T) {
 	noWaits(t)
 	h, l := retryHome(t, closedURL(t), false)
 	h.retry = true
-	if a := h.post(context.Background(), l, "done", "{}", 0); a.code != 0 || a.tries != 3 {
+	if a := h.ingest(t.Context(), l, h.newEvent("done", h.Rid), 0); a.code != 0 || a.tries != 3 {
 		t.Errorf("%+v", a)
 	}
 	b, _ := sys.Head(h.logFile(), 1<<16)
-	if strings.Count(b, "retry=") != 2 || !strings.Contains(b, "http=000 push=- tries=3") {
+	if strings.Count(b, "ingest ev=done") != 3 || !strings.Contains(b, "http=000 push=http000 tries=3") {
 		t.Errorf("log:\n%s", b)
 	}
 }
@@ -163,7 +176,7 @@ func TestPostRetriesNoAnswer(t *testing.T) {
 func TestPostRetryBounds(t *testing.T) {
 	for range 200 {
 		for _, d := range retryWaits {
-			if j := retryJitter(d); j < d*3/4 || j > d*5/4 {
+			if j := links.Jitter(d); j < d*3/4 || j > d*5/4 {
 				t.Fatalf("jitter of %v: %v", d, j)
 			}
 		}
@@ -178,7 +191,7 @@ func TestPostRetryBounds(t *testing.T) {
 		h, l := retryHome(t, s.URL, false)
 		h.retry = true
 		start := time.Now()
-		if a := h.post(ctx, l, "done", "{}", 0); a.tries != 1 || len(s.got()) != 1 || time.Since(start) > 2*time.Second {
+		if a := h.ingest(ctx, l, h.newEvent("done", h.Rid), 0); a.tries != 1 || len(s.got()) != 1 || time.Since(start) > 2*time.Second {
 			t.Errorf("%+v, %d sent, after %v", a, len(s.got()), time.Since(start))
 		}
 	})
@@ -187,7 +200,7 @@ func TestPostRetryBounds(t *testing.T) {
 		s := newScripted(t, 502, 502)
 		h, l := retryHome(t, s.URL, false)
 		h.retry = true
-		if a := h.post(context.Background(), l, "done", "{}", time.Second); a.tries != 1 || len(s.got()) != 1 {
+		if a := h.ingest(t.Context(), l, h.newEvent("done", h.Rid), time.Second); a.tries != 1 || len(s.got()) != 1 {
 			t.Errorf("%+v, %d sent", a, len(s.got()))
 		}
 	})
@@ -224,7 +237,7 @@ func TestDeliverSync(t *testing.T) {
 	runJobsHere(t)
 	noWaits(t)
 	t.Run("count", func(t *testing.T) {
-		ra, rb := newScripted(t, 502), newScripted(t, 429)
+		ra, rb := newScripted(t, 502), newScripted(t, 413)
 		h, _ := retryHome(t, ra.URL, false)
 		h.Links = append(h.Links, linkFile(t, h.linkDir(), strings.Repeat("cd", 16), rb.URL, false))
 		h.retry = true

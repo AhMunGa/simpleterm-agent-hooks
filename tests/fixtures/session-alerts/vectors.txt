@@ -170,7 +170,7 @@ S2 permission kept back at none
    count file unchanged; one log line
 S3 done with turn.asks true at needs-reply
    sent to the relay links; no count, no log line
-S4 permission of a session without a line, "places" 1
+S4 permission of a session without a line, two others picked by their bell
    sent while no other session was spoken to after it, kept back then, sent again once that one ended
 S5 no relay link, done at none
    nothing kept back: no count, no log line
