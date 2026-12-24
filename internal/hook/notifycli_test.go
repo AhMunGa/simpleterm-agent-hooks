@@ -169,8 +169,8 @@ func TestNotifyStrict(t *testing.T) {
 			t.Errorf("exit %d, %d sent", code, len(s.got()))
 		}
 	})
-	t.Run("429", func(t *testing.T) {
-		s := newScripted(t, 429, 429)
+	t.Run("413", func(t *testing.T) {
+		s := newScripted(t, 413, 413)
 		retryHome(t, s.URL, false)
 		if code := Notify(o); code != NotifyFailed || len(s.got()) != 1 {
 			t.Errorf("exit %d, %d sent", code, len(s.got()))

@@ -253,7 +253,7 @@ type State struct {
 	Values   map[string]string `json:"values"`   // agent-hook.conf's keys that have a line, the value as read
 	Settings map[string]any    `json:"settings"` // agent-hook.conf as the hooks take it
 	Alerts   File              `json:"alerts"`
-	Bells    []string          `json:"bells"` // the sessions that alert now, "<agent> <sid> <level> <why> <when> <1 or 0>[ <marker>]"
+	Bells    []string          `json:"bells"` // the sessions that may alert, "<agent> <sid> <level> <when it was picked, 0> <when a person last spoke to it, 0> <seat or ->[ <marker>]"
 	Live     []string          `json:"live"`  // the sessions known to live, "<agent> <sid> <waiting, running, idle or -[+<seconds>]> <terminal, ssh or -> <marker or ->"
 	Links    []LinkState       `json:"links"`
 }
@@ -276,6 +276,7 @@ func HostState() State {
 	out.Alerts, _ = readFile(filepath.Join(d, "session-alerts"), maxConf)
 	out.Bells = append(out.Bells, hook.Bells()...)
 	out.Live = append(out.Live, hook.Live()...)
+	hook.TellSeats()
 	out.Links = linkStates(filepath.Join(d, "links"), filepath.Join(d, "run"))
 	return out
 }
@@ -672,29 +673,32 @@ func ConfSet(in io.Reader) Reply {
 // --- session-alerts ---------------------------------------------------------------------------
 
 // AlertsSet makes the app's write of session-alerts (if/session-alerts-file#writing-app):
-// {"agents": [...], "set": [{"agent", "sid", "marker", "level", "at", "by", "byAt"}, ...],
-// "places": n}, at least one of them. It
+// {"agents": [...], "set": [{"agent", "sid", "marker", "level", "at", "chosen"}, ...], "wrote": [{"agent", "sid",
+// "marker"}, ...]}, at least one of them; wrote are the sessions the user wrote to in the app just now. It
 // edits the file as it is under the lock the hooks' rewrites take too, so neither loses the
 // other's change; at is the line's time (default: now). A symbolic link is followed and stays; the
 // file is mode 600 (as the hooks write it), a new one has the header first.
 func AlertsSet(in io.Reader) Reply {
 	var req struct {
 		Agents []string `json:"agents"`
-		Places *int     `json:"places"`
 		Set    []struct {
 			Agent  string `json:"agent"`
 			Sid    string `json:"sid"`
 			Marker string `json:"marker"`
 			Level  string `json:"level"`
 			At     *int64 `json:"at"`
-			By     string `json:"by"`
-			ByAt   int64  `json:"byAt"`
+			Chosen int64  `json:"chosen"`
 		} `json:"set"`
+		Wrote []struct {
+			Agent  string `json:"agent"`
+			Sid    string `json:"sid"`
+			Marker string `json:"marker"`
+		} `json:"wrote"`
 	}
 	if r, ok := request(in, &req); !ok {
 		return r
 	}
-	e := hook.AlertEdit{Agents: req.Agents, Places: req.Places}
+	e := hook.AlertEdit{Agents: req.Agents}
 	for _, s := range req.Set {
 		at := time.Now().Unix()
 		if s.At != nil {
@@ -703,13 +707,17 @@ func AlertsSet(in io.Reader) Reply {
 			}
 			at = *s.At
 		}
-		e.Set = append(e.Set, hook.AlertSet{Agent: s.Agent, Sid: s.Sid, Marker: s.Marker, Level: s.Level, At: at, By: s.By, ByAt: s.ByAt})
+		e.Set = append(e.Set, hook.AlertSet{Agent: s.Agent, Sid: s.Sid, Marker: s.Marker, Level: s.Level, At: at, Chosen: s.Chosen})
 	}
-	if len(e.Agents) == 0 && len(e.Set) == 0 && e.Places == nil {
+	var wrote hook.AlertEdit
+	for _, s := range req.Wrote {
+		wrote.Set = append(wrote.Set, hook.AlertSet{Agent: s.Agent, Sid: s.Sid, Marker: s.Marker, Level: "all"})
+	}
+	if len(e.Agents) == 0 && len(e.Set) == 0 && len(wrote.Set) == 0 {
 		return refuse("bad-request", "field", "set")
 	}
-	if err := e.Check(); err != nil {
-		return refuse(err.Error())
+	if err := errors.Join(e.Check(), wrote.Check()); err != nil {
+		return refuse(strings.SplitN(err.Error(), "\n", 2)[0])
 	}
 	d, r, ok := setUp()
 	if !ok {
@@ -751,5 +759,7 @@ func AlertsSet(in io.Reader) Reply {
 	if changed && string(b) != text {
 		return refuse("verify-failed", "path", tilde(p))
 	}
+	hook.Wrote(wrote.Set)
+	hook.TellSeats()
 	return done(map[string]any{"changed": changed, "file": f, "bells": append([]string{}, hook.Bells()...)})
 }

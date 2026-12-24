@@ -15,7 +15,7 @@ import (
 type Sign int
 
 const (
-	Nobody Sign = -1 // an agent, a script; or the app, which chooses its own tabs' sessions
+	Nobody Sign = -1 // an agent, a script
 	Untold Sign = 0  // nothing says
 	Person Sign = 1
 )
@@ -48,8 +48,6 @@ func (l *Look) began(t Tab) (at string, sign Sign) {
 		return at, t.Front
 	case t.Mux != "" || t.Daemon || t.St == "c":
 		return "", t.Front
-	case t.St == "a":
-		return "", Nobody
 	}
 	pid := l.d.self
 	if l.d.in.OC2 && l.d.in.Pid > 0 {
@@ -58,6 +56,8 @@ func (l *Look) began(t Tab) (at string, sign Sign) {
 	switch at, talks := l.d.holder(pid); {
 	case at == "script":
 		return "", Nobody
+	case t.St == "a":
+		return "", Person // what is typed in the app's tab
 	case at == "terminal", at == "ssh" && talks:
 		return at, Person
 	default:

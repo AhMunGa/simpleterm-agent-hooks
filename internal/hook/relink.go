@@ -142,7 +142,7 @@ func (w *relinker) look(ctx context.Context, first bool) {
 	}
 }
 
-// replayed is how a tunnel answered a replay.
+// replayed is how a tunnel answered a replay, or a relay the request.
 type replayed struct {
 	k     *reqLink
 	a     answer
@@ -161,9 +161,6 @@ func (r *request) relink(grace bool) {
 	}
 	// A coarse file time (FAT: 2 seconds) can be before the hook's start.
 	r.rl = newRelinker(r.h.linkDir(), r.h.runDir(), r.h.T0.Add(-2*time.Second), ids)
-	// Replays and the relays' first answers (relaysLater), links.Max each at most: a send never
-	// waits for the loop.
-	r.replays = make(chan replayed, 2*links.Max)
 	r.grace = grace
 	go r.rl.run(r.ctx)
 }
@@ -227,11 +224,15 @@ func (r *request) replay(l *links.Link) {
 	}()
 }
 
-// replayDone takes the tunnel's answer and waits on it when it said sent.
+// replayDone takes the answer of a tunnel or a relay, and waits on it when it said sent.
 func (r *request) replayDone(d replayed) {
 	d.k.inflight = false
 	d.k.meta = d.meta
 	r.note(d.k, d.a, d.nonce, d.dec)
+	if !d.k.l.Tunnel {
+		r.relaySaid(d.k)
+		return
+	}
 	r.poll(d.k)
 }
 

@@ -19,9 +19,9 @@ import (
 // plan?" picker is answered only in its own window. The question gets one end: terminal
 // when the picker closed (screen watch, in a multiplexer that reads its pane) or the session went on, gone
 // at the session's end. Record run/pq.<session>.<rid>: the question's req.id, plan
-// fingerprint, cwd (JSON-escaped), sid, app, and relay with the ids of the relay links the levels
-// kept it from (norelay: every one); whoever renames it first sends the end. The screen text is only tested against
-// the marker; it is never stored, logged or sent.
+// fingerprint, cwd (JSON-escaped), sid and app; whoever renames it first sends the end, to the tunnels and
+// to the relays it went to (bells.go). The screen text is only tested against the marker; it is never stored,
+// logged or sent.
 
 // planPrint is the fingerprint of a plan: the SHA-256 of its text.
 func planPrint(esc string) string { return wire.Sha256(jsonx.Decode(esc)) }
@@ -30,18 +30,11 @@ func (h *Hook) planOpen(plan string) {
 	if len(h.Links) == 0 {
 		return
 	}
-	// The send's own answer for this rid (holdRelays).
-	hold, relay := h.holdRelays("question", h.Rid), "relay"
-	if len(hold) > 0 {
-		relay += " " + strings.Join(hold.ids(), " ")
-		if len(hold) == len(h.relayLinks()) {
-			relay = "norelay"
-		}
-	}
-	if sys.Write(h.run("pq."+h.Sid+"."+h.Rid), strings.Join([]string{h.Spec.S("req.id"), planPrint(plan), h.Cwd, h.RawSid, h.App, relay}, "\n")+"\n") != nil {
+	relays := h.keepRelays(h.Rid)
+	if sys.Write(h.run("pq."+h.Sid+"."+h.Rid), strings.Join([]string{h.Spec.S("req.id"), planPrint(plan), h.Cwd, h.RawSid, h.App}, "\n")+"\n") != nil {
 		return
 	}
-	if relay == "norelay" && !h.hasTunnel() {
+	if !relays && !h.hasTunnel() {
 		return
 	}
 	if read, _ := h.tab().ScreenCmd(); read == nil {
@@ -60,10 +53,11 @@ func (h *Hook) planEnd(sid, rid, out string) bool {
 		return false
 	}
 	_ = sys.Remove(mine)
-	// One the relay no longer keeps (1 hour) ends without a send.
-	if age > time.Hour || len(h.Links) == 0 {
+	// One that nobody can be told of any more ends without a send.
+	if age > owedLife || len(h.Links) == 0 {
 		return true
 	}
+	due := h.relayOver(rid, out)
 	c := h.fork()
 	c.common()
 	if sid != h.Sid {
@@ -82,17 +76,15 @@ func (h *Hook) planEnd(sid, rid, out string) bool {
 		c.AT, c.App = append(a, wire.Param{K: "sid", V: qs}), app
 	}
 	h.log("plan-end rid="+rid, "out="+out)
-	scope, hold := "all", holds{}
-	if w := strings.Fields(sys.LineOf(rec, 6)); len(w) > 0 {
-		if w[0] == "norelay" {
-			scope = "tunnel"
-		}
-		for _, id := range w[1:] {
-			hold[id] = true
-		}
-	}
 	c.facts()
-	c.later(Job{Kind: "send", Ev: c.resultEvent("req", cleanID(sys.LineOf(rec, 1)), rid, out, ""), Scope: scope, Hold: hold})
+	e := c.resultEvent("req", cleanID(sys.LineOf(rec, 1)), rid, out, "")
+	var to []Addressed
+	for _, w := range h.tunnelWaits(rid) {
+		to = append(to, Addressed{w.file, e})
+	}
+	if len(to) > 0 || due {
+		c.later(Job{Kind: "results", To: to})
+	}
 	h.adopt(c)
 	return true
 }

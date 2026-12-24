@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/relay"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
 )
@@ -51,10 +52,9 @@ func seatLevel(h *Hook) string {
 	return h.level()
 }
 
-// Another session counts where it is known to live, chosen by the app or not. s1 was spoken to before
-// it, and there is one place.
+// Another session counts where it is known to live, picked or not. s1 was spoken to before it and before two more.
 func TestPlaceTaken(t *testing.T) {
-	at := func(pid int) string { return map[int]string{41: "antigravity", 42: "codex"}[pid] }
+	at := func(pid int) string { return map[int]string{41: "antigravity", 42: "codex", 43: "codex"}[pid] }
 	for _, c := range []struct {
 		name  string
 		s     seat // of the other one
@@ -62,7 +62,7 @@ func TestPlaceTaken(t *testing.T) {
 	}{
 		{"its agent runs", seat{agent: "antigravity", pid: 41}, true},
 		{"its agent runs, and told nothing for a week", seat{agent: "antigravity", pid: 41, seen: -7 * 86400}, true},
-		{"its agent is gone", seat{agent: "antigravity", pid: 43}, false},
+		{"its agent is gone", seat{agent: "antigravity", pid: 44}, false},
 		{"another program has its number", seat{agent: "antigravity", pid: 42}, false},
 		{"none of its own, heard just now", seat{agent: "opencode"}, true},
 		{"none of its own, heard an hour ago", seat{agent: "opencode", seen: -3600}, false},
@@ -72,18 +72,21 @@ func TestPlaceTaken(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, chosen %v", c.name, chosen), func(t *testing.T) {
 				h, s := seatRun(t), c.s
 				seatProcs(t, at, func() int { return 0 })
-				text := "v=1\nplaces\t1\tv=1\n"
+				text := "v=1\n"
 				if chosen {
-					text += s.agent + "\ts2\ttmux %3\tneeds-reply\t5\twritten\t5\n"
+					text += s.agent + "\ts2\ttmux %3\tneeds-reply\t6\t5\n"
 				}
 				costAlerts(t, h, text)
+				for pid := 42; pid < 44; pid++ {
+					putSeat(h, seat{agent: "codex", sid: "c" + strconv.Itoa(pid), pid: pid, marker: "-", seen: h.Now, at: h.Now - 10, sign: tabid.Person})
+				}
 				putSeat(h, seat{agent: "claude-code", sid: "s1", marker: "-", seen: h.Now, at: h.Now - 60, sign: tabid.Person})
 				s.sid, s.marker, s.seen, s.at, s.sign = "s2", "tmux %3", h.Now+s.seen, h.Now-30, tabid.Person
 				putSeat(h, s)
 				if got := seatLevel(h); (got == "none") != c.taken {
 					t.Errorf("s1 at %s", got)
 				}
-				if got := bellTexts(h.bells()); chosen && !slices.Contains(got, s.agent+" s2 needs-reply written 5 "+map[bool]string{true: "1 tmux %3", false: "0"}[c.taken]) {
+				if got := bellTexts(h.bells()); chosen && !slices.Contains(got, s.agent+" s2 needs-reply 5 "+map[bool]string{true: itoa(h.Now-30) + " " + h.seatID(s.agent+".s2") + " tmux %3", false: "0 -"}[c.taken]) {
 					t.Errorf("bells %q", got)
 				}
 			})
@@ -91,12 +94,12 @@ func TestPlaceTaken(t *testing.T) {
 	}
 }
 
-// Each says why it alerts, whether it holds a place and where it runs, for the app; what the user chose
-// there, by the bell or by writing, wakes a session marked as another's worker.
+// Each says when it was picked, its number for the relays and where it runs, for the app, in the order in which they have
+// seats; the relays hear of the first three. What the user picked wakes a session marked as another's worker.
 func TestBells(t *testing.T) {
 	h := seatRun(t)
 	seatProcs(t, func(pid int) string { return "codex" }, func() int { return 0 })
-	costAlerts(t, h, "v=1\nplaces\t3\tv=1\nclaude-code\ts1\t-\tall\t7\thand\t5\ncodex\t-\ttab x\tneeds-reply\t8\ncodex\toff\t-\tnone\t9\n")
+	costAlerts(t, h, "v=1\nclaude-code\ts1\t-\tall\t7\t5\ncodex\t-\ttab x\tneeds-reply\t8\ncodex\toff\t-\tnone\t9\n")
 	now := h.Now
 	putSeat(h, seat{agent: "claude-code", sid: "s1", marker: "tmux %1 work", seen: now})
 	for _, s := range []seat{
@@ -111,16 +114,20 @@ func TestBells(t *testing.T) {
 		s.sign = tabid.Person
 		putSeat(h, s)
 	}
-	for places, free := range []string{"", "", "", ", codex s7 needs-reply free " + itoa(now-60) + " 1 tmux %3 work",
-		", codex s7 needs-reply free " + itoa(now-60) + " 1 tmux %3 work, opencode s5 needs-reply free " + itoa(now-70) + " 1"} {
-		h.alertLevel(false, false, false)
-		h.Al.Places = int64(places)
-		want := "claude-code s1 all hand 5 1 tmux %1 work, codex - needs-reply hand 8 1 tab x" + free
-		if got := strings.Join(bellTexts(h.bells()), ", "); got != want {
-			t.Errorf("%d places: %s\nwant %s", places, got, want)
-		}
+	h.alertLevel(false, false, false)
+	id := func(name string) string { return h.seatID(name) }
+	// (s5, which nobody picked, is the fourth.)
+	want := "codex s8 needs-reply 8 " + itoa(now) + " " + id("codex.s8") + " tab x, claude-code s1 all 5 0 " + id("claude-code.s1") + " tmux %1 work, codex s7 needs-reply 0 " +
+		itoa(now-60) + " " + id("codex.s7") + " tmux %3 work"
+	if got := strings.Join(bellTexts(h.bells()), ", "); got != want {
+		t.Errorf("%s\nwant %s", got, want)
 	}
-	for line, want := range map[string]bool{"s1\t-\tneeds-reply\t7\thand\t5": true, "s1\t-\tall\t7\twritten\t5": true, "s1\t-\tnone\t7\thand\t5": false, "s2\t-\tall\t7": false} {
+	s := h.seats()
+	if s == nil || s.Host != id("host") || len(s.Seats) != 3 || s.Seats[0].ID != id("codex.s8") || s.Seats[1] != (relay.Seat{ID: id("claude-code.s1"), Chosen: 5, Ago: s.Seats[1].Ago}) ||
+		s.Seats[2].ID != id("codex.s7") || s.Seats[2].Chosen != 0 || s.Seats[2].Ago < 60 {
+		t.Errorf("the relays hear %+v", s)
+	}
+	for line, want := range map[string]bool{"s1\t-\tneeds-reply\t7\t5": true, "s1\t-\tnone\t7\t5": false, "s2\t-\tall\t7": false} {
 		costAlerts(t, h, "v=1\nclaude-code\t"+line+"\n")
 		if got := h.belled(); got != want {
 			t.Errorf("%s: %v", line, got)
@@ -128,19 +135,47 @@ func TestBells(t *testing.T) {
 	}
 }
 
-// A session chosen just now is told of behind a month of lines of sessions that are gone.
+// A host where a hundred sessions live tells of three, and of every picked one: each state carries the list.
+func TestBellsOfAHundred(t *testing.T) {
+	h := seatRun(t)
+	seatProcs(t, func(int) string { return "codex" }, func() int { return 0 })
+	text := "v=1\n"
+	for i := range 100 {
+		sid := "s" + strconv.Itoa(i+2)
+		putSeat(h, seat{agent: "codex", sid: sid, pid: i + 2, marker: "-", seen: h.Now, at: h.Now - int64(i), sign: tabid.Person})
+		if i%20 == 7 {
+			text += "codex\t" + sid + "\t-\tneeds-reply\t5\t" + strconv.Itoa(1000-i) + "\n"
+		}
+	}
+	for picked, want := range map[bool]string{false: "s2 s3 s4", true: "s9 s29 s49 s69 s89"} {
+		if picked {
+			costAlerts(t, h, text)
+		}
+		h.alertLevel(false, false, false)
+		var got []string
+		for _, b := range h.bells() {
+			got = append(got, b.Sid)
+		}
+		if strings.Join(got, " ") != want {
+			t.Errorf("picked %v: %q", picked, got)
+		}
+		costAlerts(t, h, "v=1\n")
+	}
+}
+
+// A session picked just now is told of before a month of lines of sessions that are gone.
 func TestBellsOfAMonth(t *testing.T) {
 	h := seatRun(t)
 	seatProcs(t, func(int) string { return "codex" }, func() int { return 0 })
-	text := "v=1\nplaces\t3\tv=1\n"
+	text := "v=1\n"
 	for i := range 150 {
-		text += fmt.Sprintf("codex\tgone%d\ttab %d\tneeds-reply\t5\twritten\t%d\n", i, i, 1000+i)
+		text += fmt.Sprintf("codex\tgone%d\ttab %d\tneeds-reply\t5\t%d\n", i, i, 1000+i)
 	}
-	costAlerts(t, h, text+"codex\ts2\t-\tneeds-reply\t5\twritten\t900\n")
+	costAlerts(t, h, text+"codex\ts2\t-\tneeds-reply\t5\t900\n")
 	putSeat(h, seat{agent: "codex", sid: "s2", pid: 7, marker: "-", seen: h.Now})
 	h.alertLevel(false, false, false)
 	got := bellTexts(h.bells())
-	if len(got) != maxBells || got[0] != "codex s2 needs-reply written 900 1" || got[1] != "codex gone149 needs-reply written 1149 0" {
+	if len(got) != maxBells || got[0] != "codex s2 needs-reply 900 0 "+h.seatID("codex.s2") || got[1] != "codex gone149 needs-reply 1149 0 -" {
 		t.Errorf("%d: %q ...", len(got), got[:2])
 	}
 }
@@ -149,11 +184,33 @@ func TestBellsOfAMonth(t *testing.T) {
 func TestTwoLinesOnePlace(t *testing.T) {
 	h := seatRun(t)
 	seatProcs(t, func(int) string { return "codex" }, func() int { return 0 })
-	costAlerts(t, h, "v=1\nplaces\t2\tv=1\ncodex\ts2\ttmux %1 a\tneeds-reply\t5\twritten\t5\ncodex\t-\ttmux %2 a\tneeds-reply\t6\thand\t6\n")
+	costAlerts(t, h, "v=1\ncodex\ts3\t-\tneeds-reply\t7\ncodex\ts2\ttmux %1 a\tneeds-reply\t5\ncodex\t-\ttmux %2 a\tneeds-reply\t6\n")
+	putSeat(h, seat{agent: "codex", sid: "s3", pid: 8, marker: "-", seen: h.Now})
 	putSeat(h, seat{agent: "codex", sid: "s2", pid: 7, marker: "tmux %2 a", seen: h.Now})
 	putSeat(h, seat{agent: "claude-code", sid: "s1", marker: "-", seen: h.Now, at: h.Now, sign: tabid.Person})
 	if got := seatLevel(h); got != "needs-reply" {
 		t.Errorf("s1 at %s: %q", got, bellTexts(h.bells()))
+	}
+}
+
+// What the user wrote in the app counts, whatever way it took: by the session's id, also before its first hook event, or by
+// where it runs.
+func TestWrote(t *testing.T) {
+	h := seatRun(t)
+	seatProcs(t, func(int) string { return "codex" }, func() int { return 0 })
+	putSeat(h, seat{agent: "codex", sid: "s2", pid: 7, marker: "tmux %2 a", seen: h.Now})
+	Wrote([]AlertSet{{Agent: "codex", Sid: "-", Marker: "tmux %2 a"}, {Agent: "codex", Sid: "-", Marker: "tmux %9 a"}, {Agent: "claude-code", Sid: "s1", Marker: "-"}})
+	h.alertLevel(false, false, false)
+	for _, name := range []string{"codex.s2", "claude-code.s1"} {
+		if at, sign := h.spoken(name); at == 0 || sign != tabid.Person {
+			t.Errorf("%s: %d %d", name, at, sign)
+		}
+	}
+	if fs, _ := filepath.Glob(h.run("spoke.*")); len(fs) != 2 {
+		t.Errorf("%q", fs)
+	}
+	if bs := h.bells(); len(bs) != 2 || bs[0].Sid != "s1" || bs[1].Sid != "s2" {
+		t.Errorf("the last one first: %q", bellTexts(bs))
 	}
 }
 
@@ -592,6 +649,7 @@ type seatOne struct {
 	untold             bool   // and nothing said that it was a person
 	seen, heard        int64  // its last event, in the world's time and by the clock
 	line               string // its level, "" for none
+	picked             int64  // by its bell, 0: not
 }
 
 func (w *seatWorld) as(s *seatOne) *Hook {
@@ -619,7 +677,7 @@ func (w *seatWorld) event(s *seatOne, anew bool) *Hook {
 		h.alertLevel(true, false, false)
 		for _, o := range w.all {
 			if s.line == "" && o != s && o.agent == s.agent && o.marker == s.marker {
-				s.line, o.line = o.line, ""
+				s.line, s.picked, o.line, o.picked = o.line, o.picked, "", 0
 			}
 		}
 	}
@@ -668,21 +726,19 @@ func (w *seatWorld) check() {
 			continue
 		}
 		sure, maybe := 0, 0
-		if s.line == "" {
-			for _, o := range w.all {
-				if o == s || !w.counts(o) || o.line == "none" || o.line == "" && o.told == 0 {
-					continue
-				}
-				a, b := o.line != "", o.line != ""
-				if o.line == "" {
-					a, b = w.before(o, s)
-				}
-				if b {
-					maybe++
-				}
-				if a && w.known(o) && (o.pid == 0 || o.pid != s.pid) {
-					sure++
-				}
+		for _, o := range w.all {
+			if o == s || !w.counts(o) || o.line == "none" || o.line == "" && o.told == 0 {
+				continue
+			}
+			a, b := o.picked > s.picked, o.picked > s.picked
+			if o.picked == s.picked {
+				a, b = w.before(o, s)
+			}
+			if b {
+				maybe++
+			}
+			if a && w.known(o) && (o.pid == 0 || o.pid != s.pid) {
+				sure++
 			}
 		}
 		// (It asks, and what that wrote is taken back: the next one is asked as if it had not.)
@@ -697,7 +753,7 @@ func (w *seatWorld) check() {
 			w.event(o, false)
 			o.seen, o.heard = seen, heard
 		}
-		if got := seatLevel(h); got == "none" && maybe < maxPlaces || got != "none" && sure >= maxPlaces {
+		if got := seatLevel(h); got == "none" && maybe < maxSeats || got != "none" && sure >= maxSeats {
 			w.t.Fatalf("%s %s at %s: %d may stand before it, %d do\n%s\nafter %s", s.agent, s.sid, got, maybe, sure, strings.Join(bellTexts(h.bells()), "\n"), strings.Join(w.did, ", "))
 		}
 		s.seen, s.heard = seen, heard
@@ -714,6 +770,7 @@ func TestPlacesAnyOrder(t *testing.T) {
 			w := &seatWorld{h: seatRun(t), t: t, procs: map[int]string{}, time: 1}
 			seatProcs(t, func(pid int) string { return w.procs[pid] }, func() int { return w.pid })
 			rnd := rand.New(rand.NewPCG(uint64(seed), 11))
+			picks := int64(0)
 			lines := func() (ls []*seatOne) {
 				for _, s := range w.all {
 					if s.line != "" {
@@ -724,20 +781,23 @@ func TestPlacesAnyOrder(t *testing.T) {
 			}
 			write := func(s *seatOne, level string) {
 				text, _ := os.ReadFile(w.h.alertFile())
-				by := map[bool]string{true: "written", false: "hand"}[level == "needs-reply"]
-				out, _, err := EditAlerts(string(text), AlertEdit{Set: []AlertSet{{Agent: s.agent, Sid: s.sid, Marker: s.marker, Level: level, At: w.h.Now, By: by, ByAt: w.h.Now}}})
+				picks++
+				out, _, err := EditAlerts(string(text), AlertEdit{Set: []AlertSet{{Agent: s.agent, Sid: s.sid, Marker: s.marker, Level: level, At: w.h.Now, Chosen: picks}}})
 				if err != nil {
 					t.Fatal(err)
 				}
 				costAlerts(t, w.h, out)
-				if s.line == "none" && by == "written" {
-					return // it stays off
+				s.line, s.picked = level, picks
+				if level == "default" {
+					s.line = ""
 				}
-				s.line = map[bool]string{true: "", false: level}[level == "default"]
+				if level != "needs-reply" {
+					s.picked = 0
+				}
 				// (Of one pane it keeps one line.)
 				for _, o := range w.all {
 					if o != s && o.agent == s.agent && o.marker == s.marker {
-						o.line = ""
+						o.line, o.picked = "", 0
 					}
 				}
 			}
@@ -776,7 +836,7 @@ func TestPlacesAnyOrder(t *testing.T) {
 						u := *s
 						u.untold = true
 						w.event(&u, true).spokenTo(tabid.Person)
-						s.seen, s.heard, s.line = u.seen, u.heard, u.line
+						s.seen, s.heard, s.line, s.picked = u.seen, u.heard, u.line, u.picked
 						break
 					}
 					s.told, s.untold = w.time, by
@@ -786,22 +846,9 @@ func TestPlacesAnyOrder(t *testing.T) {
 					name("goes on")
 					w.event(s, false)
 				case op < 9 && s.lives:
-					name("written to in the app")
+					name("picked")
 					write(s, "needs-reply")
-					// The app keeps to three that hold a place, as it was told.
 					w.event(s, true)
-					var hold []*seatOne
-					h := w.as(s)
-					h.alertLevel(false, false, false)
-					for _, b := range h.bells() {
-						if k := slices.IndexFunc(w.all, func(o *seatOne) bool { return o.sid == b.Sid && b.By != "free" && b.Holds }); k >= 0 {
-							hold = append(hold, w.all[k])
-						}
-					}
-					if len(hold) > maxPlaces {
-						write(hold[0], "default")
-						w.did = append(w.did, "the app gives up "+hold[0].sid)
-					}
 				case op < 11 && s.lives:
 					s.lives = false
 					if s.pid > 0 {
