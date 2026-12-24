@@ -9,6 +9,9 @@
 # go test -race needs a C compiler, as on CI; its results are cached, so a run after no Go change takes seconds.
 set -eu
 cd "$(dirname "$0")/.."
+# git names the repository in the environment of its hooks. A test that starts git would work on that one instead of
+# its own: tests have committed to the checkout that was being pushed.
+unset $(git rev-parse --local-env-vars)
 case "${1-}" in
   '') full= ;;
   --full) full=1 ;;

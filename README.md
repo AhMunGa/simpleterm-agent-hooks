@@ -1009,6 +1009,63 @@ answer:  stp1 <n>
 (`0 0` for none): when the file still has them, the answer is `same` and nothing is decoded. A path may start with
 `~/`. Each request gets one line, in order; `<size>` and `<mtime>` (Unix nanoseconds) are the file's.
 
+## Watching a repository
+
+`simpleterm-hook watch` is how the app's Git screen knows at once that a repository changed, whoever changed it: a
+command in another tab, an agent, another device. The app runs it on an SSH channel of its own while that screen is in
+view, and then no longer asks `git status` at intervals. It writes nothing, neither into the repository nor elsewhere,
+and takes no lock.
+
+```
+input:   {"v":1,"root":"<the work tree's top folder>"}     (empty lines before it are skipped)
+         then any line that is not empty, each time the app looks at the repository
+answer:  {"v":1,"type":"ready","hears":"all"}              or "some", with "why": "files" | "limit"
+         {"v":1,"type":"changed"}
+         {"v":1,"type":"seen"}                              what the app looks at now may hold changes it was not told of
+         {"v":1,"type":"end","why":"..."}                  files, repository, no-git, gone, limit, system, lease, request
+```
+
+- **One line until the app looks.** After `changed` it says nothing more until the app's next line, however much goes
+  on, so an agent that writes a hundred files wakes the phone once. A change is told about 50 ms after the last of its
+  files, 300 ms after the first at the latest, but not in the middle of a git command that holds the index lock (a
+  switch over thousands of files): then at its end, or after 30 seconds.
+- **`seen`** answers a look the app began by itself, when something had changed, and comes when a change waits for the
+  end of a git command. A look that finds a change without either
+  line shows the app that this file system does not tell, and it goes back to its intervals.
+- **What it listens to.** The work tree without what git ignores, submodules (links in a repository's list of them are
+  not followed), and in the git folder what the screen shows: `HEAD`, the index, refs, stashes, worktrees, the
+  configuration, a merge or a rebase that began. git itself says what is ignored (`git check-ignore`, and
+  `git ls-files` for files it tracks although a rule ignores them), with the settings of a repository that could start
+  a program turned off.
+- **How.** inotify on Linux, [FSEvents](internal/fsevents/doc.go) on macOS (on a Mac with an Intel processor this part
+  is built, but has not been run; a very busy Mac may tell of a change some seconds late), `ReadDirectoryChangesW` on
+  Windows. Not on the BSDs: `end`, `system`.
+- **It is in nobody's way.** Windows lets nobody rename or move a folder while one below it is open, and a folder that is
+  listened to is. So the program asks Windows to be told of such a wish first (an opportunistic lock), lets go within a
+  few milliseconds, and listens again when the folder is still there; else it ends with `gone`. On a disk that has no
+  such locks (a network drive, FAT) it does not listen: `end`, `files`. (`system` and `no-git` are true of the whole
+  machine: the app then opens no other watch on that connection.)
+- **Another repository in the work tree** is what the index says of it: a submodule when it is tracked as one, whether
+  `.gitmodules` names it or not, an ordinary folder when files in it are tracked, and otherwise one untracked entry
+  whose content is no news. That changes with `git add`, or when its `.git` goes.
+- **`some`** tells the app to look at its intervals as well. `files`: the folder is on a file system that does not tell
+  of every change, such as NFS, SMB, sshfs, WSL's `/mnt` or a folder shared into a container; only local ones known to
+  tell count. `limit` (Linux): a watch is needed for each folder, and the user's limit
+  (`fs.inotify.max_user_watches`) is there for their editors too. All runs of the program together take a quarter of it,
+  20,000 at most, and never more than half of what is free; over that, only the git folder is listened to. They count one
+  another before they take more, so several that begin at once are never over it: the ones that began last give way. One
+  that gave way looks for room again when the app looks, once a minute at most. With more than 100 submodules it is the
+  same, on every system.
+- **A file that changes again and again**, such as a log that is not ignored, is already in the app's list: it is told of
+  after 1, 2, 4 … 30 seconds while that goes on, and its last state when nothing was written for 1.5 seconds (longer
+  for one written every few seconds). Another file, or a change in the git folder, is told at once meanwhile.
+- **What it costs.** It reads what the system gathered 40 times a second at most, however many files are written, asks
+  git only about names it has not seen, and rests ten times as long as a question took that led to nothing.
+- **It ends** when its input does, as the app leaves the screen or the connection closes, and after 15 minutes without a
+  line of the app's: a connection that is lost without a word stays open on the server for hours. A call to a network
+  disk that is gone may never return; it ends 5 seconds later all the same. An update of the program does not end it; the
+  next watch is the new one.
+
 ## Context and rate limits
 
 The hooks report how much of the context window is used and, where the agent gives it, the
@@ -1389,6 +1446,7 @@ internal/hook/                         what a hook does; usage asks; simpleterm 
 internal/wire/, jsonx/, text/          the event format and its encryption; JSON; reading a message's text
 internal/links/, tabid/, usage/        link files and HTTP; the terminal tab; limits and their cache
 internal/ctl/                          ctl: OpenCode's background service for the app
+internal/watch/, fsevents/             watch: a repository's changes; macOS's file events without cgo
 internal/setup/                        setup, status, remove: one type per agent (agents.go), Codex's registration and approval (codex.go)
 internal/admin/, sys/, version/        doctor, self-update, the admin commands; the system; the version
 scripts/                               build-release.sh, release-notes.py, release-check.py, ci.py, pre-pr-check.sh, install.*
