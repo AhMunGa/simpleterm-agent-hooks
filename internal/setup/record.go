@@ -266,7 +266,8 @@ func sweep(dir string, files []file) {
 // takenOut: all of ours was there, and none of it is, though the agent's folder is: its user took it out, by the
 // agent's own command or by hand. It stays so until they turn SimpleTerm on again (Run). A run that broke off
 // did not put all of it there. An agent whose folder a run found gone is forgotten, and one that comes back is new.
-func (p *place) takenOut() bool { return p.h.isOn() && p.rec.Put && p.gone(p) }
+// Where every hook is off in the agent too, that counts: setup could not bring ours back there.
+func (p *place) takenOut() bool { return p.h.isOn() && p.rec.Put && p.gone(p) && p.off(p) != allOff }
 
 // standing is how one place is.
 type standing struct {

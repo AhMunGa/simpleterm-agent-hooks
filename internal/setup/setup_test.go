@@ -1119,6 +1119,22 @@ func TestCodexOnAgain(t *testing.T) {
 	want(t, Run(false), nil)
 }
 
+// Taken out, and every hook off in the agent as well: off is what is told, for setup would bring nothing back. Once
+// they are on again there, it is taken out.
+func TestOutAndOff(t *testing.T) {
+	h := everyone(t)
+	want(t, Run(false), nil)
+	if err := os.Remove(h.in(".copilot", "hooks", "simpleterm.json")); err != nil {
+		t.Fatal(err)
+	}
+	put(t, h.in(".copilot", "settings.json"), "{\"disableAllHooks\":true}")
+	want(t, Run(true), map[string]string{"copilot-cli": Off})
+	want(t, Run(false), map[string]string{"copilot-cli": Off})
+	put(t, h.in(".copilot", "settings.json"), "{}")
+	want(t, Run(true), map[string]string{"copilot-cli": Off + " taken-out"})
+	want(t, Run(false), nil)
+}
+
 // What was not taken out comes back: what a run that broke off had not written yet, and ours in an agent that was
 // away with its whole folder and is there again.
 func TestGoneIsNotTakenOut(t *testing.T) {
