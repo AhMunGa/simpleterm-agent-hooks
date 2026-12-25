@@ -205,12 +205,14 @@ func copilotClear() {
 // before this turn's prompt is the turn's before.
 func (copilot) stops(_ *Hook, since int64) func(l string) turnLine {
 	return func(l string) turnLine {
-		switch {
-		case strings.Contains(l, "\"agentId\":\""):
-		case strings.Contains(l, "\"type\":\"user.message\""):
+		if strings.Contains(l, "\"agentId\":\"") || !strings.Contains(l, "\"user.message\"") && !strings.Contains(l, "\"abort\"") {
+			return turnNothing
+		}
+		switch g := jsonx.GetMap(l, "type", "timestamp"); g["type"] {
+		case "user.message":
 			return turnBegan
-		case strings.Contains(l, "\"type\":\"abort\""):
-			if t, err := time.Parse(time.RFC3339Nano, jsonx.GetMap(l, "timestamp")["timestamp"]); err != nil || t.UnixMilli() >= since {
+		case "abort":
+			if t, err := time.Parse(time.RFC3339Nano, g["timestamp"]); err != nil || t.UnixMilli() >= since {
 				return turnStopped
 			}
 		}

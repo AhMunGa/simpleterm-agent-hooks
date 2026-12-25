@@ -135,6 +135,9 @@ func (h *Hook) serves(j *Job) {
 		if over && h.worksOn(j.A[1]) {
 			continue // the next look tells, or the turn's own end
 		}
+		if over && !sys.Sleep(time.Until(start.Add(time.Duration(h.doneDelay())*time.Second)), 15*time.Second, mine) {
+			return
+		}
 		if over && h.asksInstead(j.A[1], mine) {
 			if mine() {
 				_ = sys.Remove(f)

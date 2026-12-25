@@ -394,7 +394,7 @@ func (claude) on(h *Hook) {
 			if !other {
 				h.keepAlert(h.Rid, "n")
 				if what != "" {
-					h.goesWith(what, pid)
+					h.goesWith(what, pid, "")
 				}
 			}
 			h.alert("question")

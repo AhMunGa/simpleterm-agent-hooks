@@ -377,10 +377,13 @@ func (agy) on(h *Hook) {
 // and leaves a step as one that failed does: not told apart.)
 func (agy) stops(*Hook, int64) func(l string) turnLine {
 	return func(l string) turnLine {
-		switch {
-		case strings.Contains(l, "\"type\":\"USER_INPUT\""):
+		if !strings.Contains(l, "\"USER_INPUT\"") && !strings.Contains(l, "\"CANCELED\"") {
+			return turnNothing
+		}
+		switch g := jsonx.GetMap(l, "type", "status"); {
+		case g["type"] == "USER_INPUT":
 			return turnBegan
-		case strings.Contains(l, "\"status\":\"CANCELED\""):
+		case g["status"] == "CANCELED":
 			return turnStopped
 		}
 		return turnNothing

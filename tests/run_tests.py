@@ -9787,9 +9787,12 @@ def t_claude_untold(s):
 
     def lines(*ls, to=main, **more):
         to.parent.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        at = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + ".%03dZ" % (now % 1 * 1000)
         with to.open("a") as f:
-            f.write("".join(json.dumps(dict(l, timestamp=time.strftime("%Y-%m-%dT%H:%M:%S.500Z", time.gmtime()), **more), separators=(",", ":"),
-                                       ensure_ascii=False) + "\n" for l in ls))
+            f.write("".join(json.dumps(dict(l, timestamp=at, **more), separators=(",", ":"), ensure_ascii=False) + "\n" for l in ls))
+        if to != main:
+            os.utime(to, (now - 3600, now - 3600))  # (a file's time says nothing: it may be coarse, or another machine's)
 
     def prompt():
         tctl("/_ctl/reset", {})
@@ -9850,11 +9853,22 @@ def t_claude_untold(s):
                                                   (17, "curl https://example.org", "Exit code 56", True, ("example.org",))],
                  {"msg": net, "hosts": ["example.com:443", "example.org:443"]}),
                 ("a sub-agent's", [(18, "curl https://example.com", "Exit code 56", True, ("example.com",), a.subs[1])], {"msg": net, "hosts": ["example.com:443"]}),
+                ("a sub-agent's of an earlier prompt, which is over", [(30, "curl https://old.example", "Exit code 56", True, ("old.example",), a.subs[0]), "finished",
+                                                                       (31, "curl https://example.com", "Exit code 56", True, ("example.com",))],
+                 {"msg": net, "cmd": "curl https://example.com", "desc": "Fetch", "hosts": ["example.com:443"]}),
+                ("a sub-agent's of an earlier prompt, which goes on", [(32, "curl https://old.example", "Exit code 56", True, ("old.example",), a.subs[0]), "goes on",
+                                                                       (33, "curl https://example.com", "Exit code 56", True, ("example.com",))],
+                 {"msg": net, "hosts": ["example.com:443", "old.example:443"]}),
                 ("none has the mark", [(19, "npm test", "Exit code 1")], {"msg": net}),
                 ("auto mode stopped a write", None, {"msg": net, "path": "/w/deploy.sh"})):
             prompt()
             for c in calls or ():
-                call(*c)
+                if isinstance(c, str):  # the user's next prompt comes
+                    write(a.dir / "win-1" / "subagents" / ("agent-%s.meta.json" % a.subs[0]),
+                          json.dumps(dict({"agentType": "general-purpose", "toolUseId": "toolu_x"}, **({"finished": True} if c == "finished" else {}))))
+                    prompt()
+                else:
+                    call(*c)
             if not calls:
                 lines({"type": "assistant", "isSidechain": False, "message": {"content": [{"type": "tool_use", "id": "toolu_w1", "name": "Write",
                                                                                           "input": {"file_path": "/w/deploy.sh", "content": "x"}}]}},
@@ -9902,6 +9916,34 @@ def t_claude_untold(s):
                 == ("shell", "none", None, "python3 build.py"), str(req))
         a.state("busy")
         s.check("untold: it ends with its window", bool(wait_for(ended, 10)) and ended() == ["terminal"], str(ended()))
+        # The window of a sub-agent takes its place, and the session file says the same as before: the request ends with its call.
+        for how in ("ran", "was turned down"):
+            prompt()
+            n = 40 if how == "ran" else 41
+            call(n, "make release")
+            a.state("waiting")
+            notice(message="Claude needs your permission")
+            s.check("untold: a call that %s, its window" % how, (asks().get("ask") or {}).get("cmd") == "make release", str(asked()))
+            time.sleep(1.5)
+            s.check("untold: ... stands as long as it", not ended(), str(ended()))
+            lines({"type": "user", "isSidechain": False, "promptId": "p%d" % turn[0], "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_u%d" % n, "is_error": how != "ran", "content": "x"}]}})
+            if how == "ran":
+                a.event("PostToolUse", tool_name="Bash", tool_input={"command": "make release", "description": "Fetch"}, tool_response={"stdout": ""},
+                        tool_use_id="toolu_u%d" % n, prompt_id="p%d" % turn[0])
+            s.check("untold: ... and ends with it", bool(wait_for(ended, 10)) and ended() == ["terminal"], str(ended()))
+            a.state("busy")
+        # An MCP tool, with what it is given.
+        prompt()
+        lines({"type": "assistant", "isSidechain": False, "message": {"content": [{"type": "tool_use", "id": "toolu_m1", "name": "mcp__db__drop_table",
+                                                                                  "input": {"table": "users", "force": True}}]}})
+        a.state("waiting")
+        notice(message="Claude needs your permission")
+        req = asks()
+        s.check("untold: an MCP tool, with its arguments", req.get("win") == "mcp" and (req.get("ask") or {}).get("tool") == "drop_table"
+                and json.loads((req.get("ask") or {}).get("args") or "{}") == {"table": "users", "force": True}, str(req))
+        a.state("busy")
+        s.check("untold: ... and its end", bool(wait_for(ended, 10)), str(ended()))
         # A menu that auto mode opens itself; the same notice of another session has no end here.
         for own in (True, False):
             prompt()
@@ -9955,12 +9997,18 @@ def t_card_done(s):
     evs = lambda ev: [r["plain_json"] for r in ingests(s, ev, ctl=tctl)]
     rests = lambda: [p for p in evs("state") if p.get("st") == "idle"]
     try:
-        for name, then, want in (("its notice comes", "notice", (0, 1)), ("it was denied before", "denied", (1, 0)), ("no notice comes", "", (1, 0))):
+        dev = [{"id": "b1", "type": "shell", "status": "running", "description": "dev server", "command": "npm run dev"}]
+        for name, then, want, bg in (("its notice comes", "notice", (0, 1), []), ("it was denied before", "denied", (1, 0), []), ("no notice comes", "", (1, 0), []),
+                                     ("its notice comes, beside a server", "notice", (0, 1), dev)):
+            if bg:  # (one that runs since an earlier prompt holds no done back)
+                a.event("UserPromptSubmit", prompt="go", source="user")
+                a.event("Stop", stop_hook_active=False, last_assistant_message="It runs.", background_tasks=bg, session_crons=[])
+                time.sleep(1.5)
             tctl("/_ctl/reset", {})
             a.state("busy")
             a.event("UserPromptSubmit", prompt="go", source="user")
-            a.state("idle", takesClicks=True)
-            a.event("Stop", stop_hook_active=False, last_assistant_message="It is blocked.", background_tasks=[], session_crons=[])
+            a.event("Stop", stop_hook_active=False, last_assistant_message="It is blocked.", background_tasks=bg, session_crons=[])
+            a.state("idle", takesClicks=True)  # (it comes up as the last Stop hook has ended)
             s.check("card and done: %s, the session rests" % name, bool(wait_for(rests, 10)), str(evs("state")))
             time.sleep(1)
             s.check("card and done: %s, no done yet" % name, not evs("done"), str(evs("done")))

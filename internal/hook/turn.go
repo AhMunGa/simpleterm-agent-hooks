@@ -493,6 +493,11 @@ func (h *Hook) lateDone(j *Job) {
 			break
 		}
 	}
+	// (What it asks for comes up a moment after the last Stop hook has ended [measured: 0.1 s].)
+	if j.N > 0 && !sys.Sleep(time.Duration(j.N)*time.Second, 15*time.Second, mine) {
+		return
+	}
+	j.N = 0
 	if h.asksInstead(j.A[1], mine) {
 		if mine() {
 			_ = sys.Remove(f)

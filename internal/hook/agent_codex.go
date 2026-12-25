@@ -418,16 +418,17 @@ func (h *Hook) goalLater(rollout string) {
 func (codex) stops(h *Hook, _ int64) func(l string) turnLine {
 	turn := h.Tid // the one that goes on, or went last
 	return func(l string) turnLine {
-		switch {
-		case strings.Contains(l, "\"type\":\"task_started\""):
-			if t := jsonx.Str(l, "turn_id"); t != "" {
-				turn = t
-				return turnBegan
-			}
-		case !strings.Contains(l, "\"turn_id\":\""+turn+"\""):
-		case strings.Contains(l, "\"type\":\"turn_aborted\""):
+		if !strings.Contains(l, "\"task_started\"") && !strings.Contains(l, "\"turn_aborted\"") && !strings.Contains(l, "\"task_complete\"") {
+			return turnNothing
+		}
+		switch g := jsonx.GetMap(l, "payload.type", "payload.turn_id"); {
+		case g["payload.type"] == "task_started" && g["payload.turn_id"] != "":
+			turn = g["payload.turn_id"]
+			return turnBegan
+		case g["payload.turn_id"] != turn:
+		case g["payload.type"] == "turn_aborted":
 			return turnStopped
-		case strings.Contains(l, "\"type\":\"task_complete\""):
+		case g["payload.type"] == "task_complete":
 			return turnComplete
 		}
 		return turnNothing

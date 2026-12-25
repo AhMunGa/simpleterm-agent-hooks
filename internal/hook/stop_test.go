@@ -79,6 +79,7 @@ func TestStopsOfThisTurn(t *testing.T) {
 		{"copilot's stop of the turn before", copilot{}, []string{cop("abort", at-10, "")}, false},
 		{"copilot's stop of the turn before, its clock is late", copilot{}, []string{cop("abort", at+10, ""), cop("user.message", at+20, "")}, false},
 		{"copilot's sub-agent is stopped", copilot{}, []string{cop("abort", at+5000, `,"agentId":"a1"`)}, false},
+		{"copilot was given a word like it", copilot{}, []string{strings.Replace(cop("tool.execution_start", at+5000, ""), `"data":{}`, `"data":{"arguments":{"type":"abort"}}`, 1)}, false},
 		{"antigravity is stopped", agy{}, []string{agyLine("USER_INPUT", "DONE"), agyLine("GENERIC", "CANCELED")}, true},
 		{"antigravity's stop of the turn before", agy{}, []string{agyLine("GENERIC", "CANCELED"), agyLine("USER_INPUT", "DONE")}, false},
 	} {
@@ -94,6 +95,26 @@ func TestStopsOfThisTurn(t *testing.T) {
 		if stopped != c.want {
 			t.Errorf("%s: %v", c.name, stopped)
 		}
+	}
+}
+
+// A goal's turn that began and ended between two looks: its own Stop wrote that the session rests, and that stays.
+func TestShortGoalTurn(t *testing.T) {
+	line := func(kind, turn string) string {
+		return `{"type":"event_msg","payload":{"type":"` + kind + `","turn_id":"` + turn + "\"}}\n"
+	}
+	h := seatRun(t)
+	t.Setenv("SIMPLETERM_HOOK_TEST", "1")
+	seatProcs(t, func(int) string { return "codex" }, func() int { return 0 })
+	h.Agent, h.App, h.Sid, h.RawSid, h.Al.Sid, h.Tid, h.Links = "codex", "codex", "s1", "s1", "s1", "t1", nil
+	f := filepath.Join(t.TempDir(), "rollout.jsonl")
+	putFile(t, f, line("task_started", "t1")+line("task_complete", "t1")+line("task_started", "t2")+line("task_complete", "t2"))
+	putFile(t, h.run("s1.stops"), "r1\n")
+	rec := filepath.Join(h.StDir, "sessions", "codex", "s1.json")
+	putFile(t, rec, `{"v":1,"sid":"s1","state":"idle","last_at":`+itoa(h.Now)+"}")
+	h.stopWatch(&Job{Kind: "stops", A: []string{f, "0", "r1", "0"}, N: int64(os.Getpid())})
+	if s, _ := sys.Head(rec, 4096); !strings.Contains(s, `"idle"`) {
+		t.Errorf("%s", s)
 	}
 }
 

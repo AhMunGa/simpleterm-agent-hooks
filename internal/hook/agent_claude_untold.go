@@ -62,27 +62,46 @@ func (h *Hook) untold() {
 	if what == "card" {
 		kind = "claude_card"
 	}
-	h.addFacts(h.claudeCall(what == "card"))
+	call, id := h.claudeCall(what == "card")
+	h.addFacts(call)
 	h.MsgF = h.Last
 	h.ask(byForm, kind)
-	h.keepAlert(h.Rid, "n")
-	h.goesWith(what, pid)
+	match := "n"
+	if id != "" {
+		match = "c " + id
+	}
+	h.keepAlert(h.Rid, match)
+	h.goesWith(what, pid, id)
 	h.alert("question")
 }
 
-// goesWith ends the request of this event once what stands for it is gone.
-func (h *Hook) goesWith(what string, pid int) {
-	h.later(Job{Kind: "stands", A: []string{h.Rid, what}, N: int64(pid)})
+// goesWith ends the request of this event once what stands for it is gone, or the call it carries has its result: another
+// window may come up in the place of its own, and the session file says the same of both.
+func (h *Hook) goesWith(what string, pid int, call string) {
+	h.later(Job{Kind: "stands", A: []string{h.Rid, what, call, h.TPath}, N: int64(pid)})
 }
 
 func (h *Hook) standsYet(j *Job) {
 	f, pid, start, misses := h.waitFile(j.A[0]), int(j.N), time.Now(), 0
 	kept := func() bool { return sys.IsFile(f) }
+	record, call, size, c := inputFile(j.A[3]), j.A[2], int64(0), newCalls()
+	through := func() bool {
+		n := sys.Size(record)
+		if call == "" || n <= size {
+			return false
+		}
+		size = n
+		s, _, _ := sys.Tail(record, recordMax)
+		sys.Lines(s, c.line)
+		return c.ended[call]
+	}
 	for sys.Sleep(pace(start), 15*time.Second, kept) {
 		out := "terminal"
 		// One that was killed leaves its session file as it was [measured 2.1.358].
 		if !alive(pid) {
 			out = "gone"
+		} else if through() {
+			// (allowed and over, or turned down)
 		} else if s, ok := h.claudeStatus(pid); ok && s.standing() == j.A[1] {
 			misses = 0
 			continue
@@ -99,9 +118,13 @@ func (h *Hook) standsYet(j *Job) {
 type claudeCalls struct {
 	all   map[string][]jsonx.Line // by their id, as the facts of a request
 	open  []string                // those with no result yet
+	ended map[string]bool         // those with one
 	kept  [][]jsonx.Line          // those that the sandbox kept from something or auto mode stopped, each once; nil for one that is not known
 	hosts []string                // the addresses among that
-	since string                  // the time from which what was stopped counts
+}
+
+func newCalls() claudeCalls {
+	return claudeCalls{all: map[string][]jsonx.Line{}, ended: map[string]bool{}}
 }
 
 var reHost = regexp.MustCompile(`^[A-Za-z0-9.:*\[\]_-]{1,250}$`)
@@ -126,18 +149,21 @@ func (c *claudeCalls) line(l string) {
 			id := m[p+"id"].V
 			c.open = append(c.open, id)
 			c.all[id] = []jsonx.Line{{P: "tool_name", T: 's', V: m[p+"name"].V}}
+			if in := jsonx.RawSpan(l, p+"input"); in != "" {
+				c.all[id] = append(c.all[id], jsonx.Line{P: "tool_input", T: 'j', V: jsonx.Esc(in)}) // (an MCP tool's arguments)
+			}
 			for _, x := range ls {
-				if r, ok := strings.CutPrefix(x.P, p+"input"); ok {
-					c.all[id] = append(c.all[id], jsonx.Line{P: "tool_input" + r, T: x.T, V: x.V})
+				if r, ok := strings.CutPrefix(x.P, p+"input."); ok {
+					c.all[id] = append(c.all[id], jsonx.Line{P: "tool_input." + r, T: x.T, V: x.V})
 				}
 			}
 		case "tool_result":
 			id := m[p+"tool_use_id"].V
-			done = append(done, id)
+			done, c.ended[id] = append(done, id), true
 			c.open = slices.DeleteFunc(c.open, func(o string) bool { return o == id })
 		}
 	}
-	if m["sandboxViolations.0.kind"].P == "" && m["toolDenialKind"].V != "automode-blocked" || m["timestamp"].V < c.since {
+	if m["sandboxViolations.0.kind"].P == "" && m["toolDenialKind"].V != "automode-blocked" {
 		return
 	}
 	var call []jsonx.Line
@@ -168,36 +194,39 @@ func (c *claudeCalls) line(l string) {
 // window the only one of the turn, which the notice names, that has no result; for a card the only one since the user's last
 // word that was stopped; and none like it in a sub-agent, whose window the notice does not tell from the session's own
 // [measured 2.1.358]. For a card, with the addresses.
-func (h *Hook) claudeCall(card bool) (call []jsonx.Line) {
+// The call's id only for a window: a card's call is over.
+func (h *Hook) claudeCall(card bool) (call []jsonx.Line, id string) {
 	f := inputFile(h.TPath)
 	s, cut, _ := sys.Tail(f, recordMax)
-	turn, c, begun := "", claudeCalls{all: map[string][]jsonx.Line{}}, !cut
+	turn, since, last, prompts, c, begun := "", "", "", map[string]bool{}, newCalls(), !cut
 	sys.Lines(s, func(l string) {
-		if strings.Contains(l, "\"isSidechain\":true") {
+		if strings.Contains(l, "\"isSidechain\"") && jsonx.GetMap(l, "isSidechain")["isSidechain"] == "true" {
 			return
 		}
 		if strings.Contains(l, "\"promptId\"") {
 			g := jsonx.GetMap(l, "promptId", "timestamp", "turnOrigin")
+			last = max(last, g["timestamp"])
 			if g["promptId"] != "" && g["promptId"] != turn {
 				turn, c.open = g["promptId"], nil
 			}
 			// The card of a turn may stand still in one that a report woke: what was stopped counts from the user's own word on.
 			if g["turnOrigin"] == "human" {
-				c, begun = claudeCalls{all: map[string][]jsonx.Line{}, since: g["timestamp"]}, true
+				since, prompts, c, begun = g["timestamp"], map[string]bool{}, newCalls(), true
 			}
+			prompts[turn] = true
 		}
 		c.line(l)
 	})
 	if turn == "" || turn != h.Tid {
-		return nil
+		return nil, ""
 	}
-	subs, sure := claudeSubs(f, c.since, card)
+	subs, sure := claudeSubs(f, card, func(p string) bool { return claudeSubOver(p, prompts, since, last) })
 	sure = sure && begun && len(subs.open) == 0 && len(subs.kept) == 0
 	if !card {
 		if sure && len(c.open) == 1 {
-			call = c.all[c.open[0]]
+			id = c.open[0]
 		}
-		return call
+		return c.all[id], id
 	}
 	if sure && len(c.kept) == 1 {
 		call = c.kept[0]
@@ -211,32 +240,51 @@ func (h *Hook) claudeCall(card bool) (call []jsonx.Line) {
 	for k, a := range hosts[:min(len(hosts), 8)] {
 		call = append(call[:len(call):len(call)], jsonx.Line{P: "blocked." + strconv.Itoa(k), T: 's', V: a})
 	}
-	return call
+	return call, ""
 }
 
-// claudeSubs are the calls of the sub-agents of the session with that record; what was stopped, since then. false: there are
-// more than are read, or one could not be.
-func claudeSubs(record, since string, card bool) (c claudeCalls, all bool) {
-	c, all = claudeCalls{all: map[string][]jsonx.Line{}, since: since}, true
-	n, from := 0, time.Now().Add(-24*time.Hour)
-	if t, err := time.Parse(time.RFC3339Nano, since); err == nil && card {
-		from = t // (a window may be of a call that waits from before)
+// claudeSubOver tells whether the story of the sub-agent with record p was over before the user's last word, since: it has finished
+// (Claude Code writes that beside its record), it was started under none of the prompts from there on, whose number is on its
+// lines at any depth, and it has said nothing since [measured 2.1.358]. Or it said nothing for a day before last, the session's
+// newest line: one that was killed never finishes. The times are one program's own, in all of the records: a file's time is
+// not asked, which may be coarse, or another machine's.
+func claudeSubOver(p string, prompts map[string]bool, since, last string) bool {
+	s, cut, _ := sys.Tail(p, 65536)
+	if _, rest, ok := strings.Cut(s, "\n"); cut && ok {
+		s = rest
 	}
+	known, now, said := false, false, ""
+	sys.Lines(s, func(l string) {
+		g := jsonx.GetMap(l, "promptId", "timestamp")
+		known, now = known || g["promptId"] != "", now || prompts[g["promptId"]]
+		said = max(said, g["timestamp"])
+	})
+	if said == "" || said >= since {
+		return false
+	}
+	a, err1 := time.Parse(time.RFC3339Nano, said)
+	b, err2 := time.Parse(time.RFC3339Nano, last)
+	if err1 == nil && err2 == nil && b.Sub(a) > 24*time.Hour {
+		return true
+	}
+	meta, _ := sys.Head(strings.TrimSuffix(p, ".jsonl")+".meta.json", 65536)
+	return known && !now && jsonx.GetMap(meta, "finished")["finished"] == "true"
+}
+
+// claudeSubs are the calls of the sub-agents of the session with that record, but for those that are over. false: there are
+// more than are read, or one could not be.
+func claudeSubs(record string, card bool, over func(p string) bool) (c claudeCalls, all bool) {
+	c, all = newCalls(), true
+	n := 0
 	err := filepath.WalkDir(filepath.Join(strings.TrimSuffix(record, ".jsonl"), "subagents"), func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() || !strings.HasPrefix(d.Name(), "agent-") || !strings.HasSuffix(d.Name(), ".jsonl") {
-			return nil
-		}
-		if st, err := d.Info(); err != nil || st.ModTime().Before(from) {
+		if err != nil || d.IsDir() || !strings.HasPrefix(d.Name(), "agent-") || !strings.HasSuffix(d.Name(), ".jsonl") || over(p) {
 			return err
 		}
 		if n++; n > 64 {
 			all = false
 			return filepath.SkipAll
 		}
-		s, cut, err := sys.Tail(p, 1<<20)
+		s, cut, err := sys.Tail(p, recordMax)
 		sys.Lines(s, c.line)
 		all = all && !(cut && card) // (a call with no result yet is near the end)
 		return err

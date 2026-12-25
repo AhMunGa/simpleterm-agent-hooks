@@ -62,16 +62,12 @@ func (h *Hook) stopWatch(j *Job) {
 			_ = sys.Remove(name)
 		}
 	}()
-	says, runs, stopped := a.stops(h, since), true, false
+	says, runs, next, stopped := a.stops(h, since), true, false, false
 	line := func(l string, _ int) bool {
 		switch says(l) {
 		case turnBegan:
 			// (What was stopped before it is the turn before: an agent may write some lines at once.)
-			if stopped = false; !runs {
-				h.Now = time.Now().Unix()
-				h.sessTurn("running", "") // no hook tells of it, and the Stop before it wrote that the session rests
-			}
-			runs = true
+			next, runs, stopped = next || !runs, true, false
 		case turnComplete:
 			runs = false
 		case turnStopped:
@@ -96,6 +92,13 @@ func (h *Hook) stopWatch(j *Job) {
 				n = most // a line longer than that: what is left of it says nothing
 			}
 			off += int64(n)
+			if next && runs && !stopped {
+				// No hook tells that a turn of a goal began, and the Stop before it wrote that the session rests. (One that is
+				// over again had its own Stop.)
+				h.Now = time.Now().Unix()
+				h.sessTurn("running", "")
+			}
+			next = false
 		}
 		if stopped && mine() {
 			h.Ev, h.Now, h.Rid, h.RidUsed = evCancel, time.Now().Unix(), wire.RandHex(8), false
