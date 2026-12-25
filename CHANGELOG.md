@@ -20,6 +20,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 - **A server left running is told by the port it holds,** no longer by a list of commands: `done` comes about ten seconds after the turn.
 - **A teammate of Claude Code that has gone idle** no longer holds back the lead's `done`.
 - **A turn you stop with Esc ends in the app at once** with Claude Code and Codex, also before the first word came.
+- **A phone that was away in the middle of a turn hears its end:** what is told later goes to the connection that is there then.
 - **A Grok Build request you allow at the computer goes from the app when that command is through,** no longer only at the turn's end.
 - **Setup asks no agent for its version any more** (`agent-too-old` is gone): it is written for the versions of today, so keep your agents up to date.
 - **A failed turn is named by the error's own name or code,** no longer by words in its text, such as "timeout" or "limit".

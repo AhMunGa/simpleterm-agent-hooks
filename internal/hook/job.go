@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,7 +57,11 @@ func (h *Hook) flush() {
 	}
 	jobs := h.jobs
 	h.jobs = nil
-	path := h.run("job." + strconv.Itoa(os.Getpid()) + "." + wire.RandHex(4))
+	name := "job."
+	if slices.ContainsFunc(jobs, func(j Job) bool { return j.Kind == "stopped" }) {
+		name = "watch." // (so a list of processes tells one that lasts as long as a turn)
+	}
+	path := h.run(name + strconv.Itoa(os.Getpid()) + "." + wire.RandHex(4))
 	if err := writeJobs(path, jobs); err != nil {
 		h.log("job write-failed")
 		_ = sys.Remove(path)

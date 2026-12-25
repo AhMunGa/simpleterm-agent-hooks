@@ -244,7 +244,7 @@ app.
 | Codex `Stop` | `done`, none while a `/goal` is active; a `question` (plan) when the turn ended on "Implement this plan?" | none |
 | Codex `UserPromptSubmit`, `PreToolUse`, `PostToolUse` | none (session records; `state` `running`) | none |
 | Codex `PostModelRequest` (after every model request; any but `failed` ends the hook at once) | `error` (`auth` for a refused sign-in) when the turn ends on one: from the turn's first failed request the hook reads the turn's lines in the rollout (`transcript_path`, its last MiB) for 120 s at most, and the turn's `task_complete` with an `error` is one event. Nothing when a retry fixed it | none |
-| Codex' record says that the turn was stopped (Esc: `turn_aborted`), read once a second while the turn runs | `state` `idle` (`turn.end: interrupt`; SSH tunnel only) | none |
+| Codex' record says that the turn was stopped (Esc: `turn_aborted`), read once a second while the turn runs, and through those that a `/goal` starts | `state` `idle` (`turn.end: interrupt`; SSH tunnel only) | none |
 | Codex `SessionStart` (resumed or forked session), `PostCompact` | none (context) | none |
 | Codex `SubagentStart`, `SubagentStop` | `sub_start`, `sub_stop` (SSH tunnel only) | none |
 | Codex `SessionEnd` | `state` `ended` (SSH tunnel only) and the session record's `.ended`. Codex runs it when it exits normally (`/quit`, Ctrl+D, Ctrl+C, the end of `codex exec`), not when killed by a signal (an SSH drop); by default (its shared daemon) only when the conversation is closed there, about 30 minutes later, or the daemon stops. It gives the hook 3 seconds at most | none |
@@ -339,15 +339,15 @@ there):
 
 - **A question while waiting.** If the last message of the turn (`last_assistant_message`, Grok
   `lastAssistantMessage`) ends with a question mark, you get a `question` alert with that text and the
-  badge says `waiting`. One of the last two sentences ends with `?` or a full-width `？`; code and table
-  rows are left out. The mark alone counts, no word of any language: "tell me if you need more" asks
-  nothing. Claude Code 2.1.295+ gets `simpleterm:state=bg_question <the question>` instead of
+  badge says `waiting`. The last sentence ends with `?` or a full-width `？`; code and table rows are left
+  out. The mark alone counts, no word of any language: "tell me if you need more" asks nothing, nor does a
+  question with one more sentence after it. Claude Code 2.1.295+ gets `simpleterm:state=bg_question <the question>` instead of
   `bg_working`; the next turn writes `bg_clear`. The idle question 60 s later stays suppressed.
 - **A server is not waited for.** It never ends, so nothing wakes the agent, and the turn is over: `done`,
   ending with `(still running in the background: <task>)`. A command is a server by its state, never by its
   words: one of its processes listens on a TCP port outside the range from which the system hands ports out
-  (a test run's own servers take theirs there), and all of them together used less than 5 % of a processor
-  between two looks. The looks are at the turn's end and 10, 20, 40, 80 seconds and 3, 6 and 10 minutes
+  (a test run's own servers take theirs there), and between two looks no process of it was new and
+  all of them together used less than 5 % of a processor (a test run that rests over two looks on such a port is taken for one). The looks are at the turn's end and 10, 20, 40, 80 seconds and 3, 6 and 10 minutes
   later, so the first `done` comes about ten seconds late; at a later turn's end the server is known, and
   `done` goes at once. The processes are found by the file the command's output goes to (Claude Code tells it
   when the command starts, Antigravity CLI keeps it beside its record) or by the shell's process id (OpenCode 2.x, Grok Build 2.x).

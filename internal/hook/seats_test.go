@@ -18,6 +18,8 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
 )
 
+const testRid = "0123456789abcdef"
+
 // Who may alert (seats.go): what the hook keeps of each session, whom it counts, and that an approval
 // of one that lives is not lost to one that does not.
 

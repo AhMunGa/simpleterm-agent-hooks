@@ -446,7 +446,8 @@ def busy(procs, home=None, quiet=None):
     such. The program's background process (`__bg`) that holds a pause's timer looks like one that sends, so it is
     taken for a pause only when it is PARKED_AGE old, no mock relay has a request under way (`quiet`) and the HOME
     `home` holds a pause's file (<sid>.bg, written before the pause starts, gone once a turn ends it): no more of
-    them, the oldest first, than there are such files. A send that is merely slow is waited for."""
+    them, the oldest first, than there are such files. The one that reads a Codex turn's record for Esc says so by its
+    file's name (watch.*). A send that is merely slow is waited for."""
     if not procs:
         return procs
     if IS_WIN:
@@ -456,7 +457,7 @@ def busy(procs, home=None, quiet=None):
                              capture_output=True).stdout.decode("utf-8", "replace")
         info = [line.split(None, 2) for line in out.splitlines()]
     parked = set()
-    waits = []
+    waits, watches = [], set()
     for f in info:
         if len(f) < 3 or not f[0].isdigit() or int(f[0]) not in procs:
             continue
@@ -473,10 +474,13 @@ def busy(procs, home=None, quiet=None):
         if m and int(m.group(1)) >= LONG_TIMER:
             parked.add(int(f[0]))
         elif " __bg " in f[2] and age >= PARKED_AGE:
-            waits.append((age, int(f[0])))
-    if waits and home is not None and (quiet is None or quiet()):
-        run = Path(home) / ".simpleterm" / "run"
-        pauses = len(list(run.glob("*.bg"))) + len(list(run.glob("*.esc")))  # (.esc: a Codex turn that is watched for Esc)
+            if "watch." in f[2]:
+                watches.add(int(f[0]))
+            else:
+                waits.append((age, int(f[0])))
+    if (waits or watches) and home is not None and (quiet is None or quiet()):
+        pauses = len(list((Path(home) / ".simpleterm" / "run").glob("*.bg")))
+        parked |= watches
         parked.update(pid for _, pid in sorted(waits, reverse=True)[:pauses])
     grew = True
     while grew:
@@ -806,7 +810,8 @@ class Suite:
     def pending(self):
         """The background children not started yet: their job files (the child removes it first thing)."""
         try:
-            return sorted(p.name for p in (self.home / ".simpleterm" / "run").glob("job.*"))
+            run = self.home / ".simpleterm" / "run"
+            return sorted(p.name for g in ("job.*", "watch.*") for p in run.glob(g))
         except OSError:
             return []
 
@@ -1783,7 +1788,8 @@ def t_words_ring_nobody(s):
             ("Korean wait", "리뷰가 끝나면 알려드릴게요. 잠시만 기다려 주세요.", True),
             ("Japanese request", "レビューはまだ実行中です。教えてください。", False),
             ("question in a code block", "Waiting.\n```\nwhy = a ?\n```\nStanding by.", True),
-            ("question older than the last two sentences", "Should I continue? I will. Meanwhile the tests run. Standing by.", True),
+            ("question before the last sentence", "Should I continue? The tests go on meanwhile.", True),
+            ("Korean question before the last sentence", "계속할까요? 시험은 그동안 돕니다.", False),
             ("url with a query", "See https://example.com/?a=1 for the details of the run.", True),
             ("question mark in inline code", "The helper returns `user?.name` while the reviewer runs.", True),
             ("question mark in inline code at the end", "The reviewer is running. Is it `a ?`", True),
@@ -1837,12 +1843,11 @@ def t_question_while_background(s):
     s.check("question while waiting: the next turn says bg_clear",
             seqs(out3) == "\x1b]9;simpleterm:state=running\x07\x1b]9;simpleterm:state=bg_clear\x07", repr(out3))
 
-    # In every language, escaped or not, and before one more sentence.
+    # In every language, escaped or not.
     for name, last, ascii_json in (
             ("Korean (escaped)", "리뷰어가 아직 돌고 있습니다. 린트 경고도 고칠까요?", True),
             ("Korean (raw UTF-8)", "리뷰어가 아직 돌고 있습니다. 린트 경고도 고칠까요?", False),
-            ("full-width question mark", "レビューはまだ実行中です。続けますか？", False),
-            ("one more sentence after it", "Should I continue? The tests go on meanwhile.", True)):
+            ("full-width question mark", "レビューはまだ実行中です。続けますか？", False)):
         s.ctl("/_ctl/reset", {})
         out = stop("qb4", last, ascii_json=ascii_json)
         rec = wait_for(lambda: ingests(s, "question"), 20)
@@ -1872,12 +1877,14 @@ def t_interrupt(s):
     """Esc ends a turn, also before the first word: Claude Code says so with Interrupt, Codex in its record. The session is at
     rest, once, though the stopped tool said it too; a late one of the turn before ends nothing."""
     tun, tctl = s.spawn_mock()
+    tun2, tctl2 = s.spawn_mock()
     try:
         s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url}), (LINK_A, {})])
         tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown")}})
+        tctl2("/_ctl/config", {"links": {LINK_T2["id"]: dict(LINK_T2, unknown_error="unknown")}})
 
-        def states():
-            return [(p.get("st"), (p.get("turn") or {}).get("end")) for p in (json.loads(r["plain"]) for r in tctl("/_ctl/records")["records"]
+        def states(ctl=tctl):
+            return [(p.get("st"), (p.get("turn") or {}).get("end")) for p in (json.loads(r["plain"]) for r in ctl("/_ctl/records")["records"]
                                                                               if r["path"] == "/v1/ingest" and r["body"]["ev"] == "state")]
 
         def run(agent, sid, name, **kw):
@@ -1906,10 +1913,13 @@ def t_interrupt(s):
         s.check("interrupt: the stopped tool said it -> once", states() == [("running", None), ("idle", "interrupt")] and seqs(out) == "",
                 str(states()) + repr(out))
         # Codex: the line of its record, of this turn alone (measured on 0.180.0).
-        roll, watched = s.tmp / "rollout-int.jsonl", s.home / ".simpleterm" / "run" / "int-cx.esc"
+        roll = s.tmp / "rollout-int.jsonl"
 
-        def codex(name, turn, **kw):
-            return run("codex", "int-cx", name, turn_id=turn, transcript_path=str(roll), **kw)
+        def codex(name, turn, sid="int-cx", **kw):
+            return run("codex", sid, name, turn_id=turn, transcript_path=str(roll), **kw)
+
+        def watched():
+            return any("watch." in (r[4] or "") for r in (s.running() or {}).values()) or any(n.startswith("watch.") for n in s.pending())
 
         def record(kind, turn, **kw):
             with open(roll, "a", encoding="utf-8") as f:
@@ -1922,20 +1932,73 @@ def t_interrupt(s):
         codex("UserPromptSubmit", "c1", prompt="go")
         record("turn_aborted", "c0", reason="interrupted")
         time.sleep(2.5)
-        s.check("interrupt: Codex, another turn's line ends nothing", states() == [("running", None)] and watched.exists(), str(states()))
+        s.check("interrupt: Codex, another turn's line ends nothing", states() == [("running", None)] and watched(), str(states()))
         record("turn_aborted", "c1", reason="interrupted")
         s.check("interrupt: Codex -> at rest", wait_for(lambda: states() == [("running", None), ("idle", "interrupt")], 20), str(states()))
-        s.check("interrupt: Codex, the watch is over", wait_for(lambda: not watched.exists(), 10), "")
+        s.check("interrupt: Codex, the watch is over", wait_for(lambda: not watched(), 10), "")
         record("task_started", "c2")
         codex("UserPromptSubmit", "c2", prompt="again")
         codex("Stop", "c2", last_assistant_message="Done.")
-        s.check("interrupt: Codex, a turn that ends ends its watch", wait_for(lambda: not watched.exists(), 10), "")
+        s.check("interrupt: Codex, a turn that ends ends its watch", wait_for(lambda: not watched(), 10), "")
         s.settle("the turns' sends")
-        s.ctl("/_ctl/reset", {})
-        s.check("interrupt: nothing rings", not ingests(s), str(ingests(s))[:300])
+        s.check("interrupt: nothing rings but the turn that ended", [r["body"]["ev"] for r in ingests(s)] == ["done"], str(ingests(s))[:300])
+        # A line of more than is read at once.
+        tctl("/_ctl/reset", {})
+        codex("UserPromptSubmit", "c3", prompt="go")
+        with open(roll, "a", encoding="utf-8") as f:
+            f.write('{"type":"compacted","payload":{"x":"' + "a" * (17 << 20) + '"}}\n')
+        record("turn_aborted", "c3", reason="interrupted")
+        s.check("interrupt: Codex, after a line of 17 MiB", wait_for(lambda: ("idle", "interrupt") in states(), 20), str(states()))
+        roll.write_text("")
+        # A turn that failed has no Stop.
+        codex("UserPromptSubmit", "f1", sid="int-cf", prompt="go")
+        s.check("interrupt: Codex, a turn is watched", watched(), "")
+        record("task_complete", "f1", error={"message": "boom", "codex_error_info": "server_overloaded"})
+        s.check("interrupt: Codex, a turn that failed ends its watch", wait_for(lambda: not watched(), 10), "")
+        # A /goal starts its next turns itself, with no prompt of their own.
+        tctl("/_ctl/reset", {})
+        record("thread_goal_updated", None, status="active")
+        record("task_started", "g1")
+        codex("UserPromptSubmit", "g1", sid="int-cg", prompt="/goal")
+        time.sleep(1.1)
+        s.run("codex", cc_event("int-cg", "Stop", turn_id="g1", transcript_path=str(roll), last_assistant_message="step 1"), {"SIMPLETERM": "1"})
+        record("task_complete", "g1")
+        record("task_started", "g2")
+        time.sleep(2.5)
+        s.check("interrupt: Codex, a goal's next turn is watched", watched(), str(states()))
+        record("turn_aborted", "g2", reason="interrupted")
+        s.check("interrupt: Codex, Esc in a goal's next turn",
+                wait_for(lambda: states() == [("running", None), ("background", "background"), ("idle", "interrupt")], 20), str(states()))
+        s.check("interrupt: Codex, its watch is over", wait_for(lambda: not watched(), 10), "")
+        # Esc after the turn's Stop, while another Stop hook still ran: the turn's done stays.
+        for name, stopped in (("alone", False), ("then Esc", True)):
+            s.ctl("/_ctl/reset", {})
+            s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url}), (LINK_A, {})], conf={"done_delay": None})
+            claude("UserPromptSubmit", "t3", prompt="go")
+            s.run("claude", cc_event("int-cc", "Stop", prompt_id="t3", transcript_path=None, last_assistant_message="Done.", background_tasks=[],
+                                     session_crons=[]), {"SIMPLETERM": "1"})
+            if stopped:
+                s.run("claude", cc_event("int-cc", "Interrupt", prompt_id="t3", transcript_path=None, source="user", reason="stop"), {"SIMPLETERM": "1"})
+            s.check("interrupt: a Stop, %s -> done" % name, bool(wait_for(lambda: ingests(s, "done"), 20)), str(ingests(s))[:300])
+            s.settle("the done's sends")
+        # The app comes back with another link while the turn runs, or was not there at its prompt.
+        links = s.home / ".simpleterm" / "links"
+        for sid, there in (("int-cn", True), ("int-co", False)):
+            s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url})] if there else [])
+            tctl2("/_ctl/reset", {})
+            codex("UserPromptSubmit", "n1", sid=sid, prompt="go")
+            if there:
+                (links / (LINK_T["id"] + ".conf")).unlink()
+            links.mkdir(parents=True, exist_ok=True)
+            link_file(s, LINK_T2, tctl2.url)
+            record("turn_aborted", "n1", reason="interrupted")
+            s.check("interrupt: Codex, the app %s" % ("came back with another link" if there else "came in the middle of the turn"),
+                    wait_for(lambda: states(tctl2) == [("idle", "interrupt")], 20), str(states(tctl2)))
+            s.settle("the watch's sends")
     finally:
-        tun.terminate()
-        tun.wait(5)
+        for t in (tun, tun2):
+            t.terminate()
+            t.wait(5)
 
 
 def t_notified(s):
@@ -2053,6 +2116,10 @@ def t_servers(s):
     command: a process of it holds a port that was chosen before it ran, and rests (internal/sys/serves.go)."""
     if IS_WIN:
         return  # not shown there
+    tun, tctl = s.spawn_mock()
+    tun2, tctl2 = s.spawn_mock()
+    tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown")}})
+    tctl2("/_ctl/config", {"links": {LINK_T2["id"]: dict(LINK_T2, unknown_error="unknown")}})
     s.setup([(LINK_A, {})])
     st = {"SIMPLETERM": "1", "SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_LOOK": "0.01"}  # looks after 0, 0.1, 0.2, 0.4, 0.8 ... 6 s
     procs = {}
@@ -2147,6 +2214,21 @@ def t_servers(s):
         stop("sv9", [task("b1")], session_crons=[cron])
         looked("the looks of a scheduled turn")
         s.check("server: a scheduled turn beside it rings nothing", not ingests(s), str(ingests(s))[:300])
+        # The app comes back with another link between the turn's end and the done (a phone does so all day), or was away then.
+        links = s.home / ".simpleterm" / "links"
+        for sid, there in (("sv10", True), ("sv11", False)):
+            s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url})] if there else [])
+            tctl2("/_ctl/reset", {})
+            began(sid, "b1", api)
+            stop(sid, [task("b1")])
+            if there:
+                (links / (LINK_T["id"] + ".conf")).unlink()
+            links.mkdir(parents=True, exist_ok=True)
+            link_file(s, LINK_T2, tctl2.url)
+            s.check("server: the late done, the app %s" % ("back with another link" if there else "there again only now"),
+                    bool(wait_for(lambda: ingests(s, "done", tctl2), 20)), str(tctl2("/_ctl/records"))[:300])
+            s.settle("its sends", but=procs.values())
+        s.setup([(LINK_A, {})])
         # Grok Build 2.x: the file of the command's output names its process.
         base = s.home / ".grok" / "agent-host" / "projects" / "w-proj"
         gsid = "93953714-159b-4517-b82a-de2e31cbd4b5"
@@ -2207,6 +2289,9 @@ def t_servers(s):
     finally:
         for p in procs.values():
             end_group(p)
+        for t in (tun, tun2):
+            t.terminate()
+            t.wait(5)
 
 
 def t_user_prompt_old_tasks(s):

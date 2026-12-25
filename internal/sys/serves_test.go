@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -55,7 +56,7 @@ func TestServesByProc(t *testing.T) {
 			put("sys/net/ipv4/ip_local_port_range", "32768\t60999\n")
 			// 5 the agent, 10 the shell with the file, 11 its child, 12 that one's, 13 of its group alone, 20 the agent's other.
 			for _, p := range [][3]int{{5, 1, 5}, {10, 5, 10}, {11, 10, 10}, {12, 11, 12}, {13, 1, 10}, {20, 5, 20}} {
-				put(fmt.Sprintf("%d/stat", p[0]), fmt.Sprintf("%d (a b) c) S %d %d 0 0 0 0 0 0 0 0 100 50 0", p[0], p[1], p[2]))
+				put(fmt.Sprintf("%d/stat", p[0]), fmt.Sprintf("%d (a b) c) S %d %d 0 0 0 0 0 0 0 0 100 50 40 0 0", p[0], p[1], p[2]))
 				link("net:[1]", fmt.Sprintf("%d/ns/net", p[0]))
 				tcp := "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
 				for pid, port := range c.ports {
@@ -74,15 +75,26 @@ func TestServesByProc(t *testing.T) {
 			if was.At.IsZero() == c.ok {
 				t.Fatalf("told: %v", !was.At.IsZero())
 			}
-			// A second look, ten seconds later: 0.1 s used by all of them, then 0.6 s.
-			for used, serves := range map[int]bool{60: c.serves, 110: false} {
+			// A second look, ten seconds later: 0.1 s used by all of them, then 0.6 s; then 0.6 s by a child that has ended.
+			for _, l := range []struct {
+				used, ended int
+				serves      bool
+			}{{60, 40, c.serves}, {110, 40, false}, {50, 100, false}} {
 				was.At = time.Now().Add(-10 * time.Second)
 				if c.ok {
-					put("11/stat", fmt.Sprintf("11 (a b) c) S 10 10 0 0 0 0 0 0 0 0 100 %d 0", used))
+					put("11/stat", fmt.Sprintf("11 (a b) c) S 10 10 0 0 0 0 0 0 0 0 100 %d %d 0 0", l.used, l.ended))
 				}
 				now, ok := loadOf(p, 0, out)
-				if ok != c.ok || now.Serves(was) != serves {
-					t.Errorf("after %d: told %v, serves %v", used, ok, now.Serves(was))
+				if ok != c.ok || now.Serves(was) != l.serves {
+					t.Errorf("after %+v: told %v, serves %v", l, ok, now.Serves(was))
+				}
+			}
+			// One that was not there at the look before: the command starts others, it works.
+			if c.ok {
+				put("11/stat", "11 (a b) c) S 10 10 0 0 0 0 0 0 0 0 100 50 40 0 0")
+				put("14/stat", "14 (a b) c) S 11 10 0 0 0 0 0 0 0 0 0 0 0 0 0")
+				if now, ok := loadOf(p, 0, out); !ok || now.Serves(was) {
+					t.Errorf("with a new process: told %v, serves %v", ok, now.Serves(was))
 				}
 			}
 			// By the process itself.
@@ -125,7 +137,8 @@ func TestServesHere(t *testing.T) {
 	for _, c := range []struct {
 		name, port string
 		serves, ok bool
-	}{{"chosen", strconv.Itoa(free), true, true}, {"given", "0", false, true}, {"none", "", false, true}, {"ended", "-", false, false}} {
+	}{{"chosen", strconv.Itoa(free), true, true}, {"given", "0", false, true}, {"none", "", false, true}, {"ended", "-", false, false},
+		{"chosen, beside short work", strconv.Itoa(free), false, true}} {
 		t.Run(c.name, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "b1.output")
 			f, err := os.Create(file)
@@ -134,7 +147,12 @@ func TestServesHere(t *testing.T) {
 			}
 			if c.port != "-" {
 				// As an agent runs it: a shell with a group of its own, the server its child.
-				cmd := exec.Command("/bin/sh", "-c", `"$0" -test.run=TestMain; true`, os.Args[0])
+				script := `"$0" -test.run=TestMain; true`
+				if strings.HasSuffix(c.name, "work") {
+					// A test run whose work is done by processes that each end before the next look.
+					script = `"$0" -test.run=TestMain & while :; do awk 'BEGIN{for(i=0;i<4000000;i++)x+=i}'; done`
+				}
+				cmd := exec.Command("/bin/sh", "-c", script, os.Args[0])
 				cmd.Env = append(os.Environ(), "SERVES_TEST="+c.port+" ")
 				cmd.Stdout, cmd.Stderr = f, f
 				OwnGroup(cmd)

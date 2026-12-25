@@ -272,7 +272,7 @@ func (h *Hook) sessBegins() {
 // interrupted: Esc or Ctrl+C ended the turn; no Stop follows. Claude Code may tell of it twice, by the tool that was
 // stopped and by the turn.
 func (h *Hook) interrupted() {
-	if mark, err := sys.Head(h.run(h.Sid+".turn"), 65536); err == nil && sys.LineOf(mark, 4) != "open" {
+	if h.turnOver() {
 		return
 	}
 	h.noteTurn()
@@ -280,6 +280,12 @@ func (h *Hook) interrupted() {
 	h.sendState("idle", h.turnParams("interrupt", "", false))
 	h.turnClose()
 	h.sessTurn("idle", "")
+}
+
+// turnOver: the session's turn was told to be at its end.
+func (h *Hook) turnOver() bool {
+	mark, err := sys.Head(h.run(h.Sid+".turn"), 65536)
+	return err == nil && sys.LineOf(mark, 4) != "open"
 }
 
 func (h *Hook) handle() {
@@ -303,11 +309,12 @@ func (h *Hook) handle() {
 	}
 	// A done waits done_delay seconds in case another Stop hook keeps the agent going; any
 	// later event of the main thread ends that wait. Not the events that send a done
-	// themselves, a subagent's, a screen change, or a notice (it may be of a sub-agent's window, or of another session).
+	// themselves, a subagent's, a screen change, a notice (it may be of a sub-agent's window, or of another session), or an
+	// Esc that comes after the turn's Stop (another Stop hook still ran): nothing else tells of that end.
 	switch h.Ev {
 	case evStop, evEnd, evView, evNotice:
 	default:
-		if h.AgentID == "" && h.SubID == "" {
+		if h.AgentID == "" && h.SubID == "" && (h.Ev != evCancel || !h.turnOver()) {
 			_ = sys.Remove(h.run(h.Sid + ".pend"))
 		}
 	}

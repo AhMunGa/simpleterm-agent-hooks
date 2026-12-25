@@ -17,18 +17,26 @@ type Load struct {
 	cpu  map[int]time.Duration // the processor time each has used
 }
 
-// Serves tells whether the command is a server: it holds a port, as it did at the look before, and next to
-// nothing was computed in between. A test run with a server of its own holds a port too, but works.
+// Serves tells whether the command is a server: it holds a port, as it did at the look before, started nothing since, and
+// next to nothing was computed in between. A test run with a server of its own holds a port too, but works: itself, or by
+// short processes one after the other, which only a new one tells of.
 func (l Load) Serves(before Load) bool {
 	if !l.Port || !before.Port {
 		return false
 	}
 	var used time.Duration
 	for pid, t := range l.cpu {
-		used += max(t-before.cpu[pid], 0)
+		b, was := before.cpu[pid]
+		if !was {
+			return false
+		}
+		used += max(t-b, 0)
 	}
 	return used < l.At.Sub(before.At)/20
 }
+
+// ShowsLoad tells whether this system shows what LoadOf reads.
+func ShowsLoad() bool { return shown() != nil }
 
 // LoadOf looks at the command that is process pid (0: not known), or whose output goes to file. ok is false
 // where nothing can be told: it has ended, or this system does not show it.
@@ -177,13 +185,14 @@ func (p ProcFS) all() (all []kin) {
 		if err != nil || b < 0 {
 			continue
 		}
-		// state, parent, group; the 12th and 13th are its time in user and in system mode, in hundredths of a second.
-		if f := strings.Fields(s[b+1:]); len(f) > 12 && f[0] != "Z" {
-			var n [4]int64
-			for k, at := range [...]int{1, 2, 11, 12} {
+		// state, parent, group; the 12th to 15th are its time in user and in system mode, and that of its children that have
+		// ended, in hundredths of a second.
+		if f := strings.Fields(s[b+1:]); len(f) > 14 && f[0] != "Z" {
+			var n [6]int64
+			for k, at := range [...]int{1, 2, 11, 12, 13, 14} {
 				n[k], _ = Uint(f[at])
 			}
-			all = append(all, kin{pid, int(n[0]), int(n[1]), time.Duration(n[2]+n[3]) * 10 * time.Millisecond})
+			all = append(all, kin{pid, int(n[0]), int(n[1]), time.Duration(n[2]+n[3]+n[4]+n[5]) * 10 * time.Millisecond})
 		}
 	}
 	return all

@@ -448,7 +448,7 @@ func (x *specer) req(rk string) []int {
 		// The kind is in the request's own event (copilotOpen). Without one it is any other window, with the
 		// notification's text.
 		wait = "none"
-		asID(x.fs(CopilotAsk + "toolCallId"))
+		asID(x.fs("data.requestId")) // (not the call's: one call may ask twice)
 		switch x.fs(CopilotAsk + "kind") {
 		case "shell":
 			win = "shell"

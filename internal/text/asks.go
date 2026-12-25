@@ -67,9 +67,9 @@ var reNumber = regexp.MustCompile("^[0-9]+[.)]?$")
 func isWord(c byte) bool { return (c >= '0' && c <= '9') || (c|0x20 >= 'a' && c|0x20 <= 'z') }
 
 // Asks tells whether the last message of a turn (the content of a JSON string) ends with a question mark:
-// one of its last two sentences does, fenced code, inline code and table rows left out. The mark alone counts,
-// no word of any language (the user's decision, AhMunGa/simple-term#2237): "tell me if you need more" asks
-// for nothing.
+// its last sentence does, fenced code, inline code and table rows left out. The mark alone counts, no word of
+// any language, and no question before the last sentence (the user's decision, AhMunGa/simple-term#2237):
+// "tell me if you need more" asks for nothing.
 func Asks(s string) bool {
 	if s == "" {
 		return false
@@ -137,10 +137,9 @@ func Asks(s string) bool {
 		}
 	}
 	add(len(t), "")
-	for _, end := range ends[max(len(ends)-2, 0):] {
-		if end == "?" || end == wideQ {
-			return true
-		}
+	end := ""
+	if len(ends) > 0 {
+		end = ends[len(ends)-1]
 	}
-	return false
+	return end == "?" || end == wideQ
 }

@@ -94,9 +94,10 @@ func (h *Hook) hosted() {
 	}
 }
 
-// lookForServers goes with the pause that has token when it has such a command.
+// lookForServers goes with the pause that has token when it has such a command, on a system that shows them. No link is
+// needed: the app may be back before the done.
 func (h *Hook) lookForServers(token string) {
-	if len(h.Links) == 0 || len(h.unknown()) == 0 {
+	if !sys.ShowsLoad() || len(h.unknown()) == 0 {
 		return
 	}
 	h.facts() // (the child has no input)

@@ -12,7 +12,9 @@ func TestAsks(t *testing.T) {
 		"": false,
 		// No word asks, in no language.
 		"더 필요한 것이 있으면 말씀해 주세요.": false, "진행하시겠습니까": false, "Let me know which option you prefer.": false,
-		"続けますか？": true, "要继续吗？ 我在等。": true, "Should I go on? I will. Standing by.": false,
+		"続けますか？": true, "要继续吗？": true,
+		// The last sentence alone.
+		"要继续吗？ 我在等。": false, "Should I go on? The tests run meanwhile.": false, "Two ways. Which one?\\n": true, "Which one?\\n1. A\\n2. B": false,
 	} {
 		if got := Asks(s); got != want {
 			t.Errorf("%q: %v", s, got)

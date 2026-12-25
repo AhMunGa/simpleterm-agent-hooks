@@ -546,8 +546,10 @@ func (h *Hook) lateState(j *Job) {
 	h.sendAgain("state", "tunnel")
 }
 
-// sendAgain sends event ev from a child, with a new rid and the time it is now.
+// sendAgain sends event ev from a child, with a new rid and the time it is now, to the links as they are now: the app
+// that was there when the child began may have come back with another (a phone does so all day).
 func (h *Hook) sendAgain(ev, scope string) {
+	h.refreshLinks()
 	h.Now = time.Now().Unix()
 	h.TS = h.Now
 	h.Rid = wire.RandHex(8)
