@@ -404,6 +404,11 @@ func (x *specer) req(rk string) []int {
 			win = "edit"
 		case "webfetch":
 			win = "web"
+		default:
+			// The call of an MCP server's tool, "<server>_<tool>" in one word [measured 2.6.7].
+			if x.has("metadata.input") {
+				win = "mcp"
+			}
 		}
 		for others < 64 && x.has("others."+strconv.Itoa(others)) {
 			others++
@@ -644,6 +649,8 @@ func (x *specer) ask(rk, win, tool string) {
 			x.changePatch(x.first("metadata.diff", "metadata.files.0.patch"))
 		case "web":
 			x.askWeb(x.first("metadata.url", "resources.0", "patterns.0", "tool_input.command"), "")
+		case "mcp":
+			x.askMcp("", tool, x.fs("metadata.input"))
 		default:
 			x.askText(x.fs("tool_input.command"))
 		}

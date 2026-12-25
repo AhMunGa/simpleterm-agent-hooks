@@ -389,7 +389,10 @@ func (h *Hook) permission(kind, mode string) {
 		first(&d, "patch")
 	}
 	first(&d, in.Desc)
-	h.MsgF = "approve " + h.Tool + ": " + d
+	h.MsgF = "approve " + h.Tool
+	if d != "" && d != "*" { // (OpenCode's word for every call of an MCP tool)
+		h.MsgF += ": " + d
+	}
 	h.ask(byForm, kind)
 	h.wait("permission", mode)
 }

@@ -831,7 +831,55 @@
       ],
       "resources": [
        "https://example.com/docs"
-      ]
+      ],
+      "metadata": {
+       "url": "https://example.com/docs",
+       "format": "markdown"
+      }
+     },
+     "env": {}
+    }
+   ],
+   "links": [
+    "tunnel",
+    "relay2",
+    "relay1"
+   ],
+   "env": {},
+   "conf": {},
+   "files": {},
+   "note": ""
+  },
+  {
+   "name": "opencode2_mcp",
+   "agent": "opencode",
+   "src": "OpenCode 2.6.7, from the plugin bridge (permission.asked, measured)",
+   "steps": [
+    {
+     "args": [
+      "opencode"
+     ],
+     "input": {
+      "hook_event_name": "PermissionRequest",
+      "session_id": "ses_9",
+      "cwd": "/home/me/work/api",
+      "tool_name": "notes_quick_read",
+      "tool_input": {
+       "command": "*"
+      },
+      "oc": "2",
+      "request_id": "per_01JDX5",
+      "save": [
+       "*"
+      ],
+      "resources": [
+       "*"
+      ],
+      "metadata": {
+       "input": {
+        "tag": "q1"
+       }
+      }
      },
      "env": {}
     }

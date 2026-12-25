@@ -9846,6 +9846,58 @@ def t_claude_untold(s):
         tun.wait(5)
 
 
+def t_stop_records(s):
+    """Ctrl+C in Copilot CLI and Esc in Antigravity CLI: no hook tells of either, the agent's record does at once. The session is
+    at rest, once; a sub-agent's stop, a step that failed and what stands there from the turn before end nothing."""
+    if IS_WIN:
+        return
+    tun, tctl = s.spawn_mock()
+    try:
+        s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url})])
+        tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown")}})
+
+        def states():
+            return [(p.get("st"), (p.get("turn") or {}).get("end")) for p in (r["plain_json"] for r in ingests(s, "state", ctl=tctl))]
+
+        def watched():
+            return any("watch." in (r[4] or "") for r in (s.running() or {}).values()) or any(n.startswith("watch.") for n in s.pending())
+
+        def agy(status, kind="GENERIC"):
+            return json.dumps({"step_index": 2, "source": "MODEL", "type": kind, "status": status}, separators=(",", ":"))
+
+        cop = cop_record(s.home / ".copilot", "stop-c")
+        rec = s.tmp / "agy-stop.jsonl"
+        add_lines(rec, agy("DONE", "USER_INPUT"))
+        base = {"sessionId": "stop-c", "timestamp": 1793635914148, "cwd": "/w/proj"}
+        ag = {"conversationId": "stop-a", "workspacePaths": ["/w/agyproj"], "transcriptPath": str(rec), "invocationNum": 0}
+        sub = json.dumps(dict(json.loads(cop_line("abort", reason="user_initiated")), agentId="ag-1"), separators=(",", ":"))
+        for name, record, start, end, other, stop in (
+                ("Copilot CLI", cop, lambda: s.run("copilot", json.dumps(dict(base, prompt="go")), args=("userPromptSubmitted",)),
+                 lambda: s.run("copilot", json.dumps(dict(base, stopReason="end_turn", transcriptPath=str(cop))), args=("agentStop",)),
+                 sub, cop_line("abort", reason="user_initiated")),
+                ("Antigravity CLI", rec, lambda: s.run("agy", json.dumps(ag), args=("PreInvocation",)),
+                 lambda: s.run("agy", agy_stop(conversationId="stop-a", transcriptPath=str(rec)), args=("Stop",)), agy("ERROR"), agy("CANCELED"))):
+            tctl("/_ctl/reset", {})
+            add_lines(record, stop)
+            start()
+            add_lines(record, other)
+            time.sleep(2.5)
+            s.check("stop by the record: %s, what is not this turn's stop ends nothing" % name, states() == [("running", None)] and watched(), str(states()))
+            add_lines(record, stop)
+            s.check("stop by the record: %s -> at rest, once" % name,
+                    wait_for(lambda: states() == [("running", None), ("idle", "interrupt")], 20), str(states()))
+            s.check("stop by the record: %s, its watch is over" % name, wait_for(lambda: not watched(), 10), "")
+            time.sleep(1.1)
+            start()
+            end()
+            s.check("stop by the record: %s, a turn that ends ends its watch" % name, wait_for(lambda: not watched(), 10), "")
+            s.settle("its sends")
+            s.check("stop by the record: %s, that one is done" % name, len(ingests(s, "done", ctl=tctl)) == 1, str(states()))
+    finally:
+        tun.terminate()
+        tun.wait(5)
+
+
 def t_done_waits(s):
     """A Stop of Claude Code after which its session file says that it works on (another Stop hook runs, or kept it going): the done
     waits until it rests, and is none where the agent's next tool tells of it."""
@@ -15115,7 +15167,7 @@ TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t
          t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
          t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_agy_window, t_plan_approved, t_v2_link_waits, t_v2_window, t_v2_not_sent,
-         t_v2_state, t_v2_state_turns, t_sub_sessions, t_sub_claude, t_claude_untold, t_done_waits, t_sub_codex, t_sub_opencode, t_sub_agy, t_sub_grok, t_sub_grok_1, t_sub_copilot, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
+         t_v2_state, t_v2_state_turns, t_sub_sessions, t_sub_claude, t_claude_untold, t_done_waits, t_stop_records, t_sub_codex, t_sub_opencode, t_sub_agy, t_sub_grok, t_sub_grok_1, t_sub_copilot, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
          t_v2_versions, t_v2_claude_question_once, t_alerts_vectors, t_alerts_file, t_alerts_relay, t_relay_cost,
          t_ask_remote, t_ask_devices, t_ask_choices, t_ask_timeout, t_ask_signal, t_ask_unreachable, t_ask_args, t_ask_tty,
          t_notify_strict, t_notify_stdin, t_ask_option, t_opencode_interrupt,
