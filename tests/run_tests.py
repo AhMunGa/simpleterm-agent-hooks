@@ -9916,28 +9916,33 @@ def t_done_waits(s):
     waits until it rests, and is none where the agent's next tool tells of it."""
     if IS_WIN:
         return
-    s.setup([(LINK_A, {})], conf={"done_delay": None})
+    tun, tctl = s.spawn_mock()
+    s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url})], conf={"done_delay": None})
+    tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown")}})
     a = SubClaude(s)
+    done = lambda: ingests(s, "done", ctl=tctl)
     try:
         for goes in (False, True):
-            s.ctl("/_ctl/reset", {})
+            tctl("/_ctl/reset", {})
             a.state("busy")
             a.event("UserPromptSubmit", prompt="go", source="user")
             a.event("Stop", stop_hook_active=False, last_assistant_message="Step 1.", background_tasks=[], session_crons=[])
             time.sleep(6)
-            s.check("done waits: while the agent works on, nothing", not ingests(s), str(ingests(s))[:300])
+            s.check("done waits: while the agent works on, none", not done(), str(done())[:300])
             if goes:
                 a.event("PostToolUse", tool_name="Bash", tool_input={"command": "npm test"}, tool_response={"stdout": ""}, tool_use_id="toolu_9")
                 time.sleep(2)
             a.state("idle")
             if goes:
                 time.sleep(3)
-                s.check("done waits: a turn that went on has none yet", not ingests(s), str(ingests(s))[:300])
+                s.check("done waits: a turn that went on has none yet", not done(), str(done())[:300])
             else:
-                s.check("done waits: it goes once the agent rests", bool(wait_for(lambda: ingests(s, "done"), 10)), str(ingests(s))[:300])
+                s.check("done waits: it goes once the agent rests", bool(wait_for(done, 10)) and len(done()) == 1, str(done())[:300])
     finally:
         a.quit()
         s.settle("the done's sends")
+        tun.terminate()
+        tun.wait(5)
 
 
 def t_sub_codex(s):
