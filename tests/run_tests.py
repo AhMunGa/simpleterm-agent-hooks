@@ -1404,7 +1404,8 @@ def background_work(s, tctl):
             seqs(out) == "\x1b]9;simpleterm:state=background shell: Run the test suite (+1 more)\x07", repr(out))
     _, out2, _, _ = s.run("claude", ev("Notification", notification_type="idle_prompt",
                                        message="Claude is waiting for your input"), st)
-    _, out3, _, _ = s.run("claude", ev("PostToolUse", tool_name="Read", tool_input={"file_path": "/w/proj/a.dart"}), st)
+    _, out3, _, _ = s.run("claude", ev("PostToolUse", tool_name="Read", tool_input={"file_path": "/w/proj/a.dart"}, agent_id="a1b2c3d4e",
+                                       agent_type="code-reviewer"), st)
     s.check("background work: idle_prompt meanwhile prints nothing", out2 == "", out2)
     s.check("background work: a background subagent's tool keeps the background state",
             seqs(out3).startswith("\x1b]9;simpleterm:state=background shell: Run the test suite"), repr(out3))
@@ -2008,16 +2009,17 @@ def t_interrupt(s):
             tctl("/_ctl/reset", {})
 
             def grok(name, at, **kw):
-                inp, env = grok_input(name, timestamp="2026-10-29T11:%02d:%02d.000Z" % (int(tool), at), promptId="p%d" % tool, **kw)
+                inp, env = grok_input(name, timestamp="2026-10-29T11:%02d:%02d.000Z" % (int(tool), at), **dict({"promptId": "p%d" % tool}, **kw))
                 s.run("claude", inp, env)
 
             grok("UserPromptSubmit", 1, prompt="go")
             time.sleep(1.1)
             grok("Stop", 3, reason="end_turn", lastAssistantMessage="Step 1.", backgroundTasks=[], sessionCrons=[])
             if tool:
-                grok("PostToolUse", 4, toolName="run_terminal_command", toolUseId="call_2", toolInput={"command": "npm test"})
+                # (As 2.0.25 has it where a sub-agent's report woke the session: no prompt, no id in a tool's event, a new one at the end.)
+                grok("PostToolUse", 4, promptId="", toolName="run_terminal_command", toolUseId="call_2", toolInput={"command": "npm test"})
                 time.sleep(1.1)
-            grok("StopCancelled", 6, reason="cancelled")
+            grok("StopCancelled", 6, reason="cancelled", promptId="p9" if tool else "p0")
             want = [("running", None), ("running", None), ("idle", "interrupt")] if tool else [("running", None)]
             s.check("interrupt: Grok Build, Ctrl+C %s" % ("in a turn that went on after its Stop" if tool else "right after the Stop: its done stands"),
                     wait_for(lambda: states() == want and (tool or ingests(s, "done", tctl)), 10), str(states()))
