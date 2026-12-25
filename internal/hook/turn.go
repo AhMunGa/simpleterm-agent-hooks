@@ -435,13 +435,34 @@ func (h *Hook) doneLater() {
 		h.send("done", h.Rid, "all", "", "")
 		return
 	}
-	h.later(Job{Kind: "done", N: w, A: []string{h.Rid}})
+	pid, _ := agentPid()
+	h.later(Job{Kind: "done", N: w, A: []string{h.Rid, itoa(int64(pid))}})
+}
+
+// worksOn: the agent's own word that the session is at work, though its Stop came: another Stop hook runs still, or kept
+// the agent going (Claude Code says so in its session file). Until its next tool has ended no hook would tell.
+func (h *Hook) worksOn(pid string) bool {
+	n, _ := sys.Uint(pid)
+	st, _ := h.agent().doing(h, h.RawSid, int(n))
+	return st == "running"
 }
 
 // lateDone is the child's side of doneLater: the event is made then (a link refuses events more
 // than 5 minutes old).
 func (h *Hook) lateDone(j *Job) {
-	h.doneUnless(j, h.run(h.Sid+".pend"), 1, func() bool { return false })
+	f := h.run(h.Sid + ".pend")
+	mine := func() bool { return sys.Line(f, 1) == j.A[0] }
+	// (Beside work that goes on, a sub-agent may be what the session's word is about.)
+	for end := time.Now().Add(10 * time.Minute); len(h.BG) == 0 && time.Now().Before(end); {
+		if !sys.Sleep(time.Duration(j.N)*time.Second, 15*time.Second, mine) {
+			return
+		}
+		if j.N = 1; !h.worksOn(j.A[1]) {
+			j.N = 0
+			break
+		}
+	}
+	h.doneUnless(j, f, 1, func() bool { return false })
 }
 
 // doneUnless sends the done of job j when its time is over, unless its mark (line of file f) went before or

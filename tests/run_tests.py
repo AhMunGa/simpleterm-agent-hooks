@@ -9844,6 +9844,35 @@ def t_claude_untold(s):
         tun.wait(5)
 
 
+def t_done_waits(s):
+    """A Stop of Claude Code after which its session file says that it works on (another Stop hook runs, or kept it going): the done
+    waits until it rests, and is none where the agent's next tool tells of it."""
+    if IS_WIN:
+        return
+    s.setup([(LINK_A, {})], conf={"done_delay": None})
+    a = SubClaude(s)
+    try:
+        for goes in (False, True):
+            s.ctl("/_ctl/reset", {})
+            a.state("busy")
+            a.event("UserPromptSubmit", prompt="go", source="user")
+            a.event("Stop", stop_hook_active=False, last_assistant_message="Step 1.", background_tasks=[], session_crons=[])
+            time.sleep(6)
+            s.check("done waits: while the agent works on, nothing", not ingests(s), str(ingests(s))[:300])
+            if goes:
+                a.event("PostToolUse", tool_name="Bash", tool_input={"command": "npm test"}, tool_response={"stdout": ""}, tool_use_id="toolu_9")
+                time.sleep(2)
+            a.state("idle")
+            if goes:
+                time.sleep(3)
+                s.check("done waits: a turn that went on has none yet", not ingests(s), str(ingests(s))[:300])
+            else:
+                s.check("done waits: it goes once the agent rests", bool(wait_for(lambda: ingests(s, "done"), 10)), str(ingests(s))[:300])
+    finally:
+        a.quit()
+        s.settle("the done's sends")
+
+
 def t_sub_codex(s):
     sub_suite(s, SubCodex)
 
@@ -15084,7 +15113,7 @@ TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t
          t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
          t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_agy_window, t_plan_approved, t_v2_link_waits, t_v2_window, t_v2_not_sent,
-         t_v2_state, t_v2_state_turns, t_sub_sessions, t_sub_claude, t_claude_untold, t_sub_codex, t_sub_opencode, t_sub_agy, t_sub_grok, t_sub_grok_1, t_sub_copilot, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
+         t_v2_state, t_v2_state_turns, t_sub_sessions, t_sub_claude, t_claude_untold, t_done_waits, t_sub_codex, t_sub_opencode, t_sub_agy, t_sub_grok, t_sub_grok_1, t_sub_copilot, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
          t_v2_versions, t_v2_claude_question_once, t_alerts_vectors, t_alerts_file, t_alerts_relay, t_relay_cost,
          t_ask_remote, t_ask_devices, t_ask_choices, t_ask_timeout, t_ask_signal, t_ask_unreachable, t_ask_args, t_ask_tty,
          t_notify_strict, t_notify_stdin, t_ask_option, t_opencode_interrupt,
