@@ -103,6 +103,11 @@ func (h *Hook) noteTool() {
 
 func (h *Hook) noteTurn() {
 	_ = sys.Restart(h.run(h.Sid+".res"), itoa(time.Now().Unix())+" turn -\n")
+	h.pauseOver()
+}
+
+// pauseOver takes the pause away that the last Stop left.
+func (h *Hook) pauseOver() {
 	for _, e := range [...]string{".goal", ".bg"} {
 		_ = sys.Remove(h.run(h.Sid + e))
 	}

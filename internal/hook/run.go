@@ -269,10 +269,13 @@ func (h *Hook) sessBegins() {
 	h.StForce = false
 }
 
-// interrupted: Esc or Ctrl+C ended the turn; no Stop follows. Claude Code may tell of it twice, by the tool that was
-// stopped and by the turn.
+// interrupted: Esc or Ctrl+C ended the turn; no Stop follows. Not where that was told (Claude Code may tell of it twice, by the
+// tool that was stopped and by the turn), nor where the turn's Stop came just before and what it told stands: its done still to
+// go, or its pause. Any other goes, also of a turn that no hook told the beginning of.
 func (h *Hook) interrupted() {
-	if h.turnOver() {
+	switch mark, err := sys.Head(h.run(h.Sid+".turn"), 65536); {
+	case err != nil || sys.LineOf(mark, 4) == "open":
+	case sys.LineOf(mark, 4) == "cut" || h.paused() || sys.IsFile(h.run(h.Sid+".pend")):
 		return
 	}
 	h.noteTurn()
@@ -283,13 +286,15 @@ func (h *Hook) interrupted() {
 }
 
 // goesOn: a tool of the main talk runs though its turn's Stop came: another Stop hook kept the agent going, as Claude Code's
-// /goal does. The turn is open again, or its Esc would end nothing. Not one that Esc has ended: a tool may tell of that late.
+// /goal does. The turn is open again, and what its Stop left is over: a pause that stood on would ring as a done in the middle of
+// the work (serves). Not one that Esc has ended: a tool may tell of that late.
 func (h *Hook) goesOn() {
-	f := h.run(h.Sid + ".turn")
-	mark, err := sys.Head(f, 65536)
-	if err != nil || h.AgentID != "" || sys.LineOf(mark, 4) != "" || h.turnOther() {
+	mark, err := sys.Head(h.run(h.Sid+".turn"), 65536)
+	// (No mark: no hook told of its beginning. Its pause says that its Stop came.)
+	if (err != nil && !h.paused()) || sys.LineOf(mark, 4) != "" || h.turnOther() {
 		return
 	}
+	h.pauseOver()
 	h.turnShut("open")
 	h.sendState("running", nil)
 	h.sessTurn("running", "")
@@ -329,7 +334,14 @@ func (h *Hook) handle() {
 	case evStop, evEnd, evView, evNotice:
 	default:
 		if h.AgentID == "" && h.SubID == "" && (h.Ev != evCancel || !h.turnOver()) {
-			_ = sys.Remove(h.run(h.Sid + ".pend"))
+			back := sys.Remove(h.run(h.Sid+".pend")) == nil
+			switch h.Ev {
+			case evAsk, evToolStart, evToolEnd, evToolFail:
+				// Whose done was taken back, and whose done waits for this because its hooks can keep it going.
+				if back || a.doneWait() > 0 {
+					h.goesOn()
+				}
+			}
 		}
 	}
 	h.alertEarly()

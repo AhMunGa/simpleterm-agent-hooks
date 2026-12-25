@@ -346,10 +346,6 @@ func (claude) on(h *Hook) {
 	in := &h.In
 	h.ownWindowOver()
 	switch h.Ev {
-	case evAsk, evToolStart, evToolEnd, evToolFail:
-		h.goesOn()
-	}
-	switch h.Ev {
 	case evAsk:
 		if h.AgentID == "" || h.Mode == "signal" {
 			h.permission("claude_perm", "shared")
