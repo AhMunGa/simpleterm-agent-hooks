@@ -884,6 +884,7 @@ func MakeSpec(facts []jsonx.Line, params ...[]Param) Spec {
 		x.turn()
 	}
 	x.s1("st", P["st"])
+	x.r("try", P["try"])
 	x.s1("alerts", P["alerts"])
 	x.s1("seat", P["seat"])
 	x.r("chosen", P["chosen"])

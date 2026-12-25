@@ -63,7 +63,7 @@ func (codex) doing(h *Hook, id string, _ int) (string, int64) {
 
 func (codex) reads() []string {
 	return strings.Fields("hook_event_name tool_name tool_input.command tool_input.file_path tool_input.description session_id cwd " +
-		"last_assistant_message transcript_path stop_hook_active turn_id permission_mode prompt source status tool_use_id agent_id agent_type model")
+		"last_assistant_message transcript_path stop_hook_active turn_id permission_mode prompt source status attempt_number tool_use_id agent_id agent_type model")
 }
 
 func (codex) event(h *Hook) event { return usualEvents[h.Event] }
@@ -123,6 +123,9 @@ func (codex) on(h *Hook) {
 			h.watchStop(rollout)
 		}
 	case evModelEnd:
+		if n, ok := sys.Uint(h.In.Try); ok && n > 0 && n < 1000 {
+			h.sendState(stRetry, []wire.Param{{K: "try", V: itoa(n)}})
+		}
 		if rollout != "" && wire.IsID(h.Tid) {
 			h.failWatch(rollout, h.Tid)
 		}

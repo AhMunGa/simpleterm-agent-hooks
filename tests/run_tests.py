@@ -2078,6 +2078,19 @@ def t_notified(s):
             s.check("notified: %s, each time, beside the session's state" % agent,
                     told() == [("state", "running")] + [("state", "notified")] * len(kinds), str(told()))
             s.check("notified: the relay hears nothing", not ingests(s), str(ingests(s))[:300])
+        # Codex tells each failed call of its model: a moment as well, with the number that it gives itself.
+        tctl("/_ctl/reset", {})
+        ro = s.tmp / "retry" / "rollout.jsonl"
+        write(ro, "")
+        s.run("codex", cc_event("nt-codex", "UserPromptSubmit", turn_id="r1", transcript_path=str(ro), prompt="go"), {"SIMPLETERM": "1"})
+        for n, status in ((1, "failed"), (2, "failed"), (3, "completed")):
+            s.run("codex", cc_event("nt-codex", "PostModelRequest", turn_id="r1", transcript_path=str(ro), status=status, attempt_number=n), {"SIMPLETERM": "1"},
+                  args=("PostModelRequest",))
+        got = lambda: [(p.get("st"), p.get("try")) for p in (r["plain_json"] for r in ingests(s, ctl=tctl))]
+        s.check("notified: Codex's failed calls, each with its number", bool(wait_for(lambda: len(got()) >= 3, 10)) and
+                sorted(got(), key=str) == sorted([("running", None), ("retry", 1), ("retry", 2)], key=str), str(got()))
+        s.check("notified: the relay hears nothing of them", not ingests(s), str(ingests(s))[:300])
+        unlink_q(s.home / ".simpleterm" / "run" / "nt-codex.aw")
     finally:
         tun.terminate()
         tun.wait(5)

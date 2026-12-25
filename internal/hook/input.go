@@ -25,7 +25,7 @@ type eventFields struct {
 	CtxTok, Model, Effort                 string
 	BgTask, BgFile                        string // Claude Code: a command left in the background, and where its output goes
 	Interrupt                             bool
-	Status                                string // Codex PostModelRequest
+	Status, Try                           string // Codex PostModelRequest
 	TurnBy, View                          string // OpenCode
 	Feedback, Path, Server, MTool         string // Antigravity
 	Workspaces                            []string
@@ -188,6 +188,8 @@ func (h *Hook) parse() {
 			h.ReqIn = v
 		case "status":
 			in.Status = v
+		case "attempt_number":
+			in.Try = v
 		case "parent_session_id":
 			h.SubParSession = v
 		case "rootConversationId":
