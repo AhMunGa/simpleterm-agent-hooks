@@ -15,6 +15,10 @@ func TestAsks(t *testing.T) {
 		"続けますか？": true, "要继续吗？": true,
 		// The last sentence alone.
 		"要继续吗？ 我在等。": false, "Should I go on? The tests run meanwhile.": false, "Two ways. Which one?\\n": true, "Which one?\\n1. A\\n2. B": false,
+		// What closes it is no sentence of its own; a table and code are left out.
+		"“계속할까요?”": true, "(계속할까요？）": true, "「続けますか？」": true, "계속할까요? 😊": true, "**계속할까요?**": true, "\\\"Go on?\\\"": true, "계속할까요?\\n\\n---": true,
+		"어느 쪽으로 할까요?\\n\\n| a | b |\\n|---|---|\\n| 1 | 2 |": true, "실행할까요?\\n\x60\x60\x60\\nrm x\\n\x60\x60\x60": true,
+		"결과입니다.\\n| 될까? | 예 |": false, "계속할까요? 😊 기다리겠습니다.": false, "끝났습니다. (?)": false,
 	} {
 		if got := Asks(s); got != want {
 			t.Errorf("%q: %v", s, got)

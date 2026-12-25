@@ -278,8 +278,22 @@ func (h *Hook) interrupted() {
 	h.noteTurn()
 	h.printState("idle", "")
 	h.sendState("idle", h.turnParams("interrupt", "", false))
-	h.turnClose()
+	h.turnShut("cut")
 	h.sessTurn("idle", "")
+}
+
+// goesOn: a tool of the main talk runs though its turn's Stop came: another Stop hook kept the agent going, as Claude Code's
+// /goal does. The turn is open again, or its Esc would end nothing. Not one that Esc has ended: a tool may tell of that late.
+func (h *Hook) goesOn() {
+	f := h.run(h.Sid + ".turn")
+	mark, err := sys.Head(f, 65536)
+	if err != nil || h.AgentID != "" || sys.LineOf(mark, 4) != "" || h.turnOther() {
+		return
+	}
+	h.turnShut("open")
+	h.sendState("running", nil)
+	h.sessTurn("running", "")
+	h.flush() // (before a request that this hook waits with)
 }
 
 // turnOver: the session's turn was told to be at its end.

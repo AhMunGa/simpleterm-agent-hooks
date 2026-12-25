@@ -1981,6 +1981,20 @@ def t_interrupt(s):
                 s.run("claude", cc_event("int-cc", "Interrupt", prompt_id="t3", transcript_path=None, source="user", reason="stop"), {"SIMPLETERM": "1"})
             s.check("interrupt: a Stop, %s -> done" % name, bool(wait_for(lambda: ingests(s, "done"), 20)), str(ingests(s))[:300])
             s.settle("the done's sends")
+        # Another Stop hook keeps the agent going (/goal): its next tool opens the turn again, and Esc ends it, once.
+        tctl("/_ctl/reset", {})
+        claude("UserPromptSubmit", "t4", prompt="go")
+        time.sleep(1.1)
+        s.run("claude", cc_event("int-cc", "Stop", prompt_id="t4", transcript_path=None, last_assistant_message="Step 1.", background_tasks=[],
+                                 session_crons=[]), {"SIMPLETERM": "1"})
+        claude("PostToolUse", "t4", tool_name="Bash", tool_input={"command": "npm test"}, tool_response={"stdout": ""}, tool_use_id="toolu_9")
+        time.sleep(1.1)
+        claude("Interrupt", "t4", source="user", reason="stop", via="terminal")
+        want = [("running", None), ("running", None), ("idle", "interrupt")]
+        s.check("interrupt: a turn that went on after its Stop", wait_for(lambda: states() == want, 10), str(states()))
+        claude("PostToolUse", "t4", tool_name="Bash", tool_input={"command": "sleep 9"}, tool_response={"stdout": ""}, tool_use_id="toolu_10")
+        time.sleep(1.1)
+        s.check("interrupt: a tool that tells late opens none", states() == want, str(states()))
         # The app comes back with another link while the turn runs, or was not there at its prompt.
         links = s.home / ".simpleterm" / "links"
         for sid, there in (("int-cn", True), ("int-co", False)):

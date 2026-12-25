@@ -207,7 +207,7 @@ func (h *Hook) startedUsual() (report string) {
 
 // turnMark writes <session>.turn: line 1 who started this turn, 2 the ids of the
 // background tasks that already ran, 3 the schedule the prompt names, 4 open until the
-// turn ends, 5 the id of the prompt that started it. A report prompt that comes while
+// turn ends (turnShut), 5 the id of the prompt that started it. A report prompt that comes while
 // the turn is open does not start one, where the agent says so (joins).
 func (h *Hook) turnMark() {
 	f, id := h.run(h.Sid+".turn"), ""
@@ -221,10 +221,13 @@ func (h *Hook) turnMark() {
 }
 
 // turnClose: the turn is over; the mark loses its open line and keeps the turn's id.
-func (h *Hook) turnClose() {
+func (h *Hook) turnClose() { h.turnShut("") }
+
+// turnShut writes line 4 of the mark: "" for a turn that ended, "cut" for one that Esc did, "open" for one that goes on.
+func (h *Hook) turnShut(how string) {
 	f := h.run(h.Sid + ".turn")
 	if s, err := sys.Head(f, 65536); err == nil {
-		_ = sys.Write(f, sys.LineOf(s, 1)+"\n"+sys.LineOf(s, 2)+"\n"+sys.LineOf(s, 3)+"\n\n"+sys.LineOf(s, 5)+"\n")
+		_ = sys.Write(f, sys.LineOf(s, 1)+"\n"+sys.LineOf(s, 2)+"\n"+sys.LineOf(s, 3)+"\n"+how+"\n"+sys.LineOf(s, 5)+"\n")
 	}
 }
 

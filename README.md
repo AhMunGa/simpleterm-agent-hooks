@@ -350,7 +350,8 @@ there):
   all of them together used less than 5 % of a processor (a test run that rests over two looks on such a port is taken for one). The looks are at the turn's end and 10, 20, 40, 80 seconds and 3, 6 and 10 minutes
   later, so the first `done` comes about ten seconds late; at a later turn's end the server is known, and
   `done` goes at once. The processes are found by the file the command's output goes to (Claude Code tells it
-  when the command starts, Antigravity CLI keeps it beside its record) or by the shell's process id (OpenCode 2.x, Grok Build 2.x).
+  when the command starts), by the shell's process id (OpenCode 2.x, Grok Build 2.x) or as the agent's own children that lead
+  a group (Antigravity CLI and Copilot CLI, which name no process).
   Linux and macOS only: elsewhere, and for a watcher that holds no port (`tsc --watch`, `tail -f`), the pause goes on until you
   or the agent start the next turn.
 - **Your own prompt is answered.** At every `Stop` the hook records the ids of the tasks running.
