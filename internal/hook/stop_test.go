@@ -24,7 +24,7 @@ func TestGoalWorksOn(t *testing.T) {
 	h.Agent, h.App, h.Sid, h.RawSid, h.Al.Sid, h.Tid, h.Links = "codex", "codex", "s1", "s1", "s1", "t1", nil
 	f := filepath.Join(t.TempDir(), "rollout.jsonl")
 	putFile(t, f, line("task_started", "t1", 3100))
-	h.TPath = f
+	h.TPath = jsonx.Esc(f)
 	putFile(t, h.run("s1.stops"), "r1\n")
 	putFile(t, h.run("s1.goal"), "")
 	over := make(chan bool)

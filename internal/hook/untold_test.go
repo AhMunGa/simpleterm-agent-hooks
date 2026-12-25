@@ -65,7 +65,8 @@ func TestClaudeCall(t *testing.T) {
 		// A file's time says nothing: coarse, or another machine's.
 		for _, off := range []time.Duration{0, -15 * time.Minute, -48 * time.Hour, 48 * time.Hour} {
 			h, d := seatRun(t), t.TempDir()
-			h.TPath, h.Tid = filepath.Join(d, "w.jsonl"), "p2"
+			record := filepath.Join(d, "w.jsonl")
+			h.TPath, h.Tid = jsonx.Esc(record), "p2" // (as the event names it)
 			rec := human(0, "p2") + c.rec
 			if strings.Contains(c.rec, "human") {
 				rec = c.rec
@@ -73,7 +74,7 @@ func TestClaudeCall(t *testing.T) {
 			if strings.HasSuffix(c.rec, woken) {
 				h.Tid = "p3"
 			}
-			putFile(t, h.TPath, rec)
+			putFile(t, record, rec)
 			if c.sub != "" {
 				f := filepath.Join(d, "w", "subagents", "agent-s1.jsonl")
 				putFile(t, f, c.sub)
@@ -97,16 +98,23 @@ func TestClaudeCall(t *testing.T) {
 // A record that ends anywhere: no command but a whole one of it.
 func TestClaudeCallHalfWritten(t *testing.T) {
 	h := seatRun(t)
-	h.TPath, h.Tid = filepath.Join(t.TempDir(), "w.jsonl"), "p2"
+	record := filepath.Join(t.TempDir(), "w.jsonl")
+	h.TPath, h.Tid = jsonx.Esc(record), "p2"
+	named := 0
 	rec := untoldAt(0, `{"type":"user","promptId":"p2","turnOrigin":"human","message":{"content":"go"}}`) + untoldRun(1, "a", "first --all") +
 		untoldRes(2, "p2", "a", fmt.Sprintf(untoldKept, "own.example")) + untoldRun(3, "b", "second /tmp/abc")
 	for n := 0; n <= len(rec); n++ {
-		putFile(t, h.TPath, rec[:n])
+		putFile(t, record, rec[:n])
 		for _, card := range []bool{false, true} {
 			ls, _ := h.claudeCall(card)
 			if got := jsonx.Map(ls)["tool_input.command"].V; got != "" && got != "first --all" && got != "second /tmp/abc" {
 				t.Fatalf("cut at %d: %q", n, got)
+			} else if got != "" {
+				named++
 			}
 		}
+	}
+	if named == 0 {
+		t.Error("it never names one")
 	}
 }
