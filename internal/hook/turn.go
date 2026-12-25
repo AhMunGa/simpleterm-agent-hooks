@@ -228,11 +228,17 @@ func (h *Hook) turnMark() {
 // turnClose: the turn is over; the mark loses its open line and keeps the turn's id.
 func (h *Hook) turnClose() { h.turnShut("") }
 
-// turnShut writes line 4 of the mark: "" for a turn that ended, "cut" for one that Esc did, "open" for one that goes on.
+// turnShut writes line 4 of the mark: "" for a turn that ended, "cut" for one that Esc did, "open" for one that goes on. That
+// one's id is this event's; Grok Build's tools name none, and a turn that a report wakes there has another than the last, with
+// no prompt that tells it [measured 2.0.25].
 func (h *Hook) turnShut(how string) {
 	f := h.run(h.Sid + ".turn")
 	if s, err := sys.Head(f, 65536); err == nil {
-		_ = sys.Write(f, sys.LineOf(s, 1)+"\n"+sys.LineOf(s, 2)+"\n"+sys.LineOf(s, 3)+"\n"+how+"\n"+sys.LineOf(s, 5)+"\n")
+		id := sys.LineOf(s, 5)
+		if how == "open" && !wire.IsID(h.Tid) {
+			id = ""
+		}
+		_ = sys.Write(f, sys.LineOf(s, 1)+"\n"+sys.LineOf(s, 2)+"\n"+sys.LineOf(s, 3)+"\n"+how+"\n"+id+"\n")
 	}
 }
 
