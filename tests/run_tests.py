@@ -1967,6 +1967,9 @@ def t_interrupt(s):
         record("task_started", "g2")
         time.sleep(2.5)
         s.check("interrupt: Codex, a goal's next turn is watched", watched(), str(states()))
+        rec = s.home / ".simpleterm" / "sessions" / "codex" / "int-cg.json"
+        s.check("interrupt: Codex, ... and its session works", wait_for(lambda: rec.exists() and json.loads(rec.read_text()).get("state") == "running", 10),
+                rec.read_text() if rec.exists() else "no record")
         record("turn_aborted", "g2", reason="interrupted")
         s.check("interrupt: Codex, Esc in a goal's next turn",
                 wait_for(lambda: states() == [("running", None), ("background", "background"), ("idle", "interrupt")], 20), str(states()))
@@ -2078,6 +2081,19 @@ def t_notified(s):
             s.check("notified: %s, each time, beside the session's state" % agent,
                     told() == [("state", "running")] + [("state", "notified")] * len(kinds), str(told()))
             s.check("notified: the relay hears nothing", not ingests(s), str(ingests(s))[:300])
+        # Codex tells each failed call of its model: a moment as well, with the number that it gives itself.
+        tctl("/_ctl/reset", {})
+        ro = s.tmp / "retry" / "rollout.jsonl"
+        write(ro, "")
+        s.run("codex", cc_event("nt-codex", "UserPromptSubmit", turn_id="r1", transcript_path=str(ro), prompt="go"), {"SIMPLETERM": "1"})
+        for n, status in ((1, "failed"), (2, "failed"), (3, "completed")):
+            s.run("codex", cc_event("nt-codex", "PostModelRequest", turn_id="r1", transcript_path=str(ro), status=status, attempt_number=n), {"SIMPLETERM": "1"},
+                  args=("PostModelRequest",))
+        got = lambda: [(p.get("st"), p.get("try")) for p in (r["plain_json"] for r in ingests(s, ctl=tctl))]
+        s.check("notified: Codex's failed calls, each with its number", bool(wait_for(lambda: len(got()) >= 3, 10)) and
+                sorted(got(), key=str) == sorted([("running", None), ("retry", 1), ("retry", 2)], key=str), str(got()))
+        s.check("notified: the relay hears nothing of them", not ingests(s), str(ingests(s))[:300])
+        unlink_q(s.home / ".simpleterm" / "run" / "nt-codex.aw")
     finally:
         tun.terminate()
         tun.wait(5)
@@ -9225,11 +9241,11 @@ class SubClaude(SubAgent):
         self.files.mkdir(parents=True)
         self.state("busy")
 
-    def state(self, status, at=None, waits="permission prompt"):
+    def state(self, status, at=None, waits="permission prompt", **more):
         self.now, at = status, at or int(time.time() * 1000)
         t = self.files / ("%d.tmp" % self.p.pid)
-        t.write_text(json.dumps({"pid": self.p.pid, "sessionId": "win-1", "cwd": "/w", "status": status,
-                                 "waitingFor": waits if status == "waiting" else None, "statusUpdatedAt": at}))
+        t.write_text(json.dumps(dict({"pid": self.p.pid, "sessionId": "win-1", "cwd": "/w", "status": status,
+                                      "waitingFor": waits if status == "waiting" else None, "statusUpdatedAt": at}, **more)))
         replace_q(t, self.files / ("%d.json" % self.p.pid))
         return at
 
@@ -9748,6 +9764,359 @@ def sub_suite(s, kind, more=None):
 
 def t_sub_claude(s):
     sub_suite(s, SubClaude, sub_claude_windows)
+
+
+def t_claude_untold(s):
+    """What Claude Code asks with no PermissionRequest (measured on 2.1.358): a call that auto mode could not check, the card under one that
+    the sandbox stopped, a menu of its own. Its Notification tells of it, its session file that it stands and that it is gone."""
+    if IS_WIN:
+        return
+    tun, tctl = s.spawn_mock()
+    s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url}), (LINK_A, {"push": "sent"})])
+    tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown", max_body=65536)}})
+    a = SubClaude(s)
+    main = a.dir / "win-1.jsonl"
+
+    def asked():
+        return [r["plain_json"] for r in ingests(s, "question", tctl)]
+
+    def ended():
+        return [r["plain_json"]["res"]["out"] for r in ingests(s, "resolved", tctl)]
+
+    turn = [0]
+
+    def lines(*ls, to=main, **more):
+        to.parent.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        at = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + ".%03dZ" % (now % 1 * 1000)
+        with to.open("a") as f:
+            f.write("".join(json.dumps(dict(l, timestamp=at, **more), separators=(",", ":"), ensure_ascii=False) + "\n" for l in ls))
+        if to != main:
+            os.utime(to, (now - 3600, now - 3600))  # (a file's time says nothing: it may be coarse, or another machine's)
+
+    def prompt():
+        tctl("/_ctl/reset", {})
+        s.ctl("/_ctl/reset", {})
+        turn[0] += 1
+        a.event("UserPromptSubmit", prompt="go", source="user", prompt_id="p%d" % turn[0])
+        lines({"type": "user", "isSidechain": False, "promptSource": "typed", "turnOrigin": "human", "promptId": "p%d" % turn[0],
+               "message": {"role": "user", "content": "go"}})
+
+    def call(n, cmd, result=None, failed=True, kept=(), who=None):
+        """A call; with its result, and the addresses that the sandbox kept it from (2.1.358)."""
+        at = {"to": a.dir / "win-1" / "subagents" / ("agent-%s.jsonl" % who), "isSidechain": True, "agentId": who} if who else {"isSidechain": False}
+        lines({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_u%d" % n, "name": "Bash",
+                                                             "input": {"command": cmd, "description": "Fetch"}}]}}, **at)
+        if result is not None:
+            lines({"type": "user", "promptId": "p%d" % turn[0], "sandboxViolations": [{"kind": "network", "host": x, "port": 443} for x in kept],
+                   "message": {"role": "user", "content": [
+                       {"type": "tool_result", "tool_use_id": "toolu_u%d" % n, "is_error": failed, "content": result}]}}, **at)
+
+    def notice(kind="permission_prompt", message="A sandboxed command needs network access"):
+        a.event("Notification", notification_type=kind, message=message, prompt_id="p%d" % turn[0])
+
+    def stop(text):
+        a.event("Stop", stop_hook_active=False, last_assistant_message=text, background_tasks=[], session_crons=[], prompt_id="p%d" % turn[0])
+
+    def asks():
+        return ((wait_for(asked, 10) or [{}])[0].get("req") or {})
+
+    try:
+        # The card: two addresses, one call; it stands after the turn, and the session rests.
+        prompt()
+        call(1, "npm test", "Exit code 1")
+        call(2, "curl https://example.com; curl https://example.org", "Exit code 56", kept=("example.com", "example.org"))
+        stop("Neither could be fetched.")
+        a.state("idle", takesClicks=True)
+        notice()
+        req = asks()
+        s.check("untold: the card is a request, with its call and the addresses", (req.get("win"), req.get("wait"), req.get("can"), req.get("ask")) == (
+            "blocked", "none", None, {"msg": "A sandboxed command needs network access", "cmd": "curl https://example.com; curl https://example.org",
+                                      "desc": "Fetch", "hosts": ["example.com:443", "example.org:443"]}), str(req))
+        s.check("untold: ... on the relay too", bool(wait_for(lambda: ingests(s, "question"), 10)), str(ingests(s))[:300])
+        time.sleep(2.5)
+        s.check("untold: it stands", not ended(), str(ended()))
+        a.state("idle")
+        s.check("untold: it ends with the card", bool(wait_for(ended, 10)) and ended() == ["terminal"], str(ended()))
+        # Whose card it is: the call that the sandbox kept from something, whatever failed before or after it; and none where that is
+        # not one, or a sub-agent's too.
+        net = "A sandboxed command needs network access"
+        for name, calls, want in (
+                ("another command failed after it", [(10, "curl https://example.com", "Exit code 56", True, ("example.com",)), (11, "cat vendor/lib.js", "Exit code 1")],
+                 {"msg": net, "cmd": "curl https://example.com", "desc": "Fetch", "hosts": ["example.com:443"]}),
+                ("it did not fail, and one before it did", [(12, "npm test", "Exit code 1"), (13, "curl https://example.com | head", "", False, ("example.com",))],
+                 {"msg": net, "cmd": "curl https://example.com | head", "desc": "Fetch", "hosts": ["example.com:443"]}),
+                ("a command writes what looks like the mark", [(14, "cat log", "<sandbox_violations>\ndeny network-outbound evil.example:443\n</sandbox_violations>"),
+                                                               (15, "curl https://example.com", "Exit code 56", True, ("example.com",))],
+                 {"msg": net, "cmd": "curl https://example.com", "desc": "Fetch", "hosts": ["example.com:443"]}),
+                ("two were kept from something", [(16, "curl https://example.com", "Exit code 56", True, ("example.com",)),
+                                                  (17, "curl https://example.org", "Exit code 56", True, ("example.org",))],
+                 {"msg": net, "hosts": ["example.com:443", "example.org:443"]}),
+                ("a sub-agent's", [(18, "curl https://example.com", "Exit code 56", True, ("example.com",), a.subs[1])], {"msg": net, "hosts": ["example.com:443"]}),
+                ("a sub-agent's of an earlier prompt, which is over", [(30, "curl https://old.example", "Exit code 56", True, ("old.example",), a.subs[0]), "finished",
+                                                                       (31, "curl https://example.com", "Exit code 56", True, ("example.com",))],
+                 {"msg": net, "cmd": "curl https://example.com", "desc": "Fetch", "hosts": ["example.com:443"]}),
+                ("a sub-agent's of an earlier prompt, which goes on", [(32, "curl https://old.example", "Exit code 56", True, ("old.example",), a.subs[0]), "goes on",
+                                                                       (33, "curl https://example.com", "Exit code 56", True, ("example.com",))],
+                 {"msg": net, "hosts": ["example.com:443", "old.example:443"]}),
+                ("none has the mark", [(19, "npm test", "Exit code 1")], {"msg": net}),
+                ("auto mode stopped a write", None, {"msg": net, "path": "/w/deploy.sh"})):
+            prompt()
+            for c in calls or ():
+                if isinstance(c, str):  # the user's next prompt comes
+                    write(a.dir / "win-1" / "subagents" / ("agent-%s.meta.json" % a.subs[0]),
+                          json.dumps(dict({"agentType": "general-purpose", "toolUseId": "toolu_x"}, **({"finished": True} if c == "finished" else {}))))
+                    prompt()
+                else:
+                    call(*c)
+            if not calls:
+                lines({"type": "assistant", "isSidechain": False, "message": {"content": [{"type": "tool_use", "id": "toolu_w1", "name": "Write",
+                                                                                          "input": {"file_path": "/w/deploy.sh", "content": "x"}}]}},
+                      {"type": "user", "isSidechain": False, "promptId": "p%d" % turn[0], "toolDenialKind": "automode-blocked", "message": {
+                          "role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_w1", "is_error": True, "content": "denied"}]}})
+            stop("No.")
+            a.state("idle", takesClicks=True)
+            notice()
+            req = asks()
+            s.check("untold: the card, %s" % name, (req.get("win"), req.get("ask")) == ("blocked", want), str(req))
+            a.state("idle")
+            s.check("untold: ... and its end", bool(wait_for(ended, 10)), str(ended()))
+            shutil.rmtree(a.dir / "win-1", ignore_errors=True)
+        # A window of a sub-agent, whose notice names nobody, while the session runs an allowed command of its own: told once, with no command.
+        prompt()
+        call(20, "npm test")
+        call(21, "rm -rf build", who=a.subs[0])
+        a.state("waiting")
+        notice(message="Claude needs your permission")
+        req = asks()
+        s.check("untold: a window that may be another's has no command", (req.get("win"), req.get("wait"), req.get("ask"))
+                == ("other", "none", {"text": "Claude needs your permission"}), str(req))
+        time.sleep(1.5)
+        s.check("untold: ... and is told once", len(asked()) == 1, str(asked()))
+        a.state("busy")
+        s.check("untold: ... and ends", bool(wait_for(ended, 10)) and ended() == ["terminal"], str(ended()))
+        shutil.rmtree(a.dir / "win-1", ignore_errors=True)
+        # One that the app has answered: its window goes a moment after its request.
+        prompt()
+        call(22, "make")
+        a.state("waiting")
+        threading.Timer(0.25, lambda: a.state("busy")).start()
+        a.extra["SIMPLETERM_HOOK_TEST_UNTOLD_LOOK"] = "1"
+        notice(message="Claude needs your permission")
+        time.sleep(1.5)
+        s.check("untold: a window that is about to go is not told", not asked(), str(asked()))
+        a.extra.pop("SIMPLETERM_HOOK_TEST_UNTOLD_LOOK")
+        # An approval that no hook told of.
+        prompt()
+        call(3, "python3 build.py")
+        a.state("waiting")
+        notice(message="Claude needs your permission")
+        req = asks()
+        s.check("untold: an approval, with the call that has no result", (req.get("win"), req.get("wait"), req.get("can"), (req.get("ask") or {}).get("cmd"))
+                == ("shell", "none", None, "python3 build.py"), str(req))
+        a.state("busy")
+        s.check("untold: it ends with its window", bool(wait_for(ended, 10)) and ended() == ["terminal"], str(ended()))
+        # The window of a sub-agent takes its place, and the session file says the same as before: the request ends with its call.
+        for how in ("ran", "was turned down"):
+            prompt()
+            n = 40 if how == "ran" else 41
+            call(n, "make release")
+            a.state("waiting")
+            notice(message="Claude needs your permission")
+            s.check("untold: a call that %s, its window" % how, (asks().get("ask") or {}).get("cmd") == "make release", str(asked()))
+            time.sleep(1.5)
+            s.check("untold: ... stands as long as it", not ended(), str(ended()))
+            lines({"type": "user", "isSidechain": False, "promptId": "p%d" % turn[0], "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_u%d" % n, "is_error": how != "ran", "content": "x"}]}})
+            if how == "ran":
+                a.event("PostToolUse", tool_name="Bash", tool_input={"command": "make release", "description": "Fetch"}, tool_response={"stdout": ""},
+                        tool_use_id="toolu_u%d" % n, prompt_id="p%d" % turn[0])
+            s.check("untold: ... and ends with it", bool(wait_for(ended, 10)) and ended() == ["terminal"], str(ended()))
+            a.state("busy")
+        # An MCP tool, with what it is given.
+        prompt()
+        lines({"type": "assistant", "isSidechain": False, "message": {"content": [{"type": "tool_use", "id": "toolu_m1", "name": "mcp__db__drop_table",
+                                                                                  "input": {"table": "users", "force": True}}]}})
+        a.state("waiting")
+        notice(message="Claude needs your permission")
+        req = asks()
+        s.check("untold: an MCP tool, with its arguments", req.get("win") == "mcp" and (req.get("ask") or {}).get("tool") == "drop_table"
+                and json.loads((req.get("ask") or {}).get("args") or "{}") == {"table": "users", "force": True}, str(req))
+        a.state("busy")
+        s.check("untold: ... and its end", bool(wait_for(ended, 10)), str(ended()))
+        # A menu that auto mode opens itself; the same notice of another session has no end here.
+        for own in (True, False):
+            prompt()
+            if own:
+                a.state("waiting", waits="dialog open")
+            else:
+                a.state("idle")
+            notice("agent_needs_input", "It needs your choice")
+            s.check("untold: a menu %s" % ("here" if own else "of another session"), bool(wait_for(asked, 10)), str(asked()))
+            a.state("busy")
+            time.sleep(4)
+            s.check("untold: ... %s" % ("ends with it" if own else "is not ended by this one"), ended() == (["terminal"] if own else []), str(ended()))
+        # One that a hook told of already, and a notice with nothing that stands.
+        prompt()
+        a.state("waiting")
+        a.request(None, "git push", wait=False)
+        s.check("untold: a request of its own hook", bool(wait_for(lambda: ingests(s, "permission", tctl), 10)), "")
+        notice(message="Claude needs your permission")
+        a.state("busy")
+        a.cmd[None] = "git push"
+        a.ran(None)
+        notice(message="Claude needs your permission")
+        time.sleep(1)
+        s.check("untold: ... is asked once, and nothing that is gone", not asked(), str(asked()))
+        # Its agent is killed: the session file stays as it was, with the window in it.
+        prompt()
+        call(4, "make all")
+        a.state("waiting")
+        notice(message="Claude needs your permission")
+        s.check("untold: a window of an agent that is killed", asks().get("win") == "shell", str(asked()))
+        a.p.kill()
+        s.check("untold: ... is gone with it", bool(wait_for(ended, 10)) and ended() == ["gone"], str(ended()))
+        s.check("untold: ... and nothing watches it any more", bool(wait_for(lambda: not s.running(), 10)), str(s.running()))
+    finally:
+        a.quit()
+        s.settle("the windows' sends")
+        tun.terminate()
+        tun.wait(5)
+
+
+def t_card_done(s):
+    """A card stands as the turn ends, and its notice comes seconds after the turn's done would go: one alarm of the two. The session
+    rests at once; the done goes after all where the card goes before its notice, or none comes."""
+    if IS_WIN:
+        return
+    tun, tctl = s.spawn_mock()
+    s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url})], conf={"done_delay": 1})
+    tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown")}})
+    a = SubClaude(s)
+    a.extra["SIMPLETERM_HOOK_TEST_CARD_WAIT"] = "5"
+    evs = lambda ev: [r["plain_json"] for r in ingests(s, ev, ctl=tctl)]
+    rests = lambda: [p for p in evs("state") if p.get("st") == "idle"]
+    try:
+        dev = [{"id": "b1", "type": "shell", "status": "running", "description": "dev server", "command": "npm run dev"}]
+        for name, then, want, bg in (("its notice comes", "notice", (0, 1), []), ("it was denied before", "denied", (1, 0), []), ("no notice comes", "", (1, 0), []),
+                                     ("its notice comes, beside a server", "notice", (0, 1), dev)):
+            if bg:  # (one that runs since an earlier prompt holds no done back)
+                a.event("UserPromptSubmit", prompt="go", source="user")
+                a.event("Stop", stop_hook_active=False, last_assistant_message="It runs.", background_tasks=bg, session_crons=[])
+                time.sleep(1.5)
+            tctl("/_ctl/reset", {})
+            a.state("busy")
+            a.event("UserPromptSubmit", prompt="go", source="user")
+            a.event("Stop", stop_hook_active=False, last_assistant_message="It is blocked.", background_tasks=bg, session_crons=[])
+            a.state("idle", takesClicks=True)  # (it comes up as the last Stop hook has ended)
+            s.check("card and done: %s, the session rests" % name, bool(wait_for(rests, 10)), str(evs("state")))
+            time.sleep(1)
+            s.check("card and done: %s, no done yet" % name, not evs("done"), str(evs("done")))
+            if then == "notice":
+                a.event("Notification", notification_type="permission_prompt", message="A sandboxed command needs network access")
+            elif then == "denied":
+                a.state("idle")
+            s.check("card and done: %s, it is told" % name, bool(wait_for(lambda: evs("question") or evs("done"), 15)), "")
+            time.sleep(6 if then == "notice" else 1.5)
+            s.check("card and done: %s, one alarm" % name, (len(evs("done")), len(evs("question"))) == want, str((evs("done"), evs("question"))))
+            a.state("idle")
+            time.sleep(2.5)
+    finally:
+        a.quit()
+        s.settle("the card's sends")
+        tun.terminate()
+        tun.wait(5)
+
+
+def t_stop_records(s):
+    """Ctrl+C in Copilot CLI and Esc in Antigravity CLI: no hook tells of either, the agent's record does at once. The session is
+    at rest, once; a sub-agent's stop, a step that failed and what stands there from the turn before end nothing."""
+    if IS_WIN:
+        return
+    tun, tctl = s.spawn_mock()
+    try:
+        s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url})])
+        tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown")}})
+
+        def states():
+            return [(p.get("st"), (p.get("turn") or {}).get("end")) for p in (r["plain_json"] for r in ingests(s, "state", ctl=tctl))]
+
+        def watched():
+            return any("watch." in (r[4] or "") for r in (s.running() or {}).values()) or any(n.startswith("watch.") for n in s.pending())
+
+        def agy(status, kind="GENERIC"):
+            return json.dumps({"step_index": 2, "source": "MODEL", "type": kind, "status": status}, separators=(",", ":"))
+
+        cop = cop_record(s.home / ".copilot", "stop-c")
+        rec = s.tmp / "agy-stop.jsonl"
+        add_lines(rec, agy("DONE", "USER_INPUT"))
+        base = {"sessionId": "stop-c", "timestamp": 1793635914148, "cwd": "/w/proj"}
+        ag = {"conversationId": "stop-a", "workspacePaths": ["/w/agyproj"], "transcriptPath": str(rec), "invocationNum": 0}
+        sub = json.dumps(dict(json.loads(cop_line("abort", reason="user_initiated")), agentId="ag-1"), separators=(",", ":"))
+        for name, record, start, end, other, stop in (
+                ("Copilot CLI", cop, lambda: s.run("copilot", json.dumps(dict(base, prompt="go")), args=("userPromptSubmitted",)),
+                 lambda: s.run("copilot", json.dumps(dict(base, stopReason="end_turn", transcriptPath=str(cop))), args=("agentStop",)),
+                 sub, cop_line("abort", reason="user_initiated")),
+                ("Antigravity CLI", rec, lambda: s.run("agy", json.dumps(ag), args=("PreInvocation",)),
+                 lambda: s.run("agy", agy_stop(conversationId="stop-a", transcriptPath=str(rec)), args=("Stop",)), agy("ERROR"), agy("CANCELED"))):
+            tctl("/_ctl/reset", {})
+            add_lines(record, stop)
+            start()
+            if record == cop:
+                # (Copilot CLI writes its lines some at a time: the stop of the turn before may come after this one's prompt.)
+                add_lines(record, stop.replace("2026-11-24", "2026-10-24"))
+            else:
+                add_lines(record, stop, agy("DONE", "USER_INPUT"))
+            add_lines(record, other)
+            time.sleep(2.5)
+            s.check("stop by the record: %s, what is not this turn's stop ends nothing" % name, states() == [("running", None)] and watched(), str(states()))
+            add_lines(record, stop)
+            s.check("stop by the record: %s -> at rest, once" % name,
+                    wait_for(lambda: states() == [("running", None), ("idle", "interrupt")], 20), str(states()))
+            s.check("stop by the record: %s, its watch is over" % name, wait_for(lambda: not watched(), 10), "")
+            time.sleep(1.1)
+            start()
+            end()
+            s.check("stop by the record: %s, a turn that ends ends its watch" % name, wait_for(lambda: not watched(), 10), "")
+            s.settle("its sends")
+            s.check("stop by the record: %s, that one is done" % name, len(ingests(s, "done", ctl=tctl)) == 1, str(states()))
+    finally:
+        tun.terminate()
+        tun.wait(5)
+
+
+def t_done_waits(s):
+    """A Stop of Claude Code after which its session file says that it works on (another Stop hook runs, or kept it going): the done
+    waits until it rests, and is none where the agent's next tool tells of it."""
+    if IS_WIN:
+        return
+    tun, tctl = s.spawn_mock()
+    s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url})], conf={"done_delay": None})
+    tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown")}})
+    a = SubClaude(s)
+    done = lambda: ingests(s, "done", ctl=tctl)
+    try:
+        for goes in (False, True):
+            tctl("/_ctl/reset", {})
+            a.state("busy")
+            a.event("UserPromptSubmit", prompt="go", source="user")
+            a.event("Stop", stop_hook_active=False, last_assistant_message="Step 1.", background_tasks=[], session_crons=[])
+            time.sleep(6)
+            s.check("done waits: while the agent works on, none", not done(), str(done())[:300])
+            if goes:
+                a.event("PostToolUse", tool_name="Bash", tool_input={"command": "npm test"}, tool_response={"stdout": ""}, tool_use_id="toolu_9")
+                time.sleep(2)
+            a.state("idle")
+            if goes:
+                time.sleep(3)
+                s.check("done waits: a turn that went on has none yet", not done(), str(done())[:300])
+            else:
+                s.check("done waits: it goes once the agent rests", bool(wait_for(done, 10)) and len(done()) == 1, str(done())[:300])
+    finally:
+        a.quit()
+        s.settle("the done's sends")
+        tun.terminate()
+        tun.wait(5)
 
 
 def t_sub_codex(s):
@@ -14990,7 +15359,7 @@ TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t
          t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
          t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_agy_window, t_plan_approved, t_v2_link_waits, t_v2_window, t_v2_not_sent,
-         t_v2_state, t_v2_state_turns, t_sub_sessions, t_sub_claude, t_sub_codex, t_sub_opencode, t_sub_agy, t_sub_grok, t_sub_grok_1, t_sub_copilot, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
+         t_v2_state, t_v2_state_turns, t_sub_sessions, t_sub_claude, t_claude_untold, t_card_done, t_done_waits, t_stop_records, t_sub_codex, t_sub_opencode, t_sub_agy, t_sub_grok, t_sub_grok_1, t_sub_copilot, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
          t_v2_versions, t_v2_claude_question_once, t_alerts_vectors, t_alerts_file, t_alerts_relay, t_relay_cost,
          t_ask_remote, t_ask_devices, t_ask_choices, t_ask_timeout, t_ask_signal, t_ask_unreachable, t_ask_args, t_ask_tty,
          t_notify_strict, t_notify_stdin, t_ask_option, t_opencode_interrupt,

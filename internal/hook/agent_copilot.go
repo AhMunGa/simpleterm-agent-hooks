@@ -69,7 +69,7 @@ func (copilot) handed(*Hook) string { return "n" }
 
 // doing: Esc cancels a request and its turn with no hook; the session's events say so [measured 1.0.129].
 func (copilot) doing(_ *Hook, id string, _ int) (string, int64) {
-	return cutShort(filepath.Join(copilotHome(), "session-state", id, "events.jsonl"), `"type":"abort"`, `"type":"user.message"`), 0
+	return recordSays(filepath.Join(copilotHome(), "session-state", id, "events.jsonl"), []string{`"type":"abort"`}, []string{`"type":"user.message"`})
 }
 
 // copilotOpen is who asks ("" for the session itself), the id and the event of the open request in events
@@ -201,6 +201,25 @@ func copilotClear() {
 	}
 }
 
+// stops: Ctrl+C [measured 1.0.129; Esc stops no turn]. A sub-agent's line names it. Lines may be written late: a stop from
+// before this turn's prompt is the turn's before.
+func (copilot) stops(_ *Hook, since int64) func(l string) turnLine {
+	return func(l string) turnLine {
+		if strings.Contains(l, "\"agentId\":\"") || !strings.Contains(l, "\"user.message\"") && !strings.Contains(l, "\"abort\"") {
+			return turnNothing
+		}
+		switch g := jsonx.GetMap(l, "type", "timestamp"); g["type"] {
+		case "user.message":
+			return turnBegan
+		case "abort":
+			if t, err := time.Parse(time.RFC3339Nano, g["timestamp"]); err != nil || t.UnixMilli() >= since {
+				return turnStopped
+			}
+		}
+		return turnNothing
+	}
+}
+
 func (copilot) on(h *Hook) {
 	in := &h.In
 	switch h.Ev {
@@ -254,6 +273,7 @@ func (copilot) on(h *Hook) {
 		_ = sys.Remove(h.run(h.Sid + ".aw"))
 		_ = sys.Remove(h.run(h.Sid + ".aw.sent"))
 		h.newTurn(h.Prompt)
+		h.watchStop(h.copilotRecord())
 	case evStart:
 		h.sessStart()
 		if f := h.sessFile(); f != "" && !sys.IsFile(f+".json") {

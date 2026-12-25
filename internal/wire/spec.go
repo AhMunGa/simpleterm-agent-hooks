@@ -370,6 +370,9 @@ func (x *specer) req(rk string) []int {
 			// A subagent's: its window is open, answered there alone.
 			wait, can, x.scopes = "none", nil, nil
 		}
+	case "claude_card":
+		// The call was stopped, and the turn is over: it may be allowed for the next time.
+		win, tool, wait = "blocked", tn, "none"
 	case "claude_notif":
 		wait = "none"
 		switch x.p["ntype"] {
@@ -399,6 +402,13 @@ func (x *specer) req(rk string) []int {
 			win = "shell"
 		case "edit", "write":
 			win = "edit"
+		case "webfetch":
+			win = "web"
+		default:
+			// The call of an MCP server's tool, "<server>_<tool>" in one word [measured 2.6.7].
+			if x.has("metadata.input") {
+				win = "mcp"
+			}
 		}
 		for others < 64 && x.has("others."+strconv.Itoa(others)) {
 			others++
@@ -584,7 +594,25 @@ func (x *specer) ask(rk, win, tool string) {
 			x.sk("req.ask.file", x.fs("tool_input.planFilePath"))
 		default:
 			// What it is to do before what its model says of it.
-			x.askText(x.first("tool_input.command", "tool_input.file_path", "tool_input.url", "tool_input.prompt", "tool_input.description"))
+			if t := x.first("tool_input.command", "tool_input.file_path", "tool_input.url", "tool_input.prompt", "tool_input.description"); t != "" || rk != "claude_seen" {
+				x.askText(t)
+			} else {
+				x.askText(x.fs("message")) // (whose call the window is about is not certain)
+			}
+		}
+	case "claude_card":
+		x.o("req.ask")
+		x.sk("req.ask.msg", x.fs("message"))
+		x.sk("req.ask.cmd", x.fs("tool_input.command"))
+		x.sk("req.ask.desc", x.fs("tool_input.description"))
+		x.sk("req.ask.path", x.fs("tool_input.file_path"))
+		x.sk("req.ask.url", x.fs("tool_input.url"))
+		if x.has("blocked.0") {
+			x.a("req.ask.hosts")
+			for k := 0; x.has("blocked." + strconv.Itoa(k)); k++ {
+				n := strconv.Itoa(k)
+				x.sk("req.ask.hosts."+n, x.fs("blocked."+n))
+			}
 		}
 	case "claude_notif":
 		if t := x.fs("message"); win == "other" {
@@ -624,6 +652,10 @@ func (x *specer) ask(rk, win, tool string) {
 				}
 			}
 			x.changePatch(x.first("metadata.diff", "metadata.files.0.patch"))
+		case "web":
+			x.askWeb(x.first("metadata.url", "resources.0", "patterns.0", "tool_input.command"), "")
+		case "mcp":
+			x.askMcp("", tool, x.fs("metadata.input"))
 		default:
 			x.askText(x.fs("tool_input.command"))
 		}
@@ -857,6 +889,7 @@ func MakeSpec(facts []jsonx.Line, params ...[]Param) Spec {
 		x.turn()
 	}
 	x.s1("st", P["st"])
+	x.r("try", P["try"])
 	x.s1("alerts", P["alerts"])
 	x.s1("seat", P["seat"])
 	x.r("chosen", P["chosen"])

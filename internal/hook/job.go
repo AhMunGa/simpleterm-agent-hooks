@@ -58,7 +58,7 @@ func (h *Hook) flush() {
 	jobs := h.jobs
 	h.jobs = nil
 	name := "job."
-	if slices.ContainsFunc(jobs, func(j Job) bool { return j.Kind == "stopped" }) {
+	if slices.ContainsFunc(jobs, func(j Job) bool { return j.Kind == "stops" }) {
 		name = "watch." // (so a list of processes tells one that lasts as long as a turn)
 	}
 	path := h.run(name + strconv.Itoa(os.Getpid()) + "." + wire.RandHex(4))
@@ -182,6 +182,8 @@ func (j *Job) do() {
 		h.lateDone(j)
 	case "serves":
 		h.serves(j)
+	case "stops":
+		h.stopWatch(j)
 	case "ask":
 		h.askJob(j)
 	case "askguard":

@@ -413,16 +413,23 @@ func (h *Hook) live() (w []string) {
 	return w
 }
 
-// doing is what session s does now, "-" where nothing tells more than its record. What its agent says goes
-// before a request that no hook ended.
+// doing is what session s does now, "-" where nothing tells. What its agent says goes before a request that no hook ended; its
+// record here says that it rests, where the agent's has no turn that began since: a /goal of Codex starts one with no hook. That
+// one runs is not told by either.
 func (h *Hook) doing(s seat, asks map[string]int64) string {
 	name, a := byApp(s.agent)
 	if a == nil {
 		return "-"
 	}
 	st, since := a.doing(h, s.sid, s.pid)
-	if at := asks[name+"."+sidKey(s.sid)]; st == "" && at > 0 {
-		st, since = "waiting", at
+	if st == "" || st == turnGoes {
+		began := since
+		st, since = "", 0
+		if at := asks[name+"."+sidKey(s.sid)]; at > 0 {
+			st, since = "waiting", at
+		} else if at := h.restsSince(s.agent, s.sid); at > began {
+			st, since = "idle", at
+		}
 	}
 	if st != "" && since > 0 {
 		st += "+" + itoa(max(h.Now-since, 0))

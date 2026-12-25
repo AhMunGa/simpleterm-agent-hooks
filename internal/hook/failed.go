@@ -246,5 +246,6 @@ func (h *Hook) runFailWatch(j *Job) {
 	// state went meanwhile (the next turn's running).
 	if (r.V == "fail" || r.V == "over") && sys.Line(h.run(h.Sid+".st"), 1) == state {
 		h.turnEnded()
+		h.sessTurn("idle", "")
 	}
 }

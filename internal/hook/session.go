@@ -44,6 +44,16 @@ func (h *Hook) recorded(app, id string) string {
 	return inputFile(jsonx.GetMap(rec, "tpath")["tpath"])
 }
 
+// restsSince is when the last turn of session id of app ended, as its record here says; 0 where one goes on, or none is known.
+func (h *Hook) restsSince(app, id string) int64 {
+	rec, _ := sys.Head(filepath.Join(h.StDir, "sessions", app, recName(id)+".json"), 4096)
+	g := jsonx.GetMap(rec, "state", "last_at")
+	if at, ok := sys.Uint(g["last_at"]); ok && g["state"] == "idle" {
+		return at
+	}
+	return 0
+}
+
 func hasRecord(f string) bool { return sys.IsFile(f+".json") || sys.IsFile(f+".beat") }
 
 func (h *Hook) sessDir(f string) bool {

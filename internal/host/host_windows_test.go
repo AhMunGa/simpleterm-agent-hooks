@@ -65,15 +65,20 @@ func TestPorts(t *testing.T) {
 	}
 	// The same as the system's own list, but for what came or went between the two.
 	theirs := strings.Fields(powershell(t, "Get-NetTCPConnection -State Listen | ForEach-Object { $_.LocalAddress + '|' + $_.LocalPort + '|' + $_.OwningProcess }"))
-	ours := map[string]bool{}
-	for _, l := range strings.Split(out, "\n")[1:] {
-		if f := strings.Fields(l); len(f) >= 4 {
-			ours[strings.Join(f[1:4], "|")] = true
+	list := func(out string) map[string]bool {
+		ports := map[string]bool{}
+		for _, l := range strings.Split(out, "\n")[1:] {
+			if f := strings.Fields(l); len(f) >= 4 {
+				ports[strings.Join(f[1:4], "|")] = true
+			}
 		}
+		return ports
 	}
+	// (Asked again after it: the tests of the other packages open ports meanwhile.)
+	ours, after := list(out), list(answer(t, "ports"))
 	missing := 0
 	for _, l := range theirs {
-		if !ours[l] {
+		if !ours[l] && !after[l] {
 			t.Logf("only PowerShell has %s", l)
 			missing++
 		}

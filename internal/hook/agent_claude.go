@@ -52,6 +52,8 @@ func (claude) doing(h *Hook, id string, pid int) (string, int64) {
 		return "", 0
 	case s.waitingFor == "permission prompt" || s.waitingFor == "input needed":
 		return "waiting", s.at / 1000
+	case s.clicks:
+		return "waiting", s.at / 1000
 	}
 	return map[string]string{"busy": "running", "idle": "idle"}[s.status], s.at / 1000
 }
@@ -372,15 +374,18 @@ func (claude) on(h *Hook) {
 		}
 	case evNotice:
 		defer h.sendState(stNotified, nil)
-		// permission_prompt asks nothing here: PermissionRequest already reported that wait.
 		switch h.NType {
+		case "permission_prompt":
+			// PermissionRequest reported most of them.
+			h.untold()
 		case "idle_prompt":
 			if h.turnOpen() {
 				h.idleAlert()
 			}
 		case "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input":
-			// agent_needs_input: another session of the user's needs input, not this one.
-			other := h.NType == "agent_needs_input"
+			// agent_needs_input: another session of the user's needs input, or auto mode opened a menu here.
+			what, pid := h.claudeStands()
+			other := h.NType == "agent_needs_input" && !strings.HasPrefix(what, "dialog open ")
 			if !other {
 				h.printState("waiting", "")
 			}
@@ -388,6 +393,9 @@ func (claude) on(h *Hook) {
 			h.ask(byForm, "claude_notif", wire.Param{K: "ntype", V: h.NType})
 			if !other {
 				h.keepAlert(h.Rid, "n")
+				if what != "" {
+					h.goesWith(what, pid, "")
+				}
 			}
 			h.alert("question")
 		}
@@ -683,8 +691,11 @@ func (h *Hook) askLater(j *Job) {
 }
 
 func (claude) work(h *Hook, j *Job) {
-	if j.Kind == "askpre" {
+	switch j.Kind {
+	case "askpre":
 		h.askLater(j)
+	case "stands":
+		h.standsYet(j)
 	}
 }
 

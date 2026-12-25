@@ -42,6 +42,7 @@ type claudeStatus struct {
 	waitingFor    string
 	wat           string
 	at            int64 // milliseconds
+	clicks        bool  // takesClicks: a card stands under a call (untold)
 }
 
 func (h *Hook) claudeStatus(pid int) (s claudeStatus, ok bool) {
@@ -50,13 +51,13 @@ func (h *Hook) claudeStatus(pid int) (s claudeStatus, ok bool) {
 		dir = filepath.Join(sys.Home(), ".claude")
 	}
 	t, _ := sys.Head(filepath.Join(dir, "sessions", strconv.Itoa(pid)+".json"), 8192)
-	g := jsonx.GetMap(t, "sessionId", "status", "waitingFor", "statusUpdatedAt")
+	g := jsonx.GetMap(t, "sessionId", "status", "waitingFor", "statusUpdatedAt", "takesClicks")
 	at, err := strconv.ParseInt(g["statusUpdatedAt"], 10, 64)
 	if g["status"] == "" || err != nil {
 		return s, false
 	}
 	return claudeStatus{mine: h.RawSid != "" && g["sessionId"] == h.RawSid, waiting: g["status"] == "waiting", status: g["status"],
-		waitingFor: g["waitingFor"], wat: g["statusUpdatedAt"], at: at}, true
+		waitingFor: g["waitingFor"], wat: g["statusUpdatedAt"], at: at, clicks: g["takesClicks"] == "true"}, true
 }
 
 func (w *claudeWindow) setMark() {

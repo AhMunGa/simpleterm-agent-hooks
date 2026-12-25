@@ -46,9 +46,9 @@ func (agy) ends(h *Hook) ending {
 
 func (agy) handed(*Hook) string { return "n" }
 
-// doing: Esc cancels its step, and runs no hook [measured 1.6.3].
+// doing: Esc cancels its step and with it the turn, and runs no hook [measured 1.6.4].
 func (agy) doing(h *Hook, id string, _ int) (string, int64) {
-	return cutShort(h.recorded(agy{}.app(), id), `"status":"CANCELED"`, `"type":"USER_INPUT"`, `"type":"PLANNER_RESPONSE"`), 0
+	return recordSays(h.recorded(agy{}.app(), id), []string{`"status":"CANCELED"`}, []string{`"type":"USER_INPUT"`, `"type":"PLANNER_RESPONSE"`})
 }
 
 func (agy) watch(h *Hook) Watch {
@@ -362,6 +362,7 @@ func (agy) on(h *Hook) {
 			}
 			h.spokenTo(says)
 			h.turnRuns()
+			h.watchStop(inputFile(h.TPath))
 		} else {
 			h.sendState("running", nil)
 		}
@@ -372,9 +373,27 @@ func (agy) on(h *Hook) {
 	}
 }
 
+// stops: Esc cancels the step that runs and with it the turn [measured 1.6.4]. ("No, cancel" at an approval ends the turn too,
+// and leaves a step as one that failed does: not told apart.)
+func (agy) stops(*Hook, int64) func(l string) turnLine {
+	return func(l string) turnLine {
+		if !strings.Contains(l, "\"USER_INPUT\"") && !strings.Contains(l, "\"CANCELED\"") {
+			return turnNothing
+		}
+		switch g := jsonx.GetMap(l, "type", "status"); {
+		case g["type"] == "USER_INPUT":
+			return turnBegan
+		case g["status"] == "CANCELED":
+			return turnStopped
+		}
+		return turnNothing
+	}
+}
+
 func (h *Hook) agyStop() {
 	in := &h.In
 	_ = sys.Remove(h.run(h.Sid + ".pend"))
+	_ = sys.Remove(h.run(h.Sid + ".stops"))
 	h.noteTurn()
 	if in.Err == "null" {
 		in.Err = ""

@@ -103,7 +103,8 @@ func (h *Hook) lookForServers(token string) {
 	// The child has no input, and the agent is not above it.
 	h.facts()
 	h.common()
-	h.later(Job{Kind: "serves", A: []string{token}})
+	pid, _ := agentPid()
+	h.later(Job{Kind: "serves", A: []string{token, itoa(int64(pid))}})
 }
 
 // serves is the child's side: it writes down which commands serve (<session>.serve; the next Stop reads it), and
@@ -130,7 +131,20 @@ func (h *Hook) serves(j *Job) {
 		}
 		// (A turn that a schedule started waits for the schedule too, and its end rings nowhere: stopFlow, stopDone.)
 		bySchedule := h.TurnBy == "schedule"
-		if h.onlyServers() && (h.Crons.N == 0 || !bySchedule) && sys.Remove(f) == nil {
+		over := h.onlyServers() && (h.Crons.N == 0 || !bySchedule)
+		if over && h.worksOn(j.A[1]) {
+			continue // the next look tells, or the turn's own end
+		}
+		if over && !sys.Sleep(time.Until(start.Add(time.Duration(h.doneDelay())*time.Second)), 15*time.Second, mine) {
+			return
+		}
+		if over && h.asksInstead(j.A[1], mine) {
+			if mine() {
+				_ = sys.Remove(f)
+			}
+			return
+		}
+		if over && sys.Remove(f) == nil {
 			h.MsgF, h.NoMsg = h.doneMsg(h.bgSummary()), false
 			h.prep(byForm, h.turnParams("done", h.Asks, true))
 			scope := "all"
@@ -140,7 +154,7 @@ func (h *Hook) serves(j *Job) {
 			h.sendAgain("done", scope)
 			return
 		}
-		if len(h.unknown()) == 0 {
+		if !over && len(h.unknown()) == 0 {
 			return
 		}
 	}

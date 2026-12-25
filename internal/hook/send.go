@@ -494,18 +494,20 @@ func (h *Hook) tunnelProbe() bool {
 
 // stNotified is no state of the session: its agent runs its Notification hook now, at the moment when it puts its own
 // notice into the terminal (OSC 9, 99, 777). By it the app tells that notice from another program's.
-const stNotified = "notified"
+// stRetry is none either: a call of its model failed (try: which one in a row), and the agent asks again or gives up, which its
+// next event tells.
+const stNotified, stRetry = "notified", "retry"
 
 // sendState sends a state (if/event-v2-turn#state) to the tunnels when the
 // session's state changed, one a second at most: a change within the second goes a
 // second later unless another replaced it, but for the session's end, which goes at once. A turn's end starts the comparison over:
 // a state that ends a turn (turn: its fields) is followed by whatever state comes
-// next. A subagent's start or stop is an event of its own, and so is notified: sent each time, at once.
+// next. A subagent's start or stop is an event of its own, and so are notified and retry: sent each time, at once.
 func (h *Hook) sendState(st string, turn []wire.Param) {
 	if len(h.Links) == 0 || !h.hasTunnel() {
 		return
 	}
-	file, sub := h.run(h.Sid+".st"), st == "sub_start" || st == "sub_stop" || st == stNotified
+	file, sub := h.run(h.Sid+".st"), st == "sub_start" || st == "sub_stop" || st == stNotified || st == stRetry
 	was := strings.Fields(sys.Line(file, 1))
 	if !sub && !h.StForce && len(was) > 0 && was[0] == st {
 		return

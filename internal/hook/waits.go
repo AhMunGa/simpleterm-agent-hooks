@@ -2,6 +2,7 @@ package hook
 
 import (
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -200,14 +201,19 @@ func (h *Hook) toolEnds(rec string) bool {
 }
 
 // hasWaits tells whether a wait of an agent is kept, of any session.
-func hasWaits(runDir, agent string) bool {
+func hasWaits(runDir, agent string) bool { return waitsAs(runDir, "aw."+agent+".") }
+
+func (h *Hook) keptWaits(pre string) bool { return waitsAs(h.runDir(), pre) }
+
+// waitsNow tells whether a request of the session, or of a sub-agent of it, is open.
+func (h *Hook) waitsNow() bool {
+	key, _ := h.session()
+	return h.keptWaits("aw."+h.Agent+"."+h.AwSid+".") || len(h.subWaits(key)) > 0
+}
+
+func waitsAs(runDir, pre string) bool {
 	es, _ := os.ReadDir(runDir)
-	for _, e := range es {
-		if strings.HasPrefix(e.Name(), "aw."+agent+".") {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(es, func(e os.DirEntry) bool { return strings.HasPrefix(e.Name(), pre) })
 }
 
 // endWaits ends the kept waits of this hook's session and sub-agent in the background
