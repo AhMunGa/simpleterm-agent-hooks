@@ -1995,6 +1995,33 @@ def t_interrupt(s):
         claude("PostToolUse", "t4", tool_name="Bash", tool_input={"command": "sleep 9"}, tool_response={"stdout": ""}, tool_use_id="toolu_10")
         time.sleep(1.1)
         s.check("interrupt: a tool that tells late opens none", states() == want, str(states()))
+        # The same before any tool ran, once its done was told; and in Grok Build, which waits with its done as well.
+        s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url}), (LINK_A, {})])
+        tctl("/_ctl/reset", {})
+        claude("UserPromptSubmit", "t5", prompt="go")
+        time.sleep(1.1)
+        claude("Stop", "t5", last_assistant_message="Step 1.", background_tasks=[], session_crons=[])
+        claude("Interrupt", "t5", source="user", reason="stop", via="terminal")
+        s.check("interrupt: a turn that went on after its done, with no tool", states() == [("running", None), ("idle", "interrupt")], str(states()))
+        for tool in (True, False):
+            s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url}), (LINK_A, {})], conf={"done_delay": None})
+            tctl("/_ctl/reset", {})
+
+            def grok(name, at, **kw):
+                inp, env = grok_input(name, timestamp="2026-10-29T11:%02d:%02d.000Z" % (int(tool), at), promptId="p%d" % tool, **kw)
+                s.run("claude", inp, env)
+
+            grok("UserPromptSubmit", 1, prompt="go")
+            time.sleep(1.1)
+            grok("Stop", 3, reason="end_turn", lastAssistantMessage="Step 1.", backgroundTasks=[], sessionCrons=[])
+            if tool:
+                grok("PostToolUse", 4, toolName="run_terminal_command", toolUseId="call_2", toolInput={"command": "npm test"})
+                time.sleep(1.1)
+            grok("StopCancelled", 6, reason="cancelled")
+            want = [("running", None), ("running", None), ("idle", "interrupt")] if tool else [("running", None)]
+            s.check("interrupt: Grok Build, Ctrl+C %s" % ("in a turn that went on after its Stop" if tool else "right after the Stop: its done stands"),
+                    wait_for(lambda: states() == want and (tool or ingests(s, "done", tctl)), 10), str(states()))
+            s.settle("its sends")
         # The app comes back with another link while the turn runs, or was not there at its prompt.
         links = s.home / ".simpleterm" / "links"
         for sid, there in (("int-cn", True), ("int-co", False)):
@@ -2228,6 +2255,25 @@ def t_servers(s):
         stop("sv9", [task("b1")], session_crons=[cron])
         looked("the looks of a scheduled turn")
         s.check("server: a scheduled turn beside it rings nothing", not ingests(s), str(ingests(s))[:300])
+        # Another Stop hook keeps the agent going beside the new server: the work rings nothing, its end once.
+        for sid, seen in (("sv12", True), ("sv13", False)):
+            what = "server: a turn that goes on after its Stop%s: " % ("" if seen else ", its beginning not seen")
+            s.ctl("/_ctl/reset", {})
+            if seen:
+                s.run("claude", cc_event(sid, "UserPromptSubmit", prompt="go", source="user"), st)
+            began(sid, "b1", api)
+            slow, st["SIMPLETERM_HOOK_TEST_LOOK"] = st["SIMPLETERM_HOOK_TEST_LOOK"], "0.2"
+            stop(sid, [task("b1")])
+            out = s.run("claude", cc_event(sid, "PostToolUse", tool_name="Bash", tool_input={"command": "npm test"}, tool_response={"stdout": ""},
+                                           tool_use_id="toolu_2"), st)[1]
+            s.check(what + "it runs again", seqs(out).startswith("\x1b]9;simpleterm:state=running"), repr(out))
+            st["SIMPLETERM_HOOK_TEST_LOOK"] = slow
+            looked("the look of a turn that went on")
+            s.check(what + "no done in the middle of it", not ingests(s), str(ingests(s))[:300])
+            stop(sid, [task("b1")])
+            wait_for(lambda: ingests(s, "done"), 20)
+            looked("the looks at its end")
+            s.check(what + "one at its end", [r["body"]["ev"] for r in ingests(s)] == ["done"], str(ingests(s))[:300])
         # The app comes back with another link between the turn's end and the done (a phone does so all day), or was away then.
         links = s.home / ".simpleterm" / "links"
         for sid, there in (("sv10", True), ("sv11", False)):
@@ -4241,7 +4287,7 @@ AGY_HOOKS = ROOT / "plugins" / "antigravity" / "hooks.json"
 
 def grok_input(event, **kw):
     snake = {"Notification": "notification", "Stop": "stop", "StopFailure": "stop_failure", "StopCancelled": "stop_cancelled",
-             "UserPromptSubmit": "user_prompt_submit", "SessionStart": "session_start"}[event]
+             "UserPromptSubmit": "user_prompt_submit", "SessionStart": "session_start", "PostToolUse": "post_tool_use"}[event]
     j = {"hookEventName": snake, "sessionId": "gk-1", "cwd": "/w/grokproj", "workspaceRoot": "/w/grokproj",
          "timestamp": kw.pop("timestamp", "2026-10-29T10:00:00.000Z"), "hook_event_name": event, "session_id": "gk-1"}
     j.update(kw)
@@ -4310,7 +4356,7 @@ def t_grok(s):
                                timestamp="2026-10-29T10:12:2%d.000Z" % i)
         s.run("claude", rep, renv)
         s.check("grok: StopCancelled (%s) closes the turn; the next report is a turn of its own" % reason,
-                m1[3:4] == ["open"] and m2[3:4] in ([], [""]) and gmark()[0] == "task", repr((m1, m2, gmark())))
+                m1[3:4] == ["open"] and m2[3:4] == ["cut"] and gmark()[0] == "task", repr((m1, m2, gmark())))
     # A report while a Grok turn is open joins that turn: Grok's report ids
     # (task-completed-, subagent-completed-) are never the running turn's id, so they are not compared with it.
     ups, uenv = grok_input("UserPromptSubmit", promptId="p95", prompt="Run the long check", timestamp="2026-10-29T10:13:00.000Z")
