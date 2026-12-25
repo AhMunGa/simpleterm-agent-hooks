@@ -100,7 +100,9 @@ func (h *Hook) lookForServers(token string) {
 	if !sys.ShowsLoad() || len(h.unknown()) == 0 {
 		return
 	}
-	h.facts() // (the child has no input)
+	// The child has no input, and the agent is not above it.
+	h.facts()
+	h.common()
 	h.later(Job{Kind: "serves", A: []string{token}})
 }
 

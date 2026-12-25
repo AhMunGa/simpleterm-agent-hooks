@@ -3,6 +3,7 @@ package text
 import (
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -85,25 +86,21 @@ func Asks(s string) bool {
 	}
 	var b strings.Builder
 	for _, l := range strings.Split(prose(s), "\n") {
-		if strings.HasPrefix(strings.TrimLeft(l, " \t"), fence) {
+		if x := strings.TrimLeft(l, " \t"); strings.HasPrefix(x, fence) {
 			inFence = !inFence
-		} else if !inFence {
+		} else if !inFence && !strings.HasPrefix(x, "|") {
 			b.WriteString(l + "\n")
 		}
 	}
 	t := b.String()
 	var ends []string // how each sentence ends
-	from, line, code := 0, 0, false
+	from, code := 0, false
 	add := func(to int, end string) {
 		x := strings.Trim(t[from:to], " \t\n")
 		from = to
-		for i := 0; i < len(x); i++ {
-			if isWord(x[i]) || x[i] >= 0x80 {
-				if !reNumber.MatchString(x) {
-					ends = append(ends, end)
-				}
-				return
-			}
+		// A closing quote or bracket, an emoji, a line across: no sentence.
+		if strings.ContainsFunc(x, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) && !reNumber.MatchString(x) {
+			ends = append(ends, end)
 		}
 	}
 	at := func(k int) byte {
@@ -116,12 +113,12 @@ func Asks(s string) bool {
 		switch c := t[i]; {
 		case c == '\n':
 			add(i+1, "")
-			line, code = i+1, false
+			code = false
 		case c == 0x60:
 			code = !code
-		// No sentence ends inside inline code or in a table row; a?.b is not one either.
+		// No sentence ends inside inline code; a?.b is not one either.
 		case c == '?' || c == '!':
-			if !code && !strings.HasPrefix(strings.TrimLeft(t[line:i+1], " \t"), "|") && !isWord(at(i+1)) &&
+			if !code && !isWord(at(i+1)) &&
 				(c != '?' || at(i+1) != '.' || (!isWord(at(i+2)) && at(i+2) != '_' && at(i+2) != '$')) {
 				add(i+1, string(c))
 			}
