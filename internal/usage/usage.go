@@ -522,24 +522,15 @@ const (
 	Spent         = "spent"
 )
 
-func hasWord(s string, ws ...string) bool {
-	for _, w := range ws {
-		if strings.Contains(s, w) {
-			return true
-		}
-	}
-	return false
-}
-
 var reZero = regexp.MustCompile("^0([.]0+)?$")
 
-// ClaudeAnswer reads Claude Code's get_usage control response.
-func ClaudeAnswer(line string, at int64) (r Report, fail string) {
+// ClaudeAnswer reads Claude Code's get_usage control response. Its error is a sentence: whether there is a sign-in
+// says `claude auth status` (in).
+func ClaudeAnswer(line string, in func() bool, at int64) (r Report, fail string) {
 	facts := jsonx.Facts(line)
 	m := jsonx.Map(facts)
 	if m["response.subtype"].V != "success" {
-		e := strings.ToLower(m["response.error"].V)
-		if hasWord(e, "auth", "log in", "login", "credential", "401", "403") {
+		if !in() {
 			return r, Auth
 		}
 		return r, Failed
@@ -606,19 +597,22 @@ func ModelID(name string) string {
 	return string(b[:min(len(b), 64)])
 }
 
-// CodexAnswer reads the reply of Codex's app-server to account/rateLimits/read.
-func CodexAnswer(line string, at int64) (r Report, fail string) {
+// CodexAnswer reads the reply of Codex's app-server to account/rateLimits/read; account is its reply to
+// account/read, whose account.type says why there are no limits: null without a sign-in, and only chatgpt has
+// some (openai/codex codex-rs/app-server-protocol v2/account.rs).
+func CodexAnswer(line, account string, at int64) (r Report, fail string) {
 	facts := jsonx.Facts(line)
 	m := jsonx.Map(facts)
 	_, msg := m["error.message"]
 	_, code := m["error.code"]
 	if msg || code {
-		// Measured (0.165.0). The message may hold the backend's answer: it goes nowhere.
-		switch e := strings.ToLower(m["error.message"].V); {
-		case strings.Contains(e, "chatgpt authentication required"):
-			return r, NotSubscriber
-		case hasWord(e, "authentication required", "401", "403"):
+		// (The message may hold the backend's answer: it goes nowhere.)
+		a := jsonx.Map(jsonx.Facts(account))
+		switch by := a["result.account.type"]; {
+		case a["result.account"].T == 'r':
 			return r, Auth
+		case by.T == 's' && by.V != "chatgpt":
+			return r, NotSubscriber
 		}
 		return r, Failed
 	}

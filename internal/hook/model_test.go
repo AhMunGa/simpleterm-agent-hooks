@@ -190,16 +190,14 @@ func TestModelInfo(t *testing.T) {
 		check("grok, the version that went on with it last", m, e, want, "high")
 	}
 
-	// Antigravity CLI: the first prompt's settings change, then a reply's id.
-	set := `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"\u003cUSER_REQUEST\u003e\nhi\n\u003c/USER_REQUEST\u003e\n\u003cUSER_SETTINGS_CHANGE\u003e\nThe user changed setting ` + "`Model Selection`" + ` from None to Gemini 4 Neon (High). No need to comment on this change.\n\u003c/USER_SETTINGS_CHANGE\u003e"}`
+	// Antigravity CLI: the hook's own field, else the last reply's id; what a prompt says of a switch names none.
+	set := `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"The user changed setting ` + "`Model Selection`" + ` from None to Gemini 4 Neon (High). No need"}`
 	ainput := `{"conversationId":"fd3ab101","transcriptPath":"` + jrec + `","invocationNum":0,"initialNumSteps":1,"lastUserInput":"hi"}`
 	m, e = run("agy", "PreInvocation", ainput, set)
-	check("agy settings", m, e, "Gemini 4 Neon", "high")
+	check("agy, a sentence", m, e, "", "")
 	m, e = run("agy", "Stop", ainput, set,
 		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"ok","model":"gemini-4-neon-xhigh"}`)
 	check("agy reply", m, e, "gemini-4-neon", "xhigh")
-	m, e = run("agy", "PreInvocation", ainput, strings.Replace(set, "Gemini 4 Neon (High)", "Orchestrator (Neon)", 1))
-	check("agy label without effort", m, e, "Orchestrator (Neon)", "")
 	m, e = run("agy", "PreInvocation", strings.Replace(ainput, `"invocationNum"`, `"modelName":"gemini-4-carbon-low","invocationNum"`, 1), set)
 	check("agy modelName", m, e, "gemini-4-carbon", "low")
 

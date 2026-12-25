@@ -80,14 +80,16 @@ yourself, make it executable and run `./<file> self-update --install` and `./<fi
 `simpleterm-hook setup` connects every coding agent that is on this host. It puts files of its own, with
 SimpleTerm's name, where the agent reads its user's hooks, and edits none of yours:
 
-| Agent | What is put there | From version |
-|---|---|---|
-| Claude Code | `~/.claude/skills/simpleterm/` (`hooks/hooks.json`, `.claude-plugin/plugin.json`) | 2.1.157 |
-| Codex | the plugin `simpleterm@simpleterm`, by Codex's own `plugin` commands, from `~/.simpleterm/codex/` | hooks: see below |
-| GitHub Copilot CLI | `~/.copilot/hooks/simpleterm.json` | 0.0.422 |
-| Antigravity CLI | `~/.gemini/config/plugins/simpleterm-antigravity/` | |
-| Grok Build | `~/.grok/hooks/simpleterm.json` | |
-| OpenCode | `~/.config/opencode/plugins/simpleterm/` | 2.0 |
+| Agent | What is put there |
+|---|---|
+| Claude Code | `~/.claude/skills/simpleterm/` (`hooks/hooks.json`, `.claude-plugin/plugin.json`) |
+| Codex | the plugin `simpleterm@simpleterm`, by Codex's own `plugin` commands, from `~/.simpleterm/codex/` |
+| GitHub Copilot CLI | `~/.copilot/hooks/simpleterm.json` |
+| Antigravity CLI | `~/.gemini/config/plugins/simpleterm-antigravity/` |
+| Grok Build | `~/.grok/hooks/simpleterm.json` |
+| OpenCode 2.x | `~/.config/opencode/plugins/simpleterm/` |
+
+It is written for the versions of today: keep your agents up to date. `setup` asks none for its version.
 
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `GROK_HOME` and `XDG_CONFIG_HOME` (OpenCode) move the agent's folder;
 `status`, a later `setup` and `remove` find it again without the variable. An agent that is open
@@ -230,10 +232,10 @@ app.
 | Claude `PreToolUse` `AskUserQuestion`, `Notification` (idle, elicitation, input needed) | `question` (one per question: the `PermissionRequest` of the same question goes first, the `PreToolUse` one only when none came within `ask_delay`; `idle_prompt` once, for a turn whose end no hook told, such as Esc while the model writes, and to the SSH tunnel only: none after a `/model` or `/effort` of a session without a turn) | waiting (idle keeps done; `agent_needs_input`, another session's, leaves the badge) |
 | Claude `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` | none (context, see below) | running |
 | Claude `Stop` / `StopFailure` | `done` (sent 3 s later on Claude Code, see below; none for a subagent's own `Stop`, with `agent_id`) / `error` or `auth` | done / error (a login error too) |
-| Claude `Stop` with `background_tasks` in flight | none (and no idle question until the next turn), unless the last message asks you something (`question`), only services or tasks that ran before your prompt are left (`done`) | background (+ `bg_working`, see below); waiting (+ `bg_question`) for a question |
+| Claude `Stop` with `background_tasks` in flight | none (and no idle question until the next turn), unless its last message ends with a question mark (`question`), or only servers or tasks that ran before your prompt are left (`done`) | background (+ `bg_working`, see below); waiting (+ `bg_question`) for a question |
 | Claude `Stop` with `session_crons` set, turn started by a schedule | none (a question: `question`) | background, `scheduled: <schedule>` |
 | Claude `Stop` with no schedule left, turn started by a schedule | `done` to the SSH tunnel only, at once (the app lists it without an alert); one that ends asking you something is a plain `done` | `done_scheduled` (`done` when it asks) |
-| Claude `PostToolUseFailure` with `is_interrupt` (Esc; not for a subagent's tool, `agent_id` set) | none | idle |
+| Claude `Interrupt` (Esc, also before the first word), `PostToolUseFailure` with `is_interrupt` (not for a subagent's tool, `agent_id` set) | `state` `idle` (`turn.end: interrupt`; SSH tunnel only) | idle |
 | Claude `SessionStart` (not of a compaction) | `state` `idle` with the model the session starts on (SSH tunnel only) | none |
 | Claude `PostModelSwitch` | none (the new model with the context, or alone in a `usage` report, also with `usage=0`; SSH tunnel only) | none |
 | Claude `PostCompact` | none (context) | none |
@@ -242,6 +244,7 @@ app.
 | Codex `Stop` | `done`, none while a `/goal` is active; a `question` (plan) when the turn ended on "Implement this plan?" | none |
 | Codex `UserPromptSubmit`, `PreToolUse`, `PostToolUse` | none (session records; `state` `running`) | none |
 | Codex `PostModelRequest` (after every model request; any but `failed` ends the hook at once) | `error` (`auth` for a refused sign-in) when the turn ends on one: from the turn's first failed request the hook reads the turn's lines in the rollout (`transcript_path`, its last MiB) for 120 s at most, and the turn's `task_complete` with an `error` is one event. Nothing when a retry fixed it | none |
+| Codex' record says that the turn was stopped (Esc: `turn_aborted`), read once a second while the turn runs, and through those that a `/goal` starts | `state` `idle` (`turn.end: interrupt`; SSH tunnel only) | none |
 | Codex `SessionStart` (resumed or forked session), `PostCompact` | none (context) | none |
 | Codex `SubagentStart`, `SubagentStop` | `sub_start`, `sub_stop` (SSH tunnel only) | none |
 | Codex `SessionEnd` | `state` `ended` (SSH tunnel only) and the session record's `.ended`. Codex runs it when it exits normally (`/quit`, Ctrl+D, Ctrl+C, the end of `codex exec`), not when killed by a signal (an SSH drop); by default (its shared daemon) only when the conversation is closed there, about 30 minutes later, or the daemon stops. It gives the hook 3 seconds at most | none |
@@ -252,7 +255,7 @@ app.
 | agy `PreInvocation` (the first of a turn, `invocationNum` 0) | `state` `running` (SSH tunnel only) | none |
 | agy `Stop` (fully idle) | `done` or `error` (`auth` for a refused sign-in); after a plan for review a `question` (plan) | none |
 | agy `Stop` (not fully idle: a background command or a schedule left) | `state` `background` or `scheduled` (SSH tunnel only) | none |
-| Grok `Notification` `permission_prompt` (also "Plan approval requested"), `elicitation_dialog`, `idle_prompt` | `question`, with what is asked from the `PreToolUse` before it (`idle_prompt` once, for a turn whose end no hook told, and to the SSH tunnel only) | none |
+| Grok `Notification` `permission_prompt` (a plan's review while its call of `exit_plan_mode` is open), `elicitation_dialog`, `idle_prompt` | `question`, with what is asked from the `PreToolUse` before it (`idle_prompt` once, for a turn whose end no hook told, and to the SSH tunnel only) | none |
 | Grok `SessionStart` | `state` `idle` with the model the session starts on (SSH tunnel only) | none |
 | Grok `SessionEnd`, `SubagentStart`, `SubagentStop` | `state` (SSH tunnel only) | none |
 | Grok `Stop` (`end_turn`) / `StopFailure` | `done` (none with `backgroundTasks` or `sessionCrons`, same rules as Claude) / `error` or `auth` | none |
@@ -262,7 +265,7 @@ app.
 | OpenCode turn interrupted (Esc: `session.execution.interrupted` of the session itself; the plugin runs the hook with `StopCancelled`) | `state` `idle` (`turn.end: interrupt`), as Claude Code's Esc; no `done` | none |
 | OpenCode child session started / ended | `sub_start`, `sub_stop` (SSH tunnel only) | none |
 | OpenCode 2.x input form | `question` | none |
-| Copilot `notification` (permission prompt, question) | `question` (an alert) | none |
+| Copilot `notification` (permission prompt, question) | `question` (an alert), with what is asked from its request in the session's `events.jsonl` | none |
 | Copilot `preToolUse` `exit_plan_mode` | `question` (plan) | none |
 | Copilot `agentStop` | `done` (none while background shells or subagents run, as for Claude Code; after a turn a `/every` or `/after` schedule started, none while a schedule is left, and the last one to the SSH tunnel only); a subagent's own stop: `state` `sub_stop` | none |
 | Copilot `errorOccurred` of a model call (every try) | none at once; from the turn's first one the hook reads Copilot's own record (`<COPILOT_HOME or ~/.copilot>/session-state/<sessionId>/events.jsonl`) from the turn's `user.message` for 120 s at most, and the turn's `session.error` (its `originatingMessageId` is that message's id) is one `error` (`auth` for a refused sign-in). Nothing when a retry fixed it | none |
@@ -323,89 +326,45 @@ Codex's background terminals and subagents do not wake it,
 so its `Stop` is done then; a `/goal` does (Codex starts each next turn itself), so no `done` while
 the rollout's last `thread_goal_updated` is `active` and no `update_goal` call followed it, unless
 no next turn starts within `codex_goal_check` seconds (default 5: a goal can also end blocked, on
-a limit or by `/goal clear` without a trace in the rollout). Only work that reports back holds
-`done` back for good (subagent, workflow, cloud session, MCP task). With only work that may run
-for good left (shell, monitor, idle teammate, or agy's `fullyIdle: false`), `done` comes once after
-`bg_done_after` seconds (default 600) of the same pause, saying what still runs. Claude Code's own
+a limit or by `/goal clear` without a trace in the rollout). Whatever else is
+left wakes the agent again by itself, a shell command as well as a subagent, a workflow, a monitor or a
+teammate that works: no `done` comes for such a pause, however long it takes, and the app's list says that the agent
+waits and for what. A teammate that has gone idle (`isActive` in the team's file) wakes nobody and is not
+counted. Claude Code's own
 housekeeping (dream, auto-mode scan, memory import or save) is not counted.
 
-Four more rules decide, at a `Stop` that still lists background work or schedules, whether you are
+More rules decide, at a `Stop` that still lists background work or schedules, whether you are
 told (Claude Code and Grok Build; Codex's background work does not wake it, so none of this applies
 there):
 
 - **A question while waiting.** If the last message of the turn (`last_assistant_message`, Grok
-  `lastAssistantMessage`) asks you something, you get a `question` alert with that text and the
-  badge says `waiting`, because the agent will not go on before you answer. The last two sentences
-  count (fenced code left out): one ending in `?` or a full-width `?`, a Korean request or
-  question ending (`...까요`, `...하시겠습니까`, `...주세요`, `...주시겠어요`, `...나요`, and the
-  like), or an English ask (`Should I`, `Shall I`, `Would you like`, `Do you want`, `Let me know which` or `whether`,
-  `Want me to`, `Please confirm`). It is a reading of text, not a protocol, so a wrong guess costs
-  one extra alert. The word lists are in `internal/text/asks.go`. Claude Code
-  2.1.295+ gets `simpleterm:state=bg_question <the question>` instead of `bg_working`; the next
-  turn writes `bg_clear`. The idle question 60 s later stays suppressed.
-- **Services are not waited for.** A background shell is a service when its command is a known
-  one, at the command position. When in doubt it is not: a wrong "service" ends the turn early and
-  sends a second `done` later, while a missed one only delays the `done` to `bg_done_after`. The
-  rules (`internal/text/service.go`):
-  - The command is cut at `;`, `&&`, `||`, `&` and line breaks; only the **last** element counts
-    (`cd web && npm run dev` and `npm run dev &` are services, `npm run dev & npx wait-on ... && npx
-    playwright test` is not), and any command of its `|` pipeline may be the service, unless the
-    last command of the pipeline can end it (`head`, `grep -q|-l|-m N`: `tail -f x | grep -m1 ready`
-    ends once `tail` writes again and dies of SIGPIPE, not at the match; measured, so this is a guess
-    towards "not a service").
-    One pass over the text drops comments (a `#` that starts a word, outside quotes, to the end of the
-    line: `npm run build  # then: preview & serve`), heredoc bodies and the inside of `"..."`, `'...'`
-    and `$'...'`, and joins backslash line continuations (`git commit -m "npm run dev"`, `sh -c
-    "..."` are not services). `\u00XX` escapes in the JSON are decoded for 0x20-0x7F (Go writes `&` as `\u0026`). A
-    command over 64 KiB is not looked at (not a service). Heredoc operators count only with a
-    delimiter that starts with a letter or `_` (or a quoted one), so `$((1<<3))` and `(( n <<= 1 ))`
-    are not heredocs; `"$(cat <<'EOF' ... EOF)"` bodies are dropped too.
-  - Leading `VAR=val` words and the launchers `npx`, `bunx`, `pnpm exec|dlx`, `yarn dlx`, `uv|poetry
-    run`, `bundle exec`, `env`, `nohup`, `exec`, `sudo` are skipped (an option we cannot read gives up).
-    Between the tool and its subcommand only options are allowed: ones that take a value
-    (`--filter -F -C --cwd --prefix --dir -p --project --workspace -w --app --namespace -n
-    --context --kubeconfig -f --file --env-file --project-name --profile --port --host --config -c
-    --mode -m --base --logLevel -l --outDir`), a few flags without one (`-r --recursive -s --silent
-    -q --quiet --if-present --workspaces -ws --include-workspace-root --stream --parallel --no-bail
-    --open --force --strictPort --debug --verbose -v --no-color --offline --prefer-offline
-    --ignore-scripts -A`), `--name=value`, and `run`; any other option gives up. Words after a lone
-    `--` belong to another command; tools that run a script (`node`, `python`, `tsx`) stop at it.
-  - Package managers `npm|pnpm|yarn|bun [run]` `dev|start|serve|preview|watch`, also `dev:web`
-    style names, `pnpm --filter web dev`, `yarn workspace web dev`, `bun --watch|--hot`; a name whose
-    suffix is a finite task (`setup migrate migration db seed build init prepare install reset
-    clean test lint check generate gen codegen deploy publish release typecheck format once`: `dev:setup`,
-    `start:db`) is a job, not a server.
-    Likewise `turbo [run] dev`, `nx serve|dev|start` and `nx run proj:serve`, `next dev|start`, `ng
-    serve`, `astro|nuxt dev|preview`, `expo start`, `storybook dev|start`, `browser-sync start`,
-    `vite` (also `vite --host`; not `vite build|optimize`), `parcel <entry>|serve|watch` (not `parcel
-    build`; the Parcel CLI docs: `parcel <entry>` is `serve`, `watch` keeps running), `vitest -w|--watch|dev|watch` (a plain `vitest` runs once under
-    an agent), `webpack serve|server|s|watch|w`, `webpack-dev-server`, `live-server`.
-  - `nodemon`, `uvicorn`, `gunicorn`, `python -m http.server|uvicorn|gunicorn|flask run`, `manage.py
-    runserver`, `rails s` (not with `-d`), `flask run`, `php artisan serve`, `hugo server|serve`, `jekyll
-    serve`, `serve`, `http-server`, `node --watch`, `deno run --watch`.
-  - `docker compose up` / `docker-compose up` unless it ends by itself (`-d`, `--detach`, `--wait`,
-    `--abort-on-container-exit|failure`, `--exit-code-from`, `--no-start`, `--dry-run`), `docker|
-    kubectl logs -f` (not for a `job/`), `kubectl port-forward`, `kubectl get ... -w`, `tail -f|-F|
-    --follow` (not with `--pid`), `journalctl -f`, `watch` (not with `-g`/`-e`).
-  - Watchers by their own flag: `tsc|webpack|rollup|swc|mocha|sass -w|--watch` (`-w` is the short form of
-    `--watch` in Dart Sass), `tailwindcss -w`, `esbuild --watch`, `jest --watch|--watchAll`, `cargo watch`, `tsx watch`, `watchexec`.
-
-  `-w` counts only for those tools (`make -w`, `curl -w`, `docker exec -w`, `jest -w` (that is
-  `--maxWorkers`), `kubectl rollout status -w` are not services), and so are not `--watch=false`,
-  `pnpm prisma migrate dev`, `pnpm sst deploy --stage dev`, `nx build web -c dev`, `npm install
-  vite`, `npm i -g http-server`. When only such shells (and the agent's housekeeping) are left, `done`
-  goes at once, ending with `(still running in the background: <task>)`, instead of after
-  `bg_done_after`; other shells keep the `bg_done_after` wait.
+  `lastAssistantMessage`) ends with a question mark, you get a `question` alert with that text and the
+  badge says `waiting`. The last sentence ends with `?` or a full-width `？`; code and table rows are left
+  out. The mark alone counts, no word of any language: "tell me if you need more" asks nothing, nor does a
+  question with one more sentence after it. Claude Code 2.1.295+ gets `simpleterm:state=bg_question <the question>` instead of
+  `bg_working`; the next turn writes `bg_clear`. The idle question 60 s later stays suppressed.
+- **A server is not waited for.** It never ends, so nothing wakes the agent, and the turn is over: `done`,
+  ending with `(still running in the background: <task>)`. A command is a server by its state, never by its
+  words: one of its processes listens on a TCP port outside the range from which the system hands ports out
+  (a test run's own servers take theirs there), and between two looks no process of it was new and
+  all of them together used less than 5 % of a processor (a test run that rests over two looks on such a port is taken for one). The looks are at the turn's end and 10, 20, 40, 80 seconds and 3, 6 and 10 minutes
+  later, so the first `done` comes about ten seconds late; at a later turn's end the server is known, and
+  `done` goes at once. The processes are found by the file the command's output goes to (Claude Code tells it
+  when the command starts), by the shell's process id (OpenCode 2.x, Grok Build 2.x) or as the agent's own children that lead
+  a group (Antigravity CLI and Copilot CLI, which name no process).
+  Linux and macOS only: elsewhere, and for a watcher that holds no port (`tsc --watch`, `tail -f`), the pause goes on until you
+  or the agent start the next turn.
 - **Your own prompt is answered.** At every `Stop` the hook records the ids of the tasks running.
   When you typed the prompt that started the turn and every task still running was already running
   before it, the turn is a report: `done`, with the same `(still running in the background: ...)`
   ending. A task started by that turn keeps it waiting. Turns the agent starts itself (a task's
   report, a schedule) always wait. Who started the turn: Claude Code puts it in
   `UserPromptSubmit` `source` (`user` and `sdk` are people; `system`, `loop_wakeup`,
-  `schedule_wakeup`, `poll_event` are not; found in the 2.1.316 binary). Version 2.1.316 itself
-  sends no `source`, so there a `<task-notification>` or `<agent-message>` prompt, the `/loop`
-  sentinel, or a prompt equal to one listed in the last `Stop`'s `session_crons` marks a turn the
-  agent started; every other prompt is yours. Grok Build has no such field: a prompt id that
+  `schedule_wakeup`, `poll_event` are not; found in the 2.1.316 binary). Where
+  it sends none (2.1.316 to 2.1.358), the record says at the turn's end who gave the prompt
+  (`origin.kind`: `human`, `task-notification`); until then, and for a schedule or another agent, a
+  `<task-notification>` or `<agent-message>` prompt, the `/loop` sentinel, or a prompt equal to one
+  listed in the last `Stop`'s `session_crons` marks a turn the agent started; every other prompt is yours. Grok Build has no such field: a prompt id that
   starts with `task-completed-`, `bash-completed-`, `monitor-completed-`, `subagent-completed-`,
   `workflow-completed-`, `parent-agent-message-`, `parent-message-`, `notifications-`,
   `goal-summary-`, `goal-classifier-nudge-`, `plan-resume-` or `scheduler-fired-` marks one (read
@@ -913,10 +872,9 @@ the app sends only the keys it changes and never the file's bytes. Each key is o
 [Configuration](#configuration), its value what the app
 writes: `usage` `0` or `1`, a word key `on` or `off`, seconds without leading zeros within the app's range
 (`claude_wait`, `codex_wait`, `opencode_wait` 0-540, `agy_wait` 0-110, the others 0-86400). `poll_wait` is no
-key since 0.19.0 (`invalid-key`): a long poll is 25 seconds, and a line of it stays as any line the hooks do not read.
+key since 0.19.0 and `bg_done_after` none since 0.21.1 (`invalid-key`): a line of them stays as any line the hooks do not read.
 The keys change one after another in the order of the program's key table (`usage`, `usage_ask`,
-`claude_wait`, `codex_wait`, `opencode_wait`, `agy_wait`, `bg_done_after`,
-`codex_goal_check`, `done_delay`, `ask_delay`, `relay_cooldown`), all or none, as the app's rules say
+`claude_wait`, `codex_wait`, `opencode_wait`, `agy_wait`, `codex_goal_check`, `done_delay`, `ask_delay`, `relay_cooldown`), all or none, as the app's rules say
 (SimpleTerm `if/hook-conf-file#writing`, its write vectors W1-W26 in
 [tests/fixtures/conf/write-vectors.json](tests/fixtures/conf/write-vectors.json)): a key's first line in
 the first 4096 bytes (the part the hooks read) becomes `key=value` with an LF, a comment on it moving to a
@@ -934,7 +892,7 @@ our hooks, or all hooks, off in the agent: `setup` writes nothing there and asks
 `unknown` (its files could not be read). With `on`, `why` is absent or `partly-off` (some of our hooks are turned off in
 Codex or Grok Build). With `off` it is absent, or `taken-out`: all of ours was there and the user took it out of the agent;
 `setup --if-on` leaves it so, and `setup` puts it back. With the others it is what keeps the agent from `on`: `incomplete`, `not-approved` (Codex does not run our hooks),
-`no-command` (its command was not found, also not by the user's own shell), `command-failed`, `agent-too-old`,
+`no-command` (its command was not found, also not by the user's own shell), `command-failed`,
 `not-ours` (something of the user's is at our path or has our name: it is left alone), `old-plugin`, a word of **Errors** (`permission`, `no-space`,
 `read-only`, `symlink`, `not-a-file`, `not-own`). An agent with more than one folder on record is `on` when it is in each.
 `setup` and `remove` do every agent they can and exit 1 when one is left; a run that broke off is mended by the next,
@@ -1156,7 +1114,7 @@ followed to the end. The version comes from the path of a native install, else f
 | Agent | What it runs | What comes back |
 |---|---|---|
 | Claude Code | `claude -p --input-format stream-json --output-format stream-json --verbose --safe-mode --strict-mcp-config --no-session-persistence --include-hook-events` with one `get_usage` control request | 5-hour, 7-day and per-model 7-day windows, plan |
-| Codex | `codex app-server`: `initialize`, `account/rateLimits/read` | each limit id's primary and secondary window, plan |
+| Codex | `codex app-server`: `initialize`, `account/read`, `account/rateLimits/read` | each limit id's primary and secondary window, plan |
 | Antigravity CLI | `agy usage --json`, with the commands that open a browser replaced by ones that fail | the 5-hour and weekly window of each model group |
 
 **Tokens.** The versions measured made no model request in an ask: Claude Code 2.1.316 and 2.1.317 (22
@@ -1236,7 +1194,6 @@ opencode_wait=540 # the same for OpenCode
 agy_wait=0        # the same for Antigravity (commands, file writes and edits, reads outside the workspace, MCP calls); 0 (off) by default, at most 110
 usage=1           # 0: send no context or rate limits
 usage_ask=on      # off: never ask an agent for its limits
-bg_done_after=600 # a pause with only shells/monitors left: done after this many seconds; 0: never
 codex_goal_check=5 # seconds to wait for a Codex /goal's next turn before sending done
 done_delay=3      # seconds a done waits for a newer event of the session (another Stop hook); 0: at once (default 3 on Claude Code and Grok Build, 0 on the others)
 ask_delay=2       # seconds a Claude Code question from PreToolUse waits for its PermissionRequest (the answerable one)
@@ -1424,44 +1381,27 @@ Windows: which tab looks at a tmux, herdr or Zellij pane, and the watch on the C
   only counted; OpenCode 2.x is always `c` `daemon`; and after `su -`, `env -i` or in a shell the app's
   line could not reach, the marker is gone and the app falls back to its older rules. The clients
   of a tmux session group's other sessions are not counted. SimpleTerm `if/hook-tab-identity#cut-env`.
-- **Background work that never ends.** A dev server the table of services does not know, or
-  another endless job left in the background, never wakes the agent: `done` comes only after
-  `bg_done_after` (default 10 minutes), and the badge stays `background` until the next turn
-  (a turn you type while it still runs is `done` at once). This holds on OpenCode 2.x too: an
-  open shell no longer blocks the dones of later turns. Known services (`npm run dev`,
-  `tail -f`, ...) get their `done` at once.
-- **Watch modes that read stdin.** `esbuild --watch` ends when stdin is closed (esbuild's docs);
-  `--watch=forever` keeps it running. Both count as services here. A background shell started
-  without `=forever` and with stdin closed ends by itself, which wakes the agent as any finished
-  task does. `tailwindcss --watch` may behave the same (not measured).
-- **Comments.** A `#` right after `$(...)` or after an escaped space is read as an ordinary
-  character (not a comment), and a `#` that starts a word inside `$(...)` as a comment start; at
-  worst the rest of the line is dropped or kept wrongly, which misses a service (a later `done`)
-  rather than invents one.
+- **Background work that never ends and holds no port.** A watcher (`tsc --watch`, `tail -f`), a server in a
+  container (`docker compose up`: Docker's own process holds the port), one that computes all the time and,
+  on Windows, any server cannot be told from work the agent waits for: no `done` comes for that turn, and
+  the badge stays `background` until the next one (a turn you type while it still runs is `done` at
+  once).
 - **A turn that ends with a question is a `done`.** Its `done` carries the question (the last
   message) and no `question` follows when Claude Code's `idle_prompt` comes 60 s later, so the
   alert does not change into "response needed". The lock-screen reply action that the old 60 s
   `question` push offered is gone for these turns: type the follow-up in the app or the terminal.
   The same holds at a `Stop` that lists only services or tasks that ran before your prompt (the
-  `done` carries the question). Only where the agent still waits for work it started (not a
-  service, not older than your prompt) the question is sent as a `question` (see above).
-- **Questions are read from text.** Whether the last message asks something is a guess from its
-  last two sentences (see above); a question phrased in another way is read wrongly now and then. A report that
-  ends with a sign-off such as `Let me know if you need anything else` or `If you want me to ...`, a
-  wait or FYI request (`기다려 주세요`, `참고해 주시기 바랍니다`, `양해 부탁드립니다`: the word before the
-  ending starts with 기다, 참고, 참조, 양해, 이해, 감안 or 유의; `참고해서 결정해 주세요` still asks), or a
-  `?` inside inline code or a table row is not read as a question. Trade-off: any sentence with
-  `if you want me to` is read as an offer, not a question, so `If you want me to continue, say
-  so` stays quiet while `Do you want me to continue?` asks.
+  `done` carries the question). Only where the agent still waits for work it started (not a server,
+  not older than your prompt) the question is sent as a `question` (see above).
+- **A question without its mark is not one.** No agent tells by a field that a turn ended with a question
+  to you, so the mark at the end is the only sign. "Tell me which one you want." ends the turn as any
+  other text; what an agent asks with its own tool (`AskUserQuestion`, `ask_user` and the like) is always told.
 - **Scheduled turns before Claude Code sends `UserPromptSubmit` `source`.** 2.1.316 sends none;
   a turn started by a schedule is recognised by its prompt (equal to one of the last `Stop`'s
   `session_crons`) and a typed prompt equal to a scheduled one counts as scheduled.
 - **Grok's own OSC 7501.** Grok Build reports `done` through OSC 7501 while background work runs,
   and a Grok hook cannot write to the terminal, so the SimpleTerm tab still alerts then (the
   pushed alert does not).
-- **Codex `notify` program.** The plugin uses Codex's `Stop` hook. A `notify` program you set
-  yourself (`simpleterm-hook hook codex-notify`) also runs for every subagent turn and every `/goal`
-  turn and sends `done` for each.
 
 ## Layout
 

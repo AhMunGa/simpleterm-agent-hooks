@@ -555,7 +555,7 @@ func (d *detector) run() {
 	if d.in.Script {
 		org = d.origin().Agent
 	}
-	if (d.in.Agent == "codex" || d.in.Agent == "codex-notify" || org == "codex") && d.codex() {
+	if (d.in.Agent == "codex" || org == "codex") && d.codex() {
 		return
 	}
 	// Rule 1 too: another agent's host shared by several tabs. Its marker and its

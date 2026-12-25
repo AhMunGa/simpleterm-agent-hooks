@@ -17,8 +17,10 @@ import (
 type bgTask struct {
 	K                   int // its place in the event's list
 	ID, Type, Desc, Cmd string
-	Finite              bool // it ends and reports back (a subagent, a workflow)
-	Svc                 bool // a shell whose command is a service: nothing the agent waits for
+	Pid                 int    // its process, where the agent tells it
+	Host                int    // the agent's, where nothing says which of its children it is (hosted)
+	File                string // where its output goes
+	Svc                 bool   // a command that serves (serves.go): it never ends, so the agent does not wait for it
 }
 
 type cronList struct {
@@ -101,6 +103,11 @@ func (h *Hook) noteTool() {
 
 func (h *Hook) noteTurn() {
 	_ = sys.Restart(h.run(h.Sid+".res"), itoa(time.Now().Unix())+" turn -\n")
+	h.pauseOver()
+}
+
+// pauseOver takes the pause away that the last Stop left.
+func (h *Hook) pauseOver() {
 	for _, e := range [...]string{".goal", ".bg"} {
 		_ = sys.Remove(h.run(h.Sid + e))
 	}
@@ -205,7 +212,7 @@ func (h *Hook) startedUsual() (report string) {
 
 // turnMark writes <session>.turn: line 1 who started this turn, 2 the ids of the
 // background tasks that already ran, 3 the schedule the prompt names, 4 open until the
-// turn ends, 5 the id of the prompt that started it. A report prompt that comes while
+// turn ends (turnShut), 5 the id of the prompt that started it. A report prompt that comes while
 // the turn is open does not start one, where the agent says so (joins).
 func (h *Hook) turnMark() {
 	f, id := h.run(h.Sid+".turn"), ""
@@ -219,10 +226,19 @@ func (h *Hook) turnMark() {
 }
 
 // turnClose: the turn is over; the mark loses its open line and keeps the turn's id.
-func (h *Hook) turnClose() {
+func (h *Hook) turnClose() { h.turnShut("") }
+
+// turnShut writes line 4 of the mark: "" for a turn that ended, "cut" for one that Esc did, "open" for one that goes on. That
+// one's id is this event's; Grok Build's tools name none, and a turn that a report wakes there has another than the last, with
+// no prompt that tells it [measured 2.0.25].
+func (h *Hook) turnShut(how string) {
 	f := h.run(h.Sid + ".turn")
 	if s, err := sys.Head(f, 65536); err == nil {
-		_ = sys.Write(f, sys.LineOf(s, 1)+"\n"+sys.LineOf(s, 2)+"\n"+sys.LineOf(s, 3)+"\n\n"+sys.LineOf(s, 5)+"\n")
+		id := sys.LineOf(s, 5)
+		if how == "open" && !wire.IsID(h.Tid) {
+			id = ""
+		}
+		_ = sys.Write(f, sys.LineOf(s, 1)+"\n"+sys.LineOf(s, 2)+"\n"+sys.LineOf(s, 3)+"\n"+how+"\n"+id+"\n")
 	}
 }
 
@@ -278,6 +294,7 @@ func (h *Hook) turnParams(end, asks string, late bool) []wire.Param {
 		}
 	}
 	ps = at(at(at(at(ps, "bgp", bg), "cronp", cron), "prev", strings.Join(h.PrevIDs, " ")), "svc", strings.Join(svc, " "))
+	ps = at(ps, "resting", strings.Join(h.Resting, " "))
 	if h.Crons.N > 0 {
 		for k, n := range h.Crons.Next {
 			ps = at(ps, "next."+strconv.Itoa(k), itoa(n))
@@ -319,7 +336,7 @@ func zone() (string, int) {
 }
 
 // bgSummary is the first counted task (or, with only schedules, the first one) as a
-// short line. Services are left out of the name and the number while other work runs
+// short line. Servers are left out of the name and the number while other work runs
 // (AhMunGa/simple-term#381).
 func (h *Hook) bgSummary() string {
 	if len(h.BG) == 0 {
@@ -364,10 +381,10 @@ func (h *Hook) bgSummary() string {
 }
 
 // bgPause: the turn ended and the agent waits for background work or a schedule. Not
-// done: the state says background (or scheduled), unless the last message asks the user
-// something: then the user is told, as question. <session>.bg holds meanwhile: line 1
-// the state's message, 2 screen when the screen value went out, 3 the pause's token, 4
-// ask.
+// done: the state says background (or scheduled), unless the last message ends with a
+// question mark (ask): then the user is told, as question. <session>.bg holds meanwhile:
+// line 1 the state's message, 2 screen when the screen value went out, 3 the pause's token,
+// 4 ask.
 func (h *Hook) bgPause(ask bool) {
 	sum := h.bgSummary()
 	msg, flag, mark := sum, "", ""
@@ -386,7 +403,7 @@ func (h *Hook) bgPause(ask bool) {
 	}
 	if ask {
 		h.MsgF = h.Last
-		h.prep(h.turnParams("background", "true", false))
+		h.prep(byForm, h.turnParams("background", "true", false))
 		h.send("question", h.Rid, "all", "", "")
 		h.turnEnded()
 		h.printState("waiting", h.Last)
@@ -399,27 +416,7 @@ func (h *Hook) bgPause(ask bool) {
 	token := h.Rid
 	h.printState("background", sum)
 	h.sendState(end, h.turnParams(end, h.Asks, false))
-	finite := false
-	for _, t := range h.BG {
-		finite = finite || t.Finite
-	}
-	if len(h.BG) > 0 && !finite {
-		h.bgLater(token, sum)
-	}
-}
-
-// bgLater: only work that may run for good is left: it may never wake the agent. After
-// bg_done_after seconds of the same pause, done goes once, saying what still runs.
-func (h *Hook) bgLater(token, what string) {
-	w := h.confSecs("bg_done_after")
-	if len(h.Links) == 0 || w <= 0 {
-		return
-	}
-	c := h.fork()
-	c.MsgF, c.NoMsg = c.doneMsg(what), false
-	c.prep(c.turnParams("done", c.Asks, true))
-	c.later(Job{Kind: "bgdone", N: w, A: []string{token}})
-	h.adopt(c)
+	h.lookForServers(token)
 }
 
 // doneMsg is the last message and what still runs: the suffix is kept whole and the
@@ -447,14 +444,10 @@ func (h *Hook) doneLater() {
 	h.later(Job{Kind: "done", N: w, A: []string{h.Rid}})
 }
 
-// lateDone is the child's side of doneLater and bgLater: the event is made then (a link refuses events more
+// lateDone is the child's side of doneLater: the event is made then (a link refuses events more
 // than 5 minutes old).
 func (h *Hook) lateDone(j *Job) {
-	f, line := h.run(h.Sid+".pend"), 1
-	if j.Kind == "bgdone" {
-		f, line = h.run(h.Sid+".bg"), 3
-	}
-	h.doneUnless(j, f, line, func() bool { return false })
+	h.doneUnless(j, h.run(h.Sid+".pend"), 1, func() bool { return false })
 }
 
 // doneUnless sends the done of job j when its time is over, unless its mark (line of file f) went before or
@@ -476,7 +469,7 @@ func (h *Hook) stopDone(what string) {
 	if h.StopAct {
 		h.XFlags = ",\"stop_hook_active\":true"
 	}
-	h.prep(h.turnParams("done", h.Asks, false))
+	h.prep(byForm, h.turnParams("done", h.Asks, false))
 	st := "done"
 	if h.turnBy() == "schedule" && h.Asks != "true" {
 		// The last turn a schedule started, not one that ended asking: no alert anywhere
@@ -531,9 +524,9 @@ func writeOrRemove(f, s string) {
 
 // stopFlow decides whether a Stop is done, or not yet. Not done while the agent waits
 // for work it started or for a schedule, unless a person typed this turn and only work
-// that ran before it is left, only services are left, or the last message asks the user
-// something. A turn a schedule started while a schedule is still set stays quiet; the
-// Stop that finds the schedule gone is the done (if/hook-events-background#background).
+// that ran before it is left, or only servers are left (serves.go). Its last message may ask all the same
+// (bgPause). A turn a schedule started while a schedule is still set stays quiet; the Stop that finds the schedule gone is the done
+// (if/hook-events-background#background).
 func (h *Hook) stopFlow() {
 	mark, _ := sys.Head(h.run(h.Sid+".turn"), 65536)
 	h.TurnBy, h.PrevIDs = sys.LineOf(mark, 1), strings.Fields(sys.LineOf(mark, 2))
@@ -548,13 +541,12 @@ func (h *Hook) stopFlow() {
 	user := h.TurnBy == "" || h.TurnBy == "user"
 	writeOrRemove(h.run(h.Sid+".cronids"), strings.Join(h.Crons.IDs, " "))
 	var ids []string
-	old, services := len(h.BG) > 0, true
+	old := len(h.BG) > 0
 	for _, t := range h.BG {
 		if t.ID != "" {
 			ids = append(ids, t.ID)
 		}
 		old = old && t.ID != "" && has(h.PrevIDs, t.ID)
-		services = services && t.Svc
 	}
 	_ = sys.Write(h.run(h.Sid+".stopids"), strings.Join(ids, " ")+"\n")
 	sums := ""
@@ -576,7 +568,7 @@ func (h *Hook) stopFlow() {
 		user && (n == 0 || old),
 		// Only a turn a schedule started waits for the schedule.
 		n == 0 && h.TurnBy != "schedule",
-		n > 0 && services && (h.Crons.N == 0 || h.TurnBy != "schedule"):
+		n > 0 && h.onlyServers() && (h.Crons.N == 0 || h.TurnBy != "schedule"):
 		h.stopDone(what)
 		return
 	}
@@ -594,11 +586,4 @@ func (h *Hook) turnOther() bool {
 	}
 	t := sys.Line(h.run(h.Sid+".turn"), 5)
 	return t != "" && t != h.Tid
-}
-
-// titleReply: the Stop of a hidden turn that names the thread (Codex) is no turn end. For
-// Claude Code there is no evidence that one comes, but its Stop is checked too.
-func (h *Hook) titleReply() bool {
-	r := strings.TrimLeft(h.Last, " ")
-	return h.Ev == evStop && h.agent().titles() && (strings.HasPrefix(r, "{\\\"title\\\":") || strings.HasPrefix(r, "{\"title\":"))
 }

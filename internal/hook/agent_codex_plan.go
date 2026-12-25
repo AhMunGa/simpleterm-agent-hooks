@@ -43,8 +43,8 @@ func (h *Hook) planOpen(plan string) {
 	h.later(Job{Kind: "plan", A: []string{h.Rid}})
 }
 
-// planEnd ends a question of a session when nobody did yet.
-func (h *Hook) planEnd(sid, rid, out string) bool {
+// planEnd ends a question of a session when nobody did yet. on: what tells that it is over.
+func (h *Hook) planEnd(on basis, sid, rid, out string) bool {
 	f := h.run("pq." + sid + "." + rid)
 	rec, err := sys.Head(f, 65536)
 	age, _ := sys.Age(f)
@@ -77,7 +77,7 @@ func (h *Hook) planEnd(sid, rid, out string) bool {
 	}
 	h.log("plan-end rid="+rid, "out="+out)
 	c.facts()
-	e := c.resultEvent("req", cleanID(sys.LineOf(rec, 1)), rid, out, "")
+	e := c.resultEvent(on, "req", cleanID(sys.LineOf(rec, 1)), rid, out, "")
 	var to []Addressed
 	for _, w := range h.tunnelWaits(rid) {
 		to = append(to, Addressed{w.file, e})
@@ -101,11 +101,21 @@ func (h *Hook) eachPlan(fn func(sid, rid string)) {
 	}
 }
 
+// planSince is since when a plan question of session id stands, 0 for none.
+func (h *Hook) planSince(id string) (at int64) {
+	h.eachPlan(func(sid, rid string) {
+		if st, err := sys.Stat(h.run("pq." + sid + "." + rid)); err == nil && sid == sidKey(id) {
+			at = st.ModTime().Unix()
+		}
+	})
+	return at
+}
+
 // planMoved: this session went on (terminal) or ended (gone).
 func (h *Hook) planMoved(out string) {
 	h.eachPlan(func(sid, rid string) {
 		if sid == h.Sid {
-			h.planEnd(sid, rid, out)
+			h.planEnd(byForm, sid, rid, out)
 		}
 	})
 }
@@ -147,7 +157,7 @@ func (h *Hook) planApproved() {
 	h.eachPlan(func(sid, rid string) {
 		rec, _ := sys.Head(h.run("pq."+sid+"."+rid), 65536)
 		if sys.LineOf(rec, 2) == fp && sys.LineOf(rec, 3) == h.Cwd {
-			h.planEnd(sid, rid, "terminal")
+			h.planEnd(byForm, sid, rid, "terminal")
 		}
 	})
 }
@@ -247,7 +257,7 @@ func (h *Hook) planWatch(rid string) {
 				// The links as they are now: a tunnel made while the picker was open gets the
 				// end too.
 				h.Links = links.List(h.linkDir(), h.runDir())
-				if h.planEnd(h.Sid, rid, "terminal") {
+				if h.planEnd(byScreen, h.Sid, rid, "terminal") {
 					say("closed")
 				}
 				return

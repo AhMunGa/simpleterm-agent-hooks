@@ -277,7 +277,7 @@ func (h *Hook) sweep(key string) {
 			gone = append(gone, s.file)
 		}
 	}
-	h.over(gone, "gone")
+	h.over(byForm, gone, "gone")
 }
 
 // takeOver starts a process in the place of the one that was killed. A hook that held the request has left
@@ -305,7 +305,7 @@ func (h *Hook) takeOver(s subWait) bool {
 	h.log("follow rid="+now.rid, "anew")
 	c.later(Job{Kind: "follow", A: []string{now.rid}})
 	if held {
-		if to := h.asSession(now.id).results(rec, "window"); len(to) > 0 {
+		if to := h.asSession(now.id).results(byForm, rec, "window"); len(to) > 0 {
 			c.later(Job{Kind: "results", To: to})
 		}
 	}
@@ -376,14 +376,14 @@ func (h *Hook) settleAfter(key, fresh string, gone subGone) {
 	}
 	c := h.asSession(id)
 	if alert != "" {
-		c.over([]string{c.waitFile(alert)}, "terminal")
+		c.over(c.agent().sees(c), []string{c.waitFile(alert)}, "terminal")
 	}
 	if old {
 		h.jobs = append(h.jobs, c.jobs...)
 		return
 	}
 	c.Rid = mine
-	c.prep(nil)
+	c.prep(c.agent().sees(c), nil)
 	c.log("sub-agent waits rid="+mine, "session alert")
 	c.keepAlert(mine, "n")
 	c.alert("question")
@@ -414,7 +414,7 @@ func (h *Hook) subOver(key, alert string) {
 	unlock()
 	if over {
 		c := h.asSession(sys.LineOf(s, 2))
-		c.over([]string{c.waitFile(alert)}, "terminal")
+		c.over(c.agent().sees(c), []string{c.waitFile(alert)}, "terminal")
 		h.jobs = append(h.jobs, c.jobs...)
 	}
 }
@@ -438,7 +438,7 @@ func (h *Hook) subsEnd() {
 	for _, w := range h.subWaits(key) {
 		files = append(files, w.file)
 	}
-	h.over(files, "gone")
+	h.over(byForm, files, "gone")
 	_ = sys.Remove(h.run("sh." + key))
 }
 
@@ -479,9 +479,9 @@ func (h *Hook) follow(f follow) {
 	var stands time.Time // since when it seems to stand, before it is told
 	var said time.Time   // when near was written
 	none, lost := 0, 0
-	end := func(out string) {
+	end := func(on basis, out string) {
 		if f.rid != "" {
-			h.over([]string{h.waitFile(f.rid)}, out)
+			h.over(on, []string{h.waitFile(f.rid)}, out)
 		}
 	}
 	// Whoever ended it told so.
@@ -501,11 +501,11 @@ func (h *Hook) follow(f follow) {
 		case gone():
 			return
 		case time.Since(start) >= life:
-			end("terminal")
+			end(byForm, "terminal")
 			return
 		case f.pid > 0 && !alive(f.pid):
 			// Killed: what it wrote stays as it was.
-			end("gone")
+			end(byForm, "gone")
 			return
 		}
 		at := time.Now()
@@ -544,12 +544,12 @@ func (h *Hook) follow(f follow) {
 			}
 		case saw == seeLost:
 			if lost++; lost >= f.lost {
-				end("gone")
+				end(byForm, "gone")
 				return
 			}
 		case f.rid != "":
 			if none++; none >= f.misses {
-				end("terminal")
+				end(h.agent().sees(h), "terminal")
 				return
 			}
 		case saw == seeOther || saw == seeMaybe:
@@ -635,7 +635,7 @@ func (h *Hook) tellWindow(kind, match string) {
 	h.TS, h.Rid = h.Now, wire.RandHex(8)
 	// The links as they are now: the app may have connected since the call.
 	h.Links = links.List(h.linkDir(), h.runDir())
-	h.ask(kind)
+	h.ask(h.agent().sees(h), kind)
 	h.flush()
 	h.log(kind+" rid="+h.Rid, "open")
 	h.keepAlert(h.Rid, match)
@@ -645,7 +645,7 @@ func (h *Hook) tellWindow(kind, match string) {
 // --- reading an agent's record -----------------------------------------------------------------
 
 // askWait is how long a record may take to tell who asks: it is written up to 0.2 s after the
-// notification [measured]. What does not come is the session's own: it rings, with its command.
+// notification [measured]. What does not come is the session's own: it rings, with the agent's text.
 const askWait = 1500 * time.Millisecond
 
 // tellsSoon asks tells until it does; last is the last time.

@@ -323,6 +323,9 @@ func (x *specer) claudeScopes() {
 
 // --- requests -------------------------------------------------------------------
 
+// CopilotAsk is where Copilot CLI's permission.requested event has what is asked.
+const CopilotAsk = "data.permissionRequest."
+
 func (x *specer) req(rk string) []int {
 	var can []string
 	id, win, tool, wait := "", "other", "", "shared"
@@ -442,19 +445,24 @@ func (x *specer) req(rk string) []int {
 		win, tool, wait = "plan", x.fs("plan.toolCall.name"), x.p["wait"]
 		can = []string{"plan_approve"}
 	case "cop_notif":
+		// The kind is in the request's own event (copilotOpen). Without one it is any other window, with the
+		// notification's text.
 		wait = "none"
-		t := x.fs("message")
-		switch {
-		case x.fs("notification_type") == "elicitation_dialog":
-			win = "question"
-		case strings.HasPrefix(t, "Run command: "):
+		asID(x.fs("data.requestId")) // (not the call's: one call may ask twice)
+		switch x.fs(CopilotAsk + "kind") {
+		case "shell":
 			win = "shell"
-		case strings.HasPrefix(t, "Edit file: "):
+		case "write":
 			win = "edit"
-		case strings.HasPrefix(t, "Fetch URL: "):
+		case "read":
+			win = "read"
+		case "url":
 			win = "web"
-		case strings.HasPrefix(t, "Use MCP tool: "):
+		case "mcp":
 			win = "mcp"
+		}
+		if x.fs("notification_type") == "elicitation_dialog" {
+			win = "question"
 		}
 	case "cop_plan":
 		win, tool, wait = "plan", x.fs("toolName"), "none"
@@ -647,17 +655,15 @@ func (x *specer) ask(rk, win, tool string) {
 		t := x.fs("message")
 		switch win {
 		case "shell":
-			x.askShell(t[len("Run command: "):], "")
+			x.askShell(x.fs(CopilotAsk+"fullCommandText"), x.fs(CopilotAsk+"intention"))
 		case "edit":
-			x.askPath(t[len("Edit file: "):])
+			x.askPath(x.fs(CopilotAsk + "fileName"))
+		case "read":
+			x.askPath(x.fs(CopilotAsk + "path"))
 		case "web":
-			x.askWeb(t[len("Fetch URL: "):], "")
+			x.askWeb(x.fs(CopilotAsk+"url"), "")
 		case "mcp":
-			if s, m, ok := strings.Cut(t[len("Use MCP tool: "):], "/"); ok {
-				x.askMcp(s, m, "")
-			} else {
-				x.askText(t)
-			}
+			x.askMcp(x.fs(CopilotAsk+"serverName"), x.fs(CopilotAsk+"toolName"), x.fs(CopilotAsk+"args"))
 		case "question":
 			if v := x.fs("pre.toolArgs.message"); v != "" {
 				t = v
@@ -743,7 +749,7 @@ func (x *specer) turn() {
 				break
 			}
 			t := x.fs(b + ".type")
-			if Housekeeping(t) {
+			if Housekeeping(t) || inList(x.p["resting"], strconv.Itoa(k)) {
 				continue
 			}
 			p := "turn.bg." + strconv.Itoa(n)
@@ -842,6 +848,7 @@ func MakeSpec(facts []jsonx.Line, params ...[]Param) Spec {
 		x.r("bg", "1")
 	}
 	x.r("tms", P["tms"])
+	x.s1("basis", P["basis"])
 	var sp Spec
 	if P["rkind"] != "" {
 		sp.Smap = x.req(P["rkind"])

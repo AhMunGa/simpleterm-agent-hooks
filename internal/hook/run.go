@@ -222,8 +222,8 @@ func (h *Hook) sessTurn(state, prompt string) {
 	h.sessWrite(state, prompt)
 }
 
-func (h *Hook) ask(kind string, extra ...wire.Param) {
-	h.prep(append([]wire.Param{{K: "rkind", V: kind}, {K: "rid", V: h.Rid}}, extra...))
+func (h *Hook) ask(on basis, kind string, extra ...wire.Param) {
+	h.prep(on, append([]wire.Param{{K: "rkind", V: kind}, {K: "rid", V: h.Rid}}, extra...))
 }
 
 func (h *Hook) alert(ev string) { h.send(ev, h.Rid, "all", "", "") }
@@ -240,7 +240,7 @@ func (h *Hook) turnOpen() bool { return sys.Line(h.run(h.Sid+".turn"), 4) == "op
 // (needs-reply would let a question through, and the relay merges none).
 func (h *Hook) idleAlert() {
 	h.MsgF = h.Last
-	h.prep(nil)
+	h.prep(byForm, nil)
 	h.send("question", h.Rid, "tunnel", "", "")
 	h.turnEnded()
 	h.turnClose()
@@ -269,13 +269,42 @@ func (h *Hook) sessBegins() {
 	h.StForce = false
 }
 
-// interrupted: Esc or Ctrl+C ended the turn; no Stop follows.
+// interrupted: Esc or Ctrl+C ended the turn; no Stop follows. Not where that was told (Claude Code may tell of it twice, by the
+// tool that was stopped and by the turn), nor where the turn's Stop came just before and what it told stands: its done still to
+// go, or its pause. Any other goes, also of a turn that no hook told the beginning of.
 func (h *Hook) interrupted() {
+	switch mark, err := sys.Head(h.run(h.Sid+".turn"), 65536); {
+	case err != nil || sys.LineOf(mark, 4) == "open":
+	case sys.LineOf(mark, 4) == "cut" || h.paused() || sys.IsFile(h.run(h.Sid+".pend")):
+		return
+	}
 	h.noteTurn()
 	h.printState("idle", "")
 	h.sendState("idle", h.turnParams("interrupt", "", false))
-	h.turnClose()
+	h.turnShut("cut")
 	h.sessTurn("idle", "")
+}
+
+// goesOn: a tool of the main talk runs though its turn's Stop came: another Stop hook kept the agent going, as Claude Code's
+// /goal does. The turn is open again, and what its Stop left is over: a pause that stood on would ring as a done in the middle of
+// the work (serves). Not one that Esc has ended: a tool may tell of that late.
+func (h *Hook) goesOn() {
+	mark, err := sys.Head(h.run(h.Sid+".turn"), 65536)
+	// (No mark: no hook told of its beginning. Its pause says that its Stop came.)
+	if (err != nil && !h.paused()) || sys.LineOf(mark, 4) != "" || h.turnOther() {
+		return
+	}
+	h.pauseOver()
+	h.turnShut("open")
+	h.sendState("running", nil)
+	h.sessTurn("running", "")
+	h.flush() // (before a request that this hook waits with)
+}
+
+// turnOver: the session's turn was told to be at its end.
+func (h *Hook) turnOver() bool {
+	mark, err := sys.Head(h.run(h.Sid+".turn"), 65536)
+	return err == nil && sys.LineOf(mark, 4) != "open"
 }
 
 func (h *Hook) handle() {
@@ -299,12 +328,20 @@ func (h *Hook) handle() {
 	}
 	// A done waits done_delay seconds in case another Stop hook keeps the agent going; any
 	// later event of the main thread ends that wait. Not the events that send a done
-	// themselves, a subagent's, or a screen change.
+	// themselves, a subagent's, a screen change, a notice (it may be of a sub-agent's window, or of another session), or an
+	// Esc that comes after the turn's Stop (another Stop hook still ran): nothing else tells of that end.
 	switch h.Ev {
-	case evStop, evEnd, evView:
+	case evStop, evEnd, evView, evNotice:
 	default:
-		if h.AgentID == "" && h.SubID == "" {
-			_ = sys.Remove(h.run(h.Sid + ".pend"))
+		if h.AgentID == "" && h.SubID == "" && (h.Ev != evCancel || !h.turnOver()) {
+			back := sys.Remove(h.run(h.Sid+".pend")) == nil
+			switch h.Ev {
+			case evAsk, evToolStart, evToolEnd, evToolFail:
+				// Whose done was taken back, and whose done waits for this because its hooks can keep it going.
+				if back || a.doneWait() > 0 {
+					h.goesOn()
+				}
+			}
 		}
 	}
 	h.alertEarly()
@@ -342,7 +379,7 @@ func (h *Hook) permission(kind, mode string) {
 		if !h.askOnce() {
 			return
 		}
-		h.ask(kind)
+		h.ask(byForm, kind)
 		h.wait("question", "shared")
 		return
 	}
@@ -353,13 +390,13 @@ func (h *Hook) permission(kind, mode string) {
 	}
 	first(&d, in.Desc)
 	h.MsgF = "approve " + h.Tool + ": " + d
-	h.ask(kind)
+	h.ask(byForm, kind)
 	h.wait("permission", mode)
 }
 
 // sessionOver is what goes with the session, its record first: Codex gives this hook 3 seconds at most.
 func (h *Hook) sessionOver() {
-	for _, e := range [...]string{".ownwin", ".cerr", ".fault", ".schedtasks", ".cronids", ".aw.sent"} {
+	for _, e := range [...]string{".ownwin", ".cerr", ".fault", ".schedtasks", ".cronids", ".aw.sent", ".out", ".serve"} {
 		_ = sys.Remove(h.run(h.Sid + e))
 	}
 	h.sessEnd()
@@ -470,7 +507,7 @@ func Notify(o NotifyOpts) int {
 	// Looked up only for an event a link gets.
 	h.setWorkDir()
 	if len(h.Links) > 0 {
-		h.prep(nil)
+		h.prep(noClaim, nil)
 	}
 	if !o.Strict {
 		h.alert("notify")

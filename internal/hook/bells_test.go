@@ -362,8 +362,6 @@ func TestAnswerNotTakenProgram(t *testing.T) {
 	}
 }
 
-const testRid = "0123456789abcdef"
-
 // An end is said by one at a time, however many come by, and a window's once: it stands for hours.
 func TestEndSaidOnce(t *testing.T) {
 	s := newStation(t, rand.New(rand.NewPCG(1, 1)), "")

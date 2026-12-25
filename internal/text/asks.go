@@ -3,18 +3,7 @@ package text
 import (
 	"regexp"
 	"strings"
-)
-
-// Endings of a Korean request or question, and English asks. A request ending after a
-// word of notice ("wait a moment", "for your reference") asks for nothing.
-var (
-	koAsks = []string{"까요", "니까", "하시겠어요", "주세요", "주시겠어요", "주실래요", "나요", "인가요", "바랍니다", "할래요", "부탁드립니다"}
-	koReq  = map[string]bool{"주세요": true, "바랍니다": true, "부탁드립니다": true}
-	koFYI  = []string{"기다", "참고", "참조", "양해", "이해", "감안", "유의"}
-	koHon  = []string{"주시기", "하시기", "시기"}
-	enAsks = []string{"should i", "shall i", "would you like", "do you want", "let me know which", "let me know whether",
-		"want me to", "please confirm", "please choose", "please select", "please tell me"}
-	closers = []string{"」", "』", "”", "’", "）", "？", "！", "。"}
+	"unicode"
 )
 
 const (
@@ -59,17 +48,29 @@ func prose(s string) string {
 	}
 }
 
-type sentence struct{ s, end string }
+func hex4(s string) int {
+	if len(s) < 4 {
+		return -1
+	}
+	v := 0
+	for i := 0; i < 4; i++ {
+		d := strings.IndexByte("0123456789abcdef", s[i]|0x20)
+		if d < 0 || (s[i] < 'A' && s[i] > '9') || s[i] < '0' {
+			return -1
+		}
+		v = v<<4 | d
+	}
+	return v
+}
 
 var reNumber = regexp.MustCompile("^[0-9]+[.)]?$")
 
 func isWord(c byte) bool { return (c >= '0' && c <= '9') || (c|0x20 >= 'a' && c|0x20 <= 'z') }
 
-// Asks tells whether the last message of a turn (the content of a JSON string) asks the
-// user something. Only its last two sentences count, fenced code left out. One asks when
-// it ends with a question mark, a Korean request or question ending, or contains an
-// English ask. A wrong guess costs one extra alert, or the answer to come with the final
-// report.
+// Asks tells whether the last message of a turn (the content of a JSON string) ends with a question mark:
+// its last sentence does, fenced code, inline code and table rows left out. The mark alone counts, no word of
+// any language, and no question before the last sentence (the user's decision, AhMunGa/simple-term#2237):
+// "tell me if you need more" asks for nothing.
 func Asks(s string) bool {
 	if s == "" {
 		return false
@@ -85,25 +86,21 @@ func Asks(s string) bool {
 	}
 	var b strings.Builder
 	for _, l := range strings.Split(prose(s), "\n") {
-		if strings.HasPrefix(strings.TrimLeft(l, " \t"), fence) {
+		if x := strings.TrimLeft(l, " \t"); strings.HasPrefix(x, fence) {
 			inFence = !inFence
-		} else if !inFence {
+		} else if !inFence && !strings.HasPrefix(x, "|") {
 			b.WriteString(l + "\n")
 		}
 	}
 	t := b.String()
-	var all []sentence
-	from, line, code := 0, 0, false
+	var ends []string // how each sentence ends
+	from, code := 0, false
 	add := func(to int, end string) {
 		x := strings.Trim(t[from:to], " \t\n")
 		from = to
-		for i := 0; i < len(x); i++ {
-			if isWord(x[i]) || x[i] >= 0x80 {
-				if !reNumber.MatchString(x) {
-					all = append(all, sentence{x, end})
-				}
-				return
-			}
+		// A closing quote or bracket, an emoji, a line across: no sentence.
+		if strings.ContainsFunc(x, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) && !reNumber.MatchString(x) {
+			ends = append(ends, end)
 		}
 	}
 	at := func(k int) byte {
@@ -116,12 +113,12 @@ func Asks(s string) bool {
 		switch c := t[i]; {
 		case c == '\n':
 			add(i+1, "")
-			line, code = i+1, false
+			code = false
 		case c == 0x60:
 			code = !code
-		// No sentence ends inside inline code or in a table row; a?.b is not one either.
+		// No sentence ends inside inline code; a?.b is not one either.
 		case c == '?' || c == '!':
-			if !code && !strings.HasPrefix(strings.TrimLeft(t[line:i+1], " \t"), "|") && !isWord(at(i+1)) &&
+			if !code && !isWord(at(i+1)) &&
 				(c != '?' || at(i+1) != '.' || (!isWord(at(i+2)) && at(i+2) != '_' && at(i+2) != '$')) {
 				add(i+1, string(c))
 			}
@@ -137,69 +134,9 @@ func Asks(s string) bool {
 		}
 	}
 	add(len(t), "")
-	for k := len(all) - 1; k >= 0 && k >= len(all)-2; k-- {
-		if all[k].asks() {
-			return true
-		}
+	end := ""
+	if len(ends) > 0 {
+		end = ends[len(ends)-1]
 	}
-	return false
-}
-
-// core is the sentence without trailing space, markup, quotes and punctuation.
-func core(s string) string {
-again:
-	for s != "" {
-		if strings.IndexByte(" \t\n*_\x60\"')]}>.,;:!?", s[len(s)-1]) >= 0 {
-			s = s[:len(s)-1]
-			continue
-		}
-		for _, c := range closers {
-			if strings.HasSuffix(s, c) {
-				s = s[:len(s)-len(c)]
-				continue again
-			}
-		}
-		break
-	}
-	return s
-}
-
-func (x sentence) asks() bool {
-	if x.end == "?" || x.end == wideQ {
-		return true
-	}
-	c := core(x.s)
-	for _, k := range koAsks {
-		if r, ok := strings.CutSuffix(c, k); ok && (!koReq[k] || !notice(r)) {
-			return true
-		}
-	}
-	l := " " + lower(c) + " "
-	for _, e := range enAsks {
-		if p := strings.Index(l, " "+e+" "); p >= 0 && (p < 6 || l[p-6:p] != "if you") {
-			return true
-		}
-	}
-	return false
-}
-
-// notice: the word before the ending (past a polite form) starts with one of koFYI.
-func notice(s string) bool {
-	s = strings.TrimRight(s, " ")
-	for _, p := range koHon {
-		if r, ok := strings.CutSuffix(s, p); ok {
-			s = r
-			break
-		}
-	}
-	f := strings.Fields(s)
-	if len(f) == 0 {
-		return false
-	}
-	for _, p := range koFYI {
-		if strings.HasPrefix(f[len(f)-1], p) {
-			return true
-		}
-	}
-	return false
+	return end == "?" || end == wideQ
 }

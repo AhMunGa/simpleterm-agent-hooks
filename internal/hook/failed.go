@@ -8,6 +8,7 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/fault"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
 )
 
 // --- a turn that ended on an error (SimpleTerm if/error-kinds) --------------------------------
@@ -16,7 +17,7 @@ import (
 // its text for a person (JSON-escaped). A refused sign-in goes as auth, which the app waits on.
 func (h *Hook) failed(t fault.Told, say string) {
 	ev := h.fault(t, say)
-	h.prep(h.turnParams("error", "", false))
+	h.prep(byForm, h.turnParams("error", "", false))
 	h.alert(ev)
 	h.turnEnded()
 }
@@ -24,6 +25,9 @@ func (h *Hook) failed(t fault.Told, say string) {
 // fault keeps the kind and the message of a failed turn for its event, which it names.
 func (h *Hook) fault(t fault.Told, say string) (ev string) {
 	h.Fault = fault.Of(t, time.Now())
+	if h.Fault.Kind == fault.Limit && h.Fault.Reset == 0 {
+		h.Fault.Reset = usage.CacheIn(h.StDir).Full(usage.AccountOf(h.Agent), time.Now().Unix())
+	}
 	h.MsgF = say
 	if h.MsgF == "" && len(t.Names) > 0 {
 		h.MsgF = jsonx.TextAll(t.Names[0])
@@ -36,24 +40,28 @@ func (h *Hook) fault(t fault.Told, say string) (ev string) {
 }
 
 // again tells whether the session's last turn ended on the same kind of error and no person
-// started this one (a loop or a schedule that keeps failing): it was told already. The kind is
-// kept in run/<session>.fault until a turn ends well.
+// started this one (a loop or a schedule that keeps failing): it was told already. Two of a kind
+// that is not known may be two different ones. The kind is kept in run/<session>.fault until a turn
+// ends well.
 func (h *Hook) again() bool {
 	f := h.run(h.Sid + ".fault")
 	was := sys.Line(f, 1)
 	_ = sys.Write(f, h.Fault.Kind+"\n")
 	switch h.turnBy() {
 	case "schedule", "task", "agent":
-		return was == h.Fault.Kind
+		return was == h.Fault.Kind && was != fault.Unknown
 	}
 	return false
 }
 
+var reDetails = regexp.MustCompile(`^([45][0-9]{2})\b`)
+
 // told is what the event's own fields say of its failed turn. Claude Code's and Grok Build's
-// message for a person and the server's answer (error_details) are read together.
-func (h *Hook) told() fault.Told {
+// message for a person and the server's answer (error_details) are read together. forms: where the agent
+// writes a code into them.
+func (h *Hook) told(forms ...*regexp.Regexp) fault.Told {
 	in := &h.In
-	t := fault.Told{Text: strings.TrimSpace(jsonx.Decode(in.ErrText) + "\n" + jsonx.Decode(h.Last))}
+	t := fault.Told{Text: strings.TrimSpace(jsonx.Decode(in.ErrText) + "\n" + jsonx.Decode(h.Last)), Forms: forms}
 	for _, n := range [...]string{in.ErrCode, in.Err} {
 		if n != "" {
 			t.Names = append(t.Names, jsonx.Decode(n))
@@ -61,6 +69,9 @@ func (h *Hook) told() fault.Told {
 	}
 	if n, ok := sys.Uint(in.ErrStatus); ok {
 		t.Status = int(n)
+	} else {
+		// "429 Too Many Requests": the server's answer begins with its status.
+		t.Status = status(submatch(reDetails, in.ErrText))
 	}
 	t.Reset, _ = sys.Uint(in.ErrReset)
 	return t
@@ -194,7 +205,7 @@ func (h *Hook) failWatch(file, turn string) {
 		return
 	}
 	h.Last, h.TLast = "", ""
-	h.prep(h.turnParams("error", "", false))
+	h.prep(byForm, h.turnParams("error", "", false))
 	if sys.Replace(mark, h.Rid+" "+turn+" "+itoa(now)+" "+itoa(off)+"\n", 0o600) != nil {
 		return
 	}
@@ -226,7 +237,7 @@ func (h *Hook) runFailWatch(j *Job) {
 			return
 		}
 		ev := h.fault(r.Told, r.Say)
-		h.X = h.turnParams("error", "", false)
+		h.X = rests(byForm, h.turnParams("error", "", false))
 		h.sendAgain(ev, "all")
 	} else {
 		_ = sys.Remove(mark)

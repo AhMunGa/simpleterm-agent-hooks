@@ -272,7 +272,7 @@ func tag(t string) string {
 // so is a connection that broke after a write went out (write).
 func netResult(err error, write bool) result {
 	var ne net.Error
-	if errors.Is(err, syscall.ECONNREFUSED) || isRefused(err) {
+	if errors.Is(err, syscall.ECONNREFUSED) {
 		return unavailable(Unreachable)
 	}
 	if errors.Is(err, syscall.ECONNRESET) {
@@ -289,11 +289,6 @@ func netResult(err error, write bool) result {
 		return unavailable(Unreachable)
 	}
 	return result{code: ExitFailed, reason: Failed}
-}
-
-// isRefused covers Windows, whose refusal is WSAECONNREFUSED.
-func isRefused(err error) bool {
-	return strings.Contains(strings.ToLower(err.Error()), "refused")
 }
 
 func sessionPath(sid string, rest ...string) string {

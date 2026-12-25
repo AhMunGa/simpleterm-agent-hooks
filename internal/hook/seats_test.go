@@ -18,6 +18,8 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
 )
 
+const testRid = "0123456789abcdef"
+
 // Who may alert (seats.go): what the hook keeps of each session, whom it counts, and that an approval
 // of one that lives is not lost to one that does not.
 
@@ -364,7 +366,7 @@ func TestDoing(t *testing.T) {
 			h.Agent, h.AwSid, h.AwWho, h.Links = name, "s1", "m", nil
 			if c.asks {
 				h.Tool = "Bash"
-				h.ask(name + "_perm")
+				h.ask(byForm, name+"_perm")
 				h.wait("permission", "shared")
 				fs, _ := filepath.Glob(h.run("aw." + name + ".s1.m.*"))
 				if len(fs) != 1 {
@@ -389,6 +391,26 @@ func TestDoing(t *testing.T) {
 				t.Errorf("%q, want %q", got, want)
 			}
 		})
+	}
+}
+
+// Codex's plan stands after the hook that asked it: its session waits until something ends the question.
+func TestPlanWaits(t *testing.T) {
+	h := seatRun(t)
+	seatProcs(t, func(int) string { return "codex" }, func() int { return 0 })
+	f := h.run("pq.s1." + testRid)
+	putFile(t, f, "st-1\nprint\n/w/repo\ns1\ncodex\n")
+	at := time.Unix(h.Now-60, 0)
+	_ = os.Chtimes(f, at, at)
+	h.App, h.Al.Sid = "", ""
+	putSeat(h, seat{agent: "codex", sid: "s1", pid: 7, seen: h.Now, began: "terminal", marker: "-"})
+	if got, want := strings.Join(h.live(), ", "), "codex s1 waiting+60 terminal -"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+	h.Links = nil
+	h.planEnd(byScreen, "s1", testRid, "terminal")
+	if got, want := strings.Join(h.live(), ", "), "codex s1 - terminal -"; got != want {
+		t.Errorf("ended: %q, want %q", got, want)
 	}
 }
 

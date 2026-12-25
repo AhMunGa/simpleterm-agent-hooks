@@ -74,10 +74,10 @@ var (
 func asEvent(h *Hook, ev string, asks bool) {
 	h.Rid = wire.RandHex(8)
 	if ev == "done" {
-		h.prep(h.turnParams("done", map[bool]string{true: "true", false: "false"}[asks], false))
+		h.prep(byForm, h.turnParams("done", map[bool]string{true: "true", false: "false"}[asks], false))
 		return
 	}
-	h.prep(nil)
+	h.prep(byForm, nil)
 }
 
 // costSession gives session s1 a line with a level.
@@ -277,7 +277,7 @@ func TestLevelPlanEnd(t *testing.T) {
 		if c.sent {
 			h.deliver(question)
 		}
-		if !h.planEnd(h.Sid, rid, "terminal") {
+		if !h.planEnd(byForm, h.Sid, rid, "terminal") {
 			t.Fatal("no end")
 		}
 		for k := range h.jobs {

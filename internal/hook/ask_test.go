@@ -437,7 +437,7 @@ func TestAskGuard(t *testing.T) {
 		mu.Unlock()
 		a := &asker{h: New("ask", ""), o: AskOpts{Question: "Deploy?", Timeout: 60}}
 		a.prep()
-		to := []Addressed{{filepath.Join(ld, id+".conf"), a.h.resultEvent("req", "st-0123456789abcdef", a.h.Rid, "gone", "")}}
+		to := []Addressed{{filepath.Join(ld, id+".conf"), a.h.resultEvent(noClaim, "req", "st-0123456789abcdef", a.h.Rid, "gone", "")}}
 		rd, wr, err := os.Pipe()
 		if err != nil {
 			t.Fatal(err)

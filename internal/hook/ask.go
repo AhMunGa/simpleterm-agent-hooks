@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -276,7 +277,7 @@ func (h *Hook) askJob(j *Job) {
 		uq = ",\"uq\":{\"src\":\"ask\",\"at\":" + itoa(h.Now) + ",\"ok\":false,\"err\":\"" + fail + "\"}"
 	}
 	h.UsageV1, h.UsageV2, h.NoMsg = js, uq, true
-	h.prep(nil)
+	h.prep(noClaim, nil)
 	h.deliver(&Job{Ev: h.newEvent("usage", usageRid()), Scope: "tunnel"})
 }
 
@@ -390,15 +391,22 @@ func (w *capped) lines(end bool) {
 	}
 }
 
-// talk is one conversation with an agent's program: say on its input, then once a line has
-// after, until a line is the answer. The input stays open until then, so the program cannot
-// end for want of it.
+// talk is one conversation with an agent's program: say on its input, then each next once its line came,
+// until a line is the answer. The input stays open until then, so the program cannot end for want of it.
 type talk struct {
-	say, after, then string
-	is               func(string) bool
-	limit            time.Duration
-	out, err         capped
-	answer           string
+	say      string
+	next     []turnOf
+	is       func(string) bool
+	limit    time.Duration
+	out, err capped
+	answer   string
+}
+
+// turnOf is what is said once a line for which after holds came; was is that line.
+type turnOf struct {
+	after func(string) bool
+	say   string
+	was   string
 }
 
 // run ends with everything the program started gone. false: it took longer than the limit.
@@ -416,9 +424,9 @@ func (t *talk) run(c *exec.Cmd) bool {
 		}
 		defer in.Close()
 		t.out.line = func(l string) {
-			if t.after != "" && strings.Contains(l, t.after) {
-				t.after = ""
-				_, _ = in.Write([]byte(t.then))
+			if k := slices.IndexFunc(t.next, func(n turnOf) bool { return n.was == "" }); k >= 0 && t.next[k].after(l) {
+				t.next[k].was = l
+				_, _ = in.Write([]byte(t.next[k].say))
 			}
 			if t.answer == "" && t.is(l) {
 				t.answer = jsonx.Spaces(l)

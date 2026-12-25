@@ -68,7 +68,7 @@ func TestResultEventCommon(t *testing.T) {
 	askHome(t)
 	placeEnv(t, "TMUX", "/tmp/tmux-501/default,4242,0", "TMUX_PANE", "%3")
 	h := New("ask", "")
-	e := h.resultEvent("req", "st-0123456789abcdef", h.Rid, "gone", "")
+	e := h.resultEvent(byForm, "req", "st-0123456789abcdef", h.Rid, "gone", "")
 	if !h.Common || e.Spec.S("pv") != version.Version || e.Spec.S("mux") != "tmux" || e.Spec.S("pane") != "%3" || e.Spec.S("res.out") != "gone" {
 		t.Errorf("%v", e.Spec.Lines)
 	}

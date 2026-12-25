@@ -17,7 +17,10 @@ var (
 	reEvery   = regexp.MustCompile("\"intervalMs\":([0-9]+)")
 )
 
-type copShell struct{ cmd, desc string }
+type copShell struct {
+	cmd, desc string
+	detached  bool
+}
 type copAgent struct{ kind, name string }
 type copCron struct {
 	prompt, sched string
@@ -37,7 +40,7 @@ func (h *Hook) readCopilot() {
 	var agents ordered[copAgent]
 	var crons ordered[copCron]
 	last, opened := "", false
-	callOf := map[string]string{}
+	callOf, bash := map[string]string{}, map[string]copShell{}
 	sys.Lines(s, func(l string) {
 		is := func(t string) bool { return strings.Contains(l, "\"type\":\""+t+"\"") }
 		in := func(v string) bool { return strings.Contains(l, v) }
@@ -47,17 +50,23 @@ func (h *Hook) readCopilot() {
 				last = c
 			}
 		case is("tool.execution_start"):
-			id := jsonx.Str(l, "shellId")
+			if in("\"toolName\":\"stop_bash\"") {
+				shells.drop(jsonx.Str(l, "shellId"))
+			} else if in("\"toolName\":\"bash\"") {
+				bash[jsonx.Str(l, "toolCallId")] = copShell{jsonx.Str(l, "command"), jsonx.Str(l, "description"), in("\"detach\":true")}
+			}
+		case is("tool.execution_complete"):
+			// A command that runs on when its call returns, started so or longer than the call waited: its shell's id
+			// and no exit code (measured on 1.0.129).
+			id, c := jsonx.Str(l, "shellId"), bash[jsonx.Str(l, "toolCallId")]
 			switch {
-			case in("\"toolName\":\"stop_bash\""):
-				shells.drop(id)
-			case id == "" || !in("\"toolName\":\"bash\"") || !in("\"mode\":\"async\""):
-			case in("\"detach\":true"):
+			case id == "" || c == copShell{} || in("\"shellExecution\":"):
+			case c.detached:
 				// No work to wait for, but its end wakes the agent too (measured on 1.0.109), so
 				// a scheduled turn keeps its id like those of its other work.
 				h.Cop.Det = append(h.Cop.Det, id)
 			default:
-				*shells.put(id) = copShell{jsonx.Str(l, "command"), jsonx.Str(l, "description")}
+				*shells.put(id) = c
 			}
 		case is("subagent.started"):
 			id := jsonx.Str(l, "toolCallId")

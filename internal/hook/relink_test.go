@@ -434,7 +434,7 @@ func TestAskGuardAdd(t *testing.T) {
 	elsewhere := linkFile(t, t.TempDir(), strings.Repeat("e9", 16), srv.URL, true)
 	a := &asker{h: New("ask", ""), o: AskOpts{Question: "Deploy?", Timeout: 60}}
 	a.prep()
-	to := []Addressed{{first, a.h.resultEvent("req", "st-0123456789abcdef", a.h.Rid, "gone", "")}}
+	to := []Addressed{{first, a.h.resultEvent(noClaim, "req", "st-0123456789abcdef", a.h.Rid, "gone", "")}}
 	rd, wr, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)

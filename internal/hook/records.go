@@ -12,6 +12,7 @@ import (
 
 // What the agents' own records say of the turn that ended.
 
+// asksUser: it ends with a question mark (basis).
 func asksUser(s string) bool { return text.Asks(s) }
 
 // promptSum names the start of a prompt, to compare a scheduled one (Stop's
@@ -34,8 +35,8 @@ func indexed(p string, names ...string) (k int, field string, ok bool) {
 
 // takeTasks reads the background work (the first ten tasks) and the schedules listed in
 // facts. Claude Code 2.1.316 labels: work that reports back and wakes the agent
-// (subagent, workflow, cloud session, MCP task), work that may run for good (shell,
-// monitor, an idle teammate, labels we do not know), and its own housekeeping.
+// (subagent, workflow, cloud session, MCP task, teammate, a monitor's events), a shell, which does
+// too, unless it serves for good (serves.go), and its own housekeeping, which is not counted.
 func (h *Hook) takeTasks(facts []jsonx.Line) {
 	var ts [10]bgTask
 	var typed [10]bool
@@ -53,6 +54,9 @@ func (h *Hook) takeTasks(facts []jsonx.Line) {
 				t.Desc = l.V
 			case "command":
 				t.Cmd = l.V
+			case "pid":
+				n, _ := sys.Uint(l.V)
+				t.Pid = int(n)
 			}
 		}
 		if k, f, ok := indexed(l.P, "session_crons", "sessionCrons"); ok && l.T != 'j' {
@@ -73,12 +77,7 @@ func (h *Hook) takeTasks(facts []jsonx.Line) {
 			continue
 		}
 		t.K = k
-		switch t.Type {
-		case "subagent", "workflow", "cloud session", "MCP task":
-			t.Finite = true
-		case "shell":
-			t.Svc = text.Service(t.Cmd)
-		}
+		t.Svc = t.Type == "shell" && h.listed(".serve", t.ID)
 		h.BG = append(h.BG, t)
 	}
 }

@@ -3,6 +3,7 @@ package hook
 import (
 	"io"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -89,6 +90,9 @@ func (grok) watch(h *Hook) Watch {
 	return Watch{Pid: pid, At: h.Start}
 }
 
+// sees: its record.
+func (grok) sees(*Hook) basis { return byForm }
+
 func (grok) window(_ *Hook, w *Watch) window {
 	return recordWindow(w, func(s string) bool { return strings.Contains(s, "\"permission_resolved\"") })
 }
@@ -141,6 +145,11 @@ func (grok) early(*Hook) reach { return reachAll }
 // enter: a sub-agent's hooks come under its own id (measured on 1.0.93), and it is kept whose it is.
 func (grok) enter(h *Hook) bool {
 	h.takeTasks(h.facts())
+	for k := range h.BG {
+		if t := &h.BG[k]; t.Type == "shell" && !t.Svc {
+			t.Pid = grokPid(inputFile(h.TPath), t.ID)
+		}
+	}
 	switch h.Ev {
 	case evSubStart, evSubStop:
 		if h.Ev == evSubStop && h.RawSid == h.SubID {
@@ -178,7 +187,7 @@ func (grok) enter(h *Hook) bool {
 	case evStart, evPrompt, evEnd, evStop, evFail, evCancel:
 		// The sub-agent's own (subagentType, no subagentId).
 		return h.AgentID != "" || h.SubType == ""
-	case evToolStart, evToolEnd:
+	case evToolStart, evToolEnd, evToolFail:
 		// Its prompt comes as its main session's, naming no call.
 		if top := h.grokTop(h.RawSid); h.SubType != "" && wire.IsID(top) && top != h.RawSid {
 			h.SubName = sys.Line(h.run(h.Sid+".subof"), 3)
@@ -213,26 +222,35 @@ func (grok) on(h *Hook) {
 	case evStart:
 		h.sessBegins()
 	case evPrompt:
+		h.grokCallsOver("")
 		h.newTurn(h.Prompt)
 	case evToolStart:
 		// Which tool asks next: the Notification of a permission prompt names none.
 		// And whose it is: a sub-agent's prompt comes as its session's.
 		h.keepFacts("pre.", grokPre(h.SubID), "toolName", "toolUseId", "toolInput")
+		if h.SubID == "" && wire.IsID(h.ToolUseID) {
+			_ = sys.Append(h.run(h.Sid+".grokopen"), "+"+h.ToolUseID+"\n")
+		}
 		// The asking tool's call id, per tool: a parallel call's start must not replace it.
 		if h.Tool == "exit_plan_mode" || h.Tool == "ask_user_question" {
 			_ = sys.Write(h.run(h.Sid+".grokcall."+h.Tool), h.ToolUseID)
 		}
-	case evToolEnd:
+	case evToolEnd, evToolFail:
 		// The call that was kept ran, so it asks no more.
+		if h.ToolUseID != "" {
+			h.grokCallsOver(h.ToolUseID)
+		}
 		if jsonx.Map(h.keptFacts(grokPre(h.SubID), 24*time.Hour))["pre.toolUseId"].V == h.ToolUseID {
 			_ = sys.Remove(h.run(h.Sid + "." + grokPre(h.SubID)))
 		}
 	case evNotice:
+		defer h.sendState(stNotified, nil)
 		// Grok asks in its own prompt and takes no answer from a hook: alerts only.
 		nt, call := h.NType, ""
 		switch nt {
 		case "permission_prompt":
-			if hasAny(h.Last, "Plan approval requested") {
+			// The review of a plan comes as one too: it is the prompt of a call that is open.
+			if h.keptCall("grokcall.exit_plan_mode") != "n" {
 				nt, call = "plan", "exit_plan_mode"
 			}
 		case "elicitation_dialog":
@@ -258,11 +276,19 @@ func (grok) on(h *Hook) {
 		if nt == "permission_prompt" {
 			h.whoAsks()
 			h.addFacts(h.keptFacts(grokPre(h.SubID), 10*time.Minute))
-			match = h.agent().handed(h)
+			// The session's own prompt is that of the call that began just now, when no other is open: it ends with that
+			// call, not only with the turn. Which of several asks is not told, nor that a tool without a hook before it asks
+			// (an MCP server's, a sub-agent's start).
+			if match = h.agent().handed(h); match == "n" && h.SubID == "" {
+				began := jsonx.Map(h.keptFacts(grokPre(""), time.Second))["pre.toolUseId"].V
+				if ids := h.grokOpenCalls(); len(ids) == 1 && ids[began] {
+					match = "c " + began
+				}
+			}
 		} else {
 			h.addFacts(h.keptFacts("grokpre", 10*time.Minute))
 		}
-		h.ask("grok_notif", wire.Param{K: "ntype", V: nt})
+		h.ask(byForm, "grok_notif", wire.Param{K: "ntype", V: nt})
 		if call != "" {
 			match = h.keptCall("grokcall." + call)
 		}
@@ -277,10 +303,11 @@ func (grok) on(h *Hook) {
 			return
 		}
 		h.noteTurn()
+		h.grokCallsOver("")
 		if h.Ev == evStop {
 			h.stopFlow()
 		} else {
-			h.failed(h.told(), h.Last)
+			h.failed(h.told(grokCodes), h.Last)
 			h.turnCleanup()
 			h.turnClose()
 		}
@@ -289,9 +316,39 @@ func (grok) on(h *Hook) {
 		// Grok 1.0.77 runs it instead of Stop when a turn ends without completing. It can come
 		// after the next turn's prompt: a late one leaves the running turn alone.
 		if h.once(wire.Key(strings.Join([]string{itoa(int64(h.Ev)), h.Sid, in.Key, h.Reason}, "|"))) && !h.turnOther() {
+			h.grokCallsOver("")
 			h.interrupted()
 		}
 	}
+}
+
+// grokCallsOver: the call id of a tool that asks ended; "": the turn did, and whatever it asked.
+func (h *Hook) grokCallsOver(id string) {
+	for _, tool := range [...]string{"exit_plan_mode", "ask_user_question"} {
+		if f := h.run(h.Sid + ".grokcall." + tool); id == "" || sys.Line(f, 1) == id {
+			_ = sys.Remove(f)
+		}
+	}
+	if f := h.run(h.Sid + ".grokopen"); id == "" {
+		_ = sys.Remove(f)
+	} else if wire.IsID(id) && sys.IsFile(f) {
+		_ = sys.Append(f, "-"+id+"\n")
+	}
+}
+
+// grokOpenCalls are the session's own calls that began in this turn and have not ended. (Hooks of one response run
+// side by side, so each adds its line and none writes the list anew.)
+func (h *Hook) grokOpenCalls() map[string]bool {
+	open := map[string]bool{}
+	s, _ := sys.Head(h.run(h.Sid+".grokopen"), 1<<20)
+	sys.Lines(s, func(l string) {
+		if id, ok := strings.CutPrefix(l, "+"); ok {
+			open[id] = true
+		} else {
+			delete(open, strings.TrimPrefix(l, "-"))
+		}
+	})
+	return open
 }
 
 // --- its answers --------------------------------------------------------------------------------
@@ -307,13 +364,36 @@ func (grok) give(*Hook, choice) string                   { return "" }
 
 // --- what is known of its sessions ---------------------------------------------------------------
 
-func (grok) version(h *Hook) (v, src string)                  { return h.cachedVersion(h.Agent), "cache" }
-func (grok) config() (name, usual string)                     { return "GROK_HOME", ".grok" }
-func (grok) mode(h *Hook) string                              { return h.PMode }
-func (grok) joins(_, _ string) bool                           { return true }
-func (grok) endedBy(*Hook)                                    {}
-func (grok) speaks() bool                                     { return true }
-func (grok) titles() bool                                     { return false }
+func (grok) version(h *Hook) (v, src string) { return h.cachedVersion(h.Agent), "cache" }
+func (grok) config() (name, usual string)    { return "GROK_HOME", ".grok" }
+func (grok) mode(h *Hook) string             { return h.PMode }
+func (grok) joins(_, _ string) bool          { return true }
+func (grok) endedBy(*Hook)                   {}
+func (grok) speaks() bool                    { return true }
+
+// grokPid is the process of a command that Grok left running: the file of its output, terminals/<id>.txt beside the
+// session records of the project, begins with lines of its own, "pid: 16353" among them [measured 2.0.25].
+func grokPid(record, id string) int {
+	if record == "" || !wire.IsID(id) {
+		return 0
+	}
+	s, _ := sys.Head(filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(record))), "terminals", id+".txt"), 4096)
+	head, _, ok := strings.Cut(strings.TrimPrefix(s, "---\n"), "\n---\n")
+	if !ok || !strings.HasPrefix(s, "---\n") {
+		return 0
+	}
+	for l := range strings.Lines(head) {
+		if v, is := strings.CutPrefix(l, "pid: "); is {
+			n, _ := sys.Uint(strings.TrimSpace(v))
+			return int(n)
+		}
+	}
+	return 0
+}
+
+// grokCodes: "API error (status 429 Too Many Requests): insufficient_quota: ..." [measured 1.0.104].
+var grokCodes = regexp.MustCompile(`(?m)^API error \(status (?P<status>[45][0-9]{2})[^)]*\)(?:: (?P<code>[a-z_]+):)?`)
+
 func (grok) lists() (tasks, schedules string)                 { return "backgroundTasks", "sessionCrons" }
 func (grok) doneWait() int64                                  { return 3 }
 func (grok) opens(string) (turn string, is bool)              { return "", false }

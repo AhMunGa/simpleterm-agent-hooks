@@ -23,15 +23,19 @@ func (copilot) app() string { return "copilot-cli" }
 
 func (copilot) asks(h *Hook) (may []subAsker) {
 	rec := h.copilotRecord()
-	if h.NType != "permission_prompt" || rec == "" || len(h.subIDs()) == 0 {
+	if h.NType != "permission_prompt" || rec == "" {
 		return nil
 	}
-	told := h.askedIDs()
+	told, subs := h.askedIDs(), len(h.subIDs()) > 0
 	pid, _ := agentPid()
 	tellsSoon(func(last bool) bool {
 		s, size := lastOf(rec)
-		id, req, found := copilotOpen(s, h.Last, time.Now(), told, last)
-		if found && wire.IsID(id) {
+		id, req, line, found := copilotOpen(s, h.Last, time.Now(), told, last)
+		if found {
+			// What it asks for stands there by kind and field; the notification has a sentence.
+			h.addFacts(jsonx.Facts(line))
+		}
+		if found && subs && wire.IsID(id) {
 			may = []subAsker{{id: id, kind: sys.Line(h.run(sidKey(id)+".subof"), 3),
 				w: Watch{Pid: pid, At: h.Start, File: rec, Off: size - int64(len(s)), Asked: req}}}
 		}
@@ -44,6 +48,9 @@ func (copilot) watch(h *Hook) Watch {
 	pid, _ := agentPid()
 	return Watch{Pid: pid, At: h.Start}
 }
+
+// sees: its session's events.
+func (copilot) sees(*Hook) basis { return byForm }
 
 func (copilot) window(_ *Hook, w *Watch) window {
 	return recordWindow(w, func(s string) (over bool) {
@@ -65,13 +72,13 @@ func (copilot) doing(_ *Hook, id string, _ int) (string, int64) {
 	return cutShort(filepath.Join(copilotHome(), "session-state", id, "events.jsonl"), `"type":"abort"`, `"type":"user.message"`), 0
 }
 
-// copilotOpen is who asks ("" for the session itself) and the id of the open request in events s
-// that the notification's text names; else of the one asked last, within the last seconds, but one with
+// copilotOpen is who asks ("" for the session itself), the id and the event of the open request in events
+// s whose command the notification's text holds; else of the one asked last, within the last seconds, but one with
 // another command only at last: its own may still come. One that was told already is another's.
-func copilotOpen(s, text string, now time.Time, told map[string]bool, last bool) (id, rid string, ok bool) {
+func copilotOpen(s, text string, now time.Time, told map[string]bool, last bool) (id, rid, line string, ok bool) {
 	type asked struct {
-		rid, id string
-		named   bool
+		rid, id, line string
+		named         bool
 	}
 	var open []asked
 	sys.Lines(s, func(l string) {
@@ -93,7 +100,7 @@ func copilotOpen(s, text string, now time.Time, told map[string]bool, last bool)
 			cmd := g["data.permissionRequest.fullCommandText"]
 			named := cmd != "" && strings.Contains(text, jsonx.Trim(cmd, 40, 160))
 			if !told[cleanID(rid)] && (named || ((cmd == "" || last) && err == nil && now.Sub(t) < 5*time.Second)) {
-				open = append(open, asked{rid, g["agentId"], named})
+				open = append(open, asked{rid, g["agentId"], l, named})
 			}
 		}
 	})
@@ -104,9 +111,9 @@ func copilotOpen(s, text string, now time.Time, told map[string]bool, last bool)
 		}
 	}
 	if best < 0 {
-		return "", "", false
+		return "", "", "", false
 	}
-	return open[best].id, open[best].rid, true
+	return open[best].id, open[best].rid, open[best].line, true
 }
 
 // --- its events ---------------------------------------------------------------------------------
@@ -213,7 +220,7 @@ func (copilot) on(h *Hook) {
 		case "exit_plan_mode":
 			h.MsgF = jsonx.Map(h.facts())["toolArgs.summary"].V
 			first(&h.MsgF, "plan ready")
-			h.ask("cop_plan")
+			h.ask(byForm, "cop_plan")
 			h.keepAlert(h.Rid, "c "+h.ToolUseID)
 			h.alert("question")
 		case "ask_user":
@@ -232,8 +239,11 @@ func (copilot) on(h *Hook) {
 			return
 		}
 		h.whoAsks()
+		if id := jsonx.Map(h.facts())[wire.CopilotAsk+"toolCallId"].V; match == "n" && id != "" {
+			match = "c " + id
+		}
 		h.MsgF = h.Last
-		h.ask("cop_notif")
+		h.ask(byForm, "cop_notif")
 		h.keepAlert(h.Rid, match)
 		h.alert("question")
 	case evPrompt:
@@ -259,6 +269,7 @@ func (copilot) on(h *Hook) {
 		h.noteTurn()
 		h.copilotSettled()
 		h.readCopilot()
+		h.runHere() // (Measured, 1.0.129: each leads a group of its own.)
 		h.stopFlow()
 		h.sessTurn("idle", "")
 	case evError:
@@ -301,7 +312,6 @@ func (copilot) mode(h *Hook) string                                             
 func (copilot) usedIn() func(h *Hook, dir, sid, file string) (*usageLine, string) { return nil }
 func (copilot) joins(_, _ string) bool                                            { return false }
 func (copilot) speaks() bool                                                      { return true }
-func (copilot) titles() bool                                                      { return false }
 func (copilot) lists() (tasks, schedules string)                                  { return "background_tasks", "session_crons" }
 func (copilot) doneWait() int64                                                   { return 0 }
 func (copilot) verdict(l, turn string, at, cut int64) turnVerdict {

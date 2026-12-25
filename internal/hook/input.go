@@ -22,8 +22,8 @@ type eventFields struct {
 	// What a failed turn's event says beside Err: the server's answer (Claude Code, Grok Build),
 	// and as fields its code, HTTP status and the time a limit ends (OpenCode, our plugin's).
 	ErrText, ErrCode, ErrStatus, ErrReset string
-	Kind, FirstInput                      string // Codex notify
 	CtxTok, Model, Effort                 string
+	BgTask, BgFile                        string // Claude Code: a command left in the background, and where its output goes
 	Interrupt                             bool
 	Status                                string // Codex PostModelRequest
 	TurnBy, View                          string // OpenCode
@@ -112,14 +112,16 @@ func (h *Hook) parse() {
 			first(&h.Event, v)
 		case "notification_type", "notificationType":
 			first(&h.NType, v)
-		case "type":
-			in.Kind = v
 		case "tool_name", "toolCall.name":
 			h.Tool = v
 		case "toolName":
 			first(&h.Tool, v)
 		case "tool_input.command", "tool_input.file_path", "tool_input.url", "toolCall.args.CommandLine":
 			first(&in.Detail, v)
+		case "tool_response.backgroundTaskId":
+			in.BgTask = v
+		case "tool_response.backgroundOutputPath":
+			in.BgFile = v
 		case "tool_input.description":
 			in.Desc = v
 		case "tool_input.questions.0.question", "toolCall.args.questions.0.question":
@@ -128,10 +130,8 @@ func (h *Hook) parse() {
 			first(&sid, v)
 		case "cwd":
 			first(&h.Cwd, v)
-		case "message", "last_assistant_message", "lastAssistantMessage", "last-assistant-message", "error.message":
+		case "message", "last_assistant_message", "lastAssistantMessage", "error.message":
 			h.Last = v
-		case "input-messages.0":
-			in.FirstInput = v
 		case "error", "error.name":
 			in.Err = v
 		case "error_details", "errorDetails":

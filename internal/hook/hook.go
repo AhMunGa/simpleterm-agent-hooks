@@ -76,6 +76,7 @@ type Hook struct {
 	PromptBy, PromptSched string
 	PromptReport          bool
 	BG                    []bgTask
+	Resting               []string // the places in the event's list of what works on nothing (idleMates)
 	Crons                 cronList
 	StopAct               bool
 	Asks                  string // true or false: the last message asks the user something

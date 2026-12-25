@@ -58,7 +58,6 @@ var confKeys = [...]confKey{
 	{name: "codex_wait", def: "60", hi: 540, cap: true},
 	{name: "opencode_wait", def: "540", hi: 540, cap: true},
 	{name: "agy_wait", def: "0", hi: 110, cap: true}, // its hook's timeout is 120 s
-	{name: "bg_done_after", def: "600", hi: day},
 	{name: "codex_goal_check", def: "5", hi: day},
 	{name: "done_delay", hi: day}, // 3 on Claude Code and Grok Build, 0 on the others (doneDelay)
 	{name: "ask_delay", def: "2", hi: day},

@@ -10,6 +10,24 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
   the section becomes the release's notes (scripts/release-notes.py), and release-binaries.yml refuses a tag without it.
 -->
 
+## Unreleased
+
+- **It needs the new app,** which reads from each alert what it rests on; with an older one your requests may stay without buttons.
+- **Only a question mark at the end of a turn rings as a question,** in any language: "tell me if you need more" no longer does ([README](README.md#what-it-sends)).
+- **A pause the agent wakes from by itself never rings,** however long it takes; the late `done` after ten minutes and `bg_done_after` are gone.
+- **An OpenCode session that wakes from one of its commands while another still runs** waits on, instead of ringing `done`.
+- **A command Copilot CLI leaves running is waited for** also when Copilot itself named its shell: no `done` before its report.
+- **A server left running is told by the port it holds,** no longer by a list of commands: `done` comes about ten seconds after the turn.
+- **A teammate of Claude Code that has gone idle** no longer holds back the lead's `done`.
+- **A turn you stop with Esc ends in the app at once** with Claude Code and Codex, also before the first word came.
+- **A phone that was away in the middle of a turn hears its end:** what is told later goes to the connection that is there then.
+- **A Grok Build request you allow at the computer goes from the app when that command is through,** no longer only at the turn's end.
+- **Setup asks no agent for its version any more** (`agent-too-old` is gone): it is written for the versions of today, so keep your agents up to date.
+- **A failed turn is named by the error's own name or code,** no longer by words in its text, such as "timeout" or "limit".
+- **A Copilot CLI request shows its kind, command, file or address** as Copilot records it, and its alert goes when that call has ended.
+- **A Grok Build plan is recognized by the call that waits for it,** not by the text of its notification.
+- **`simpleterm-hook hook codex-notify` is gone:** take it out of your `config.toml` if you set it there; the plugin has long used Codex's own hook.
+
 ## 0.21.0 - 2026-12-25
 
 - **It needs the new app and SimpleTerm's new server,** or your own relay updated: the app connects this server again.
