@@ -203,6 +203,57 @@ func TestTwoLinesOnePlace(t *testing.T) {
 	}
 }
 
+// The user sits at a conversation that leads eight others, in panes behind it, which a program prompts all day; the app was not
+// opened for days. The lead keeps its seat and none of the eight takes one: a worker's question rings no phone (the user's
+// decision, AhMunGa/simple-term#2246).
+func TestLeadAndWorkers(t *testing.T) {
+	if sys.Windows {
+		t.Skip("herdr's stand-in is a shell script")
+	}
+	bin := t.TempDir()
+	const front = "#!/bin/sh\n[ \"$3\" = w1:lead ] && f=true || f=false\necho '{\"result\":{\"pane\":{\"focused\":'$f'}}}'\n"
+	if err := os.WriteFile(filepath.Join(bin, "herdr"), []byte(front), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for bell, want := range map[bool]string{false: "needs-reply", true: "all"} {
+		h, pid := seatRun(t), 0
+		t.Setenv("SIMPLETERM_HOOK_TEST", "1")
+		t.Setenv("SIMPLETERM_HOOK_TEST_IDBIN", bin)
+		seatProcs(t, func(int) string { return "claude-code" }, func() int { return pid })
+		if bell {
+			costAlerts(t, h, "v=1\nclaude-code\tlead\t-\tall\t5\t"+itoa(h.Now-3*86400)+"\n")
+		}
+		as := func(k int) *Hook {
+			sid := "lead"
+			if k > 0 {
+				sid = "w" + strconv.Itoa(k)
+			}
+			c := *h
+			c.RawSid, c.Sid, c.Al.Sid, c.Al.Mk = sid, sid, sid, "herdr w1:"+sid
+			c.Tab, c.Began, c.BeganSign = &tabid.Tab{Mux: "herdr", Pane: "w1:" + sid}, true, tabid.Untold
+			pid = 100 + k
+			return &c
+		}
+		for range 3 { // rounds of a day: the lead first, so each worker's prompt is later than its last
+			for k := range 9 {
+				h.Now += 1800
+				c := as(k)
+				c.placeSeen(true)
+				c.spokenTo(tabid.Person)
+			}
+		}
+		for k := range 9 {
+			w := want
+			if k > 0 {
+				w = "none"
+			}
+			if got := seatLevel(as(k)); got != w {
+				t.Errorf("bell %v: number %d (0: the lead) at %s, want %s", bell, k, got, w)
+			}
+		}
+	}
+}
+
 // What the user wrote in the app counts, whatever way it took: by the session's id, also before its first hook event, or by
 // where it runs.
 func TestWrote(t *testing.T) {
