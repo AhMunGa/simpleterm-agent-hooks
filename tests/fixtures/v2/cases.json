@@ -807,6 +807,46 @@
    "note": ""
   },
   {
+   "name": "opencode2_webfetch",
+   "agent": "opencode",
+   "src": "OpenCode 2.6.7, from the plugin bridge (permission.asked, measured)",
+   "steps": [
+    {
+     "args": [
+      "opencode"
+     ],
+     "input": {
+      "hook_event_name": "PermissionRequest",
+      "session_id": "ses_9",
+      "cwd": "/home/me/work/api",
+      "tool_name": "webfetch",
+      "tool_input": {
+       "command": "https://example.com/docs"
+      },
+      "oc": "2",
+      "request_id": "per_01JDX4",
+      "save": [
+       "https://example.com",
+       "https://example.com/*"
+      ],
+      "resources": [
+       "https://example.com/docs"
+      ]
+     },
+     "env": {}
+    }
+   ],
+   "links": [
+    "tunnel",
+    "relay2",
+    "relay1"
+   ],
+   "env": {},
+   "conf": {},
+   "files": {},
+   "note": ""
+  },
+  {
    "name": "opencode2_form",
    "agent": "opencode",
    "src": "OpenCode, from the plugin bridge (2.2.5 form.created kind question, measured)",

@@ -402,6 +402,8 @@ func (x *specer) req(rk string) []int {
 			win = "shell"
 		case "edit", "write":
 			win = "edit"
+		case "webfetch":
+			win = "web"
 		}
 		for others < 64 && x.has("others."+strconv.Itoa(others)) {
 			others++
@@ -640,6 +642,8 @@ func (x *specer) ask(rk, win, tool string) {
 				}
 			}
 			x.changePatch(x.first("metadata.diff", "metadata.files.0.patch"))
+		case "web":
+			x.askWeb(x.first("metadata.url", "resources.0", "patterns.0", "tool_input.command"), "")
 		default:
 			x.askText(x.fs("tool_input.command"))
 		}

@@ -335,28 +335,43 @@ func TestDoing(t *testing.T) {
 	line := func(kind string) string {
 		return `{"type":"event_msg","payload":{"type":"` + kind + `","turn_id":"t1"}}` + "\n"
 	}
+	ago := func(kind string, s int) string { // (seatRun's now is 1793232000)
+		return `{"timestamp":"` + time.Unix(1793232000-int64(s), 0).UTC().Format("2006-01-02T15:04:05.000Z") + `","type":"event_msg","payload":{"type":"` + kind + "\"}}\n"
+	}
 	for _, c := range []struct {
 		name, agent, record string
 		asks                bool
 		want                string
+		rest                int64 // its record here: idle, so many seconds ago
 	}{
-		{"claude asks", "claude-code", fmt.Sprintf(claudeSays, "waiting", "permission prompt"), false, "waiting+35"},
-		{"claude has a question", "claude-code", fmt.Sprintf(claudeSays, "waiting", "input needed"), false, "waiting+35"},
-		{"claude has a menu open", "claude-code", fmt.Sprintf(claudeSays, "waiting", "dialog open"), false, "-"},
-		{"claude works, its request was answered", "claude-code", fmt.Sprintf(claudeSays, "busy", ""), true, "running+35"},
-		{"claude rests after Esc in the window", "claude-code", fmt.Sprintf(claudeSays, "idle", ""), true, "idle+35"},
-		{"another session is in claude's process", "claude-code", strings.Replace(fmt.Sprintf(claudeSays, "busy", ""), "s1", "s2", 1), true, "waiting+60"},
-		{"codex asks", "codex", line("task_started"), true, "waiting+60"},
-		{"codex works", "codex", line("task_started"), false, "-"},
-		{"codex rests after Esc in the window", "codex", line("task_started") + line("turn_aborted"), true, "idle"},
-		{"codex asks in the turn after it", "codex", line("turn_aborted") + line("task_started"), true, "waiting+60"},
-		{"antigravity rests after Esc in the window", "antigravity", `{"type":"USER_INPUT","status":"DONE"}` + "\n" + `{"type":"PLANNER_RESPONSE","status":"DONE"}` + "\n" + `{"type":"GENERIC","status":"CANCELED"}` + "\n", false, "idle"},
-		{"antigravity goes on after a step that was cancelled", "antigravity", `{"type":"GENERIC","status":"CANCELED"}` + "\n" + `{"type":"PLANNER_RESPONSE","status":"DONE"}` + "\n", false, "-"},
-		{"codex has no record", "codex", "", false, "-"},
-		{"copilot asks", "copilot-cli", line("user.message"), true, "waiting+60"},
-		{"copilot rests after Esc in the window", "copilot-cli", line("user.message") + line("abort") + line("permission.completed"), true, "idle"},
-		{"grok asks", "grok-build", "", true, "waiting+60"},
-		{"opencode tells nothing", "opencode", "", false, "-"},
+		{"claude asks", "claude-code", fmt.Sprintf(claudeSays, "waiting", "permission prompt"), false, "waiting+35", 0},
+		{"claude has a question", "claude-code", fmt.Sprintf(claudeSays, "waiting", "input needed"), false, "waiting+35", 0},
+		{"claude has a menu open", "claude-code", fmt.Sprintf(claudeSays, "waiting", "dialog open"), false, "-", 0},
+		{"claude works, its request was answered", "claude-code", fmt.Sprintf(claudeSays, "busy", ""), true, "running+35", 0},
+		{"claude rests after Esc in the window", "claude-code", fmt.Sprintf(claudeSays, "idle", ""), true, "idle+35", 0},
+		{"another session is in claude's process", "claude-code", strings.Replace(fmt.Sprintf(claudeSays, "busy", ""), "s1", "s2", 1), true, "waiting+60", 0},
+		{"codex asks", "codex", line("task_started"), true, "waiting+60", 0},
+		{"codex works", "codex", line("task_started"), false, "-", 0},
+		{"codex rests after Esc in the window", "codex", line("task_started") + line("turn_aborted"), true, "idle", 0},
+		{"codex asks in the turn after it", "codex", line("turn_aborted") + line("task_started"), true, "waiting+60", 0},
+		{"antigravity rests after Esc in the window", "antigravity", `{"type":"USER_INPUT","status":"DONE"}` + "\n" + `{"type":"PLANNER_RESPONSE","status":"DONE"}` + "\n" + `{"type":"GENERIC","status":"CANCELED"}` + "\n", false, "idle", 0},
+		{"antigravity goes on after a step that was cancelled", "antigravity", `{"type":"GENERIC","status":"CANCELED"}` + "\n" + `{"type":"PLANNER_RESPONSE","status":"DONE"}` + "\n", false, "-", 0},
+		{"codex has no record", "codex", "", false, "-", 0},
+		{"copilot asks", "copilot-cli", line("user.message"), true, "waiting+60", 0},
+		{"copilot rests after Esc in the window", "copilot-cli", line("user.message") + line("abort") + line("permission.completed"), true, "idle", 0},
+		{"grok asks", "grok-build", "", true, "waiting+60", 0},
+		{"opencode tells nothing", "opencode", "", false, "-", 0},
+		{"codex rests", "codex", ago("task_started", 50) + ago("task_complete", 20), false, "idle+20", 20},
+		{"codex failed, and no hook told its end", "codex", ago("task_started", 50) + ago("task_complete", 20), false, "idle+20", 0},
+		{"codex was stopped", "codex", ago("task_started", 50) + ago("turn_aborted", 20), false, "idle+20", 0},
+		{"codex began a goal's next turn, with no hook", "codex", ago("task_complete", 20) + ago("task_started", 20), false, "-", 20},
+		{"copilot rests", "copilot-cli", ago("user.message", 50), false, "idle+20", 20},
+		{"copilot goes on with the next prompt", "copilot-cli", ago("user.message", 10), false, "-", 20},
+		{"antigravity rests", "antigravity", `{"type":"PLANNER_RESPONSE","status":"DONE"}` + "\n", false, "idle+20", 20},
+		{"grok rests", "grok-build", "", false, "idle+20", 20},
+		{"opencode rests", "opencode", "", false, "idle+20", 20},
+		{"a request stands in one that rests", "opencode", "", true, "waiting+60", 20},
+		{"claude works, though its record rests", "claude-code", fmt.Sprintf(claudeSays, "busy", ""), false, "running+35", 20},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := seatRun(t)
@@ -375,6 +390,7 @@ func TestDoing(t *testing.T) {
 				at := time.Unix(h.Now-60, 0)
 				_ = os.Chtimes(fs[0], at, at)
 			}
+			tpath := ""
 			switch f := filepath.Join(t.TempDir(), "rollout.jsonl"); c.agent {
 			case "claude-code":
 				putFile(t, filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "sessions", "7.json"), c.record)
@@ -383,8 +399,13 @@ func TestDoing(t *testing.T) {
 				putFile(t, filepath.Join(filepath.Dir(f), "session-state", "s1", "events.jsonl"), c.record)
 			case "codex", "antigravity":
 				putFile(t, f, c.record)
-				putFile(t, filepath.Join(h.StDir, "sessions", c.agent, "s1.json"), `{"v":1,"sid":"s1","tpath":"`+jsonx.Esc(f)+`"}`)
+				tpath = `,"tpath":"` + jsonx.Esc(f) + `"`
 			}
+			rec := `{"v":1,"sid":"s1"` + tpath
+			if c.rest > 0 {
+				rec += `,"state":"idle","last_at":` + itoa(h.Now-c.rest)
+			}
+			putFile(t, filepath.Join(h.StDir, "sessions", c.agent, "s1.json"), rec+"}")
 			h.App, h.Al.Sid = "", ""
 			putSeat(h, seat{agent: c.agent, sid: "s1", pid: 7, seen: h.Now, began: "terminal", marker: "-"})
 			if got, want := strings.Join(h.live(), ", "), c.agent+" s1 "+c.want+" terminal -"; got != want {

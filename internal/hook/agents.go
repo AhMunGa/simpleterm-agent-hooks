@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 )
 
@@ -225,17 +226,30 @@ func servedApp(app string) bool {
 	return a != nil && a.served()
 }
 
-// cutShort: "idle" where an agent's record says last that its turn was broken off (end), and nothing went on
-// since (goes); "" for any other.
-func cutShort(file, end string, goes ...string) string {
+// turnGoes is what doing says where the agent's record has a turn whose end it does not have: it may go on, or have
+// ended in a way that only a hook tells.
+const turnGoes = "goes"
+
+// recordSays: "idle" where an agent's record says last that a turn ended (ends), turnGoes where one began or went on since
+// (goes), "" where it has neither; and when, 0 where the line has no timestamp.
+func recordSays(file string, ends, goes []string) (state string, since int64) {
 	s, _, _ := sys.Tail(file, 256<<10)
-	at := strings.LastIndex(s, end)
-	for _, g := range goes {
-		if strings.LastIndex(s, g) >= at {
-			return ""
+	at := -1
+	for st, words := range map[string][]string{"idle": ends, turnGoes: goes} {
+		for _, w := range words {
+			if k := strings.LastIndex(s, w); k > at {
+				at, state = k, st
+			}
 		}
 	}
-	return "idle"
+	if at < 0 {
+		return "", 0
+	}
+	l, _, _ := strings.Cut(s[strings.LastIndexByte(s[:at], '\n')+1:], "\n")
+	if t, err := time.Parse(time.RFC3339Nano, jsonx.GetMap(l, "timestamp")["timestamp"]); err == nil {
+		since = t.Unix()
+	}
+	return state, since
 }
 
 func (h *Hook) agent() agent {

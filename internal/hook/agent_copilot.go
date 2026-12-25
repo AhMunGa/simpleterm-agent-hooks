@@ -69,7 +69,7 @@ func (copilot) handed(*Hook) string { return "n" }
 
 // doing: Esc cancels a request and its turn with no hook; the session's events say so [measured 1.0.129].
 func (copilot) doing(_ *Hook, id string, _ int) (string, int64) {
-	return cutShort(filepath.Join(copilotHome(), "session-state", id, "events.jsonl"), `"type":"abort"`, `"type":"user.message"`), 0
+	return recordSays(filepath.Join(copilotHome(), "session-state", id, "events.jsonl"), []string{`"type":"abort"`}, []string{`"type":"user.message"`})
 }
 
 // copilotOpen is who asks ("" for the session itself), the id and the event of the open request in events
@@ -201,6 +201,11 @@ func copilotClear() {
 	}
 }
 
+// stops: Ctrl+C [measured 1.0.129; Esc stops no turn]. A sub-agent's line names it.
+func (copilot) stops(*Hook) func(l string) turnLine {
+	return aborted("\"type\":\"abort\"", "\"agentId\":\"")
+}
+
 func (copilot) on(h *Hook) {
 	in := &h.In
 	switch h.Ev {
@@ -254,6 +259,7 @@ func (copilot) on(h *Hook) {
 		_ = sys.Remove(h.run(h.Sid + ".aw"))
 		_ = sys.Remove(h.run(h.Sid + ".aw.sent"))
 		h.newTurn(h.Prompt)
+		h.watchStop(h.copilotRecord())
 	case evStart:
 		h.sessStart()
 		if f := h.sessFile(); f != "" && !sys.IsFile(f+".json") {

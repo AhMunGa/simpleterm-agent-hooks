@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/fault"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
@@ -57,7 +56,7 @@ func (codex) doing(h *Hook, id string, _ int) (string, int64) {
 	if at := h.planSince(id); at > 0 {
 		return "waiting", at
 	}
-	return cutShort(h.recorded(codex{}.app(), id), `"type":"turn_aborted"`, `"type":"task_started"`), 0
+	return recordSays(h.recorded(codex{}.app(), id), []string{`"type":"turn_aborted"`, `"type":"task_complete"`}, []string{`"type":"task_started"`})
 }
 
 // --- its events ---------------------------------------------------------------------------------
@@ -120,19 +119,12 @@ func (codex) on(h *Hook) {
 			h.turnEnded()
 		}
 		h.newTurn(h.Prompt)
-		if rollout != "" && wire.IsID(h.Tid) && h.AgentID == "" {
-			pid, _ := agentPid()
-			h.later(Job{Kind: "stopped", A: []string{rollout, itoa(sys.Size(rollout))}, N: int64(pid)})
+		if wire.IsID(h.Tid) {
+			h.watchStop(rollout)
 		}
 	case evModelEnd:
 		if rollout != "" && wire.IsID(h.Tid) {
 			h.failWatch(rollout, h.Tid)
-		}
-	case evCancel:
-		// (stopWatch)
-		if !h.turnOther() {
-			h.interrupted()
-			h.turnCleanup()
 		}
 	case evStop:
 		h.noteTurn()
@@ -416,63 +408,31 @@ func (h *Hook) goalLater(rollout string) {
 	h.adopt(c)
 }
 
-// stopWatch tells of a turn that was stopped (Esc), by the line that Codex' record has of it then. Codex has a hook event
+// watchStop has the turn that begins watched for Esc by the line that Codex' record has of it then. Codex has a hook event
 // for it, Interrupt, but a hook more changes our plugin, and with that every session that is open at the update refuses
-// all of its hooks until it is started again ("plugin contents changed", measured, 0.180.0). It reads as long as the turn
-// goes on, and on through the turns that a /goal starts by itself, which have no prompt of their own.
-func (h *Hook) stopWatch(j *Job) {
-	const most = 16 << 20 // read at once
-	off, _ := sys.Uint(j.A[1])
-	mark, goal := h.run(h.Sid+".turn"), h.run(h.Sid+".goal")
-	mine := func() bool {
-		s, _ := sys.Head(mark, 65536)
-		return sys.LineOf(s, 4) == "open" && sys.LineOf(s, 5) == h.Tid
-	}
-	turn, runs, stopped := h.Tid, true, false // the turn that goes on, or went last
-	line := func(l string, _ int) bool {
+// all of its hooks until it is started again ("plugin contents changed", measured, 0.180.0). It is read on through the turns that
+// a /goal starts by itself, which have no prompt of their own.
+func (codex) stops(h *Hook) func(l string) turnLine {
+	turn := h.Tid // the one that goes on, or went last
+	return func(l string) turnLine {
 		switch {
 		case strings.Contains(l, "\"type\":\"task_started\""):
 			if t := jsonx.Str(l, "turn_id"); t != "" {
-				turn, runs = t, true
+				turn = t
+				return turnBegan
 			}
 		case !strings.Contains(l, "\"turn_id\":\""+turn+"\""):
 		case strings.Contains(l, "\"type\":\"turn_aborted\""):
-			stopped = true
+			return turnStopped
 		case strings.Contains(l, "\"type\":\"task_complete\""):
-			runs = false
+			return turnComplete
 		}
-		return !stopped
-	}
-	for pid := int(j.N); sys.Sleep(time.Second, time.Second, mine) && (pid == 0 || sys.Alive(pid)); {
-		if sys.Size(j.A[0]) > off {
-			s, err := sys.From(j.A[0], off, most)
-			if err != nil {
-				return
-			}
-			n := wholeLines(s, line)
-			if n == 0 && len(s) == most {
-				n = most // a line longer than that: what is left of it says nothing
-			}
-			off += int64(n)
-		}
-		if stopped && mine() {
-			h.Ev, h.Now, h.Rid, h.RidUsed = evCancel, time.Now().Unix(), wire.RandHex(8), false
-			h.TS = h.Now
-			h.refreshLinks()
-			h.waitEnds()
-			h.agent().on(h)
-		}
-		// Its Stop, which came before, wrote whether a goal goes on.
-		if stopped || (!runs && !sys.IsFile(goal)) {
-			return
-		}
+		return turnNothing
 	}
 }
 
 func (codex) work(h *Hook, j *Job) {
 	switch j.Kind {
-	case "stopped":
-		h.stopWatch(j)
 	case "plan":
 		h.planWatch(j.A[0])
 	case "goal":
