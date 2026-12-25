@@ -224,9 +224,9 @@ func (h *Hook) claudeCall(card bool) (call []jsonx.Line, id string) {
 	sure = sure && begun && len(subs.open) == 0 && len(subs.kept) == 0
 	if !card {
 		if sure && len(c.open) == 1 {
-			id = c.open[0]
+			return c.all[c.open[0]], c.open[0]
 		}
-		return c.all[id], id
+		return nil, ""
 	}
 	if sure && len(c.kept) == 1 {
 		call = c.kept[0]

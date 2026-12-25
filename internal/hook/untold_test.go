@@ -60,6 +60,7 @@ func TestClaudeCall(t *testing.T) {
 		{"... beside a sub-agent's at work", false, untoldRun(1, "a", "make"), untoldRun(3, "s", "git push"), "{}", "", "", ""},
 		{"... beside one that was cut off before the user's word", false, untoldRun(1, "a", "make"), untoldRes(-9, "p1", "q", "") + untoldRun(-8, "s", "ls"), `{"finished":true}`, "make", "a", ""},
 		{"... with a field that a line has, in what a call is given", false, untoldRun(1, "a", "sleep 100") + untoldUse(1, "b", "mcp__db__drop", `{"table":"users","isSidechain":true}`), "", "", "", "", ""},
+		{"... beside one that has no id", false, untoldRun(1, "a", "make") + untoldRun(1, "", "ls"), "", "", "", "", ""},
 		{"... for a call that has a result", false, untoldRun(1, "a", "make") + untoldRes(2, "p2", "a", ""), "", "", "", "", ""},
 	} {
 		// A file's time says nothing: coarse, or another machine's.
