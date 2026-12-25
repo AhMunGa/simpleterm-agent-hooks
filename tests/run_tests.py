@@ -9163,11 +9163,11 @@ class SubClaude(SubAgent):
         self.files.mkdir(parents=True)
         self.state("busy")
 
-    def state(self, status, at=None, waits="permission prompt"):
+    def state(self, status, at=None, waits="permission prompt", **more):
         self.now, at = status, at or int(time.time() * 1000)
         t = self.files / ("%d.tmp" % self.p.pid)
-        t.write_text(json.dumps({"pid": self.p.pid, "sessionId": "win-1", "cwd": "/w", "status": status,
-                                 "waitingFor": waits if status == "waiting" else None, "statusUpdatedAt": at}))
+        t.write_text(json.dumps(dict({"pid": self.p.pid, "sessionId": "win-1", "cwd": "/w", "status": status,
+                                      "waitingFor": waits if status == "waiting" else None, "statusUpdatedAt": at}, **more)))
         replace_q(t, self.files / ("%d.json" % self.p.pid))
         return at
 
@@ -9686,6 +9686,102 @@ def sub_suite(s, kind, more=None):
 
 def t_sub_claude(s):
     sub_suite(s, SubClaude, sub_claude_windows)
+
+
+def t_claude_untold(s):
+    """What Claude Code asks with no PermissionRequest (measured on 2.1.358): a call that auto mode could not check, the card under one that
+    the sandbox stopped, a menu of its own. Its Notification tells of it, its session file that it stands and that it is gone."""
+    if IS_WIN:
+        return
+    tun, tctl = s.spawn_mock()
+    s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url}), (LINK_A, {"push": "sent"})])
+    tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown", max_body=65536)}})
+    a = SubClaude(s)
+    main = a.dir / "win-1.jsonl"
+
+    def asked():
+        return [r["plain_json"] for r in ingests(s, "question", tctl)]
+
+    def ended():
+        return [r["plain_json"]["res"]["out"] for r in ingests(s, "resolved", tctl)]
+
+    def lines(*ls):
+        with main.open("a") as f:
+            f.write("".join(json.dumps(l, separators=(",", ":"), ensure_ascii=False) + "\n" for l in ls))
+
+    def prompt():
+        tctl("/_ctl/reset", {})
+        s.ctl("/_ctl/reset", {})
+        a.event("UserPromptSubmit", prompt="go", source="user")
+        lines({"type": "user", "isSidechain": False, "promptSource": "typed", "message": {"role": "user", "content": "go"}})
+
+    def call(n, cmd, failed=None):
+        lines({"type": "assistant", "isSidechain": False, "message": {"content": [{"type": "tool_use", "id": "toolu_u%d" % n, "name": "Bash",
+                                                                                   "input": {"command": cmd, "description": "Fetch"}}]}})
+        if failed is not None:
+            lines({"type": "user", "isSidechain": False, "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_u%d" % n, "is_error": True, "content": failed}]}})
+
+    def notice(kind="permission_prompt", message="A sandboxed command needs network access"):
+        a.event("Notification", notification_type=kind, message=message)
+
+    try:
+        # The card: two addresses, one call; it stands after the turn, and the session rests.
+        prompt()
+        call(1, "npm test", failed="Exit code 1")
+        call(2, "curl https://example.com; curl https://example.org", failed="Exit code 56\n\n<sandbox_violations>\ndeny network-outbound example.com:443 "
+             "(Not on the network sandbox's allowlist.)\ndeny network-outbound example.org:443 (Not on it.)\n</sandbox_violations>")
+        a.event("Stop", stop_hook_active=False, last_assistant_message="Neither could be fetched.", background_tasks=[], session_crons=[])
+        a.state("idle", takesClicks=True)
+        notice()
+        req = (wait_for(asked, 10) or [{}])[0].get("req") or {}
+        s.check("untold: the card is a request, with its call and the addresses", (req.get("win"), req.get("wait"), req.get("can"), req.get("ask")) == (
+            "blocked", "none", None, {"msg": "A sandboxed command needs network access", "cmd": "curl https://example.com; curl https://example.org",
+                                      "desc": "Fetch", "hosts": ["example.com:443", "example.org:443"]}), str(req))
+        s.check("untold: ... on the relay too", bool(wait_for(lambda: ingests(s, "question"), 10)), str(ingests(s))[:300])
+        time.sleep(2.5)
+        s.check("untold: it stands", not ended(), str(ended()))
+        a.state("idle")
+        s.check("untold: it ends with the card", bool(wait_for(ended, 10)) and ended() == ["terminal"], str(ended()))
+        # An approval that no hook told of.
+        prompt()
+        call(3, "python3 build.py")
+        a.state("waiting")
+        notice(message="Claude needs your permission")
+        req = (wait_for(asked, 10) or [{}])[0].get("req") or {}
+        s.check("untold: an approval, with the call that has no result", (req.get("win"), req.get("wait"), req.get("can"), (req.get("ask") or {}).get("cmd"))
+                == ("shell", "none", None, "python3 build.py"), str(req))
+        a.state("busy")
+        s.check("untold: it ends with its window", bool(wait_for(ended, 10)) and ended() == ["terminal"], str(ended()))
+        # A menu that auto mode opens itself; the same notice of another session has no end here.
+        for own in (True, False):
+            prompt()
+            if own:
+                a.state("waiting", waits="dialog open")
+            else:
+                a.state("idle")
+            notice("agent_needs_input", "It needs your choice")
+            s.check("untold: a menu %s" % ("here" if own else "of another session"), bool(wait_for(asked, 10)), str(asked()))
+            a.state("busy")
+            time.sleep(4)
+            s.check("untold: ... %s" % ("ends with it" if own else "is not ended by this one"), ended() == (["terminal"] if own else []), str(ended()))
+        # One that a hook told of already, and a notice with nothing that stands.
+        prompt()
+        a.state("waiting")
+        a.request(None, "git push", wait=False)
+        s.check("untold: a request of its own hook", bool(wait_for(lambda: ingests(s, "permission", tctl), 10)), "")
+        notice(message="Claude needs your permission")
+        a.state("busy")
+        a.cmd[None] = "git push"
+        a.ran(None)
+        notice(message="Claude needs your permission")
+        time.sleep(1)
+        s.check("untold: ... is asked once, and nothing that is gone", not asked(), str(asked()))
+    finally:
+        a.quit()
+        s.settle("the windows' sends")
+        tun.terminate()
+        tun.wait(5)
 
 
 def t_sub_codex(s):

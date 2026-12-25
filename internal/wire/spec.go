@@ -370,6 +370,9 @@ func (x *specer) req(rk string) []int {
 			// A subagent's: its window is open, answered there alone.
 			wait, can, x.scopes = "none", nil, nil
 		}
+	case "claude_card":
+		// The call was stopped, and the turn is over: it may be allowed for the next time.
+		win, tool, wait = "blocked", tn, "none"
 	case "claude_notif":
 		wait = "none"
 		switch x.p["ntype"] {
@@ -585,6 +588,19 @@ func (x *specer) ask(rk, win, tool string) {
 		default:
 			// What it is to do before what its model says of it.
 			x.askText(x.first("tool_input.command", "tool_input.file_path", "tool_input.url", "tool_input.prompt", "tool_input.description"))
+		}
+	case "claude_card":
+		x.o("req.ask")
+		x.sk("req.ask.msg", x.fs("message"))
+		x.sk("req.ask.cmd", x.fs("tool_input.command"))
+		x.sk("req.ask.desc", x.fs("tool_input.description"))
+		x.sk("req.ask.url", x.fs("tool_input.url"))
+		if x.has("blocked.0") {
+			x.a("req.ask.hosts")
+			for k := 0; x.has("blocked." + strconv.Itoa(k)); k++ {
+				n := strconv.Itoa(k)
+				x.sk("req.ask.hosts."+n, x.fs("blocked."+n))
+			}
 		}
 	case "claude_notif":
 		if t := x.fs("message"); win == "other" {

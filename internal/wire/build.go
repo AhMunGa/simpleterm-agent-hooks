@@ -233,7 +233,7 @@ var strLim = map[string]lim{
 	"req.ask.change.content": {24576, -1}, "req.ask.change.text": {24576, -1},
 	"req.ask.url": {2048, 1500}, "req.ask.prompt": {1024, -1},
 	"req.ask.server": {128, 128}, "req.ask.tool": {128, 128}, "req.ask.args": {4096, -1},
-	"req.ask.msg": {1024, 200}, "req.ask.schema": {8192, -1}, "req.ask.text": {8192, 1500},
+	"req.ask.msg": {1024, 200}, "req.ask.hosts.#": {255, 255}, "req.ask.schema": {8192, -1}, "req.ask.text": {8192, 1500},
 	// Bytes count a Hangul syllable or a CJK character three times: the relay's question
 	// holds 120 of them (the 120 columns of a quick question, if/relay-push-buttons#choices),
 	// an option 42.
@@ -249,7 +249,7 @@ var strLim = map[string]lim{
 var planLim = lim{24576, 600}
 
 var cntLim = map[string]lim{
-	"req.ask.files": {32, 4}, "req.ask.qs": {8, 4}, "req.ask.qs.#.opts": {16, 8},
+	"req.ask.files": {32, 4}, "req.ask.hosts": {8, 4}, "req.ask.qs": {8, 4}, "req.ask.qs.#.opts": {16, 8},
 	"req.scopes": {8, 4}, "req.others": {32, 8}, "turn.bg": {16, 3}, "turn.crons": {8, -1},
 }
 
