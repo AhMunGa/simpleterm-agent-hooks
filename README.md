@@ -59,13 +59,13 @@ One line. The SimpleTerm app does the same when you turn it on for a server.
 macOS, Linux and the BSDs:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/AhMunGa/simpleterm-agent-hooks/v0.21.0/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/AhMunGa/simpleterm-agent-hooks/v0.21.1/scripts/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/AhMunGa/simpleterm-agent-hooks/v0.21.0/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/AhMunGa/simpleterm-agent-hooks/v0.21.1/scripts/install.ps1 | iex
 ```
 
 The script takes the file for your system from the newest [release](https://github.com/AhMunGa/simpleterm-agent-hooks/releases),
@@ -348,7 +348,8 @@ there):
   words: one of its processes listens on a TCP port outside the range from which the system hands ports out
   (a test run's own servers take theirs there), and between two looks no process of it was new and
   all of them together used less than 5 % of a processor (a test run that rests over two looks on such a port is taken for one). The looks are at the turn's end and 10, 20, 40, 80 seconds and 3, 6 and 10 minutes
-  later, so the first `done` comes about ten seconds late; at a later turn's end the server is known, and
+  later, so the first `done` comes about ten seconds late, twenty where the server opens its port after the turn's end;
+  at a later turn's end the server is known, and
   `done` goes at once. The processes are found by the file the command's output goes to (Claude Code tells it
   when the command starts), by the shell's process id (OpenCode 2.x, Grok Build 2.x) or as the agent's own children that lead
   a group (Antigravity CLI and Copilot CLI, which name no process).
@@ -839,7 +840,7 @@ by comparing versions:
 
 ```
 $ simpleterm-hook version --json
-{"v":1,"version":"0.21.0","caps":["admin-v1","state","agents","link","conf","alerts"]}
+{"v":1,"version":"0.21.1","caps":["admin-v1","state","agents","link","conf","alerts"]}
 ```
 
 | Cap | Commands |
