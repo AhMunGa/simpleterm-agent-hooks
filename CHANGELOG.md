@@ -12,7 +12,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 
 ## Unreleased
 
-- **A call that Claude Code's sandbox stopped rings and says what it wants:** the command and the addresses; so do approvals its hooks never told of.
+- **A call that Claude Code's sandbox stopped rings once,** with the addresses and, where it is certain, the command; so do approvals no hook told of.
 - **A turn you stop with Ctrl+C in Copilot CLI or with Esc in Antigravity CLI ends in the app at once,** as with the other agents.
 - **OpenCode asks for a web page or an MCP tool with its address or arguments,** so you can answer it in the app.
 - **A `done` waits while Claude Code still works:** a hook of yours that keeps it going no longer lets it ring early.

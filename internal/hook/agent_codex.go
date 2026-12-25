@@ -415,7 +415,7 @@ func (h *Hook) goalLater(rollout string) {
 // for it, Interrupt, but a hook more changes our plugin, and with that every session that is open at the update refuses
 // all of its hooks until it is started again ("plugin contents changed", measured, 0.180.0). It is read on through the turns that
 // a /goal starts by itself, which have no prompt of their own.
-func (codex) stops(h *Hook) func(l string) turnLine {
+func (codex) stops(h *Hook, _ int64) func(l string) turnLine {
 	turn := h.Tid // the one that goes on, or went last
 	return func(l string) turnLine {
 		switch {

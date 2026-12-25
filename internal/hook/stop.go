@@ -1,7 +1,7 @@
 package hook
 
 import (
-	"strings"
+	"strconv"
 	"time"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
@@ -9,21 +9,22 @@ import (
 )
 
 // Codex, Copilot CLI and Antigravity CLI run no hook of ours for a turn that the person stops (Esc, Ctrl+C), but write it
-// into their record at once: it is read once a second for as long as the turn goes on.
+// into their record at once: it is read for as long as the turn goes on, once a second and after ten minutes less often (pace).
 
 // turnLine is what a line of an agent's record says of the turn that goes on.
 type turnLine int
 
 const (
 	turnNothing  turnLine = iota
-	turnBegan             // another began, with no prompt of a person's
+	turnBegan             // one began: the turn that is watched, or the next with no prompt of a person's
 	turnComplete          // it ended by itself: a Stop told of that, or a watch of its failure does
 	turnStopped           // the person stopped it
 )
 
-// stopper is an agent that is watched so. stops gives what reads its lines, one after the other.
+// stopper is an agent that is watched so. stops gives what reads its lines, one after the other; since: when the turn began,
+// in ms.
 type stopper interface {
-	stops(h *Hook) func(l string) turnLine
+	stops(h *Hook, since int64) func(l string) turnLine
 }
 
 // watchStop starts the watch of the turn that begins, by the agent's record.
@@ -32,9 +33,13 @@ func (h *Hook) watchStop(record string) {
 		return
 	}
 	pid, _ := agentPid()
+	since, err := strconv.ParseInt(h.In.Stamp, 10, 64) // (Copilot CLI: when the prompt was given)
+	if err != nil {
+		since = h.T0.UnixMilli() - 2000
+	}
 	// One a session: the watch that is named there goes on.
 	if sys.Write(h.run(h.Sid+".stops"), h.Rid+"\n") == nil {
-		h.later(Job{Kind: "stops", A: []string{record, itoa(sys.Size(record)), h.Rid}, N: int64(pid)})
+		h.later(Job{Kind: "stops", A: []string{record, itoa(sys.Size(record)), h.Rid, itoa(since)}, N: int64(pid)})
 	}
 }
 
@@ -46,6 +51,7 @@ func (h *Hook) stopWatch(j *Job) {
 		return
 	}
 	off, _ := sys.Uint(j.A[1])
+	since, _ := strconv.ParseInt(j.A[3], 10, 64)
 	mark, name, goal := h.run(h.Sid+".turn"), h.run(h.Sid+".stops"), h.run(h.Sid+".goal")
 	mine := func() bool {
 		s, err := sys.Head(mark, 65536) // (Antigravity's turns have none: their Stop takes the name away)
@@ -56,20 +62,31 @@ func (h *Hook) stopWatch(j *Job) {
 			_ = sys.Remove(name)
 		}
 	}()
-	says, runs, stopped := a.stops(h), true, false
+	says, runs, stopped := a.stops(h, since), true, false
 	line := func(l string, _ int) bool {
 		switch says(l) {
 		case turnBegan:
+			// (What was stopped before it is the turn before: an agent may write some lines at once.)
+			if stopped = false; !runs {
+				h.Now = time.Now().Unix()
+				h.sessTurn("running", "") // no hook tells of it, and the Stop before it wrote that the session rests
+			}
 			runs = true
 		case turnComplete:
 			runs = false
 		case turnStopped:
 			stopped = true
 		}
-		return !stopped
+		return true
 	}
-	for pid := int(j.N); sys.Sleep(time.Second, time.Second, mine) && (pid == 0 || sys.Alive(pid)); {
+	start, grew := time.Now(), time.Now()
+	for pid := int(j.N); sys.Sleep(pace(start), 15*time.Second, mine); {
+		// Where the agent's process is not known, a record that did not grow for an hour is nobody's any more.
+		if pid > 0 && !sys.Alive(pid) || pid == 0 && time.Since(grew) > testSeconds("STOPS_QUIET", 3600) {
+			return
+		}
 		if sys.Size(j.A[0]) > off {
+			grew = time.Now()
 			s, err := sys.From(j.A[0], off, most)
 			if err != nil {
 				return
@@ -95,12 +112,10 @@ func (h *Hook) stopWatch(j *Job) {
 	}
 }
 
-// aborted reads a record that has one word for a turn that was stopped, in a line of the session's own.
-func aborted(word, other string) func(l string) turnLine {
-	return func(l string) turnLine {
-		if strings.Contains(l, word) && (other == "" || !strings.Contains(l, other)) {
-			return turnStopped
-		}
-		return turnNothing
+// pace is how long a watch waits before it looks again: a window may stand all night, and a turn go on for hours.
+func pace(start time.Time) time.Duration {
+	if time.Since(start) > testSeconds("PACE_AFTER", 600) {
+		return 5 * time.Second
 	}
+	return time.Second
 }

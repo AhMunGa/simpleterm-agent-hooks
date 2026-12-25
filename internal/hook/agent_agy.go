@@ -375,7 +375,17 @@ func (agy) on(h *Hook) {
 
 // stops: Esc cancels the step that runs and with it the turn [measured 1.6.4]. ("No, cancel" at an approval ends the turn too,
 // and leaves a step as one that failed does: not told apart.)
-func (agy) stops(*Hook) func(l string) turnLine { return aborted("\"status\":\"CANCELED\"", "") }
+func (agy) stops(*Hook, int64) func(l string) turnLine {
+	return func(l string) turnLine {
+		switch {
+		case strings.Contains(l, "\"type\":\"USER_INPUT\""):
+			return turnBegan
+		case strings.Contains(l, "\"status\":\"CANCELED\""):
+			return turnStopped
+		}
+		return turnNothing
+	}
+}
 
 func (h *Hook) agyStop() {
 	in := &h.In

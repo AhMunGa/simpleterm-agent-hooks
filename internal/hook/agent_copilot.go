@@ -201,9 +201,21 @@ func copilotClear() {
 	}
 }
 
-// stops: Ctrl+C [measured 1.0.129; Esc stops no turn]. A sub-agent's line names it.
-func (copilot) stops(*Hook) func(l string) turnLine {
-	return aborted("\"type\":\"abort\"", "\"agentId\":\"")
+// stops: Ctrl+C [measured 1.0.129; Esc stops no turn]. A sub-agent's line names it. Lines may be written late: a stop from
+// before this turn's prompt is the turn's before.
+func (copilot) stops(_ *Hook, since int64) func(l string) turnLine {
+	return func(l string) turnLine {
+		switch {
+		case strings.Contains(l, "\"agentId\":\""):
+		case strings.Contains(l, "\"type\":\"user.message\""):
+			return turnBegan
+		case strings.Contains(l, "\"type\":\"abort\""):
+			if t, err := time.Parse(time.RFC3339Nano, jsonx.GetMap(l, "timestamp")["timestamp"]); err != nil || t.UnixMilli() >= since {
+				return turnStopped
+			}
+		}
+		return turnNothing
+	}
 }
 
 func (copilot) on(h *Hook) {

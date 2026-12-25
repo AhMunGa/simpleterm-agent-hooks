@@ -135,6 +135,12 @@ func (h *Hook) serves(j *Job) {
 		if over && h.worksOn(j.A[1]) {
 			continue // the next look tells, or the turn's own end
 		}
+		if over && h.asksInstead(j.A[1], mine) {
+			if mine() {
+				_ = sys.Remove(f)
+			}
+			return
+		}
 		if over && sys.Remove(f) == nil {
 			h.MsgF, h.NoMsg = h.doneMsg(h.bgSummary()), false
 			h.prep(byForm, h.turnParams("done", h.Asks, true))

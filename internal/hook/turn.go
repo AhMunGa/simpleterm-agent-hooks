@@ -453,6 +453,31 @@ func (h *Hook) worksOn(pid string) bool {
 	return st == "running"
 }
 
+// laterAsker is an agent that can ask for something as its turn ends and tells of it by a hook only seconds after the turn's
+// done would go. asksLater: that stands now.
+type laterAsker interface {
+	asksLater(h *Hook, pid int) bool
+}
+
+// asksInstead: what the agent asks for stands as its turn ends, and one alarm of the two is enough. The session is told to
+// rest, and the done is not sent once the request was (true). mine: this run still has the done.
+func (h *Hook) asksInstead(pid string, mine func() bool) bool {
+	a, ok := h.agent().(laterAsker)
+	n, _ := sys.Uint(pid)
+	if !ok || !a.asksLater(h, int(n)) {
+		return false
+	}
+	h.refreshLinks()
+	h.sendState("idle", nil)
+	h.flush()
+	for end := time.Now().Add(testSeconds("CARD_WAIT", 12)); time.Now().Before(end) && a.asksLater(h, int(n)); {
+		if !sys.Sleep(time.Second, time.Second, mine) || h.waitsNow() {
+			return true
+		}
+	}
+	return false
+}
+
 // lateDone is the child's side of doneLater: the event is made then (a link refuses events more
 // than 5 minutes old).
 func (h *Hook) lateDone(j *Job) {
@@ -467,6 +492,12 @@ func (h *Hook) lateDone(j *Job) {
 			j.N = 0
 			break
 		}
+	}
+	if h.asksInstead(j.A[1], mine) {
+		if mine() {
+			_ = sys.Remove(f)
+		}
+		return
 	}
 	h.doneUnless(j, f, 1, func() bool { return false })
 }

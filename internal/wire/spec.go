@@ -594,13 +594,18 @@ func (x *specer) ask(rk, win, tool string) {
 			x.sk("req.ask.file", x.fs("tool_input.planFilePath"))
 		default:
 			// What it is to do before what its model says of it.
-			x.askText(x.first("tool_input.command", "tool_input.file_path", "tool_input.url", "tool_input.prompt", "tool_input.description"))
+			if t := x.first("tool_input.command", "tool_input.file_path", "tool_input.url", "tool_input.prompt", "tool_input.description"); t != "" || rk != "claude_seen" {
+				x.askText(t)
+			} else {
+				x.askText(x.fs("message")) // (whose call the window is about is not certain)
+			}
 		}
 	case "claude_card":
 		x.o("req.ask")
 		x.sk("req.ask.msg", x.fs("message"))
 		x.sk("req.ask.cmd", x.fs("tool_input.command"))
 		x.sk("req.ask.desc", x.fs("tool_input.description"))
+		x.sk("req.ask.path", x.fs("tool_input.file_path"))
 		x.sk("req.ask.url", x.fs("tool_input.url"))
 		if x.has("blocked.0") {
 			x.a("req.ask.hosts")
