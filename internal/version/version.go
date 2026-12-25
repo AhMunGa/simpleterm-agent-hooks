@@ -8,7 +8,7 @@ import (
 )
 
 // Version is the release. tests/run_tests.py checks the manifests against it.
-const Version = "0.21.0"
+const Version = "0.21.1"
 
 var semver = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$`)
 
