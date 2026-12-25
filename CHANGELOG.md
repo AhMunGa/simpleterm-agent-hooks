@@ -10,6 +10,14 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
   the section becomes the release's notes (scripts/release-notes.py), and release-binaries.yml refuses a tag without it.
 -->
 
+## Unreleased
+
+- **A call that Claude Code's sandbox stopped rings and says what it wants:** the command and the addresses; so do approvals its hooks never told of.
+- **A turn you stop with Ctrl+C in Copilot CLI or with Esc in Antigravity CLI ends in the app at once,** as with the other agents.
+- **OpenCode asks for a web page or an MCP tool with its address or arguments,** so you can answer it in the app.
+- **A `done` waits while Claude Code still works:** a hook of yours that keeps it going no longer lets it ring early.
+- **A session that came to rest while your phone was away says so at once** when the app is back, for every agent.
+
 ## 0.21.1 - 2026-12-25
 
 - **It needs the new app,** which reads from each alert what it rests on; with an older one your requests may stay without buttons.
