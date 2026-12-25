@@ -238,12 +238,12 @@ func (h *Hook) endWaits(out string, toolEnd bool, req string) {
 		}
 		files = append(files, h.run(name))
 	}
-	h.over(files, out)
+	h.over(byForm, files, out)
 }
 
-// over ends the waits kept in files: each link they went to hears out. Of several that end one, the
-// first does. One older than anybody can be told of (owedLife) is dropped unsent.
-func (h *Hook) over(files []string, out string) {
+// over ends the waits kept in files: each link they went to hears out, and what that rests on. Of
+// several that end one, the first does. One older than anybody can be told of (owedLife) is dropped unsent.
+func (h *Hook) over(on basis, files []string, out string) {
 	var to []Addressed
 	var c *Hook
 	n, due, subs := 0, false, map[string]subGone{}
@@ -292,7 +292,7 @@ func (h *Hook) over(files []string, out string) {
 		c.jobs = nil
 		c.common()
 		h.jobs = append(h.jobs, c.jobs...)
-		to = append(to, c.results(rec, out)...)
+		to = append(to, c.results(on, rec, out)...)
 	}
 	if n > 0 {
 		h.log("wait-end out="+out, "n="+strconv.Itoa(n))
@@ -308,7 +308,7 @@ func (h *Hook) over(files []string, out string) {
 }
 
 // results tell each tunnel of the wait in rec that it came to out.
-func (h *Hook) results(rec, out string) (to []Addressed) {
+func (h *Hook) results(on basis, rec, out string) (to []Addressed) {
 	id := cleanID(sys.LineOf(rec, 1))
 	sys.Lines(rec, func(l string) {
 		p := strings.SplitN(l, " ", 3)
@@ -318,7 +318,7 @@ func (h *Hook) results(rec, out string) (to []Addressed) {
 		// Tunnels too: a late hook (Antigravity's next model call) sends the app no state that
 		// would close the card (AhMunGa/simple-term#1541).
 		if l, _ := links.Load(p[2], h.runDir()); l != nil {
-			to = append(to, Addressed{p[2], h.resultEvent("req", id, p[1], out, "")})
+			to = append(to, Addressed{p[2], h.resultEvent(on, "req", id, p[1], out, "")})
 		}
 	})
 	return to

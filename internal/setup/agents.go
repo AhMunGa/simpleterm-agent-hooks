@@ -214,8 +214,6 @@ func widen() bool {
 	return false
 }
 
-var reNumber = regexp.MustCompile(`(\d+)\.(\d+)\.(\d+)`)
-
 // says: asked for its version, the command answers as the agent does, and is not another program of its name.
 func (p plain) says(its *regexp.Regexp) bool {
 	x := p.executable()
@@ -226,27 +224,8 @@ func (p plain) says(its *regexp.Regexp) bool {
 	return its.MatchString(out)
 }
 
-// atLeast: the agent's command names a version of at least want; one that names none counts.
-func (p plain) atLeast(want ...int) bool {
-	x := p.executable()
-	if x == "" {
-		return true
-	}
-	out, _ := hook.AgentOutput(15*time.Second, x, "--version")
-	m := reNumber.FindStringSubmatch(out)
-	if m == nil {
-		return true
-	}
-	for k, w := range want {
-		if n, _ := strconv.Atoi(m[k+1]); n != w {
-			return n > w
-		}
-	}
-	return true
-}
-
 // --- Claude Code: a plugin in the user's skills folder. It is loaded from there with no install and
-// no question, since 2.1.157; Grok Build, which runs the hooks of Claude Code's installed plugins,
+// no question; Grok Build, which runs the hooks of Claude Code's installed plugins,
 // does not look there (measured, 2.1.357 and 2.0.25).
 
 type claude struct{ plain }
@@ -285,13 +264,6 @@ func allIf(off bool) offness {
 		return allOff
 	}
 	return notOff
-}
-
-func (c claude) ask(*place) error {
-	if !c.atLeast(2, 1, 157) {
-		return errOldAgent
-	}
-	return nil
 }
 
 // --- Grok Build: a file of the user's hooks folder.
@@ -360,7 +332,7 @@ func offOf(hooks []hookAt, off func(hookAt) bool) offness {
 	return partOff
 }
 
-// --- Copilot CLI: a file of the user's hooks folder, since 0.0.422.
+// --- Copilot CLI: a file of the user's hooks folder.
 
 type copilot struct{ plain }
 
@@ -442,13 +414,6 @@ func (o openCode) off(p *place) offness {
 		}
 	}
 	return allIf(off)
-}
-
-func (o openCode) ask(*place) error {
-	if !o.atLeast(2, 0, 0) {
-		return errOldAgent
-	}
-	return nil
 }
 
 // uncomment takes the comments out of JSONC.

@@ -173,8 +173,10 @@ func (j *Job) do() {
 		h.goOn(j.A[0])
 	case "subover":
 		h.subOver(j.A[0], j.A[1])
-	case "done", "bgdone":
+	case "done":
 		h.lateDone(j)
+	case "serves":
+		h.serves(j)
 	case "ask":
 		h.askJob(j)
 	case "askguard":

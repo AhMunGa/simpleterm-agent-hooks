@@ -255,11 +255,11 @@ func tms() string {
 	return itoa(time.Now().UnixMilli())
 }
 
-// prep makes the spec of an event: the common fields, the event's own (request kind,
-// end of a turn, state, result) and its time.
-func (h *Hook) prep(x []wire.Param) {
+// prep makes the spec of an event: the common fields, what it rests on, the event's own (request
+// kind, end of a turn, state, result) and its time.
+func (h *Hook) prep(on basis, x []wire.Param) {
 	h.common()
-	h.X = x
+	h.X = rests(on, x)
 	h.respec()
 }
 

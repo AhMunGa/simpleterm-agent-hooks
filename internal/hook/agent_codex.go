@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/fault"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
@@ -32,6 +33,9 @@ func (codex) watch(h *Hook) Watch {
 	return w
 }
 
+// sees: its rollout.
+func (codex) sees(*Hook) basis { return byForm }
+
 // window: Esc in it ends the sub-agent's turn and runs no hook; its rollout says so [measured 0.177.4, 0.180.0].
 // A call that was allowed there is not to be seen (Watch.Blind): its own hook tells, 10 s later at most
 // for one that goes on.
@@ -42,16 +46,17 @@ func (codex) window(_ *Hook, w *Watch) window {
 }
 
 func (codex) ends(h *Hook) ending {
-	if h.titleReply() {
-		return ending{}
-	}
 	return endsUsual(h)
 }
 
 func (codex) handed(*Hook) string { return "t" }
 
-// doing: Esc ends a turn, and closes its window, with no hook; the session's rollout says so.
+// doing: a plan of it waits to be confirmed. Else Esc ends a turn, and closes its window, with no hook; the
+// session's rollout says so.
 func (codex) doing(h *Hook, id string, _ int) (string, int64) {
+	if at := h.planSince(id); at > 0 {
+		return "waiting", at
+	}
 	return cutShort(h.recorded(codex{}.app(), id), `"type":"turn_aborted"`, `"type":"task_started"`), 0
 }
 
@@ -79,10 +84,9 @@ func (codex) early(h *Hook) reach {
 	return reachAll
 }
 
-// enter: a later hook of a session ends its open plan question: the session went on. Not the Stop of its
-// title generation, and not a subagent's hook.
+// enter: a later hook of a session ends its open plan question: the session went on. Not a subagent's hook.
 func (codex) enter(h *Hook) bool {
-	if h.AgentID == "" && !h.titleReply() && h.Ev != evEnd {
+	if h.AgentID == "" && h.Ev != evEnd {
 		h.planMoved("terminal")
 		if h.Ev == evPrompt {
 			h.planApproved()
@@ -116,20 +120,27 @@ func (codex) on(h *Hook) {
 			h.turnEnded()
 		}
 		h.newTurn(h.Prompt)
+		if rollout != "" && wire.IsID(h.Tid) && h.AgentID == "" && len(h.Links) > 0 {
+			pid, _ := agentPid()
+			h.later(Job{Kind: "stopped", A: []string{rollout, itoa(sys.Size(rollout))}, N: int64(pid)})
+		}
 	case evModelEnd:
 		if rollout != "" && wire.IsID(h.Tid) {
 			h.failWatch(rollout, h.Tid)
 		}
+	case evCancel:
+		// (stopWatch)
+		if !h.turnOther() {
+			h.interrupted()
+			h.turnCleanup()
+		}
 	case evStop:
 		h.noteTurn()
-		if h.titleReply() {
-			return
-		}
 		if plan := h.codexPlan(rollout); plan != "" {
 			// The turn ended on "Implement this plan?": a question, not a done; answered in
 			// Codex's window.
 			h.MsgF = plan
-			h.ask("codex_plan", wire.Param{K: "plan", V: plan})
+			h.ask(byForm, "codex_plan", wire.Param{K: "plan", V: plan})
 			h.alert("question")
 			h.planOpen(plan)
 			h.turnEnded()
@@ -146,36 +157,6 @@ func (codex) on(h *Hook) {
 			h.stopFlow()
 		}
 		h.sessTurn("idle", "")
-	}
-}
-
-// codexNotify is the notify program of an older Codex: one event, its words in an argument.
-type codexNotify struct{ script }
-
-func (codexNotify) app() string { return codex{}.app() }
-
-func (codexNotify) reads() []string {
-	return strings.Fields("type cwd last-assistant-message input-messages.0")
-}
-
-func (codexNotify) event(h *Hook) event {
-	h.Event = "notify"
-	return evOther
-}
-
-// input: Codex may leave standard input open.
-func (codexNotify) input(args []string, _ io.Reader) string {
-	if len(args) > 0 && len(args[len(args)-1]) <= maxInput {
-		return args[len(args)-1]
-	}
-	return ""
-}
-
-func (codexNotify) on(h *Hook) {
-	if h.In.Kind == "agent-turn-complete" && !hasAny(h.In.FirstInput, "Generate a concise, single-line task title") {
-		h.MsgF = h.Last
-		h.prep(nil)
-		h.alert("done")
 	}
 }
 
@@ -209,7 +190,6 @@ func (codex) startedBy(h *Hook) (report string)              { return h.startedU
 func (codex) joins(_, _ string) bool                         { return false }
 func (codex) endedBy(*Hook)                                  {}
 func (codex) speaks() bool                                   { return true }
-func (codex) titles() bool                                   { return true }
 func (codex) lists() (tasks, schedules string)               { return "background_tasks", "session_crons" }
 func (codex) doneWait() int64                                { return 0 }
 func (codex) opens(string) (turn string, is bool)            { return "", false }
@@ -268,15 +248,24 @@ func (codex) probe() *probe {
 		at:    func(e event) (ask, heal bool) { return e == evStop, false },
 		start: func(h *Hook, exe string, t *talk) (*exec.Cmd, error) {
 			t.say = "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"simpleterm\",\"version\":\"" + version.Version + "\"}}}\n"
-			t.after = "\"id\":1,"
-			t.then = "{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"account/rateLimits/read\"}\n"
 			// A response, never a notification that nests an object with that id.
-			t.is = func(l string) bool {
-				return (strings.Contains(l, "\"id\":2,") || strings.Contains(l, "\"id\":2}")) && !strings.Contains(l, "\"method\":")
+			to := func(id string) func(string) bool {
+				return func(l string) bool {
+					return (strings.Contains(l, "\"id\":"+id+",") || strings.Contains(l, "\"id\":"+id+"}")) && !strings.Contains(l, "\"method\":")
+				}
 			}
+			t.next = []turnOf{
+				{after: to("1"), say: "{\"method\":\"initialized\"}\n{\"id\":3,\"method\":\"account/read\",\"params\":{}}\n"},
+				{after: to("3"), say: "{\"id\":2,\"method\":\"account/rateLimits/read\"}\n"},
+			}
+			t.is = to("2")
 			return probeCmd(h, exe, "app-server")
 		},
-		read: func(h *Hook, t *talk, ended bool) (usage.Report, string) { return t.line(h, ended, usage.CodexAnswer) },
+		read: func(h *Hook, t *talk, ended bool) (usage.Report, string) {
+			return t.line(h, ended, func(line string, at int64) (usage.Report, string) {
+				return usage.CodexAnswer(line, t.next[1].was, at)
+			})
+		},
 	}
 }
 
@@ -421,14 +410,56 @@ func (h *Hook) goalLater(rollout string) {
 	}
 	c := h.fork()
 	c.MsgF, c.TGoal = c.Last, ""
-	c.prep(c.turnParams("done", "", false))
+	c.prep(byForm, c.turnParams("done", "", false))
 	_ = sys.Write(h.run(h.Sid+".goal"), h.Rid+"\n")
 	c.later(Job{Kind: "goal", N: h.confSecs("codex_goal_check"), A: []string{h.Rid, rollout, itoa(off)}})
 	h.adopt(c)
 }
 
+// stopWatch tells of a turn that was stopped (Esc), by the line that Codex' record has of it then. Codex has a hook event
+// for it, Interrupt, but a hook more changes our plugin, and with that every session that is open at the update refuses
+// all of its hooks until it is started again ("plugin contents changed", measured, 0.180.0). It reads as long as the turn
+// goes on; <session>.esc is there meanwhile.
+func (h *Hook) stopWatch(j *Job) {
+	off, _ := sys.Uint(j.A[1])
+	turn, mark := h.run(h.Sid+".turn"), h.run(h.Sid+".esc")
+	mine := func() bool {
+		s, _ := sys.Head(turn, 65536)
+		return sys.LineOf(s, 4) == "open" && sys.LineOf(s, 5) == h.Tid
+	}
+	_ = sys.Write(mark, h.Tid+"\n")
+	defer func() {
+		if sys.Line(mark, 1) == h.Tid {
+			_ = sys.Remove(mark)
+		}
+	}()
+	for pid := int(j.N); sys.Sleep(time.Second, time.Second, mine) && (pid == 0 || sys.Alive(pid)); {
+		if sys.Size(j.A[0]) <= off {
+			continue
+		}
+		s, err := sys.From(j.A[0], off, 16<<20)
+		if err != nil {
+			return
+		}
+		stopped := false
+		off += int64(wholeLines(s, func(l string, _ int) bool {
+			stopped = strings.Contains(l, "\"type\":\"turn_aborted\"") && strings.Contains(l, "\"turn_id\":\""+h.Tid+"\"")
+			return !stopped
+		}))
+		if stopped && mine() {
+			h.Ev, h.Now, h.Rid, h.RidUsed = evCancel, time.Now().Unix(), wire.RandHex(8), false
+			h.TS = h.Now
+			h.waitEnds()
+			h.agent().on(h)
+			return
+		}
+	}
+}
+
 func (codex) work(h *Hook, j *Job) {
 	switch j.Kind {
+	case "stopped":
+		h.stopWatch(j)
 	case "plan":
 		h.planWatch(j.A[0])
 	case "goal":

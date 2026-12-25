@@ -492,16 +492,20 @@ func (h *Hook) tunnelProbe() bool {
 
 // --- states ---------------------------------------------------------------------
 
+// stNotified is no state of the session: its agent runs its Notification hook now, at the moment when it puts its own
+// notice into the terminal (OSC 9, 99, 777). By it the app tells that notice from another program's.
+const stNotified = "notified"
+
 // sendState sends a state (if/event-v2-turn#state) to the tunnels when the
 // session's state changed, one a second at most: a change within the second goes a
 // second later unless another replaced it, but for the session's end, which goes at once. A turn's end starts the comparison over:
 // a state that ends a turn (turn: its fields) is followed by whatever state comes
-// next. A subagent's start or stop is an event of its own: sent each time, at once.
+// next. A subagent's start or stop is an event of its own, and so is notified: sent each time, at once.
 func (h *Hook) sendState(st string, turn []wire.Param) {
 	if len(h.Links) == 0 || !h.hasTunnel() {
 		return
 	}
-	file, sub := h.run(h.Sid+".st"), st == "sub_start" || st == "sub_stop"
+	file, sub := h.run(h.Sid+".st"), st == "sub_start" || st == "sub_stop" || st == stNotified
 	was := strings.Fields(sys.Line(file, 1))
 	if !sub && !h.StForce && len(was) > 0 && was[0] == st {
 		return
@@ -513,7 +517,7 @@ func (h *Hook) sendState(st string, turn []wire.Param) {
 	spec, x, nomsg := h.Spec, h.X, h.NoMsg
 	defer func() { h.Spec, h.X, h.NoMsg = spec, x, nomsg }()
 	// The level and what it kept back, read now.
-	h.prep(append(append(turn[:len(turn):len(turn)], wire.Param{K: "st", V: st}), h.alertParams()...))
+	h.prep(byForm, append(append(turn[:len(turn):len(turn)], wire.Param{K: "st", V: st}), h.alertParams()...))
 	h.NoMsg = true
 	if sub {
 		h.send("state", rid, "tunnel", "", "")

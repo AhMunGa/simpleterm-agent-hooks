@@ -674,10 +674,11 @@ func (r *request) judge(k *reqLink, v verdict) (choice, string) {
 
 // result is how a request ended for one tunnel (if/ssh-tunnel-wait#resolved).
 func (r *request) result(k *reqLink, scope, out, what string) *Event {
-	return r.h.resultEvent(scope, r.id, k.rid, out, what)
+	return r.h.resultEvent(byForm, scope, r.id, k.rid, out, what)
 }
 
-func (h *Hook) resultEvent(scope, id, rrid, out, what string) *Event {
+// resultEvent is a resolved event; on: what tells that the request is over.
+func (h *Hook) resultEvent(on basis, scope, id, rrid, out, what string) *Event {
 	// Every caller has made the common fields by now (a no-op then); should one ever not have,
 	// the end still carries them rather than going without.
 	h.common()
@@ -688,7 +689,7 @@ func (h *Hook) resultEvent(scope, id, rrid, out, what string) *Event {
 	case "window":
 		x = at(x, "res.win", what)
 	}
-	s := wire.MakeSpec(h.Facts, h.AT, x)
+	s := wire.MakeSpec(h.Facts, h.AT, rests(on, x))
 	return &Event{Rid: wire.RandHex(8), Ev: "resolved", TS: itoa(time.Now().Unix()), Spec: &s, NoMsg: true}
 }
 

@@ -26,6 +26,7 @@ func (openCode) watch(h *Hook) Watch {
 
 // Its bridge tells of every answer.
 func (openCode) window(*Hook, *Watch) window { return noWindow() }
+func (openCode) sees(*Hook) basis            { return byForm }
 
 func (openCode) ends(h *Hook) ending {
 	switch h.Ev {
@@ -89,22 +90,19 @@ func (openCode) on(h *Hook) {
 		// form.created (a question): an alert, answered in the terminal.
 		h.MsgF = h.In.Question
 		first(&h.MsgF, h.Last)
-		h.ask("oc_form")
+		h.ask(byForm, "oc_form")
 		h.keepAlert(h.Rid, "r "+h.ReqIn)
 		h.alert("question")
 	case evNotice:
 		h.MsgF = h.Last
-		h.prep(nil)
+		h.prep(byForm, nil)
 		h.alert("question")
 	case evStop:
 		// Who started the turn is known only at its end: turn_by, from what the session's
 		// inbox handed the execution. Without it, shells that were open at the last Stop do
 		// not hold this one back.
 		h.noteTurn()
-		if b := h.In.TurnBy; b == "schedule" || b == "user" {
-			h.PromptBy = b
-			h.turnMark()
-		}
+		h.ocTurnBy()
 		h.stopFlow()
 		h.sessTurn("idle", "")
 	case evPrompt:
@@ -124,10 +122,7 @@ func (openCode) on(h *Hook) {
 		}
 	case evFail:
 		h.noteTurn()
-		if b := h.In.TurnBy; b == "schedule" || b == "user" {
-			h.PromptBy = b
-			h.turnMark()
-		}
+		h.ocTurnBy()
 		h.failed(h.told(), h.Last)
 		h.sessTurn("idle", "")
 	case evCancel:
@@ -138,6 +133,14 @@ func (openCode) on(h *Hook) {
 	case evEnd:
 		// It was deleted (session.deleted). OpenCode tells no other end.
 		h.sessionOver()
+	}
+}
+
+// ocTurnBy keeps who started the turn, where the plugin says it.
+func (h *Hook) ocTurnBy() {
+	if b := h.In.TurnBy; b == "schedule" || b == "user" || b == "task" {
+		h.PromptBy = b
+		h.turnMark()
 	}
 }
 
@@ -214,7 +217,6 @@ func (openCode) usedIn() func(h *Hook, dir, sid, file string) (*usageLine, strin
 func (openCode) startedBy(h *Hook) (report string)                                 { return h.startedUsual() }
 func (openCode) joins(_, _ string) bool                                            { return false }
 func (openCode) endedBy(*Hook)                                                     {}
-func (openCode) titles() bool                                                      { return false }
 func (openCode) lists() (tasks, schedules string)                                  { return "background_tasks", "session_crons" }
 func (openCode) doneWait() int64                                                   { return 0 }
 func (openCode) opens(string) (turn string, is bool)                               { return "", false }

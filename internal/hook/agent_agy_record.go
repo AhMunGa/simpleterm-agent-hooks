@@ -35,12 +35,15 @@ type agyTask struct {
 	next         int64
 	by           string
 	role, kind   string
+	turn         int // the turn that started it
 }
 
 // agyTurn is who opened the turn that just ended and what is still left.
 type agyTurn struct {
 	by          string // user, schedule, task, agent; "" when no turn start was read
 	ended       bool   // that turn is over, and no step of a next one is there yet
+	n           int    // how many turns were read
+	old         bool   // whatever is left ran before that turn began
 	crons, subs []jsonx.Line
 	sched       int
 	cmds, nsubs int
@@ -84,6 +87,7 @@ func readAgyTurn(file string) (r agyTurn, ok bool) {
 		sysMsg, generic, plan := is(l, "SYSTEM_MESSAGE"), is(l, "GENERIC"), is(l, "PLANNER_RESPONSE")
 		if open {
 			open, r.by = false, ""
+			r.n++
 			if is(l, "USER_INPUT") {
 				r.by = "user"
 			} else if sysMsg {
@@ -98,9 +102,12 @@ func readAgyTurn(file string) (r agyTurn, ok bool) {
 		if generic && strings.Contains(l, "background task with task id: ") {
 			if id := sub1(reTaskID, l); id != "" && tasks.m[id] == nil {
 				t := tasks.put(id)
-				t.by = r.by
+				t.by, t.turn = r.by, r.n
 				const mark = "\\nTask Description: "
-				if k := strings.LastIndex(l, mark); k >= 0 && hasAny(l[k+len(mark):], "Cron: ", "Timer: ") {
+				if k := strings.LastIndex(l, mark); k >= 0 && !hasAny(l[k+len(mark):], "Cron: ", "Timer: ") {
+					d, _, _ := strings.Cut(jsonx.StrAt(l, k+len(mark)), "\\n")
+					t.desc = jsonx.Trim(d, 80, 320)
+				} else if k >= 0 {
 					d := jsonx.StrAt(l, k+len(mark))
 					t.sched, t.timer = true, hasAny(d, "Timer: ")
 					d, t.prompt, _ = strings.Cut(d, ", Prompt: ")
@@ -149,7 +156,7 @@ func readAgyTurn(file string) (r agyTurn, ok bool) {
 						*t = calls[called]
 					}
 					called++
-					t.by = r.by
+					t.by, t.turn = r.by, r.n
 				}
 			}
 			if id := sub1(reCancelled, l); id != "" {
@@ -160,7 +167,7 @@ func readAgyTurn(file string) (r agyTurn, ok bool) {
 			open = true
 		}
 	})
-	r.ended = open
+	r.ended, r.old = open, true
 	crons, bg := factList{name: "session_crons"}, factList{name: "background_tasks"}
 	for _, id := range tasks.ids {
 		t := tasks.m[id]
@@ -168,6 +175,9 @@ func readAgyTurn(file string) (r agyTurn, ok bool) {
 		case over[id]:
 		case !t.sched:
 			r.cmds++
+			r.old = r.old && t.turn < r.n
+			_, short, _ := strings.Cut(id, "/")
+			bg.add("id", short, "type", "shell", "description", t.desc)
 		default:
 			if r.first == "" {
 				r.first = t.desc
@@ -183,10 +193,11 @@ func readAgyTurn(file string) (r agyTurn, ok bool) {
 	}
 	for _, id := range agents.ids {
 		if t := agents.m[id]; !over[id] {
+			r.old = r.old && t.turn < r.n
 			bg.add("id", id, "type", "subagent", "agent_type", t.kind, "description", t.role)
 		}
 	}
-	r.crons, r.sched, r.subs, r.nsubs, r.agents = crons.out, crons.n, bg.out, bg.n, agents.m
+	r.crons, r.sched, r.subs, r.nsubs, r.agents = crons.out, crons.n, bg.out, bg.n-r.cmds, agents.m
 	return r, true
 }
 

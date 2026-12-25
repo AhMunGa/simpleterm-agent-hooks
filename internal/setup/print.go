@@ -15,7 +15,6 @@ var says = map[string]string{
 	"no-command":     "its command was not found: run this in a shell where it starts",
 	"command-failed": "its own command did not take the plugin",
 	"old-plugin":     "the SimpleTerm plugin of before is still installed: remove it in the agent, then run setup again",
-	"agent-too-old":  "this version cannot read SimpleTerm's files: update it, then run setup again",
 	"not-approved":   "it does not run SimpleTerm's hooks: look at /hooks in it",
 	"incomplete":     "not all of it is there: run simpleterm-hook setup",
 	"partly-off":     "you turned some of its hooks off in the agent",

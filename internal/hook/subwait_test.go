@@ -169,7 +169,7 @@ func (w *subWorld) make(kind string) *subAsk {
 	a := &subAsk{id: "sub" + strconv.Itoa(len(w.asks)+1), kind: kind, c: &c}
 	c.SubID, c.AwWho, c.Rid, c.jobs = a.id, "a"+a.id, wire.RandHex(8), nil
 	c.Common, c.AT = false, nil
-	c.prep(nil)
+	c.prep(byForm, nil)
 	a.rid = c.Rid
 	w.asks = append(w.asks, a)
 	return a
@@ -446,7 +446,7 @@ func TestSubWaitsAnyOrder(t *testing.T) {
 				case op == 10:
 					x := *w.h
 					x.Rid, x.MsgF = wire.RandHex(8), "own"
-					x.prep(nil)
+					x.prep(byForm, nil)
 					x.keepAlert(x.Rid, "n")
 					x.alert("question")
 					x.flush()

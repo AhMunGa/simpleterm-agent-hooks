@@ -131,7 +131,7 @@ func (h *Hook) usageSend(v1, v2, file, text string) {
 	}
 	c := h.fork()
 	c.UsageV1, c.UsageV2, c.NoMsg = v1, v2, true
-	c.prep(nil)
+	c.prep(noClaim, nil)
 	c.send("usage", usageRid(), "tunnel", file, text)
 	h.adopt(c)
 }

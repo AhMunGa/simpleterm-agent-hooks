@@ -422,7 +422,7 @@ func (a *asker) prep() string {
 		msg = a.title + ": " + msg
 	}
 	h.MsgF = jsonx.Text(msg, 200, 800)
-	h.ask("script_ask")
+	h.ask(noClaim, "script_ask")
 	return ev
 }
 
@@ -724,7 +724,7 @@ func (a *asker) startGuard() {
 	var to []Addressed
 	for _, k := range r.links {
 		if k.l.Tunnel {
-			to = append(to, Addressed{k.l.File, h.resultEvent("req", r.id, h.Rid, "gone", "")})
+			to = append(to, Addressed{k.l.File, h.resultEvent(noClaim, "req", r.id, h.Rid, "gone", "")})
 		}
 	}
 	deadline := a.deadline
@@ -779,7 +779,7 @@ func (h *Hook) askGuard(j *Job) {
 				return
 			}
 			if f, ok := strings.CutPrefix(s, "add "); ok && h.guardFile(f) && len(j.A) > 0 {
-				to = append(to, Addressed{f, h.resultEvent("req", j.A[0], h.Rid, "gone", "")})
+				to = append(to, Addressed{f, h.resultEvent(noClaim, "req", j.A[0], h.Rid, "gone", "")})
 			}
 			if err != nil {
 				got <- false

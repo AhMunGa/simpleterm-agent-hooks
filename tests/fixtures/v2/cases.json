@@ -1239,6 +1239,228 @@
   {
    "name": "copilot_notif_shell",
    "agent": "copilot",
+   "src": "GitHub Copilot CLI 1.0.105 [measured shapes]; events.jsonl permission.requested [1.0.129: shell measured, the other kinds by its SDK]",
+   "steps": [
+    {
+     "args": [
+      "copilot",
+      "notification"
+     ],
+     "input": {
+      "sessionId": "246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a",
+      "cwd": "/home/me/work/api",
+      "timestamp": 1793608018859,
+      "hook_event_name": "Notification",
+      "message": "Run command: npm test",
+      "notification_type": "permission_prompt",
+      "title": "Permission needed"
+     },
+     "env": {
+      "COPILOT_CLI": "1",
+      "COPILOT_CLI_BINARY_VERSION": "1.0.105"
+     }
+    }
+   ],
+   "links": [
+    "tunnel",
+    "relay2",
+    "relay1"
+   ],
+   "env": {},
+   "conf": {},
+   "files": {
+    ".copilot/session-state/246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a/events.jsonl": "{\"type\":\"permission.requested\",\"data\":{\"requestId\":\"r1\",\"permissionRequest\":{\"kind\":\"shell\",\"toolCallId\":\"call_1\",\"fullCommandText\":\"npm test\",\"intention\":\"Run the test suite\",\"commands\":[{\"identifier\":\"npm test\",\"readOnly\":false}],\"possiblePaths\":[],\"possibleUrls\":[],\"hasWriteFileRedirection\":false,\"canOfferSessionApproval\":true}},\"id\":\"e1\",\"timestamp\":\"2099-01-01T00:00:00.000Z\",\"parentId\":null}\n"
+   },
+   "note": ""
+  },
+  {
+   "name": "copilot_notif_edit",
+   "agent": "copilot",
+   "src": "GitHub Copilot CLI 1.0.105 [measured shapes]; events.jsonl permission.requested [1.0.129: shell measured, the other kinds by its SDK]",
+   "steps": [
+    {
+     "args": [
+      "copilot",
+      "notification"
+     ],
+     "input": {
+      "sessionId": "246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a",
+      "cwd": "/home/me/work/api",
+      "timestamp": 1793608018859,
+      "hook_event_name": "Notification",
+      "message": "Edit file: /home/me/work/api/a.txt",
+      "notification_type": "permission_prompt",
+      "title": "Permission needed"
+     },
+     "env": {
+      "COPILOT_CLI": "1",
+      "COPILOT_CLI_BINARY_VERSION": "1.0.105"
+     }
+    }
+   ],
+   "links": [
+    "tunnel",
+    "relay2",
+    "relay1"
+   ],
+   "env": {},
+   "conf": {},
+   "files": {
+    ".copilot/session-state/246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a/events.jsonl": "{\"type\":\"permission.requested\",\"data\":{\"requestId\":\"r1\",\"permissionRequest\":{\"kind\":\"write\",\"toolCallId\":\"call_1\",\"fileName\":\"/home/me/work/api/a.txt\",\"intention\":\"Create a file\",\"diff\":\"+a\",\"canOfferSessionApproval\":true}},\"id\":\"e1\",\"timestamp\":\"2099-01-01T00:00:00.000Z\",\"parentId\":null}\n"
+   },
+   "note": ""
+  },
+  {
+   "name": "copilot_notif_web",
+   "agent": "copilot",
+   "src": "GitHub Copilot CLI 1.0.105 [measured shapes]; events.jsonl permission.requested [1.0.129: shell measured, the other kinds by its SDK]",
+   "steps": [
+    {
+     "args": [
+      "copilot",
+      "notification"
+     ],
+     "input": {
+      "sessionId": "246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a",
+      "cwd": "/home/me/work/api",
+      "timestamp": 1793608018859,
+      "hook_event_name": "Notification",
+      "message": "Fetch URL: https://example.com/x",
+      "notification_type": "permission_prompt",
+      "title": "Permission needed"
+     },
+     "env": {
+      "COPILOT_CLI": "1",
+      "COPILOT_CLI_BINARY_VERSION": "1.0.105"
+     }
+    }
+   ],
+   "links": [
+    "tunnel",
+    "relay2",
+    "relay1"
+   ],
+   "env": {},
+   "conf": {},
+   "files": {
+    ".copilot/session-state/246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a/events.jsonl": "{\"type\":\"permission.requested\",\"data\":{\"requestId\":\"r1\",\"permissionRequest\":{\"kind\":\"url\",\"toolCallId\":\"call_1\",\"url\":\"https://example.com/x\",\"intention\":\"Fetch a page\"}},\"id\":\"e1\",\"timestamp\":\"2099-01-01T00:00:00.000Z\",\"parentId\":null}\n"
+   },
+   "note": ""
+  },
+  {
+   "name": "copilot_notif_mcp",
+   "agent": "copilot",
+   "src": "GitHub Copilot CLI 1.0.105 [measured shapes]; events.jsonl permission.requested [1.0.129: shell measured, the other kinds by its SDK]",
+   "steps": [
+    {
+     "args": [
+      "copilot",
+      "notification"
+     ],
+     "input": {
+      "sessionId": "246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a",
+      "cwd": "/home/me/work/api",
+      "timestamp": 1793608018859,
+      "hook_event_name": "Notification",
+      "message": "Use MCP tool: stmcp/spike_write",
+      "notification_type": "permission_prompt",
+      "title": "Permission needed"
+     },
+     "env": {
+      "COPILOT_CLI": "1",
+      "COPILOT_CLI_BINARY_VERSION": "1.0.105"
+     }
+    }
+   ],
+   "links": [
+    "tunnel",
+    "relay2",
+    "relay1"
+   ],
+   "env": {},
+   "conf": {},
+   "files": {
+    ".copilot/session-state/246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a/events.jsonl": "{\"type\":\"permission.requested\",\"data\":{\"requestId\":\"r1\",\"permissionRequest\":{\"kind\":\"mcp\",\"toolCallId\":\"call_1\",\"serverName\":\"stmcp\",\"toolName\":\"spike_write\",\"toolTitle\":\"Spike write\",\"args\":{\"a\":1},\"readOnly\":false}},\"id\":\"e1\",\"timestamp\":\"2099-01-01T00:00:00.000Z\",\"parentId\":null}\n"
+   },
+   "note": ""
+  },
+  {
+   "name": "copilot_notif_read",
+   "agent": "copilot",
+   "src": "GitHub Copilot CLI 1.0.105 [measured shapes]; events.jsonl permission.requested [1.0.129: shell measured, the other kinds by its SDK]",
+   "steps": [
+    {
+     "args": [
+      "copilot",
+      "notification"
+     ],
+     "input": {
+      "sessionId": "246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a",
+      "cwd": "/home/me/work/api",
+      "timestamp": 1793608018859,
+      "hook_event_name": "Notification",
+      "message": "Read file: /etc/hosts",
+      "notification_type": "permission_prompt",
+      "title": "Permission needed"
+     },
+     "env": {
+      "COPILOT_CLI": "1",
+      "COPILOT_CLI_BINARY_VERSION": "1.0.105"
+     }
+    }
+   ],
+   "links": [
+    "tunnel",
+    "relay2",
+    "relay1"
+   ],
+   "env": {},
+   "conf": {},
+   "files": {
+    ".copilot/session-state/246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a/events.jsonl": "{\"type\":\"permission.requested\",\"data\":{\"requestId\":\"r1\",\"permissionRequest\":{\"kind\":\"read\",\"toolCallId\":\"call_1\",\"path\":\"/etc/hosts\",\"intention\":\"Read a file\"}},\"id\":\"e1\",\"timestamp\":\"2099-01-01T00:00:00.000Z\",\"parentId\":null}\n"
+   },
+   "note": ""
+  },
+  {
+   "name": "copilot_notif_words",
+   "agent": "copilot",
+   "src": "GitHub Copilot CLI 1.0.105 [measured shapes]; events.jsonl permission.requested [1.0.129: shell measured, the other kinds by its SDK]",
+   "steps": [
+    {
+     "args": [
+      "copilot",
+      "notification"
+     ],
+     "input": {
+      "sessionId": "246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a",
+      "cwd": "/home/me/work/api",
+      "timestamp": 1793608018859,
+      "hook_event_name": "Notification",
+      "message": "이 명령을 실행해도 될까요?",
+      "notification_type": "permission_prompt",
+      "title": "권한 필요"
+     },
+     "env": {
+      "COPILOT_CLI": "1",
+      "COPILOT_CLI_BINARY_VERSION": "1.0.105"
+     }
+    }
+   ],
+   "links": [
+    "tunnel",
+    "relay2",
+    "relay1"
+   ],
+   "env": {},
+   "conf": {},
+   "files": {
+    ".copilot/session-state/246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a/events.jsonl": "{\"type\":\"permission.requested\",\"data\":{\"requestId\":\"r1\",\"permissionRequest\":{\"kind\":\"shell\",\"toolCallId\":\"call_1\",\"fullCommandText\":\"npm test\",\"intention\":\"Run the test suite\",\"commands\":[{\"identifier\":\"npm test\",\"readOnly\":false}],\"possiblePaths\":[],\"possibleUrls\":[],\"hasWriteFileRedirection\":false,\"canOfferSessionApproval\":true}},\"id\":\"e1\",\"timestamp\":\"2099-01-01T00:00:00.000Z\",\"parentId\":null}\n"
+   },
+   "note": "the same request, the notification in other words: the same event but for msg"
+  },
+  {
+   "name": "copilot_notif_no_record",
+   "agent": "copilot",
    "src": "GitHub Copilot CLI 1.0.105 [measured shapes]",
    "steps": [
     {
@@ -1269,112 +1491,7 @@
    "env": {},
    "conf": {},
    "files": {},
-   "note": ""
-  },
-  {
-   "name": "copilot_notif_edit",
-   "agent": "copilot",
-   "src": "GitHub Copilot CLI 1.0.105 [measured shapes]",
-   "steps": [
-    {
-     "args": [
-      "copilot",
-      "notification"
-     ],
-     "input": {
-      "sessionId": "246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a",
-      "cwd": "/home/me/work/api",
-      "timestamp": 1793608018859,
-      "hook_event_name": "Notification",
-      "message": "Edit file: /home/me/work/api/a.txt",
-      "notification_type": "permission_prompt",
-      "title": "Permission needed"
-     },
-     "env": {
-      "COPILOT_CLI": "1",
-      "COPILOT_CLI_BINARY_VERSION": "1.0.105"
-     }
-    }
-   ],
-   "links": [
-    "tunnel",
-    "relay2",
-    "relay1"
-   ],
-   "env": {},
-   "conf": {},
-   "files": {},
-   "note": ""
-  },
-  {
-   "name": "copilot_notif_web",
-   "agent": "copilot",
-   "src": "GitHub Copilot CLI 1.0.105 [measured shapes]",
-   "steps": [
-    {
-     "args": [
-      "copilot",
-      "notification"
-     ],
-     "input": {
-      "sessionId": "246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a",
-      "cwd": "/home/me/work/api",
-      "timestamp": 1793608018859,
-      "hook_event_name": "Notification",
-      "message": "Fetch URL: https://example.com/x",
-      "notification_type": "permission_prompt",
-      "title": "Permission needed"
-     },
-     "env": {
-      "COPILOT_CLI": "1",
-      "COPILOT_CLI_BINARY_VERSION": "1.0.105"
-     }
-    }
-   ],
-   "links": [
-    "tunnel",
-    "relay2",
-    "relay1"
-   ],
-   "env": {},
-   "conf": {},
-   "files": {},
-   "note": ""
-  },
-  {
-   "name": "copilot_notif_mcp",
-   "agent": "copilot",
-   "src": "GitHub Copilot CLI 1.0.105 [measured shapes]",
-   "steps": [
-    {
-     "args": [
-      "copilot",
-      "notification"
-     ],
-     "input": {
-      "sessionId": "246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a",
-      "cwd": "/home/me/work/api",
-      "timestamp": 1793608018859,
-      "hook_event_name": "Notification",
-      "message": "Use MCP tool: stmcp/spike_write",
-      "notification_type": "permission_prompt",
-      "title": "Permission needed"
-     },
-     "env": {
-      "COPILOT_CLI": "1",
-      "COPILOT_CLI_BINARY_VERSION": "1.0.105"
-     }
-    }
-   ],
-   "links": [
-    "tunnel",
-    "relay2",
-    "relay1"
-   ],
-   "env": {},
-   "conf": {},
-   "files": {},
-   "note": ""
+   "note": "no record tells what it asks for: any other window, with the text"
   },
   {
    "name": "copilot_ask_user",
@@ -1499,11 +1616,9 @@
     "relay1"
    ],
    "env": {},
-   "conf": {
-    "bg_done_after": 0
-   },
+   "conf": {},
    "files": {
-    "events.jsonl": "{\"type\":\"user.message\",\"data\":{\"content\":\"start a background job\"}}\n{\"type\":\"tool.execution_start\",\"data\":{\"toolCallId\":\"call_1_0\",\"toolName\":\"bash\",\"arguments\":{\"command\":\"sleep 25; echo BGDONE\",\"mode\":\"async\",\"shellId\":\"bg1\",\"description\":\"bg sleep\"},\"turnId\":\"0\"}}\n{\"type\":\"subagent.started\",\"data\":{\"toolCallId\":\"call_2_0\",\"agentName\":\"explore\",\"agentDisplayName\":\"sub1\",\"agentType\":\"explore\",\"executionMode\":\"background\"},\"agentId\":\"23a7\"}\n{\"type\":\"assistant.message\",\"data\":{\"content\":\"Started the job. Done for now.\",\"toolRequests\":[]}}\n"
+    "events.jsonl": "{\"type\":\"user.message\",\"data\":{\"content\":\"start a background job\"}}\n{\"type\":\"tool.execution_start\",\"data\":{\"toolCallId\":\"call_1_0\",\"toolName\":\"bash\",\"arguments\":{\"command\":\"sleep 25; echo BGDONE\",\"mode\":\"async\",\"shellId\":\"bg1\",\"description\":\"bg sleep\"},\"turnId\":\"0\"}}\n{\"type\":\"tool.execution_complete\",\"data\":{\"toolCallId\":\"call_1_0\",\"turnId\":\"0\",\"success\":true,\"result\":{\"content\":\"<command started in background with shellId: bg1>\",\"structuredContent\":{\"shellId\":\"bg1\"}}}}\n{\"type\":\"subagent.started\",\"data\":{\"toolCallId\":\"call_2_0\",\"agentName\":\"explore\",\"agentDisplayName\":\"sub1\",\"agentType\":\"explore\",\"executionMode\":\"background\"},\"agentId\":\"23a7\"}\n{\"type\":\"assistant.message\",\"data\":{\"content\":\"Started the job. Done for now.\",\"toolRequests\":[]}}\n"
    },
    "note": ""
   },
@@ -1775,6 +1890,28 @@
       "claude"
      ],
      "input": {
+      "hookEventName": "pre_tool_use",
+      "sessionId": "01a19695-147b-7243-a5bb-5c92908bd684",
+      "cwd": "/home/me/work/api",
+      "workspaceRoot": "/home/me/work/api",
+      "timestamp": "2026-11-01T10:08:55.902298+00:00",
+      "transcriptPath": "/home/me/.grok/sessions/x/01a19695/updates.jsonl",
+      "permissionMode": "default",
+      "hook_event_name": "PreToolUse",
+      "session_id": "01a19695-147b-7243-a5bb-5c92908bd684",
+      "toolName": "exit_plan_mode",
+      "toolUseId": "call-6f76-9",
+      "toolInput": {}
+     },
+     "env": {
+      "GROK_HOOK_EVENT": "pre_tool_use"
+     }
+    },
+    {
+     "args": [
+      "claude"
+     ],
+     "input": {
       "hookEventName": "notification",
       "sessionId": "01a19695-147b-7243-a5bb-5c92908bd684",
       "cwd": "/home/me/work/api",
@@ -1802,6 +1939,44 @@
    "conf": {},
    "files": {},
    "note": ""
+  },
+  {
+   "name": "grok_plan_words",
+   "agent": "grok",
+   "src": "Grok Build 1.0.70 [measured shapes]",
+   "steps": [
+    {
+     "args": [
+      "claude"
+     ],
+     "input": {
+      "hookEventName": "notification",
+      "sessionId": "01a19695-147b-7243-a5bb-5c92908bd684",
+      "cwd": "/home/me/work/api",
+      "workspaceRoot": "/home/me/work/api",
+      "timestamp": "2026-11-01T10:08:55.902298+00:00",
+      "transcriptPath": "/home/me/.grok/sessions/x/01a19695/updates.jsonl",
+      "permissionMode": "default",
+      "hook_event_name": "Notification",
+      "session_id": "01a19695-147b-7243-a5bb-5c92908bd684",
+      "notificationType": "permission_prompt",
+      "message": "Plan approval requested",
+      "level": "info"
+     },
+     "env": {
+      "GROK_HOOK_EVENT": "notification"
+     }
+    }
+   ],
+   "links": [
+    "tunnel",
+    "relay2",
+    "relay1"
+   ],
+   "env": {},
+   "conf": {},
+   "files": {},
+   "note": "the words alone, with no open call of exit_plan_mode: a permission prompt"
   },
   {
    "name": "grok_question",
@@ -3420,7 +3595,7 @@
   {
    "name": "copilot_herdr",
    "agent": "copilot",
-   "src": "GitHub Copilot CLI 1.0.105 [measured shapes]; same input, multiplexer environment (if/event-v2#common-fields, if/hook-events-identification#identification)",
+   "src": "GitHub Copilot CLI 1.0.105 [measured shapes]; same input, multiplexer environment (if/event-v2#common-fields, if/hook-events-identification#identification); events.jsonl permission.requested [1.0.129: shell measured, the other kinds by its SDK]",
    "steps": [
     {
      "args": [
@@ -3450,7 +3625,9 @@
     "HERDR_PANE_ID": "w1:p3"
    },
    "conf": {},
-   "files": {},
+   "files": {
+    ".copilot/session-state/246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a/events.jsonl": "{\"type\":\"permission.requested\",\"data\":{\"requestId\":\"r1\",\"permissionRequest\":{\"kind\":\"shell\",\"toolCallId\":\"call_1\",\"fullCommandText\":\"npm test\",\"intention\":\"Run the test suite\",\"commands\":[{\"identifier\":\"npm test\",\"readOnly\":false}],\"possiblePaths\":[],\"possibleUrls\":[],\"hasWriteFileRedirection\":false,\"canOfferSessionApproval\":true}},\"id\":\"e1\",\"timestamp\":\"2099-01-01T00:00:00.000Z\",\"parentId\":null}\n"
+   },
    "note": "Copilot CLI inside herdr: mux herdr and pane"
   },
   {

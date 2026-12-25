@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -29,9 +31,6 @@ func (claude) app() string { return "claude-code" }
 func (claude) asks(*Hook) []subAsker { return nil }
 
 func (claude) ends(h *Hook) ending {
-	if h.titleReply() {
-		return ending{}
-	}
 	return endsUsual(h)
 }
 
@@ -71,6 +70,9 @@ func (h *Hook) helperAsks() {
 	h.claudeAgent()
 	h.mayAsk("t", w)
 }
+
+// sees: its session file.
+func (claude) sees(*Hook) basis { return byForm }
 
 // window looks at the session file, which says that a window stands and since when, not whose
 // it is, and changes nothing as one window comes up in the place of another [measured 2.1.357]. So a
@@ -229,7 +231,7 @@ const claudeFields = "hook_event_name notification_type tool_name tool_input.com
 	"error error_details error_code error_status error_reset transcript_path context_tokens model " +
 	"to_model effort prompt source stop_hook_active is_interrupt agent_id tool_use_id prompt_id " +
 	"permission_mode agent_type agent_name agent_background parent_agent_id reason request_id " +
-	"parent_session_id message_id title"
+	"parent_session_id message_id title tool_response.backgroundTaskId tool_response.backgroundOutputPath"
 
 func (claude) reads() []string { return strings.Fields(claudeFields) }
 
@@ -255,10 +257,61 @@ func (claude) early(*Hook) reach { return reachAll }
 
 func (claude) enter(h *Hook) bool {
 	h.takeTasks(h.facts())
+	h.idleMates()
 	if h.Ev == evSubStart || h.Ev == evSubStop {
 		h.claudeAgent()
 	}
 	return true
+}
+
+// idleMates takes the teammates out of the work that is left when all have gone idle.
+func (h *Hook) idleMates() {
+	mate := func(t bgTask) bool { return t.Type == "teammate" }
+	if !slices.ContainsFunc(h.BG, mate) || !h.teamRests() {
+		return
+	}
+	for _, t := range h.BG {
+		if mate(t) {
+			h.Resting = append(h.Resting, strconv.Itoa(t.K))
+		}
+	}
+	h.BG = slices.DeleteFunc(h.BG, mate)
+}
+
+// teamRests: every teammate has gone idle, so none will wake the agent. The team's file says so (isActive;
+// Claude Code "updates them as teammates join, go idle, or leave", its documentation of agent teams).
+func (h *Hook) teamRests() bool {
+	if len(h.RawSid) < 8 {
+		return false
+	}
+	s, _ := sys.Head(filepath.Join(usage.AccountOf("claude").Dir, "teams", "session-"+h.RawSid[:8], "config.json"), 1<<20)
+	mates, idle := map[int]bool{}, map[int]bool{}
+	for _, l := range jsonx.Facts(s) {
+		if k, f, ok := indexed(l.P, "members"); ok {
+			switch f {
+			case "agentType":
+				if l.V == "team-lead" {
+					mates[k] = false
+				}
+			case "agentId":
+				if _, told := mates[k]; !told {
+					mates[k] = true
+				}
+			case "isActive":
+				idle[k] = l.V == "false"
+			}
+		}
+	}
+	n := 0
+	for k, mate := range mates {
+		if mate {
+			n++
+			if !idle[k] {
+				return false
+			}
+		}
+	}
+	return n > 0
 }
 
 // claudeAgent names a Claude Code subagent: the description its call gave, which Claude
@@ -313,12 +366,13 @@ func (claude) on(h *Hook) {
 		h.printState("waiting", "")
 		// PermissionRequest reports the same question, decidable: it goes first. This one is
 		// the safety net for a question without one.
-		h.ask("claude_askpre")
+		h.ask(byForm, "claude_askpre")
 		if len(h.Links) > 0 {
 			h.later(Job{Kind: "askpre", N: h.confSecs("ask_delay")})
 		}
 	case evNotice:
-		// permission_prompt is ignored: PermissionRequest already reported that wait.
+		defer h.sendState(stNotified, nil)
+		// permission_prompt asks nothing here: PermissionRequest already reported that wait.
 		switch h.NType {
 		case "idle_prompt":
 			if h.turnOpen() {
@@ -331,7 +385,7 @@ func (claude) on(h *Hook) {
 				h.printState("waiting", "")
 			}
 			h.MsgF = h.Last
-			h.ask("claude_notif", wire.Param{K: "ntype", V: h.NType})
+			h.ask(byForm, "claude_notif", wire.Param{K: "ntype", V: h.NType})
 			if !other {
 				h.keepAlert(h.Rid, "n")
 			}
@@ -350,6 +404,7 @@ func (claude) on(h *Hook) {
 			return
 		}
 		h.noteTool()
+		h.keepOutput(in.BgTask, in.BgFile)
 		// Context grows with each tool call; look again every 20 seconds at most.
 		ut := h.run(h.Sid + ".ut")
 		if t, ok := sys.Uint(sys.Line(ut, 1)); !ok || h.Now-t >= 20 || t > h.Now {
@@ -379,20 +434,23 @@ func (claude) on(h *Hook) {
 		if h.AgentID != "" {
 			return
 		}
-		// A title's Stop writes nothing: a pause still on the screen keeps its mark.
 		h.noteTurn()
-		if h.titleReply() {
-			return
-		}
 		h.stopFlow()
 		h.sessTurn("idle", "")
+	case evCancel:
+		// Interrupt (2.1.335): a person, another session or a hook stopped the turn, also before its first word. One
+		// that comes after the next prompt is of the turn before.
+		if h.AgentID == "" && !h.turnOther() {
+			h.interrupted()
+			h.turnCleanup()
+		}
 	case evFail:
 		// As its Stop.
 		if h.AgentID != "" {
 			return
 		}
 		h.noteTurn()
-		h.failed(h.told(), h.Last)
+		h.failed(h.told(claudeCodes...), h.Last)
 		h.usageReport()
 		h.printState("error", "")
 		h.turnClose()
@@ -452,14 +510,44 @@ func (claude) give(h *Hook, c choice) string {
 
 // --- what is known of its sessions ---------------------------------------------------------------
 
-func (claude) version(h *Hook) (v, src string)                  { return lastVersion(h.recTail(), false), "transcript" }
-func (claude) config() (name, usual string)                     { return "CLAUDE_CONFIG_DIR", "" }
-func (claude) mode(h *Hook) string                              { return h.PMode }
-func (claude) used(h *Hook) (u *usageLine, cost string)         { return h.claudeUsage(), "" }
-func (claude) startedBy(h *Hook) (report string)                { return h.startedUsual() }
-func (claude) endedBy(*Hook)                                    {}
-func (claude) speaks() bool                                     { return true }
-func (claude) titles() bool                                     { return true }
+func (claude) version(h *Hook) (v, src string)          { return lastVersion(h.recTail(), false), "transcript" }
+func (claude) config() (name, usual string)             { return "CLAUDE_CONFIG_DIR", "" }
+func (claude) mode(h *Hook) string                      { return h.PMode }
+func (claude) used(h *Hook) (u *usageLine, cost string) { return h.claudeUsage(), "" }
+func (claude) startedBy(h *Hook) (report string)        { return h.startedUsual() }
+func (claude) speaks() bool                             { return true }
+
+// endedBy: the record names who gave the prompt that the turn began with (origin.kind: human, task-notification)
+// [measured 2.1.358], which the prompt's text at its start can only suggest.
+func (claude) endedBy(h *Hook) {
+	if !wire.IsID(h.Tid) {
+		return
+	}
+	kind := ""
+	sys.Lines(h.recTail(), func(l string) {
+		if kind != "" || !strings.Contains(l, "\"promptId\":\""+h.Tid+"\"") {
+			return
+		}
+		if g := jsonx.GetMap(l, "type", "promptId", "origin.kind"); g["type"] == "user" && g["promptId"] == h.Tid {
+			kind = g["origin.kind"]
+		}
+	})
+	switch {
+	case kind == "human":
+		h.TurnBy = "user"
+	case kind == "task-notification" && (h.TurnBy == "" || h.TurnBy == "user"):
+		h.TurnBy = "task"
+	}
+}
+
+// claudeCodes: "API Error: 402 ...", "API Error: Request rejected (429) ...", "API Error: ... (ECONNREFUSED)", and
+// a service's answer after its status [measured 2.1.355].
+var claudeCodes = []*regexp.Regexp{
+	regexp.MustCompile(`(?m)^API Error: (?:Request rejected \()?(?P<status>[45][0-9]{2})\b`),
+	regexp.MustCompile(`(?m)^API Error: .*\((?P<code>E[A-Z_]{3,})\)`),
+	regexp.MustCompile(`(?m)^(?P<status>[45][0-9]{2}) \{"type":"error","error":\{"type":"(?P<code>[a-z_]+)"`),
+}
+
 func (claude) lists() (tasks, schedules string)                 { return "background_tasks", "session_crons" }
 func (claude) doneWait() int64                                  { return 3 }
 func (claude) opens(string) (turn string, is bool)              { return "", false }
@@ -520,6 +608,7 @@ func (claude) usedIn() func(h *Hook, dir, sid, file string) (*usageLine, string)
 func (claude) joins(id, was string) bool { return id == "" || was == "" || id == was }
 
 func (claude) probe() *probe {
+	var signedIn func() bool
 	return &probe{
 		login: ".credentials.json",
 		at: func(e event) (ask, heal bool) {
@@ -534,10 +623,21 @@ func (claude) probe() *probe {
 		start: func(h *Hook, exe string, t *talk) (*exec.Cmd, error) {
 			t.say = "{\"type\":\"control_request\",\"request_id\":\"1\",\"request\":{\"subtype\":\"get_usage\",\"skip_behaviors\":true}}\n"
 			t.is = func(l string) bool { return strings.Contains(l, "\"type\":\"control_response\"") }
+			// "Exits with code 0 if logged in, 1 if not" (its documentation, CLI reference).
+			signedIn = func() bool {
+				c, err := probeCmd(h, exe, "auth", "status")
+				if err != nil {
+					return true
+				}
+				t := &talk{limit: 10 * time.Second}
+				return !t.run(c) || c.ProcessState == nil || c.ProcessState.ExitCode() != 1
+			}
 			return probeCmd(h, exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--safe-mode",
 				"--strict-mcp-config", "--no-session-persistence", "--include-hook-events")
 		},
-		read: func(h *Hook, t *talk, ended bool) (usage.Report, string) { return t.line(h, ended, usage.ClaudeAnswer) },
+		read: func(h *Hook, t *talk, ended bool) (usage.Report, string) {
+			return t.line(h, ended, func(line string, at int64) (usage.Report, string) { return usage.ClaudeAnswer(line, signedIn, at) })
+		},
 	}
 }
 

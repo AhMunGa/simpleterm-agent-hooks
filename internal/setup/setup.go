@@ -85,7 +85,6 @@ var (
 	errNoCommand  = errors.New("the agent's command was not found")
 	errCommand    = errors.New("the agent's command did not do it")
 	errOldPlugin  = errors.New("the plugin of before is still there")
-	errOldAgent   = errors.New("the agent is too old")
 	errApproval   = errors.New("the agent does not run our hooks")
 	errIncomplete = errors.New("not all of it is there")
 	errPartOff    = errors.New("some of our hooks are turned off in the agent")
@@ -96,7 +95,7 @@ var (
 var words = []struct {
 	err  error
 	word string
-}{{errNotOurs, "not-ours"}, {errNoCommand, "no-command"}, {errCommand, "command-failed"}, {errOldPlugin, "old-plugin"}, {errOldAgent, "agent-too-old"},
+}{{errNotOurs, "not-ours"}, {errNoCommand, "no-command"}, {errCommand, "command-failed"}, {errOldPlugin, "old-plugin"},
 	{errApproval, "not-approved"}, {errIncomplete, "incomplete"}, {errPartOff, "partly-off"}, {errTakenOut, "taken-out"}, {sys.ErrSymlink, "symlink"}, {sys.ErrNotFile, "not-a-file"},
 	{sys.ErrNotOwn, "not-own"}, {sys.ErrBusy, "busy"}}
 
@@ -185,9 +184,8 @@ func (h *host) agents() []Agent {
 	return out
 }
 
-// Status is Look, and what only the agents themselves can say: whether Codex runs our hooks, and
-// whether an agent is too old to read them. It starts their commands, but none of an agent where ours
-// is not on.
+// Status is Look, and what only the agents themselves can say: whether Codex runs our hooks. It starts its command,
+// but not where ours is not on.
 func Status() Report {
 	h, ok := here()
 	if !ok {

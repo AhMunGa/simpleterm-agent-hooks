@@ -66,7 +66,7 @@ GROUPS_LOCK = threading.Lock()
 # Windows: FILETIME (100-ns ticks since 1601-01-01 UTC) 5 s before this run started; older processes are the host's.
 WIN_RUN_START_FT = int((time.time() + 11644473600) * 10_000_000) - 50_000_000 if IS_WIN else 0
 SUITES = []  # every suite of the run: a process whose command names a suite's folder is the run's
-# A `sleep` this long or longer is a timer no case waits out (bg_done_after's 600 s, the 15 s watchdog of
+# A `sleep` this long or longer is a timer no case waits out (the 15 s watchdog of
 # a version measurement), and so is a background process of the program that only waits (busy()).
 LONG_TIMER = 15
 PARKED_AGE = 3
@@ -475,7 +475,8 @@ def busy(procs, home=None, quiet=None):
         elif " __bg " in f[2] and age >= PARKED_AGE:
             waits.append((age, int(f[0])))
     if waits and home is not None and (quiet is None or quiet()):
-        pauses = len(list((Path(home) / ".simpleterm" / "run").glob("*.bg")))
+        run = Path(home) / ".simpleterm" / "run"
+        pauses = len(list(run.glob("*.bg"))) + len(list(run.glob("*.esc")))  # (.esc: a Codex turn that is watched for Esc)
         parked.update(pid for _, pid in sorted(waits, reverse=True)[:pauses])
     grew = True
     while grew:
@@ -1434,7 +1435,7 @@ def background_work(s, tctl):
 
 def t_background_work_kinds(s):
     """Which background work holds back `done` (Claude Code 2.1.316 type labels)."""
-    s.setup([(LINK_A, {})], conf={"bg_done_after": 2})
+    s.setup([(LINK_A, {})])
     st = {"SIMPLETERM": "1"}
 
     def stop(sid, tasks, last="x"):
@@ -1453,31 +1454,44 @@ def t_background_work_kinds(s):
     out = stop("k2", [task("dream", "Consolidate memory"), task("subagent", "Review the diff", agent_type="code-reviewer")])
     s.check("kinds: the message skips housekeeping", seqs(out) == "\x1b]9;simpleterm:state=background subagent: Review the diff\x07",
             repr(out))
-    # A shell alone may run for good (a dev server): done once after bg_done_after.
+    # The agent wakes from each of these by itself, however long it takes: the list says that it waits, nothing rings
+    # (the user's decision, AhMunGa/simple-term#2237).
     s.ctl("/_ctl/reset", {})
-    t0 = time.time()
-    stop("k3", [task("shell", "Start the dev server", command="node worker.js")], last="The server is up.")
-    rec = wait_for(lambda: ingests(s, "done"), 20)
-    # (By the relay's clock: nothing came before bg_done_after, 2 s.)
-    s.check("kinds: a shell alone -> nothing at first", all(r["received"] - t0 >= 1.8 for r in ingests(s)),
-            str([(r["body"]["ev"], round(r["received"] - t0, 2)) for r in ingests(s)])[:200])
-    s.check("kinds: ... then done once after bg_done_after, saying what runs",
-            len(rec) == 1 and rec[0]["received"] - t0 >= 1.8
-            and rec[0]["plain_json"].get("msg") == "The server is up. (still running in the background: shell: Start the dev server)",
-            str([(r["plain_json"].get("msg"), round(r["received"] - t0, 2)) for r in rec]))
-    s.settle("the pause's wait and send")
-    s.check("kinds: ... and only once", len(ingests(s, "done")) == 1, str(ingests(s))[:200])
-    # A subagent alongside: it reports back, so no time limit.
-    s.ctl("/_ctl/reset", {})
-    stop("k4", [task("shell", "Run tests", command="npm test"), task("subagent", "Review")])
-    s.settle("the Stop hook's background work (a wait of bg_done_after, 2 s, if it started one)")
-    s.check("kinds: a subagent left -> no time limit", not ingests(s), str(ingests(s))[:200])
-    # A new turn before the limit ends the wait.
-    s.ctl("/_ctl/reset", {})
-    stop("k5", [task("monitor", "Watch the deploy")])
-    s.run("claude", json.dumps({"session_id": "k5", "hook_event_name": "UserPromptSubmit", "prompt": "<task-notification>"}), st)
-    s.settle("the pause's wait (bg_done_after, 2 s)")
-    s.check("kinds: a new turn before the limit -> no late done", not ingests(s), str(ingests(s))[:200])
+    for sid, tasks in (("k3", [task("shell", "Run the tests", command="npm test")]),
+                       ("k4", [task("shell", "Run tests", command="npm test"), task("subagent", "Review")]),
+                       ("k5", [task("monitor", "Watch the deploy")]), ("k6", [task("teammate", "Review the diff")]),
+                       ("k7", [task("cloud session", "Try it")]), ("k8", [task("a kind to come", "Do it")])):
+        out = stop(sid, tasks, last="Waiting.")
+        s.check("kinds: %s alone -> background" % tasks[0]["type"], seqs(out).startswith("\x1b]9;simpleterm:state=background"), repr(out))
+    s.settle("the Stop hooks' background work")
+    s.check("kinds: ... and nothing rings", not ingests(s), str(ingests(s))[:200])
+
+
+def t_teammates(s):
+    """Claude Code's agent teams: a teammate that works wakes the lead when it goes idle; an idle one wakes nobody, so the
+    lead's turn is over. The team's file tells which (members.isActive)."""
+    s.setup([(LINK_A, {})])
+    st = {"SIMPLETERM": "1"}
+    mates = [{"id": "m%d" % k, "type": "teammate", "status": "running", "description": "mate%d" % k} for k in (1, 2)]
+
+    def stop(sid, active):
+        members = [{"agentId": "team-lead@x", "name": "team-lead", "agentType": "team-lead"}]
+        for k, a in enumerate(active):
+            members.append(dict({"agentId": "mate%d@x" % k, "name": "mate%d" % k, "prompt": "isActive: false"},
+                                **({} if a is None else {"isActive": a})))
+        write(s.home / ".claude" / "teams" / ("session-" + sid[:8]) / "config.json", json.dumps({"name": "x", "members": members}))
+        return s.run("claude", cc_event(sid, "Stop", stop_hook_active=False, last_assistant_message="All is done.",
+                                        background_tasks=mates, session_crons=[]), st)[1]
+
+    for n, (active, over) in enumerate((((True, False), False), ((None, False), False), ((), False), ((False, False), True))):
+        s.ctl("/_ctl/reset", {})
+        out = stop("%08d-5d2f-46e7-a616-84f3f940ae53" % n, active)
+        s.check("teammates %s -> %s" % (active, "done" if over else "background"),
+                seqs(out).startswith("\x1b]9;simpleterm:state=" + ("done" if over else "background")), repr(out))
+        s.settle("the Stop hook's background work")
+        s.check("teammates %s: %s" % (active, "one done, that names none" if over else "nothing rings"),
+                [(r["plain_json"].get("msg"), r["plain_json"]["turn"].get("bg")) for r in ingests(s)] == ([("All is done.", [])] if over else []),
+                str(ingests(s))[:300])
 
 
 def bg_payload(body):
@@ -1606,12 +1620,11 @@ def t_background_screen_values(s):
 def t_background_screen_clear(s):
     """A pause whose screen value went out stays on the screen until an output writes bg_clear, however the pause
     ended meanwhile, without an output (SimpleTerm if/terminal-signals-bg#plugin; review of plugin PR #15): the next
-    turn's first output writes it also after bg_done_after's late done, after the hook's path for a Stop whose last
-    message is a session title (it prints nothing; no evidence that Claude Code sends one, the path is there), in the
+    turn's first output writes it also after the late done of a server, in the
     new session of /clear, /resume or /branch (a new session id in the same process: SessionEnd reason clear or
     resume, then SessionStart source clear, resume or fork, Claude Code hooks reference), and
     for a pause older than the day the run files are kept."""
-    s.setup([(LINK_A, {})], conf={"bg_done_after": 2})
+    s.setup([(LINK_A, {})])
     st = {"SIMPLETERM": "1"}
     tr = write(s.tmp / "tc.jsonl", "\n".join(json.dumps({"type": t, "version": "2.1.316", "message": {"role": t, "content": "x"}})
                                              for t in ("user", "assistant")) + "\n")
@@ -1634,24 +1647,23 @@ def t_background_screen_clear(s):
         out = stop(sid)
         s.check("clear paths: %s pauses with bg_working" % sid, "simpleterm:state=bg_working shell: Start the dev server" in seqs(out), repr(out))
 
-    # bg_done_after's late done (a shell alone may run for good): the pause file goes, the screen still shows it.
+    # The late done of a server: the pause file goes, the screen still shows it.
     s.ctl("/_ctl/reset", {})
-    paused("bc-late")
-    s.check("clear paths: the late done comes", wait_for(lambda: ingests(s, "done"), 20), str(ingests(s))[:200])
-    s.settle("the late done's send")
-    s.check("clear paths: ... and the pause file is gone", not (run / "bc-late.bg").exists())
-    out = prompt("bc-late")
-    s.check("clear paths: after the late done the next turn says running, bg_clear", out == clear, repr(out))
-    out = prompt("bc-late")
-    s.check("clear paths: ... once", out == running, repr(out))
-    # The hook's path for a Stop whose last message is a session title prints nothing (no evidence that Claude Code
-    # sends such a Stop); the next output clears.
-    paused("bc-title")
-    _, out, _, _ = s.run("claude", ev("bc-title", "Stop", stop_hook_active=False, last_assistant_message='{"title":"Fix the build"}',
-                                      background_tasks=[]), st)
-    s.check("clear paths: a title Stop prints nothing", out == "", repr(out))
-    out = prompt("bc-title")
-    s.check("clear paths: after a title Stop the next turn says running, bg_clear", out == clear, repr(out))
+    if not IS_WIN:
+        file, server = left_running(s, "bc", chosen_port())
+        s.run("claude", ev("bc-late", "PostToolUse", tool_name="Bash", tool_input={"command": "node worker.js"},
+                           tool_response={"backgroundTaskId": "bc1", "backgroundOutputPath": str(file)}), st)
+        st.update(SIMPLETERM_HOOK_TEST="1", SIMPLETERM_HOOK_TEST_LOOK="0.05")
+        paused("bc-late")
+        wait_for(lambda: ingests(s, "done"), 20)
+        end_group(server)
+        s.check("clear paths: the late done comes", ingests(s, "done"), str(ingests(s))[:200])
+        s.settle("the late done's send")
+        s.check("clear paths: ... and the pause file is gone", not (run / "bc-late.bg").exists())
+        out = prompt("bc-late")
+        s.check("clear paths: after the late done the next turn says running, bg_clear", out == clear, repr(out))
+        out = prompt("bc-late")
+        s.check("clear paths: ... once", out == running, repr(out))
     # /clear and /resume: the new session's first turn clears the old one's pause.
     for reason, source in (("clear", "clear"), ("resume", "resume"), ("resume", "fork")):
         old, new = "bc-%s-%s-a" % (reason, source), "bc-%s-%s-b" % (reason, source)
@@ -1689,7 +1701,7 @@ def t_background_screen_clear(s):
         out = prompt(sid)
         s.check("clear paths: a pause %d days old -> %s" % (days, "running, bg_clear" if want == clear else "running only (gone after 30 days)"),
                 out == want, repr(out))
-    s.settle("the pauses' waits (bg_done_after, 2 s)")
+    s.settle("the hooks' background work")
 
 
 def t_codex_goal(s):
@@ -1746,10 +1758,52 @@ SHELL = {"id": "b4y66jodr", "type": "shell", "status": "running", "description":
          "command": "sleep 45; echo shell-done"}
 
 
+def t_words_ring_nobody(s):
+    """The agent ends its turn while background work runs: no word of its last message decides anything (SimpleTerm
+    if/event-v2#basis), in no language. A question mark at the end alone does (t_question_while_background)."""
+    s.setup([(LINK_A, {})])
+    st = {"SIMPLETERM": "1"}
+
+    def stop(sid, last, tasks=(SUBAGENT,), env=None, ascii_json=True):
+        ev = cc_event(sid, "Stop", stop_hook_active=False, last_assistant_message=last, background_tasks=list(tasks), session_crons=[])
+        if not ascii_json:
+            ev = json.dumps(json.loads(ev), ensure_ascii=False)
+        return s.run("claude", ev, dict(st, **(env or {})))[1]
+
+    # The same turn's end in other words and languages: the same state.
+    want = "\x1b]9;simpleterm:state=background subagent: Review the diff"
+    for name, last, ascii_json in (
+            ("report", "The reviewer is still running.", True),
+            ("English question without its mark", "The reviewer is still running. Should I also fix the lint warnings meanwhile.", True),
+            ("English request", "The reviewer is running. Let me know which option you prefer.", True),
+            ("English sign-off", "The reviewer is running. Let me know if you need anything else.", True),
+            ("Korean question without its mark", "리뷰어가 아직 돌고 있습니다. 린트 경고도 고칠까요", True),
+            ("Korean request", "리뷰가 끝나면 결과를 확인해 주세요", False),
+            ("Korean sign-off (#2237)", "더 필요한 것이 있으면 말씀해 주세요. 급하지는 않습니다.", False),
+            ("Korean wait", "리뷰가 끝나면 알려드릴게요. 잠시만 기다려 주세요.", True),
+            ("Japanese request", "レビューはまだ実行中です。教えてください。", False),
+            ("question in a code block", "Waiting.\n```\nwhy = a ?\n```\nStanding by.", True),
+            ("question older than the last two sentences", "Should I continue? I will. Meanwhile the tests run. Standing by.", True),
+            ("url with a query", "See https://example.com/?a=1 for the details of the run.", True),
+            ("question mark in inline code", "The helper returns `user?.name` while the reviewer runs.", True),
+            ("question mark in inline code at the end", "The reviewer is running. Is it `a ?`", True),
+            ("question mark in a table cell", "Results so far:\n| check | ok? |\n| lint | yes |", True),
+            ("optional chaining", "The reviewer checks a?.b for me.", True),
+            ("no words", "", True)):
+        out = stop("qb1", last, ascii_json=ascii_json)
+        s.check("words ring nobody: %s -> background" % name, seqs(out).startswith(want) and "waiting" not in seqs(out), repr(out))
+    _, out2, _, _ = s.run("claude", cc_event("qb1", "Notification", notification_type="idle_prompt",
+                                             message="Claude is waiting for your input"), st)
+    s.check("words ring nobody: idle_prompt meanwhile prints nothing", out2 == "", out2)
+    s.settle("the hooks' background work")
+    s.check("words ring nobody: ... and no event", not ingests(s), str(ingests(s))[:300])
+
+
 def t_question_while_background(s):
-    """The agent ends its turn with a question while background work runs: the user is told (question),
-    not left waiting for work that cannot finish before they answer."""
-    s.setup([(LINK_A, {})], conf={"bg_done_after": 2})
+    """The agent ends its turn with a question mark while background work runs: the user is told (question), not left
+    waiting for work that cannot finish before they answer. The mark alone counts (the user's decision,
+    AhMunGa/simple-term#2237)."""
+    s.setup([(LINK_A, {})])
     st = {"SIMPLETERM": "1"}
 
     def stop(sid, last, tasks=(SUBAGENT,), env=None, ascii_json=True):
@@ -1783,55 +1837,23 @@ def t_question_while_background(s):
     s.check("question while waiting: the next turn says bg_clear",
             seqs(out3) == "\x1b]9;simpleterm:state=running\x07\x1b]9;simpleterm:state=bg_clear\x07", repr(out3))
 
-    # Not a question: silent as before, whatever else is in the message.
-    s.ctl("/_ctl/reset", {})
-    for name, last in (("plain report", "The reviewer is still running."),
-                       ("question in a code block", "Waiting.\n```\nwhy = a ?\n```\nStanding by."),
-                       ("question older than the last two sentences", "Should I continue? I will. Meanwhile the tests run. Standing by."),
-                       ("url with a query", "See https://example.com/?a=1 for the details of the run."),
-                       ("English sign-off", "The reviewer is running. Let me know if you need anything else."),
-                       ("Korean wait", "리뷰가 끝나면 알려드릴게요. 잠시만 기다려 주세요."),
-                       ("Korean for reference", "자세한 내용은 문서를 참고해 주세요."),
-                       ("Korean bear with us", "작업이 길어지고 있습니다. 양해 바랍니다."),
-                       ("English offer after if you", "The reviewer is running. Let me know if you want me to adjust anything."),
-                       ("question mark in inline code", "The helper returns `user?.name` while the reviewer runs."),
-                       ("question mark in inline code at the end", "The reviewer is running. Is it `a ?`"),
-                       ("question mark in a table cell", "Results so far:\n| check | ok? |\n| lint | yes |"),
-                       ("optional chaining", "The reviewer checks a?.b for me."),
-                       ("Korean polite FYI 1", "자세한 내용은 README를 참고하시기 바랍니다."),
-                       ("Korean polite FYI 2", "결과는 로그를 참고해 주시기 바랍니다."),
-                       ("Korean polite wait", "잠시 기다려 주시기 바랍니다."),
-                       ("Korean polite pardon", "양해해 주시기 바랍니다."),
-                       ("Korean polite note", "배포 전에 이 점 유의하시기 바랍니다."),
-                       ("Korean pardon request", "작업이 길어지고 있습니다. 양해 부탁드립니다.")):
-        out = stop("qb3", last)
-        s.check("question while waiting: %s -> background" % name,
-                seqs(out).startswith("\x1b]9;simpleterm:state=background subagent: Review the diff"), repr(out))
-    s.settle("the Stop hooks' background work")
-    s.check("question while waiting: ... and no event", not ingests(s), str(ingests(s))[:300])
-
-    # Korean and English asks that are not marked with a question mark.
+    # In every language, escaped or not, and before one more sentence.
     for name, last, ascii_json in (
-            ("Korean ? (escaped)", "리뷰어가 아직 돌고 있습니다. 린트 경고도 고칠까요?", True),
-            ("Korean request (escaped)", "리뷰가 끝나면 결과를 확인해 주세요.", True),
-            ("Korean request (raw UTF-8)", "리뷰가 끝나면 결과를 확인해 주세요", False),
-            ("Korean polite ask without a mark", "진행하시겠습니까", False),
-            ("English let me know", "The reviewer is running. Let me know which option you prefer.", True),
-            ("English would you like", "Part one is done. Would you like part two now", True),
-            ("full-width question mark", "리뷰가 돌고 있습니다？", True),
-            ("Korean real request after an FYI word", "리뷰가 돌고 있습니다. 참고해서 결정해 주세요.", True),
-            ("Korean butakdeurimnida", "리뷰가 돌고 있습니다. 선택 부탁드립니다.", True)):
+            ("Korean (escaped)", "리뷰어가 아직 돌고 있습니다. 린트 경고도 고칠까요?", True),
+            ("Korean (raw UTF-8)", "리뷰어가 아직 돌고 있습니다. 린트 경고도 고칠까요?", False),
+            ("full-width question mark", "レビューはまだ実行中です。続けますか？", False),
+            ("one more sentence after it", "Should I continue? The tests go on meanwhile.", True)):
         s.ctl("/_ctl/reset", {})
         out = stop("qb4", last, ascii_json=ascii_json)
         rec = wait_for(lambda: ingests(s, "question"), 20)
         s.check("question while waiting: %s" % name, len(rec) == 1 and "state=waiting" in seqs(out), str(ingests(s))[:200] + repr(out))
 
-    # Work that may run for good (a shell): the question replaces the late done.
+    # Beside a shell alone.
     s.ctl("/_ctl/reset", {})
     out = stop("qb5", "The server is up. Should I open the browser?", tasks=(dict(SHELL, command="node worker.js"),))
     wait_for(lambda: ingests(s, "question"), 20)
-    s.settle("the Stop hook's background work (a wait of bg_done_after, 2 s, if it started one)")
-    s.check("question while waiting: shell only -> question, and no late done",
+    s.settle("the Stop hook's background work")
+    s.check("question while waiting: shell only -> question, and no done",
             [r["body"]["ev"] for r in ingests(s)] == ["question"], str([r["body"]["ev"] for r in ingests(s)]))
 
     # Grok Build: camelCase, lastAssistantMessage, backgroundTasks.
@@ -1846,196 +1868,345 @@ def t_question_while_background(s):
             and rec[0]["plain_json"].get("msg") == "Subagent still running. Want me to start on the docs?", str(ingests(s))[:300])
 
 
-def t_service_shells(s):
-    """A shell that is a service (dev server, watcher, follower) is not waited for: done at once, saying what runs."""
-    # No late done of a pause (bg_done_after, 600 s by default): on Windows PowerShell 5.1 this case runs longer than
-    # that, and the table's pauses then send their dones in the middle of later checks (measured, winfix round 14).
-    s.setup([(LINK_A, {})], conf={"bg_done_after": 0})
-    st = {"SIMPLETERM": "1"}
+def t_interrupt(s):
+    """Esc ends a turn, also before the first word: Claude Code says so with Interrupt, Codex in its record. The session is at
+    rest, once, though the stopped tool said it too; a late one of the turn before ends nothing."""
+    tun, tctl = s.spawn_mock()
+    try:
+        s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url}), (LINK_A, {})])
+        tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown")}})
 
-    def shell(cmd, desc="Start the dev server"):
-        return dict(SHELL, id="s" + str(abs(hash(cmd)) % 10**8), description=desc, command=cmd)
+        def states():
+            return [(p.get("st"), (p.get("turn") or {}).get("end")) for p in (json.loads(r["plain"]) for r in tctl("/_ctl/records")["records"]
+                                                                              if r["path"] == "/v1/ingest" and r["body"]["ev"] == "state")]
 
-    def stop(sid, tasks, last="Server started.", extra=None, env=None, amp=False):
-        ev = cc_event(sid, "Stop", stop_hook_active=False, last_assistant_message=last, background_tasks=tasks, session_crons=[],
-                      **(extra or {}))
-        if amp:
-            ev = ev.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
-        rc, out, err, el = s.run("claude", ev, dict(st, **(env or {})))
-        hk[:] = [rc, err, el]
-        return out
+        def run(agent, sid, name, **kw):
+            out = s.run(agent, cc_event(sid, name, **dict({"transcript_path": None}, **kw)), {"SIMPLETERM": "1"})[1]
+            s.settle("the hook's sends")
+            return out
 
-    # The last hook's exit code, stderr and time, for the messages (Windows PowerShell 5.1 runs).
-    hk = [None, "", 0]
+        def claude(name, turn, **kw):
+            return run("claude", "int-cc", name, prompt_id=turn, **kw)
 
-    def why():
-        return " | rc %s, %.1fs, stderr %r" % (hk[0], hk[2], hk[1][-600:])
+        claude("UserPromptSubmit", "t1", prompt="go")
+        time.sleep(1.1)  # (states of one second are one)
+        out = claude("Interrupt", "t1", source="user", reason="stop", via="terminal")
+        s.check("interrupt: Claude Code -> at rest", states() == [("running", None), ("idle", "interrupt")], str(states()))
+        s.check("interrupt: the badge", seqs(out) == "\x1b]9;simpleterm:state=idle\x07", repr(out))
+        # The next turn's prompt came first: its Interrupt is of the turn before.
+        tctl("/_ctl/reset", {})
+        time.sleep(1.1)
+        claude("UserPromptSubmit", "t2", prompt="next")
+        time.sleep(1.1)
+        claude("Interrupt", "t1", source="user", reason="stop")
+        s.check("interrupt: a late one ends nothing", states() == [("running", None)], str(states()))
+        claude("PostToolUseFailure", "t2", tool_name="Bash", tool_input={"command": "npm test"}, is_interrupt=True)
+        time.sleep(1.1)
+        out = claude("Interrupt", "t2", source="user", reason="stop", via="terminal")
+        s.check("interrupt: the stopped tool said it -> once", states() == [("running", None), ("idle", "interrupt")] and seqs(out) == "",
+                str(states()) + repr(out))
+        # Codex: the line of its record, of this turn alone (measured on 0.180.0).
+        roll, watched = s.tmp / "rollout-int.jsonl", s.home / ".simpleterm" / "run" / "int-cx.esc"
 
-    out = stop("sv1", [shell("npm run dev")])
-    s.check("service shell: done state, not background", seqs(out) == "\x1b]9;simpleterm:state=done\x07", repr(out))
-    rec = wait_for(lambda: ingests(s, "done"), 20)
-    s.check("service shell: done at once, saying what runs", len(rec) == 1 and rec[0]["plain_json"].get("msg")
-            == "Server started. (still running in the background: shell: Start the dev server)", str(ingests(s))[:300])
-    # A long last message gives way; the note of what runs stays.
-    s.ctl("/_ctl/reset", {})
-    stop("sv2", [shell("yarn start")], last="All of this was done. " * 40)
-    rec = wait_for(lambda: ingests(s, "done"), 20)
-    msg = rec[0]["plain_json"].get("msg", "") if rec else ""
-    s.check("service shell: a long message keeps the note whole", rec and msg.endswith("(still running in the background: shell: Start the dev server)")
-            and len(msg) <= 200, repr(msg))
-    # The commands the table knows, and some it must leave alone.
-    s.ctl("/_ctl/reset", {})
-    # One table (SVC_AWK): a command is a service only at the command position of the last list element and when
-    # (tool, subcommand) is known; when in doubt it is not one (a wrong service sends an early done). A third
-    # field 'amp' sends the command the way Go writes JSON (& < > as \u0026 \u003c \u003e).
-    for cmd, service, *flag in (
-            ('npm run dev -- --port 3000', True), ('pnpm run watch', True), ('next dev', True),
-            ('python3 -m http.server 8000', True), ('python manage.py runserver 0.0.0.0:8000', True), ('bin/rails server', True),
-            ('flask --app app run', True), ('uvicorn app:app --reload', True), ('docker compose up', True),
-            ('tail -f /var/log/app.log', True), ('tsc --watch', True), ('cd web && npm start', True),
-            ('docker compose up -d', False), ('tail -n 20 app.log', False), ('npm test', False), ('vite build', False),
-            ('grep -w main src/app.dart', False), ('sleep 45; echo shell-done', False), ('npm install && npm run dev', True),
-            ('tsc -w', True), ('npm test -- --watchAll=false', False), ('npx jest --watch=false', False),
-            ('npm test -- --no-watch', False), ('python -W ignore -m pytest', False), ('make -w all', False),
-            ('docker exec -w /app api pytest', False), ('pip install flask && npm run build', False),
-            ('tail -n 50 build.log | cut -f 2', False), ('kubectl get pods -w', True), ('vite &', True), ('npx vite &', True),
-            ('npx vite | tee vite.log', True), ('npx tsc -w', True), ('npx webpack -w', True),
-            ('npx tailwindcss -i a.css -o b.css -w', True), ('docker logs -f api', True), ('kubectl logs -f web-1', True),
-            ('journalctl -f', True), ('vitest run', False), ('npx vitest --run', False), ('docker logs api', False),
-            ('vitest', False), ('npx vitest', False), ('npx vitest -w', True), ('npx vitest --watch', True),
-            ('npx vite 2>&1', True), ('npx vite > vite.log 2>&1 &', True), ('vite 2>&1 | tee vite.log', True),
-            ('npx vite >vite.log', True), ('npm create vite@latest', False), ('pnpm --filter web dev', True),
-            ('pnpm -F web dev', True), ('pnpm install', False), ('turbo dev', True), ('nx serve', True), ('ng serve', True),
-            ('astro dev', True), ('nuxt dev', True), ('npx expo start', True), ('storybook dev', True),
-            ('php artisan serve', True), ('hugo server', True), ('bundle exec jekyll serve', True), ('npx serve', True),
-            ('npx http-server', True), ('gunicorn app:app', True), ('kubectl port-forward svc/api 8080:80', True),
-            ('kubectl rollout status deploy/api -w', False),
-            ('until curl -s -o /dev/null -w "%{http_code}" localhost:3000; do sleep 1; done', False),
-            ('pnpm prisma migrate dev --name init', False), ('pnpm sst deploy --stage dev', False),
-            ('pnpm build --mode dev', False), ('nx build web -c dev', False), ('nx run-many -t build --configuration dev', False),
-            ('turbo run deploy -- --stage dev', False), ('pnpm add -D vite @vitejs/plugin-react', False),
-            ('yarn create vite my-app', False), ('npm install vite react', False), ('npm i -g http-server serve', False),
-            ('kubectl -n prod rollout status deploy/api -w', False), ("curl -w '%{http_code}' x", False), ('vitest dev', True),
-            ('vitest watch', True), ('watchexec -w src -- gcc -o a a.c', True), ('npm run dev:web', True), ('turbo run dev', True),
-            ('nx run web:serve', True), ('FOO=1 npm run dev', True), ('sudo -u x npm run dev', False),
-            ('kubectl -n prod get pods --watch', True), ('tail -F x', True), ('watch -n 1 ls', True), ('cargo watch -x run', True),
-            ('docker-compose up', True), ('docker compose -f a.yml up', True), ('yarn workspace web dev', True),
-            ('jest --watch', True), ('python -m flask run', True), ('vite --port 3000', True), ('vite --version', False),
-            ('npm --prefix web run dev', True), ('sudo npm run dev', True), ('env FOO=1 npm run dev', True),
-            ('./node_modules/.bin/vite', True), ('npx -y vite', True), ('uv run flask run', True), ('pnpm dlx serve', True),
-            ('pnpm exec vite', True), ('npm run -- dev', False), ('tsc --noEmit -- -w', False),
-            ('sass --watch a.scss b.css', True), ('sass -w a.scss b.css', True), ('npx jest -w 4', False),
-            ('jest -w 2 --ci', False), ('npx jest --maxWorkers=2', False), ('npx jest --watchAll=false -w 2', False),
-            ('jest --watchAll', True), ('tsx scripts/gen.ts -w', False), ('tsx watch src/index.ts', True),
-            ('node scripts/gen.js --watch', False), ('python script.py -m http.server', False),
-            ('docker compose up --abort-on-container-exit --exit-code-from tests', False),
-            ('docker compose up --build --exit-code-from e2e', False), ('docker compose up --wait', False),
-            ('docker compose up -d --wait', False),
-            ('docker-compose -f docker-compose.test.yml up --abort-on-container-exit', False),
-            ('docker compose up --no-start', False), ('docker compose up --dry-run', False),
-            ('docker compose up --build \\\n  -d', False), ('docker compose up --build \\\n  --abort-on-container-exit', False),
-            ('vite \\\n  build', False), ('docker compose up --build', True),
-            ("cat > start.sh <<'EOF2'\n#!/bin/sh\nnpm run dev\nEOF2\nsh -n start.sh", False),
-            ('grep -E "error|watch" app.log', False), ('grep -rE "TODO|vite" src/app.ts', False),
-            ('until grep -qE "Ready|serve" server.log; do sleep 1; done', False),
-            ('git commit -m "fix; npm run dev now works"', False), ('echo "step 1; tail -f log next"', False),
-            ('node -e "const w = 1; watch(\'src\')"', False), ("printf 'Run:\\nnpm run dev\\n'", False),
-            ("bash -c 'npm run build; npm test'", False), ('sh -c "cd web && npm run dev"', False),
-            ('timeout 120 npm run dev', False), ('npm run dev & npx wait-on http://localhost:3000 && npx playwright test', False),
-            ('npm run dev > dev.log 2>&1 & sleep 8 && curl -sf localhost:3000 && npm run test:e2e', False),
-            ('python -m http.server 8000 & sleep 2; curl -s localhost:8000 | head', False), ('cd web && npm run dev', True),
-            ('npm run dev &', True), ('python3 -m http.server 8000 &', True), ('npm run dev:setup', False),
-            ('npm run dev:seed', False), ('pnpm start:db', False), ('yarn dev:migrate', False), ('turbo run dev:setup', False),
-            ('npm run start:prod', True), ('kubectl logs -f job/db-migrate', False),
-            ('kubectl -n prod logs --follow job/seed', False), ('kubectl logs -f jobs/x', False),
-            ('kubectl logs -f deploy/api', True), ('docker compose logs -f migrate', True),
-            ('tail -f build.log --pid=1234', False), ('watch -g ls', False), ("watch -g 'kubectl get pods'", False),
-            ('npm --tag dev publish', False), ('yarn --frozen-lockfile dev', False), ('pnpm -w dev', False),
-            ('pnpm --filter "@app/*" dev', True), ('pnpm dev --filter web', True), ('npx live-server', True),
-            ('browser-sync start --server', True), ('node --watch server.js', True), ('bun --watch run index.ts', True),
-            ('deno run --watch main.ts', True), ('hugo serve', True), ('astro preview', True), ('nuxt preview', True),
-            ('storybook start', True), ('webpack serve', True), ('npx webpack-dev-server', True), ('rails server -d', False),
-            ('rails s', True), ('vite optimize', False), ('vite build --watch', False), ('npx vite@5', False),
-            ('bunx --bun vite', False), ('npm exec vite', False), ('php -S localhost:8000', False), ('make dev', False),
-            ('./gradlew bootRun', False), ('go run ./cmd/server', False), ('mocha -w', True), ('cargo watch -x test', True),
-            ('nx run web:serve-static', False), ('npx vite --open', True), ('python -m pytest tests -m uvicorn', False),
-            ('npm test -- -w 4', False), ('npx jest --watch', True), ("cat <<EOF > notes\ndon't stop\nEOF\nnpm run dev", True),
-            ('npm run dev \\\n  -- --port 3000', True), ('npm run build  # build & watch for type errors', False),
-            ('npm run build  # then: preview & serve', False), ('pnpm test  # unit tests; npm run dev is separate', False),
-            ('npm run lint\n# next: start dev & watch', False), ('curl http://x/#/a && npm test', False),
-            ('npm run dev -- --name "<<web>>" &\nsleep 5 && npm run test:e2e', False),
-            ("npm run dev  # it's the dev server", True), ('echo ${#a[@]}; npm run dev', True),
-            ("npm run dev &  # it's the dev server\nnpx playwright test", False), ('npm run dev # comment \\\nsleep 1', False),
-            ('echo a#b; npm run dev', True), ('tail -n 50 -f server.log | grep -m1 "ready"', False),
-            ('docker compose logs -f api | grep -q "listening"', False), ('tail -f build.log | head -n 20', False),
-            ('tail -f build.log | grep error', True), ('tail -f build.log | tee out.log', True), ('npm run dev | cat', True),
-            ("printf $'don\\'t; npm run dev\\n' > notes.txt", False), ("echo 'it'\\''s; npm run dev'", False),
-            ('cat <<-EOF > x\n\tnpm run dev\n\tEOF\nnpm test', False), ('cat <<"EOF" > x\nnpm run dev\nEOF\nnpm test', False),
-            ("cat << 'EOF' > x\nnpm run dev\nEOF\nnpm test", False), ('cat <<\\EOF > x\nnpm run dev\nEOF\nnpm test', False),
-            ('cat <<END-OF-FILE > x\nnpm run dev\nEND-OF-FILE\nnpm test', False),
-            ('npm run dev > dev.log 2>&1 &\necho "waiting for <<READY>> marker"\nnpx wait-on http://localhost:3000 && npm run test:e2e', False),
-            ('python3 -c "print(1 << SHIFT)"\nnpm test', False), ('( cd web && npm run dev ) &', True),
-            ('{ npm run dev; } &', True), ('nohup npm run dev > /dev/null 2>&1 &', True), ('exec npm run dev', True),
-            ('time npm run dev', True), ('time npm run build', False), ('npm run dev 2>&1 | tee dev.log', True),
-            ('npm test 2>&1 | tee test.log', False), ('npm run dev |& tee dev.log', True), ('npm run dev &> dev.log &', True),
-            ('vite --host', True), ('npx vite --host', True), ('vite --host 0.0.0.0', True), ('vite --host --port 3000', True),
-            ('deno run -A --watch main.ts', True), ('webpack w', True), ('webpack server', True), ('webpack s', True),
-            ('parcel src/index.html', True), ('parcel serve src/index.html', True), ('parcel watch src/index.html', True),
-            ('parcel build src/index.html', False), ('npm run dev:deploy', False), ('npm run dev:typecheck', False),
-            ('npm run dev:format', False), ('docker compose up -dV', False), ('docker compose up --detach=true', False),
-            ('kubectl logs -f job.batch/migrate', False), ('kubectl logs -f -l job-name=migrate', False),
-            ('gunicorn --check-config app:app', False), ('node run --watch', False), ('flask -A app run', False),
-            ('npm run dev & npx wait-on http://localhost:3000 && npx playwright test', False, 'amp'),
-            ('npm run dev &', True, 'amp'), ('cd web && npm run dev', True, 'amp'), ("printf $'it\\'s'; npm run dev", True),
-            ('x=$((1<<3)); npm run dev &\nnpx wait-on http://localhost:3000 && npx playwright test', False),
-            ('(( n <<= 1 )); npm run dev &\nsleep 5 && npm test', False), ('x=$((1<<3))\nnpm run dev', True),
-            ('git commit -m "$(cat <<\'EOF\'\nFix "quoted bug\nEOF\n)" && npm run dev', True),
-            ('git commit -m "$(cat <<\'EOF\'\nFix: start npm run dev\nEOF\n)" && npm test', False),
-            ('esbuild --watch=forever src/app.js', True), ('esbuild --watch src/app.js', True)):
+        def codex(name, turn, **kw):
+            return run("codex", "int-cx", name, turn_id=turn, transcript_path=str(roll), **kw)
+
+        def record(kind, turn, **kw):
+            with open(roll, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"timestamp": "2026-12-25T07:59:45.194Z", "type": "event_msg", "payload": dict({"type": kind, "turn_id": turn}, **kw)},
+                                   separators=(",", ":")) + "\n")
+
+        tctl("/_ctl/reset", {})
+        record("turn_aborted", "c0", reason="interrupted")
+        record("task_started", "c1")
+        codex("UserPromptSubmit", "c1", prompt="go")
+        record("turn_aborted", "c0", reason="interrupted")
+        time.sleep(2.5)
+        s.check("interrupt: Codex, another turn's line ends nothing", states() == [("running", None)] and watched.exists(), str(states()))
+        record("turn_aborted", "c1", reason="interrupted")
+        s.check("interrupt: Codex -> at rest", wait_for(lambda: states() == [("running", None), ("idle", "interrupt")], 20), str(states()))
+        s.check("interrupt: Codex, the watch is over", wait_for(lambda: not watched.exists(), 10), "")
+        record("task_started", "c2")
+        codex("UserPromptSubmit", "c2", prompt="again")
+        codex("Stop", "c2", last_assistant_message="Done.")
+        s.check("interrupt: Codex, a turn that ends ends its watch", wait_for(lambda: not watched.exists(), 10), "")
+        s.settle("the turns' sends")
         s.ctl("/_ctl/reset", {})
-        out = stop("sv3-%d" % abs(hash(cmd)), [shell(cmd, "Run it")], amp=bool(flag))
-        got = seqs(out).startswith("\x1b]9;simpleterm:state=done")
-        s.check("service shell: %r -> %s" % (cmd, "service" if service else "waits"), got == service, repr(out))
-    # A command over 64 KiB is not looked at: not a service (the hook has seconds to answer). The table's last done
-    # (a service) goes first: on Windows PowerShell 5.1 its send may still be on its way.
-    s.settle("the table's sends")
-    s.ctl("/_ctl/reset", {})
-    out = stop("sv-big", [shell("echo " + "x" * 70000 + "; npm run dev", "Run it")])
-    s.check("service shell: a command over 64 KiB is not looked at", seqs(out).startswith("\x1b]9;simpleterm:state=background"), repr(out)[:200])
-    s.settle("the Stop hooks' background work")
-    s.check("service shell: a command over 64 KiB sends no done (a pause)", not ingests(s, "done"),
-            str([(r["plain_json"] or {}).get("msg") for r in ingests(s, "done")])[:300] + why()
-            + " | hook log: " + " / ".join(l for l in s.log_text().splitlines()[-40:] if "ingest ev=done" not in l)[-900:])
-    # Mixes: only services (and the agent's own housekeeping) count as services.
-    s.ctl("/_ctl/reset", {})
-    out = stop("sv4", [shell("npm run dev"), shell("tail -f app.log", "Follow the log")])
-    s.check("service shell: two services -> done", seqs(out).startswith("\x1b]9;simpleterm:state=done"), repr(out))
-    out = stop("sv5", [dict(SUBAGENT, type="dream", description="Consolidate memory"), shell("npm run dev")])
-    s.check("service shell: housekeeping beside a service -> done", seqs(out).startswith("\x1b]9;simpleterm:state=done"), repr(out))
-    out = stop("sv6", [shell("npm run dev"), SUBAGENT])
-    s.check("service shell: a subagent beside a service -> waits", seqs(out).startswith("\x1b]9;simpleterm:state=background"), repr(out))
-    out = stop("sv7", [shell("npm run dev"), shell("npm test", "Run the tests")])
-    s.check("service shell: another shell beside a service -> waits", seqs(out).startswith("\x1b]9;simpleterm:state=background"), repr(out))
-    # No hook record of its own where the service is not waited for (Claude Code reports done itself).
-    out = stop("sv8", [shell("npm run dev")], extra={"transcript_path": str(cc_transcript(s))})
-    s.check("service shell: no bg_working", seqs(out) == "\x1b]9;simpleterm:state=done\x07", repr(out) + why())
-    # Grok Build.
-    s.settle("the sends of the cases above")
-    s.ctl("/_ctl/reset", {})
-    gt = {"id": "9f1d0a52-6c55-4a5a-8d2c-1d7e3c0c5b11", "type": "shell", "status": "running", "command": "python3 -m http.server 8000"}
-    inp, env = grok_input("Stop", reason="end_turn", promptId="sv-g", timestamp="2026-11-02T10:01:00.000Z",
-                          lastAssistantMessage="Serving on 8000.", backgroundTasks=[gt], sessionCrons=[])
-    rc, gout, gerr, gel = s.run("claude", inp, env)
-    rec = wait_for(lambda: ingests(s, "done"), 20)
-    # (Windows PowerShell 5.1: an earlier case's late send would come first; wait for this one too.)
-    mine = wait_for(lambda: [r for r in ingests(s, "done") if (r["plain_json"] or {}).get("msg", "").startswith("Serving")], 20)
-    rec = mine or rec
-    hk[:] = [rc, gerr, gel]
-    s.check("service shell: Grok Build", rec and rec[0]["plain_json"].get("msg")
-            == "Serving on 8000. (still running in the background: shell: python3 -m http.server 8000)",
-            str([(r["plain_json"] or {}).get("msg") for r in ingests(s)])[:300] + why() + " out %r" % gout[:200]
-            + " pending %s" % s.pending()
-            + " | hook log: " + " / ".join(l for l in s.log_text().splitlines()[-30:] if "ingest ev=done" not in l)[-800:])
+        s.check("interrupt: nothing rings", not ingests(s), str(ingests(s))[:300])
+    finally:
+        tun.terminate()
+        tun.wait(5)
+
+
+def t_notified(s):
+    """An agent's own notice (OSC 9, 99, 777) comes with its Notification hook, seconds after the event it is about: the tunnel
+    hears of that moment each time, and it is no state of the session."""
+    tun, tctl = s.spawn_mock()
+    try:
+        s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url}), (LINK_A, {})])
+        tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown")}})
+
+        def told():
+            return [(r["body"]["ev"], json.loads(r["plain"]).get("st")) for r in tctl("/_ctl/records")["records"] if r["path"] == "/v1/ingest"]
+
+        def run(agent, name, **kw):
+            sid, env = "nt-" + agent, {"SIMPLETERM": "1"}
+            if agent == "claude":
+                inp = cc_event(sid, name, transcript_path=None, **{k: v for k, v in kw.items() if k != "at"})
+            else:
+                inp, env = grok_input(name, timestamp="2026-10-29T11:00:%02d.000Z" % kw.pop("at"),
+                                      **({"promptId": "p1", "prompt": "go"} if name == "UserPromptSubmit" else {"notificationType": kw["notification_type"], "message": kw["message"]}))
+            out = s.run("claude", inp, env)[1]
+            s.settle("the hook's sends")
+            return out
+
+        for agent in ("claude", "grok"):
+            tctl("/_ctl/reset", {})
+            s.ctl("/_ctl/reset", {})
+            run(agent, "UserPromptSubmit", prompt="go", at=1)
+            time.sleep(1.1)
+            kinds = ("permission_prompt", "permission_prompt") if agent == "claude" else ("auth_success",)
+            for k, kind in enumerate(kinds):
+                out = run(agent, "Notification", notification_type=kind, message="Claude needs your permission", at=2 + k)
+                s.check("notified: %s prints nothing" % kind, out == "", repr(out))
+            s.check("notified: %s, each time, beside the session's state" % agent,
+                    told() == [("state", "running")] + [("state", "notified")] * len(kinds), str(told()))
+            s.check("notified: the relay hears nothing", not ingests(s), str(ingests(s))[:300])
+    finally:
+        tun.terminate()
+        tun.wait(5)
+
+
+CHOSEN_PORTS = iter(range(20000 + os.getpid() % 5000, 30000))
+
+
+def chosen_port():
+    """A free port outside the range from which the system gives them, each once in a run (the cases run side by side)."""
+    while True:
+        with GROUPS_LOCK:
+            p = next(CHOSEN_PORTS, None)
+        if p is None:
+            raise RuntimeError("no free port")
+        with socket.socket() as k:
+            try:
+                k.bind(("127.0.0.1", p))
+                return p
+            except OSError:
+                pass
+
+
+def serving(port=None, busy=False):
+    """A program that listens on port (None: on none, 0: on one that the system gives) and rests, or computes all the time (busy)."""
+    code = "import socket, time\nk = socket.socket()\n"
+    if port is not None:
+        code += "k.bind(('127.0.0.1', %d))\nk.listen()\n" % port
+    # (It ends by itself should this run be killed.)
+    return code + "print('ready', flush=True)\nend = time.time() + 1200\nwhile time.time() < end:\n    %s\n" % ("pass" if busy else "time.sleep(1)")
+
+
+# Antigravity as far as a command goes: it runs each on a terminal of its own, reads what it prints itself, and runs the
+# hooks it is handed (a line of JSON each: cmd, input).
+AGY_STAND_IN = """
+import fcntl, json, os, pty, subprocess, sys, termios
+
+def lead():
+    os.setsid()
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+kept = []
+for code in json.loads(sys.argv[1]):
+    a, b = pty.openpty()
+    kept.append((a, subprocess.Popen(["/bin/sh", "-c", '"$0" -I -c "$1"; true', sys.executable, code], stdin=b, stdout=b, stderr=b, preexec_fn=lead)))
+    os.close(b)
+    os.read(a, 5)
+print("ready", flush=True)
+for l in sys.stdin:
+    j = json.loads(l)
+    subprocess.run(j["cmd"], input=j["input"].encode(), stdout=subprocess.DEVNULL)
+    print("ran", flush=True)
+"""
+
+
+def left_running(s, name, port=None, busy=False):
+    """A command as an agent leaves it in the background: a shell that leads its group and writes to a file, and the child it
+    waits for (serving). (file, process)"""
+    file = s.tmp / (name + ".output")
+    with open(file, "wb") as f:
+        p = subprocess.Popen(["/bin/sh", "-c", '"$0" -I -c "$1"; true', sys.executable, serving(port, busy)], stdin=subprocess.DEVNULL, stdout=f,
+                             stderr=f, start_new_session=True)
+    if not wait_for(lambda: file.read_text().startswith("ready"), 20):
+        end_group(p)
+        raise RuntimeError("the command did not start: " + file.read_text()[:300])
+    return file, p
+
+
+def end_group(p):
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):  # (macOS: a group that is over and not collected yet)
+        pass
+    p.wait()
+
+
+def t_servers(s):
+    """A turn that leaves a server is over: nothing wakes the agent again. A server is told by its state, no word of its
+    command: a process of it holds a port that was chosen before it ran, and rests (internal/sys/serves.go)."""
+    if IS_WIN:
+        return  # not shown there
+    s.setup([(LINK_A, {})])
+    st = {"SIMPLETERM": "1", "SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_LOOK": "0.01"}  # looks after 0, 0.1, 0.2, 0.4, 0.8 ... 6 s
+    procs = {}
+
+    def left(name, **kw):
+        file, procs[name] = left_running(s, name, **kw)
+        return file
+
+    def task(tid, desc="Start it", cmd="./run.sh"):
+        return {"id": tid, "type": "shell", "status": "running", "description": desc, "command": cmd}
+
+    def began(sid, tid, file):
+        s.run("claude", cc_event(sid, "PostToolUse", tool_name="Bash", tool_input={"command": "./run.sh", "run_in_background": True},
+                                 tool_response={"stdout": "", "stderr": "", "interrupted": False, "backgroundTaskId": tid,
+                                                "backgroundOutputPath": str(file)}, tool_use_id="toolu_1"), st)
+
+    def stop(sid, tasks, last="Started.", **kw):
+        return s.run("claude", cc_event(sid, "Stop", **dict({"stop_hook_active": False, "last_assistant_message": last,
+                                                             "background_tasks": tasks, "session_crons": []}, **kw)), st)[1]
+
+    def is_bg(out):
+        return seqs(out).startswith("\x1b]9;simpleterm:state=background")
+
+    def looked(what):
+        """Until the last look of every pause is over (settle takes a child that waits in a pause for a timer)."""
+        but = [p.pid for p in procs.values()]
+        s.check("server: %s ended" % what, wait_for(lambda: not s.running(but), 120), str(commands(s.running(but))))
+
+    try:
+        web, api = left("web", port=chosen_port()), left("api", port=chosen_port())
+        began("sv1", "bweb", web)
+        out = stop("sv1", [task("bweb", "Start the dev server")])
+        s.check("server: not known at the turn's end -> background", is_bg(out), repr(out))
+        rec = wait_for(lambda: ingests(s, "done"), 20)
+        turn = rec[0]["plain_json"].get("turn") if rec else {}
+        s.check("server: then done, saying what still runs", rec and rec[0]["plain_json"].get("msg")
+                == "Started. (still running in the background: shell: Start the dev server)" and turn.get("late") is True
+                and [b.get("svc") for b in turn.get("bg", [])] == [True], str(rec)[:500])
+        s.settle("the look's sends", but=procs.values())
+        s.check("server: ... once", len(ingests(s)) == 1, str(ingests(s))[:300])
+        # Known from then on: done at the next turn's end. A long last message gives way; the note of what runs stays.
+        s.ctl("/_ctl/reset", {})
+        s.run("claude", cc_event("sv1", "UserPromptSubmit", prompt="<task-notification>", source="system"), st)
+        out = stop("sv1", [task("bweb", "Start the dev server")], last="All of this was done. " * 40)
+        s.check("server: known -> done at once", seqs(out).startswith("\x1b]9;simpleterm:state=done"), repr(out))
+        rec = wait_for(lambda: ingests(s, "done"), 20)
+        msg = rec[0]["plain_json"].get("msg", "") if rec else ""
+        s.check("server: a long message keeps the note whole",
+                msg.endswith("(still running in the background: shell: Start the dev server)") and len(msg) <= 200, repr(msg))
+        # Beside work the agent waits for, it holds nothing back and ends nothing.
+        s.ctl("/_ctl/reset", {})
+        out = stop("sv1", [task("bweb"), SUBAGENT])
+        s.check("server: a sub-agent beside it -> waits", is_bg(out) and "subagent: Review the diff" in seqs(out), repr(out))
+        # What never rings: a test run with a server of its own (a port the system gave), one that computes, a command
+        # that holds no port, one that is over, one whose output was not told, and one server of two still unknown.
+        plain = left("plain")
+        gone = left("gone", port=chosen_port())
+        end_group(procs["gone"])
+        for sid, tasks in (("sv2", [("b1", left("given", port=0))]), ("sv3", [("b1", left("busy", port=chosen_port(), busy=True))]),
+                           ("sv4", [("b1", plain)]), ("sv5", [("b1", gone)]), ("sv6", [("b1", None)]),
+                           ("sv7", [("b1", api), ("b2", plain)])):
+            for tid, file in tasks:
+                if file:
+                    began(sid, tid, file)
+            out = stop(sid, [task(tid, cmd="npm run dev") for tid, _ in tasks])
+            s.check("server: %s waits" % sid, is_bg(out), repr(out))
+        looked("the looks")
+        s.check("server: a given port, one that computes, no port, over, not told, one of two -> nothing rings", not ingests(s),
+                str([(r["plain_json"] or {}).get("sid") for r in ingests(s)])[:300])
+        # Two servers, one of them known only now.
+        found = s.home / ".simpleterm" / "run" / "sv7.serve"
+        s.check("server: one of two is found", found.exists() and found.read_text() == "b1\n", str(found.exists()))
+        out = stop("sv7", [task("b1")])
+        s.check("server: one of two that was found -> known at the next turn's end", not is_bg(out), repr(out))
+        s.settle("its done", but=procs.values())
+        # The next turn begins before the second look: that pause is over, and no late done comes.
+        s.ctl("/_ctl/reset", {})
+        began("sv8", "b1", api)
+        slow, st["SIMPLETERM_HOOK_TEST_LOOK"] = st["SIMPLETERM_HOOK_TEST_LOOK"], "3"
+        stop("sv8", [task("b1")])
+        s.run("claude", cc_event("sv8", "UserPromptSubmit", prompt="go on", source="user"), st)
+        st["SIMPLETERM_HOOK_TEST_LOOK"] = slow
+        looked("the look of a pause that is over")
+        s.check("server: a new turn before it is known -> no late done", not ingests(s), str(ingests(s))[:300])
+        # A turn that a schedule started waits for the schedule as well.
+        began("sv9", "b1", api)
+        cron = {"id": "c1", "schedule": "*/5 * * * *", "recurring": True, "prompt": "check it"}
+        stop("sv9", [], session_crons=[cron])
+        s.settle("the first turn's done", but=procs.values())
+        s.ctl("/_ctl/reset", {})
+        s.run("claude", cc_event("sv9", "UserPromptSubmit", prompt="check it", source="loop_wakeup"), st)
+        stop("sv9", [task("b1")], session_crons=[cron])
+        looked("the looks of a scheduled turn")
+        s.check("server: a scheduled turn beside it rings nothing", not ingests(s), str(ingests(s))[:300])
+        # Grok Build 2.x: the file of the command's output names its process.
+        base = s.home / ".grok" / "agent-host" / "projects" / "w-proj"
+        gsid = "93953714-159b-4517-b82a-de2e31cbd4b5"
+        record = write(base / "agent-transcripts" / gsid / (gsid + ".jsonl"), "")
+        write(base / "terminals" / "553813.txt", '---\npid: %d\ncwd: "/w/proj"\ncommand: "./run.sh"\nstatus: running\n---\nready\n' % procs["api"].pid)
+        s.ctl("/_ctl/reset", {})
+        inp, env = grok_input("Stop", reason="end_turn", promptId="sv-g", timestamp="2026-11-02T10:01:00.000Z", transcriptPath=str(record),
+                              lastAssistantMessage="Serving.", sessionCrons=[],
+                              backgroundTasks=[{"id": "553813", "type": "shell", "status": "running", "description": "Serve it"}])
+        s.run("claude", inp, dict(env, SIMPLETERM_HOOK_TEST="1", SIMPLETERM_HOOK_TEST_LOOK="0.01"))
+        rec = wait_for(lambda: ingests(s, "done"), 20)
+        s.check("server: Grok Build", rec and rec[0]["plain_json"].get("msg") == "Serving. (still running in the background: shell: Serve it)",
+                str(ingests(s))[:500])
+        # Antigravity: its record names the command, which is the process that it runs on a terminal of its own.
+        conv = "0f1d0a52-6c55-4a5a-8d2c-1d7e3c0c5b11"
+        base = s.home / "brain" / conv / ".system_generated"
+        write(base / "logs" / "transcript_full.jsonl", "\n".join(json.dumps(x, separators=(",", ":")) for x in (
+            {"step_index": 0, "source": "USER", "type": "USER_INPUT", "content": "start it"},
+            {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {}}]},
+            {"step_index": 2, "source": "MODEL", "type": "GENERIC", "content":
+             "Tool is running as a background task with task id: %s/task-3\nTask Description: ./run.sh\nTask logs are available at: x" % conv},
+            {"step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": "Started."})) + "\n")
+        stopped = {"conversationId": conv, "workspacePaths": ["/w/agyproj"], "executionNum": 0, "terminationReason": "NO_TOOL_CALL",
+                   "error": "", "fullyIdle": False, "transcriptPath": str(base / "logs" / "transcript_full.jsonl")}
+        for name, ports in (("two commands, one of them known", (chosen_port(), chosen_port())), ("one", (chosen_port(),))):
+            s.ctl("/_ctl/reset", {})
+            procs[name] = agent = s.popen([sys.executable, "-I", "-c", AGY_STAND_IN, json.dumps([serving(p) for p in ports])], stdin=subprocess.PIPE,
+                                          stdout=subprocess.PIPE, env=s.env(st), cwd=str(s.tmp))
+            s.check("server: the stand-in of Antigravity, %s" % name, agent.stdout.readline() == b"ready\n", "")
+            agent.stdin.write(json.dumps({"cmd": list(s.argv) + ["agy", "Stop"], "input": json.dumps(stopped)}).encode() + b"\n")
+            agent.stdin.flush()
+            agent.stdout.readline()
+            if len(ports) > 1:
+                looked("the looks beside a command that no record names")
+                s.check("server: Antigravity, as many as the record has or none is known", not ingests(s), str(ingests(s))[:300])
+                end_group(procs.pop(name))
+        rec = wait_for(lambda: ingests(s, "done"), 20)
+        s.check("server: Antigravity", rec and rec[0]["plain_json"].get("msg") == "(still running in the background: shell: ./run.sh)"
+                and [(b.get("kind"), b.get("id"), b.get("svc")) for b in rec[0]["plain_json"]["turn"].get("bg", [])] == [("shell", "task-3", True)],
+                str(ingests(s))[:500])
+        # A person's next prompt is answered, though a command of an earlier turn still runs; one of its own is waited for.
+        for n, more, over in ((2, [], True), (3, [{"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {}}]},
+                                                  {"type": "GENERIC", "content": "Tool is running as a background task with task id: "
+                                                   "%s/task-9\nTask Description: npm test" % conv}], False)):
+            s.settle("the hooks' background work", but=procs.values())
+            s.ctl("/_ctl/reset", {})
+            with open(base / "logs" / "transcript_full.jsonl", "a", encoding="utf-8") as f:
+                for x in [{"type": "USER_INPUT", "content": "what is next?"}] + more + [{"type": "PLANNER_RESPONSE", "content": "This."}]:
+                    f.write(json.dumps(x, separators=(",", ":")) + "\n")
+            for g in s.home.glob(".simpleterm/run/*.serve"):
+                g.unlink()
+            s.run("agy", json.dumps({"conversationId": conv, "workspacePaths": ["/w/agyproj"], "executionNum": n, "terminationReason": "NO_TOOL_CALL",
+                                     "error": "", "fullyIdle": False, "transcriptPath": str(base / "logs" / "transcript_full.jsonl")}),
+                  st, args=("Stop",))
+            s.settle("the Stop hook's background work", but=procs.values())
+            s.check("Antigravity: a command left from %s -> %s" % (("an earlier turn", "done") if over else ("this turn", "waits")),
+                    [r["body"]["ev"] for r in ingests(s)] == (["done"] if over else []), str(ingests(s))[:300])
+    finally:
+        for p in procs.values():
+            end_group(p)
 
 
 def t_user_prompt_old_tasks(s):
@@ -2085,6 +2256,20 @@ def t_user_prompt_old_tasks(s):
         run("uo2", "UserPromptSubmit", prompt="next", source=source)
         out = stop("uo2", [old])
         s.check("source %s: %s" % (source, "waits" if expect_wait else "done"), waits(out) == expect_wait, repr(out))
+    # Who gave the prompt says the record (origin.kind), whatever the prompt's text looks like.
+    for kind, text, expect_wait in (("human", "<task-notification> is what I see here, why?", False), ("task-notification", "next", True),
+                                    ("a kind to come", "next", False)):
+        s.ctl("/_ctl/reset", {})
+        rec = write(s.tmp / "uo6.jsonl", "".join(json.dumps(x, separators=(",", ":")) + "\n" for x in (
+            {"type": "user", "promptId": "p1", "origin": {"kind": "human"}, "message": {"role": "user", "content": "start"}},
+            {"type": "user", "promptId": "p2", "origin": {"kind": kind}, "message": {"role": "user", "content": text}},
+            {"type": "user", "promptId": "p2", "message": {"role": "user", "content": [{"type": "tool_result", "content": "origin"}]}})))
+        tr = {"transcript_path": str(rec)}
+        run("uo6", "UserPromptSubmit", prompt="start", prompt_id="p1", **tr)
+        run("uo6", "Stop", prompt_id="p1", stop_hook_active=False, last_assistant_message="x", background_tasks=[old], session_crons=[], **tr)
+        run("uo6", "UserPromptSubmit", prompt=text, prompt_id="p2", **tr)
+        out = run("uo6", "Stop", prompt_id="p2", stop_hook_active=False, last_assistant_message="x", background_tasks=[old], session_crons=[], **tr)
+        s.check("record's origin %s: %s" % (kind, "waits" if expect_wait else "done"), waits(out) == expect_wait, repr(out))
     # Tasks without an id cannot be proven old: waits (older Claude Code).
     s.ctl("/_ctl/reset", {})
     noid = {k: v for k, v in old.items() if k != "id"}
@@ -2783,20 +2968,10 @@ def t_events(s):
         s.check("events: %s %s -> %s" % (agent, inp["hook_event_name"], ev), got == ev, "%s %s" % (got, err))
         if ev == "question" and rec:
             s.check("events: question text", rec[0]["plain_json"].get("msg") == "Which DB?", str(rec[0].get("plain_json")))
+    # A last message in JSON is one like any other (Codex runs no hook for the threads that name a session).
     s.ctl("/_ctl/reset", {})
     s.run("codex", json.dumps({"session_id": "e", "hook_event_name": "Stop", "last_assistant_message": '{"title":"Fix tests"}'}))
-    s.settle("the Stop hook's background work")
-    s.check("events: codex title-generation Stop filtered", not s.records("/v1/ingest"))
-    for first, expect in (("Generate a concise, single-line task title for this", 0), ("Fix the tests", 1)):
-        s.ctl("/_ctl/reset", {})
-        j = json.dumps({"type": "agent-turn-complete", "thread-id": "x", "turn-id": "y", "cwd": "/r",
-                        "client": "codex-tui", "input-messages": [first], "last-assistant-message": "done"})
-        s.run("codex-notify", "", args=(j,))
-        if expect:
-            wait_for(lambda: s.records("/v1/ingest"), 20)
-        s.settle("the notify hook's background work")
-        s.check("events: codex notify %s" % ("filtered" if expect == 0 else "sent"),
-                len(s.records("/v1/ingest")) == expect, str(s.records("/v1/ingest"))[:200])
+    s.check("events: a last message in JSON -> done", wait_for(lambda: ingests(s, "done"), 20), str(s.records("/v1/ingest"))[:200])
 
 
 def t_hostile_input(s):
@@ -3671,11 +3846,19 @@ def t_copilot_schedules(s):
             ev("hook.end", {"hookInvocationId": "6c1f74d3-8d68-4dd0-924f-901e1815a31f", "hookType": "userPromptSubmitted",
                               "success": True})
 
+        def runs_on(shell, command, desc, detach=False, over=False):
+            """A call of bash whose command runs on when the call returns, or is over by then (shapes measured on 1.0.129)."""
+            args = dict({"command": command, "description": desc, "mode": "async"}, **({"detach": True} if detach else {}))
+            ev("tool.execution_start", {"toolCallId": "call_" + shell, "toolName": "bash", "arguments": args, "turnId": "0", "model": "stub-model"})
+            ev("tool.execution_complete", dict({"toolCallId": "call_" + shell, "turnId": "0", "success": True, "result": {
+                "content": "<shellId: %s completed with exit code 0>" % shell if over else "<command started in background with shellId: %s>" % shell,
+                "structuredContent": {"shellId": shell}}}, **({"shellExecution": {"exitCode": 0}} if over else {})))
+
         def shell_report(prompt, src, shell):
             s.run("copilot", json.dumps(dict(base, prompt=prompt)), env, args=("userPromptSubmitted",))
             ev("user.message", dict({"content": prompt}, **({"source": src} if src else {})))
-            ev("tool.execution_start", {"toolName": "bash", "mode": "async", "shellId": shell, "command": "npm test",
-                                        "description": "run the checks"})
+            runs_on("over" + shell, "ls", "List", over=True)
+            runs_on(shell, "npm test", "run the checks")
             ev("assistant.message", {"content": "Started the checks."})
             s.run("copilot", json.dumps(dict(base, stopReason="end_turn", stop_hook_active=False, transcriptPath=str(tx))),
                   env, args=("agentStop",))
@@ -3692,8 +3875,7 @@ def t_copilot_schedules(s):
             # A detached shell (detach:true): no work to wait for, yet its end wakes the agent (measured on 1.0.109).
             s.run("copilot", json.dumps(dict(base, prompt=prompt)), env, args=("userPromptSubmitted",))
             ev("user.message", dict({"content": prompt}, **({"source": src} if src else {})))
-            ev("tool.execution_start", {"toolCallId": "call_9_2", "toolName": "bash", "arguments": {
-                "command": "sleep 4; echo DETDONE", "mode": "async", "detach": True, "shellId": shell, "description": "det sleep"}})
+            runs_on(shell, "sleep 4; echo DETDONE", "det sleep", detach=True)
             ev("assistant.message", {"content": "Started it."})
             s.run("copilot", json.dumps(dict(base, stopReason="end_turn", stop_hook_active=False, transcriptPath=str(tx))),
                   env, args=("agentStop",))
@@ -3730,6 +3912,18 @@ def t_copilot_schedules(s):
         s.settle("the hooks' background work (a done's wait, if one started)")
         s.check("copilot schedule: the report of a scheduled run's shell -> no done",
                 not tunnel("done") and not ingests(s, "done"), str(ingests(s, ctl=tctl))[:300] + str(ingests(s))[:200])
+        # A typed prompt's turn that ends while its command runs waits for it; the report is the done.
+        reset()
+        s.run("copilot", json.dumps(dict(base, prompt="run them")), env, args=("userPromptSubmitted",))
+        ev("user.message", {"content": "run them"})
+        runs_on("ubg0", "npm test", "run the checks")
+        ev("assistant.message", {"content": "Started the checks."})
+        s.run("copilot", json.dumps(dict(base, stopReason="end_turn", stop_hook_active=False, transcriptPath=str(tx))), env, args=("agentStop",))
+        s.settle("the Stop hook's background work")
+        bg = [(b.get("kind"), b.get("id"), b.get("desc")) for r in ingests(s, "state", ctl=tctl) for b in (r["plain_json"].get("turn") or {}).get("bg", [])]
+        s.check("copilot: a command that runs on is waited for", bg == [("shell", "ubg0", "run the checks")] and not ingests(s, "done"),
+                str(bg) + str(ingests(s))[:300])
+        ev("system.notification", {"content": "x", "kind": {"type": "shell_completed", "shellId": "ubg0", "exitCode": 0, "description": "run the checks"}})
         reset()
         shell_report("run the checks", None, "ubg1")
         s.check("copilot schedule: the report of a typed prompt's shell with the schedule set -> done",
@@ -3761,10 +3955,8 @@ def t_copilot_schedules(s):
         s.run("copilot", json.dumps(dict(base, prompt=p)), env, args=("userPromptSubmitted",))
         opens()
         ev("user.message", {"content": p, "source": "schedule-3"})
-        ev("tool.execution_start", {"toolCallId": "call_9_3", "toolName": "bash", "arguments": {
-            "command": "sleep 9; echo DET", "mode": "async", "detach": True, "shellId": "det9", "description": "det long"}})
-        ev("tool.execution_start", {"toolCallId": "call_9_4", "toolName": "bash", "arguments": {
-            "command": "sleep 2; echo BG", "mode": "async", "shellId": "sbg9", "description": "bg quick"}})
+        runs_on("det9", "sleep 9; echo DET", "det long", detach=True)
+        runs_on("sbg9", "sleep 2; echo BG", "bg quick")
         ev("system.notification", {"content": "<system_notification>\nShell command \"bg quick\" (shellId: sbg9) has completed "
                                               "successfully.\n</system_notification>",
                                    "kind": {"type": "shell_completed", "shellId": "sbg9", "exitCode": 0, "description": "bg quick"}})
@@ -3830,9 +4022,9 @@ def t_agy(s):
     s.ctl("/_ctl/reset", {})
     s.run("agy", agy_stop(error="quota exceeded", terminationReason="ERROR"), args=("Stop",))
     rec = wait_for(lambda: ingests(s), 20)
-    s.check("agy: Stop with error -> error", rec and rec[0]["body"]["ev"] == "error"
+    s.check("agy: Stop with error -> error, its kind not known by words", rec and rec[0]["body"]["ev"] == "error"
             and rec[0]["plain_json"].get("msg") == "quota exceeded"
-            and rec[0]["plain_json"]["turn"].get("err") == {"kind": "limit"}, str(rec)[:200])
+            and rec[0]["plain_json"]["turn"].get("err") == {"kind": "unknown"}, str(rec)[:200])
     shutil.rmtree(s.home / ".simpleterm" / "links")
     rc, out, err, el = s.run("agy", agy_input(), args=("PreToolUse",))
     s.check("agy: nothing set up still answers allow", out.strip() == '{"decision":"allow"}' and rc == 0, out)
@@ -4101,13 +4293,13 @@ def t_opencode_sh(s):
         rec = ingests(s, "permission")
         s.check("opencode sh: %s request" % verdict, rec and rec[0]["plain_json"].get("app") == "opencode"
                 and rec[0]["plain_json"].get("msg") == "approve bash: rm -rf dist", str(rec)[:200])
-    # A failed turn ends the pause of the Stop before it: an error, and no done from the pause's timer.
-    s.setup([(LINK_A, {"push": "disabled"})], conf={"bg_done_after": 2})
+    # A failed turn ends the pause of the Stop before it: an error alone.
+    s.setup([(LINK_A, {"push": "disabled"})])
     s.run("opencode", json.dumps({"hook_event_name": "Stop", "session_id": "oc-2", "cwd": "/w/ocproj", "last_assistant_message": "t",
                                   "background_tasks": [{"id": "sh_1", "type": "shell", "command": "node worker.js"}]}))
     s.run("opencode", json.dumps({"hook_event_name": "StopFailure", "session_id": "oc-2", "cwd": "/w/ocproj",
                                   "error": "APIError", "last_assistant_message": "boom"}))
-    s.settle("the pause's wait (bg_done_after, 2 s) and the error's send")
+    s.settle("the error's send")
     evs = [r["body"]["ev"] for r in ingests(s)]
     s.check("opencode sh: a failed turn ends the pause (error, no later done)", evs == ["error"], str(evs))
     s.setup([(LINK_A, {"push": "disabled"})])
@@ -4897,8 +5089,11 @@ def t_v2_usage(s):
 # A stand-in Claude Code (or Codex) for the usage ask: answers --version with the file version (else a measured
 # version), get_usage with the file reply (or none), counts its runs and --version runs, notes its environment and
 # folder, and waits for its input to end, as the real one does; with the file linger it then stays, with a child.
+# Claude Code's `auth status` ends with the code of the file authrc (0); Codex answers account/read with the file account
+# (a ChatGPT sign-in) before it answers for the limits.
 # What a case reads while it runs is put there whole: a file being written reads empty.
-ASKER_FILES = ("asks", "ask.env", "reply", "reply2", "delay", "vcalls", "version", "linger", "child", "stubborn", "agentpid", "grand")
+ASKER_FILES = ("asks", "ask.env", "reply", "reply2", "delay", "vcalls", "version", "linger", "child", "stubborn", "agentpid", "grand",
+               "account", "authrc")
 FAKE_ASKER = """#!/bin/sh
 d=$HOME/..
 put() { printf '%s\\n' "$2" >"$d/$1.$$.new" && mv -f "$d/$1.$$.new" "$d/$1"; }
@@ -4907,13 +5102,18 @@ if [ "$1" = --version ]; then
   if [ -f "$d/version" ]; then cat "$d/version"; elif [ "${0##*/}" = codex ]; then echo "codex-cli 0.165.0"; else echo "2.1.316 (Claude Code)"; fi
   exit 0
 fi
+if [ "$1 $2" = "auth status" ]; then exit "$(cat "$d/authrc" 2>/dev/null || echo 0)"; fi
 n=$(cat "$d/asks" 2>/dev/null || echo 0)
 put asks $((n + 1))
 put ask.env "exe=$0 probe=${SIMPLETERM_PROBE:-} simpleterm=${SIMPLETERM:-} pwd=$(pwd)"
 read -r l
 [ -f "$d/delay" ] && sleep "$(cat "$d/delay")"
 [ -f "$d/reply" ] && cat "$d/reply"
-[ -f "$d/reply2" ] && { read -r l2; read -r l3; cat "$d/reply2"; }
+if [ -f "$d/reply2" ]; then
+  read -r l2; read -r l3
+  if [ -f "$d/account" ]; then cat "$d/account"; else echo '{"id":3,"result":{"account":{"type":"chatgpt","email":null,"planType":"plus"},"requiresOpenaiAuth":true}}'; fi
+  read -r l4; cat "$d/reply2"
+fi
 cat >/dev/null
 if [ -f "$d/linger" ]; then sleep 600 & put child $!; wait; fi
 if [ -f "$d/stubborn" ]; then
@@ -5165,9 +5365,11 @@ def t_v2_usage_ask_gate(s):
         s.check("ask gate: failed, failed, not-subscriber -> still 2, not stopped", fails() == "2.1.316 2" and not off(), "fail %r, off %s" % (fails(), off()))
         for f in run.glob("ask.claude.*.auth"):
             f.unlink()
-        answer({"type": "control_response", "response": {"subtype": "error", "request_id": "1", "error": "Not logged in · Please run /login"}})
+        answer({"type": "control_response", "response": {"subtype": "error", "request_id": "1", "error": "x"}})
+        write(s.tmp / "authrc", "1")
         fresh()
         asked()
+        (s.tmp / "authrc").unlink()
         s.check("ask gate: then auth -> still 2", fails() == "2.1.316 2" and not off() and events()[-1].get("uq", {}).get("err") == "auth",
                 "fail %r, off %s, %s" % (fails(), off(), events()[-1].get("uq") if events() else None))
         # Another version counts from 1; a count of 3 alone (the stop not yet written) stops it too.
@@ -5395,11 +5597,13 @@ def t_v2_usage_ask(s):
         s.settle("the Stop hook's ask, if any")
         s.check("ask: after model spend, this version is not asked again", asks() == 1, str(asks()))
         (run / "ask.claude.off").unlink() if (run / "ask.claude.off").exists() else None
-        # A failed sign-in: no ask again until the credentials file changes.
-        setup({"type": "control_response", "response": {"subtype": "error", "request_id": "1", "error": "Not logged in · Please run /login"}})
+        # A failed sign-in: no ask again until the credentials file changes. `claude auth status` says it, not the words.
+        setup({"type": "control_response", "response": {"subtype": "error", "request_id": "1", "error": "x"}})
+        write(s.tmp / "authrc", "1")
         s.run("claude", stop, {"SIMPLETERM": "1"})
         u = wait_for(ask_events, 25)
         s.check("ask: a failed sign-in -> uq auth", u and u[0].get("uq", {}).get("err") == "auth", str(u)[:300])
+        (s.tmp / "authrc").unlink()
         af = [f for f in run.glob("ask.claude.*") if not f.name.endswith(".auth")]
         for f in af:
             f.write_text("%d\n" % (int(time.time()) - 400))
@@ -5654,15 +5858,18 @@ def t_v2_usage_ask_refresh(s):
         s.check("ask wait: claude answers after 50 seconds -> read (uq ok, its window)",
                 u and u[0].get("uq", {}).get("ok") is True and [x["id"] for x in u[0].get("lims", [])] == ["seven_day"], str(u)[:300])
         # --- A Codex error answer ends with "id":2}: read as such, not a timeout.
-        for msg, err in (("codex account authentication required to read rate limits", "auth"),
-                         ("chatgpt authentication required to read rate limits", "not-subscriber")):
-            setup("codex", reply2={"error": {"code": -32600, "message": msg}, "id": 2})
+        # What it means says the account that account/read named, not the error's words.
+        for account, err in ((None, "auth"), ({"type": "apiKey"}, "not-subscriber"), ({"type": "amazonBedrock"}, "not-subscriber"),
+                             ({"type": "chatgpt", "email": None, "planType": "plus"}, "failed")):
+            setup("codex", reply2={"error": {"code": -32600, "message": "authentication required: 401"}, "id": 2})
+            write(s.tmp / "account", line({"id": 3, "result": {"account": account, "requiresOpenaiAuth": True}}))
             write(xcred, fresh)
             t0 = time.time()
             turn("codex")
             u = wait_for(lambda: events("codex"), 30)
             took = time.time() - t0
-            s.check("ask codex: an error answer ending with \"id\":2} (%s) -> uq %s at once" % (msg[:24], err),
+            (s.tmp / "account").unlink()
+            s.check("ask codex: an error answer ending with \"id\":2} (%s) -> uq %s at once" % (account, err),
                     u and u[0].get("uq", {}).get("err") == err and took < 15, "%.1f s, %s" % (took, str(u)[:300]))
         # --- The answer is a JSON-RPC response, a line without "method": notifications before it that nest an
         # object with id 2 (ending with , or }) are not the answer (SimpleTerm if/usage-ask#run).
@@ -6433,6 +6640,41 @@ def t_wait_ends_alert(s):
         dict(genv, GROK_HOOK_EVENT="stop_cancelled"))
     settle("grok StopCancelled")
     end_ok("grok permission_prompt -> StopCancelled", rid[0] if rid else None)
+    # Grok's prompt for the call that began just before it, with no other open -> that call's end; with another open -> the turn's.
+    def gcall(name, call, **kw):
+        ev = {"PreToolUse": "pre_tool_use", "PostToolUse": "post_tool_use", "PostToolUseFailure": "post_tool_use_failure"}[name]
+        run("claude", dict(g, hookEventName=ev, hook_event_name=name, toolName="run_terminal_command", toolUseId=call,
+                           toolInput={"command": "ls " + call}, timestamp="2026-12-01T07:39:%02d.0Z" % next(gsec), **kw), dict(genv, GROK_HOOK_EVENT=ev))
+
+    def gasks():
+        f = s.home / ".simpleterm" / "run" / (g["sessionId"] + ".grokpre")
+        os.utime(f, (time.time() + 30,) * 2)  # (just now, however slow this computer is)
+        run("claude", dict(g, hookEventName="notification", hook_event_name="Notification", notificationType="permission_prompt",
+                           message="Permission needed", level="info", timestamp="2026-12-01T07:39:%02d.0Z" % next(gsec)), dict(genv, GROK_HOOK_EVENT="notification"))
+        settle("grok permission_prompt of a call")
+        return alert_rids()
+
+    gsec = iter(range(1, 60))
+    for end in ("PostToolUse", "PostToolUseFailure"):
+        s.setup([relay])
+        gcall("PreToolUse", "call_a" + end)
+        gcall("PostToolUse", "call_a" + end)
+        gcall("PreToolUse", "call_b" + end)
+        rid = gasks()
+        gcall(end, "call_b" + end)
+        settle("grok " + end)
+        end_ok("grok permission_prompt -> %s of its call" % end, rid[0] if rid else None)
+    s.setup([relay])
+    gcall("PreToolUse", "call_c")
+    gcall("PreToolUse", "call_d")
+    rid = gasks()
+    gcall("PostToolUse", "call_d")
+    settle("grok PostToolUse of one of two")
+    none_yet("grok permission_prompt with two calls open: one's end")
+    run("claude", dict(g, hookEventName="stop", hook_event_name="Stop", reason="end_turn", promptId="p7", lastAssistantMessage="Done.",
+                       timestamp="2026-12-01T07:39:58.0Z"), dict(genv, GROK_HOOK_EVENT="stop"))
+    settle("grok Stop")
+    end_ok("grok permission_prompt with two calls open -> Stop", rid[0] if rid else None)
     # Grok ask (elicitation_dialog): its PreToolUse ask_user_question names the call.
     s.setup([relay])
     run("claude", dict(g, hookEventName="pre_tool_use", hook_event_name="PreToolUse", toolName="ask_user_question", toolUseId="call_ask",
@@ -7852,11 +8094,11 @@ def t_v2_state_turns(s):
 
         def evs(sid):
             """The session's tunnel events in the order they came: the state for a `state`, else the event (not
-            the `resolved` of a request, nor a `usage` report, which is not a state)."""
+            the `resolved` of a request, nor a `usage` report or `notified`, which are not states)."""
             out = []
             for r in tctl("/_ctl/records")["records"]:
                 p = r.get("plain_json") or {}
-                if r["path"] == "/v1/ingest" and p.get("sid") == sid and r["body"]["ev"] not in ("resolved", "usage"):
+                if r["path"] == "/v1/ingest" and p.get("sid") == sid and r["body"]["ev"] not in ("resolved", "usage") and p.get("st") != "notified":
                     out.append(p.get("st") if r["body"]["ev"] == "state" else r["body"]["ev"])
             return out
 
@@ -8080,13 +8322,13 @@ def t_sub_sessions(s):
     the sub-agent's own id (the shapes measured). The plugin sends nothing under that
     id (no state, no done, no relay event, no session record), only sub_start and sub_stop under the parent's sid with
     the sub-agent's id (Grok's subagentId too), and sub.parent only for a sub-agent's sub-agent. Antigravity's main Stop
-    names the sub-agents its record created that have not gone idle (turn.bg, kind subagent) and sets no
-    bg_done_after done for them. Copilot's main agentStop waits for its own hook.start line in events.jsonl before it
+    names the sub-agents its record created that have not gone idle (turn.bg, kind subagent), and no done comes
+    before their report. Copilot's main agentStop waits for its own hook.start line in events.jsonl before it
     counts the work (the sub-agent's line may come after the hook started)."""
     tun, tctl = s.spawn_mock()
     try:
         # The relay link gets the parent's done without a session-alerts file: the suite runs its relays at all (s.env).
-        s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url}), (LINK_A, {})], conf={"bg_done_after": 2})
+        s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url}), (LINK_A, {})])
         tctl("/_ctl/reset", {})
         tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown")}})
 
@@ -8385,10 +8627,8 @@ def t_sub_sessions(s):
         s.check("sub sessions: agy, the main pause names the sub-agent (turn.bg)",
                 bg and [(b.get("kind"), b.get("id"), b.get("name"), b.get("desc")) for b in (bg[0].get("turn") or {}).get("bg", [])]
                 == [("subagent", S, "self", "Measure Helper")], str(bg[0].get("turn") if bg else bg)[:400])
-        # bg_done_after is 2 s here: a pause for a sub-agent sets no done for it.
-        time.sleep(max(0, t0 + 3.5 - time.time()))
-        s.settle("agy: a pause's wait, if one was set")
-        s.check("sub sessions: agy, no bg_done_after done for a sub-agent", ("done", None) not in evs(P), str(evs(P)))
+        s.settle("agy: the pause")
+        s.check("sub sessions: agy, no done for a pause with a sub-agent", ("done", None) not in evs(P), str(evs(P)))
         step(tp, 4, "SYSTEM_MESSAGE", source="SYSTEM",
              content=sysmsg("system", "Subagent %s has gone idle. This was the subagent's most recent response: SUB-DONE" % S))
         steps = [
@@ -9955,24 +10195,6 @@ def t_v2_tab(s):
                     ok = list(j["tab"]) == [k for k in ("st", "tm", "why", "n", "cl") if k in want_tab]
                 s.check("tab %s: %s tab %s mux %s pane %s msess %s msock %s" % (sid, where, want_tab, mux_v, pane, msess, msock and "set"),
                         ok, str(raw)[:400])
-        # Codex's notify program runs in the daemon too: its own environment (the stale marker) is not its tab.
-        root = tab_bin(base / "cx-notify", procs=daemon("cx-notify", {510: other}))
-        s.run("codex-notify", "", dict(stale, SIMPLETERM_HOOK_TEST="1", SIMPLETERM_HOOK_TEST_IDBIN=str(root), SIMPLETERM_HOOK_TEST_IDPPID="500"),
-              args=(json.dumps({"type": "agent-turn-complete", "cwd": "/w/cxnotify", "last-assistant-message": "notify-probe done"}),))
-        probe = wait_for(lambda: [r for r in tctl("/_ctl/records")["records"] if r["path"] == "/v1/ingest" and "notify-probe" in (r.get("plain") or "")], 15)
-        jn = (probe[0].get("plain_json") or {}) if probe else {}
-        s.check("tab cx-notify: the notify program in the daemon is c daemon with the candidate, not the daemon's marker, "
-                "and sends none of the daemon's pane and scope fields",
-                jn.get("tab") == {"st": "c", "why": "daemon", "n": 1, "cl": [MK_A]} and "msock" not in jn and "pane" not in jn
-                and jn.get("mux") == "tmux", str(probe)[:400])
-        # In a screen that runs it itself it is the screen's: its pane and socket.
-        root = tab_bin(base / "cx-notify-screen", procs=on_screen("codex --no-daemon"), tmux=cx_cl)
-        s.run("codex-notify", "", dict(cx_tm, SIMPLETERM_HOOK_TEST="1", SIMPLETERM_HOOK_TEST_IDBIN=str(root), SIMPLETERM_HOOK_TEST_IDPPID="500"),
-              args=(json.dumps({"type": "agent-turn-complete", "cwd": "/w/cxscreen", "last-assistant-message": "screen-notify done"}),))
-        probe = wait_for(lambda: [r for r in tctl("/_ctl/records")["records"] if r["path"] == "/v1/ingest" and "screen-notify" in (r.get("plain") or "")], 15)
-        jn = (probe[0].get("plain_json") or {}) if probe else {}
-        s.check("tab cx-notify-screen: the notify program of a screen sends the screen's pane and socket",
-                jn.get("tab") == cx_tab and jn.get("mux") == "tmux" and jn.get("pane") == "%9" and jn.get("msock") == sock, str(probe)[:400])
         # codex exec asks nobody: its permission request goes nowhere and does not wait (AhMunGa/simple-term#1590).
         root = tab_bin(base / "cx-exec-ask", procs=on_screen("codex exec fix it"), tmux=cx_cl)
         t0 = time.time()
@@ -10773,7 +10995,7 @@ def t_opencode_js(s):
     calls = node_plugin(s, "v2", {"directory": d, "sessions": {"ses_9": {"title": "Ship it"}}, "steps": [
         {"event": {"id": "evt_3", "type": "session.execution.succeeded", "location": {"directory": d}, "data": {"sessionID": "ses_9"}}},
         {"event": {"id": "evt_4", "type": "session.execution.failed", "location": {"directory": d},
-                   "data": {"sessionID": "ses_9", "error": {"type": "provider", "message": "overloaded"}}}}], "wait": 3000})
+                   "data": {"sessionID": "ses_9", "error": {"type": "provider.internal", "message": "overloaded"}}}}], "wait": 3000})
     s.check("opencode 2.x: succeeded -> done, failed -> error",
             wait_for(lambda: ingests(s, "done") and ingests(s, "error"), 20)
             and ingests(s, "done")[0]["plain_json"].get("msg") == "Ship it"
@@ -10837,53 +11059,60 @@ def t_opencode_js(s):
                 len(done) == 1 and done[0]["received"] - t0 > 2.0,
                 str([(r["plain_json"].get("msg"), round(r["received"] - t0, 2)) for r in done]))
 
-    # A background shell that never exits holds nothing back: the hook decides from the open shells.
-    def running_turns(name, shell_cmd, turns, conf=None):
-        s.setup([(LINK_A, {"push": "disabled"})], conf=conf)
+    # A shell that is still open: the hook gets it with the Stop, and tells a server by the shell's process (pid).
+    def running_turns(turns, pid=None, look="0.03", gap=500):
+        s.setup([(LINK_A, {"push": "disabled"})])
         steps = [ev(60, "session.execution.started", "ses_r"),
-                 shell_ev(61, "shell.created", info={"id": "sh_9", "status": "running", "command": shell_cmd,
-                                                     "metadata": {"sessionID": "ses_r"}}),
+                 shell_ev(61, "shell.created", info=dict({"id": "sh_9", "status": "running", "command": "./run.sh",
+                                                          "metadata": {"sessionID": "ses_r"}}, **({"pid": pid} if pid else {}))),
                  ev(62, "session.execution.succeeded", "ses_r")]
         if turns > 1:
-            steps += [{"sleep": 500}, ev(63, "session.execution.started", "ses_r"), ev(64, "session.execution.succeeded", "ses_r")]
+            steps += [{"sleep": 500}, ev(63, "session.execution.started", "ses_r"), {"sleep": gap}, ev(64, "session.execution.succeeded", "ses_r")]
         t0 = time.time()
-        node_plugin(s, "v2", {"directory": d, "sessions": sess, "steps": steps, "wait": 3000})
+        node_plugin(s, "v2", {"directory": d, "sessions": sess, "steps": steps, "wait": 3000, "env": {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_LOOK": look}})
         return t0
 
-    t0 = running_turns("dev server, two turns", "npm run dev", 2)
-    wait_for(lambda: len(ingests(s, "done")) >= 2, 20)
+    msg = "Ship it (still running in the background: shell: ./run.sh)"
+    running_turns(1)
+    s.settle("the plugin's hooks' background work")
+    s.check("opencode 2.x: a shell left open is waited for, nothing rings", not ingests(s), str(ingests(s))[:300])
+    t0 = running_turns(2)
+    s.settle("the plugin's hooks' background work")
     done = ingests(s, "done")
-    s.check("opencode 2.x: a dev server left open does not block the done, of any turn",
-            len(done) == 2 and all(r["plain_json"].get("msg") == "Ship it (still running in the background: shell: npm run dev)" for r in done),
-            str([(r["plain_json"].get("msg"), round(r["received"] - t0, 2)) for r in done]))
-    t0 = running_turns("unknown shell, never exits", "node worker.js", 1, conf={"bg_done_after": 2})
-    rec = wait_for(lambda: ingests(s, "done"), 20)
-    s.check("opencode 2.x: a shell that never exits -> done after bg_done_after, saying what runs",
-            rec and rec[0]["received"] - t0 > 1.5
-            and rec[0]["plain_json"].get("msg") == "Ship it (still running in the background: shell: node worker.js)",
-            str([(r["plain_json"].get("msg"), round(r["received"] - t0, 2)) for r in ingests(s, "done")]))
-    # A turn that starts after the pause and runs longer than bg_done_after is not announced done meanwhile.
-    s.setup([(LINK_A, {"push": "disabled"})], conf={"bg_done_after": 2})
-    t0 = time.time()
+    s.check("opencode 2.x: the next turn with the same open shell is done at its end, once",
+            [r["plain_json"].get("msg") for r in done] == [msg], str([(r["plain_json"].get("msg"), round(r["received"] - t0, 2)) for r in done]))
+    # Its own report wakes the session while another shell still runs: it waits on, and nothing rings.
+    s.setup([(LINK_A, {"push": "disabled"})])
+    report = {"sessionID": "ses_r", "inboxID": "msg_2ac3ded120010O8qjGShRnRlV0"}
     node_plugin(s, "v2", {"directory": d, "sessions": sess, "wait": 3000, "steps": [
-        ev(70, "session.execution.started", "ses_r"),
-        shell_ev(71, "shell.created", info={"id": "sh_7", "status": "running", "command": "node worker.js", "metadata": {"sessionID": "ses_r"}}),
-        ev(72, "session.execution.succeeded", "ses_r"), {"sleep": 500},
-        ev(73, "session.execution.started", "ses_r"), {"sleep": 3500}, ev(74, "session.execution.succeeded", "ses_r")]})
-    wait_for(lambda: ingests(s, "done"), 20)
-    s.settle("the pauses' waits (bg_done_after, 2 s)")
-    done = ingests(s, "done")
-    s.check("opencode 2.x: a long turn after a pause gets no done before its own end",
-            len(done) == 1 and done[0]["received"] - t0 > 3.5, str([(r["plain_json"].get("msg"), round(r["received"] - t0, 2)) for r in done]))
-    # (bg_done_after 10: "at once" means well before the first pause's timer; generous for a loaded machine)
-    t0 = running_turns("unknown shell, second turn", "node worker.js", 2, conf={"bg_done_after": 10})
-    wait_for(lambda: ingests(s, "done"), 20)
-    first = ingests(s, "done")
-    s.settle("the first pause's wait (bg_done_after, 10 s)")
-    done = ingests(s, "done")
-    s.check("opencode 2.x: the second turn with the same open shell is done at once (once, the old wait is over)",
-            len(first) == 1 and first[0]["received"] - t0 < 9 and len(done) == 1,
-            str([(r["plain_json"].get("msg"), round(r["received"] - t0, 2)) for r in done]))
+        ev(70, "session.execution.started", "ses_r")]
+        + [shell_ev(71 + k, "shell.created", info={"id": "sh_%d" % k, "status": "running", "command": "./run%d.sh" % k,
+                                                   "metadata": {"sessionID": "ses_r"}}) for k in (0, 1)]
+        + [ev(73, "session.execution.succeeded", "ses_r"), {"sleep": 1200}, shell_ev(74, "shell.exited", id="sh_0", exit=0, status="exited"),
+           {"event": {"id": "evt_75", "type": "session.inbox.enqueued", "location": {"directory": d}, "data": dict(report, item={
+               "type": "synthetic", "payload": {"text": "<background-result/>", "metadata": {"source": "shell", "shellID": "sh_0", "state": "completed"}},
+               "delivery": "steer"})}},
+           ev(76, "session.execution.started", "ses_r"),
+           {"event": {"id": "evt_77", "type": "session.inbox.delivered", "location": {"directory": d}, "data": report}},
+           ev(78, "session.execution.succeeded", "ses_r")]})
+    s.settle("the plugin's hooks' background work")
+    s.check("opencode 2.x: one of two shells reports, the other runs on -> waits, nothing rings", not ingests(s), str(ingests(s))[:400])
+    if not IS_WIN:
+        _, server = left_running(s, "ocsrv", chosen_port())
+        try:
+            t0 = running_turns(1, server.pid)
+            rec = wait_for(lambda: ingests(s, "done"), 20)
+            s.check("opencode 2.x: a server left open -> done, saying what runs", rec and rec[0]["plain_json"].get("msg") == msg, str(rec)[:300])
+            s.settle("the look's sends", but=(server,))
+            s.check("opencode 2.x: ... once", len(ingests(s)) == 1, str(ingests(s))[:300])
+            # A turn that starts after the pause and runs past its looks is not told done meanwhile.
+            t0 = running_turns(2, server.pid, look="0.2", gap=3500)
+            s.settle("the looks of the pause that is over", but=(server,))
+            done = ingests(s, "done")
+            s.check("opencode 2.x: a long turn after a pause gets no done before its own end",
+                    len(done) == 1 and done[0]["received"] - t0 > 3.5, str([(r["plain_json"].get("msg"), round(r["received"] - t0, 2)) for r in done]))
+        finally:
+            end_group(server)
 
     # Lane jobs: a hung lookup does not hold later events of the session for good, and a permission request
     # waits for the turn events that came before it (a late turn start would end its wait as answered locally).
@@ -11881,7 +12110,7 @@ def al_put(s, text):
 
 
 # The app value (if/event-v2#fields) of each hook agent.
-HOOK_APP = {"claude": "claude-code", "codex": "codex", "codex-notify": "codex", "opencode": "opencode", "copilot": "copilot-cli",
+HOOK_APP = {"claude": "claude-code", "codex": "codex", "opencode": "opencode", "copilot": "copilot-cli",
             "agy": "antigravity", "grok": "grok-build"}
 
 
@@ -14608,7 +14837,7 @@ def t_watchdog(s):
 
 
 TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t_timeout, t_multi_link,
-         t_tunnel, t_revoked, t_simpleterm_gating, t_hook_needs, t_local_answer, t_same_second_prompt, t_notifications, t_background_work, t_background_work_kinds, t_background_screen_values, t_background_screen_clear, t_question_while_background, t_copilot_session_end, t_usage_ask_deadline, t_service_shells, t_user_prompt_old_tasks, t_schedules, t_schedule_end, t_done_delay, t_background_events_and_badges, t_small_audit_fixes, t_codex_goal, t_agent_gone, t_run_limit, t_events,
+         t_tunnel, t_revoked, t_simpleterm_gating, t_hook_needs, t_local_answer, t_same_second_prompt, t_notifications, t_background_work, t_background_work_kinds, t_teammates, t_background_screen_values, t_background_screen_clear, t_words_ring_nobody, t_question_while_background, t_copilot_session_end, t_usage_ask_deadline, t_servers, t_interrupt, t_notified, t_user_prompt_old_tasks, t_schedules, t_schedule_end, t_done_delay, t_background_events_and_badges, t_small_audit_fixes, t_codex_goal, t_agent_gone, t_run_limit, t_events,
          t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_versions_rule, t_release_notes, t_changelog_rule, t_release_check, t_ci_gate, t_cli, t_image_preview, t_watch, t_usage_read, t_usage_active, t_usage_vendor, t_setup, t_doctor, t_admin, t_install, t_opencode_sub,
          t_usage_claude, t_usage_window, t_usage_claude_big, t_usage_claude_huge, t_usage_relay_policy, t_usage_delivery, t_usage_codex, t_notify,
          t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
@@ -14679,10 +14908,9 @@ def openssl_fault(path):
     return None
 
 
-# Tests that keep the CPU busy (t_service_shells: some 200 Stop hooks, about 40 s of CPU a suite):
-# at most two suites run one at a time, so the others' timed checks do not run on a machine loaded
-# far past its cores (the full matrix runs ten suites at once).
-HEAVY = {"t_service_shells": threading.Semaphore(2), "t_v2_window": threading.Semaphore(3)}
+# Tests that keep the CPU busy: at most so many suites run one at a time, so the others' timed checks do not run on a
+# machine loaded far past its cores (the full matrix runs ten suites at once).
+HEAVY = {"t_v2_window": threading.Semaphore(3)}
 
 
 def leftovers():
@@ -14849,7 +15077,7 @@ def end_ours():
 def run_in_own_group(run):
     """Runs `run()` (the suites) in a child that leads its own process group, then stops that
     group. The child's processes, and the hooks the suites start in sessions of their own with
-    the background sends they leave sleeping (bg_done_after waits up to 600 s), end with the run:
+    the background sends they leave sleeping (a pause's looks for a server take 600 s), end with the run:
     each case reaps its own, and a TERM to the child (from here, when this process is ended or
     interrupted) ends them all (end_ours) before the child exits. Only the child's group is
     signalled from here: this process may share its group with others (a `python run_tests.py |

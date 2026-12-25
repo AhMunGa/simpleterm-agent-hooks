@@ -264,20 +264,6 @@
    "what": "모든 에이전트 0"
   },
   {
-   "id": "R40",
-   "file_hex": "62675f646f6e655f61667465723d300a",
-   "key": "bg_done_after",
-   "want": "0",
-   "what": "0 = 보내지 않음"
-  },
-  {
-   "id": "R41",
-   "file_hex": "",
-   "key": "bg_done_after",
-   "want": "600",
-   "what": "기본"
-  },
-  {
    "id": "R42",
    "file_hex": "",
    "key": "codex_goal_check",

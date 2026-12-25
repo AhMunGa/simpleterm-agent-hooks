@@ -258,6 +258,22 @@ func (c Cache) Stale(a Account, now int64) bool {
 	return len(e.Lims) > 0
 }
 
+// Full is when the account's used up limits end, the last of them, as its own files and the last answer
+// say: 0 where none is known to be used up.
+func (c Cache) Full(a Account, now int64) (at int64) {
+	if _, ok := folders[a.Agent]; !ok {
+		return 0
+	}
+	c.Seen(a, a.files(now))
+	e, _ := c.Load(a)
+	for _, i := range e.Lims {
+		if p, err := i.Pct.Float64(); err == nil && p >= 100 && i.Reset > now {
+			at = max(at, i.Reset)
+		}
+	}
+	return at
+}
+
 // --- usage read -----------------------------------------------------------------------------------
 
 // Row is an entry with its account's name, as usage read prints it.

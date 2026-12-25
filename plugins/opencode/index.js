@@ -54,8 +54,8 @@ const sessions = (globalThis.__simpletermSessions ??= { running: new Set(), pare
 // after shell.created, shell.exited 25 s later, then execution.started and
 // .succeeded again). A shell that never exits (a dev server) must not hold
 // the done back for good: the hook gets the open shells with the Stop and
-// decides as it does for Claude Code's background_tasks (a service is not
-// waited for, other shells are, for a while).
+// decides as it does for Claude Code's background_tasks: a server is not
+// waited for, which it tells by the shell's process (pid).
 const shells = (globalThis.__simpletermShells ??= new Map());
 
 // Who started a turn (SimpleTerm if/hook-events-scheduled#by-schedule,
@@ -126,13 +126,14 @@ function failureOf(err) {
 // "schedule" when only schedules' prompts started the execution, or the
 // report of a shell that such an execution started; "user" when a person's
 // prompt is in it (a schedule's prompt that came during a person's turn
-// joins that turn); "" when it is not known.
+// joins that turn); "task" for the report of any other shell: the session woke by itself, and
+// waits on for what still runs; "" when it is not known.
 function turnBy(e, depth = 0) {
   if (!e || depth > 8) return "";
   if (e.human) return "user";
   if (e.sched) return "schedule";
   for (const id of e.shells) if (turnBy(shellExec.get(id), depth + 1) === "schedule") return "schedule";
-  return "";
+  return e.shells.length ? "task" : "";
 }
 
 // An automation's trigger as the hook's schedule text: every 60 seconds,
@@ -282,7 +283,7 @@ function track(event) {
     const info = d.info || {};
     const owner = info.metadata && info.metadata.sessionID;
     if (info.id && owner && info.status !== "exited") {
-      shells.set(info.id, { owner, command: String(info.command || "") });
+      shells.set(info.id, { owner, command: String(info.command || ""), pid: Number(info.pid) || 0 });
       if (shells.size > 500) shells.delete(shells.keys().next().value);
     }
     if (info.id && owner && execs.has(owner)) {
@@ -307,7 +308,7 @@ function track(event) {
       if (item.type === "user") kind = meta.schedule || meta.automation ? "schedule" : "human";
       else if (item.type === "synthetic" && meta.source === "shell") {
         kind = "shell";
-        shell = String(meta.shellID || (/^<shell id="([^"]+)"/.exec(String(p.text || "")) || [])[1] || "");
+        shell = String(meta.shellID || "");
       }
       if (d.inboxID && kind) {
         inbox.set(d.inboxID, { kind, shell });
@@ -436,7 +437,7 @@ async function openShellsOf(ctx, sessionID, open) {
   const mine = [];
   for (const sh of open) {
     if (sh.owner === sessionID || (await parentOf(ctx, sh.owner)) === sessionID) {
-      mine.push({ id: sh.id, type: "shell", command: sh.command });
+      mine.push({ id: sh.id, type: "shell", command: sh.command, ...(sh.pid ? { pid: sh.pid } : {}) });
     }
   }
   return mine.slice(0, 10);
@@ -754,7 +755,7 @@ export default {
       track(event);
       const done = event.type === "session.execution.succeeded";
       const running = done ? [...sessions.running] : [];
-      const open = done ? [...shells].map(([id, v]) => ({ id, owner: v.owner, command: v.command })) : [];
+      const open = done ? [...shells].map(([id, v]) => ({ id, owner: v.owner, command: v.command, pid: v.pid })) : [];
       const d = event.data || {};
       const by = done ? turnBy(execs.get(d.sessionID)) : "";
       if (event.type === "permission.replied") {

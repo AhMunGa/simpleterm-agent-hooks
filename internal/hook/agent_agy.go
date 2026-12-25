@@ -142,6 +142,14 @@ func (h *Hook) agyLook() (look []string, every time.Duration, read func(string) 
 	}
 }
 
+// sees: agy tells no hook of its window. Zellij keeps what agy says of itself; tmux and herdr show its screen.
+func (agy) sees(h *Hook) basis {
+	if look, _ := h.tab().ScreenCmd(); look != nil {
+		return byScreen
+	}
+	return byForm
+}
+
 // window looks at the hook's own pane every second (tmux) or 2. It counts for the call when no window
 // opened within 10 s that there is none. A pane that cannot be read 3 times in a row is gone, and so is
 // its agent.
@@ -309,7 +317,7 @@ func (agy) on(h *Hook) {
 				return
 			}
 			h.MsgF = in.Question
-			h.ask("agy_ask")
+			h.ask(byForm, "agy_ask")
 			h.keepAlert(h.Rid, "n")
 			h.alert("question")
 		case "run_command", "write_file", "edit_file", "read_file", "call_mcp_tool":
@@ -336,7 +344,7 @@ func (agy) on(h *Hook) {
 				h.agyCall()
 				return
 			}
-			h.ask("agy_tool")
+			h.ask(byForm, "agy_tool")
 			h.wait("permission", "relay")
 		}
 	case evModelStart:
@@ -377,7 +385,7 @@ func (h *Hook) agyStop() {
 		h.addFacts(h.keptFacts("agyplan", time.Hour))
 		_ = sys.Remove(f)
 		h.MsgF = "approve plan"
-		h.ask("agy_plan")
+		h.ask(byForm, "agy_plan")
 		h.wait("question", "agyplan")
 		h.turnEnded()
 		h.turnCleanup()
@@ -386,10 +394,10 @@ func (h *Hook) agyStop() {
 	}
 	h.Last = ""
 	if in.Err != "" {
-		// The text is Google's API error, and no field tells the kind.
+		// The text is Google's API error: its codes stand at their places there, in no field.
 		t, _ := readAgyTurn(inputFile(h.TPath))
 		h.TurnBy = t.by
-		h.failed(fault.Told{Text: jsonx.Decode(in.Err)}, in.Err)
+		h.failed(fault.Told{Text: jsonx.Decode(in.Err), Forms: agyCodes}, in.Err)
 	} else if in.FullyIdle == "true" || in.FullyIdle == "false" {
 		// A turn a schedule woke rests while a schedule is left, and its last one is the quiet
 		// done of if/hook-events-scheduled#scheduled-end; any other turn with only schedules left is done.
@@ -398,11 +406,19 @@ func (h *Hook) agyStop() {
 		h.addFacts(append(t.crons, t.subs...))
 		h.takeTasks(append(t.crons, t.subs...))
 		h.Crons.Next = t.next
+		h.runHere() // (Measured, 1.6.4: each on a terminal of its own; it writes the file of the output itself.)
 		only := t.cmds == 0 && t.nsubs == 0 && t.sched > 0
 		switch {
-		case in.FullyIdle == "true" || (only && h.TurnBy != "schedule"):
+		case in.FullyIdle == "true", only && h.TurnBy != "schedule",
+			// As stopFlow has it: a person's prompt is answered beside work that ran before it, and a server
+			// is not waited for.
+			len(h.BG) > 0 && t.old && h.TurnBy == "user",
+			len(h.BG) > 0 && h.onlyServers() && (h.Crons.N == 0 || h.TurnBy != "schedule"):
 			h.MsgF = ""
-			h.prep(h.turnParams("done", "", false))
+			if in.FullyIdle != "true" && len(h.BG) > 0 {
+				h.MsgF = h.doneMsg(h.bgSummary())
+			}
+			h.prep(byForm, h.turnParams("done", "", false))
 			scope := "all"
 			if h.TurnBy == "schedule" {
 				scope = "tunnel"
@@ -412,10 +428,9 @@ func (h *Hook) agyStop() {
 		case only:
 			h.bgPause(false)
 		default:
-			// Commands that still run, or work the record does not name. A sub-agent reports
-			// back when it ends, so with one no done comes after bg_done_after; without, the
-			// wait is bounded as for a dev server.
-			for range max(t.cmds, 1-t.nsubs) {
+			// Commands and sub-agents that still run (each reports back when it ends), or work the record
+			// does not name.
+			if t.cmds+t.nsubs == 0 {
 				h.BG = append(h.BG, bgTask{K: -1})
 			}
 			h.bgPause(false)
@@ -474,13 +489,20 @@ func (agy) startedBy(h *Hook) (report string)                                 { 
 func (agy) joins(_, _ string) bool                                            { return false }
 func (agy) endedBy(*Hook)                                                     {}
 func (agy) speaks() bool                                                      { return true }
-func (agy) titles() bool                                                      { return false }
-func (agy) lists() (tasks, schedules string)                                  { return "background_tasks", "session_crons" }
-func (agy) doneWait() int64                                                   { return 0 }
-func (agy) opens(string) (turn string, is bool)                               { return "", false }
-func (agy) verdict(string, string, int64, int64) turnVerdict                  { return turnVerdict{} }
-func (agy) records(*Hook, string) bool                                        { return true }
-func (agy) served() bool                                                      { return false }
+
+// agyCodes: "...: Error 401, Message: ..., Status: UNAUTHENTICATED, Details: [map[... reason:API_KEY_INVALID]]"
+// [measured 1.6.2].
+var agyCodes = []*regexp.Regexp{
+	regexp.MustCompile(`(?s)\bError (?P<status>[45][0-9]{2}), Message: .*, Status: (?P<code>[A-Z_]+)(?:, Details: |$)`),
+	regexp.MustCompile(`\breason:(?P<code>[A-Z_]+)`),
+}
+
+func (agy) lists() (tasks, schedules string)                 { return "background_tasks", "session_crons" }
+func (agy) doneWait() int64                                  { return 0 }
+func (agy) opens(string) (turn string, is bool)              { return "", false }
+func (agy) verdict(string, string, int64, int64) turnVerdict { return turnVerdict{} }
+func (agy) records(*Hook, string) bool                       { return true }
+func (agy) served() bool                                     { return false }
 
 func (agy) model(h *Hook) (m, e string) {
 	// Every hook's input names it (1.6.1); before that only the record.
@@ -521,14 +543,8 @@ func (agy) probe() *probe {
 	}
 }
 
-var (
-	// An agy model id ends with its effort (gemini-4-neon-xhigh).
-	reAgyID = regexp.MustCompile(`^(.+)-(none|low|medium|high|xhigh|max)$`)
-	// A prompt's <USER_SETTINGS_CHANGE>: "… setting 'Model Selection' (in backquotes) from None
-	// to Gemini 4 Neon (High). No need …", the name agy models gives it, its effort in brackets.
-	reAgySet   = regexp.MustCompile("setting `Model Selection` from .*? to (.+?)\\.(?:\\s|$)")
-	reAgyLabel = regexp.MustCompile(`(?i)^(.+?)\s*\((none|low|medium|high|xhigh|max)\)$`)
-)
+// An agy model id ends with its effort (gemini-4-neon-xhigh).
+var reAgyID = regexp.MustCompile(`^(.+)-(none|low|medium|high|xhigh|max)$`)
 
 // agyID takes an agy model id apart: the model and the effort it ends with ("" without one).
 func agyID(id string) (model, eff string) {
@@ -541,34 +557,17 @@ func agyID(id string) (model, eff string) {
 }
 
 // agyModel is the model and effort last named in transcript_full.jsonl tail s: a reply's model
-// id, or the model a prompt switched to (SimpleTerm if/transcript-antigravity#model).
+// id (SimpleTerm if/transcript-antigravity#model). What a prompt says of a switch is a sentence for the model.
 func agyModel(s string) (model, eff string) {
 	sys.Lines(s, func(l string) {
-		switch {
-		case strings.Contains(l, "\"PLANNER_RESPONSE\""):
-			g := jsonx.GetMap(l, "type", "model")
-			if g["type"] != "PLANNER_RESPONSE" {
-				return
-			}
+		if !strings.Contains(l, "\"PLANNER_RESPONSE\"") {
+			return
+		}
+		if g := jsonx.GetMap(l, "type", "model"); g["type"] == "PLANNER_RESPONSE" {
 			if m, e := agyID(jsonx.Decode(g["model"])); m != "" {
 				model = m
 				first(&e, eff)
 				eff = e
-			}
-		case strings.Contains(l, "Model Selection"):
-			g := jsonx.GetMap(l, "type", "content")
-			if g["type"] != "USER_INPUT" {
-				return
-			}
-			m := reAgySet.FindStringSubmatch(jsonx.Decode(g["content"]))
-			if m == nil || strings.TrimSpace(m[1]) == "None" {
-				return
-			}
-			label := strings.TrimSpace(m[1])
-			if b := reAgyLabel.FindStringSubmatch(label); b != nil {
-				pick(&model, &eff, b[1], b[2])
-			} else {
-				pick(&model, &eff, label, "")
 			}
 		}
 	})

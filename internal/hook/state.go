@@ -75,7 +75,7 @@ func TestLinks(test bool) []LinkTest {
 		// The test alert says where the doctor ran, as notify does (if/event-v2#script): made once,
 		// before the links are tried side by side (each a copy of this run).
 		h.setWorkDir()
-		h.prep(nil)
+		h.prep(noClaim, nil)
 	}
 	var wg sync.WaitGroup
 	for k, f := range files {

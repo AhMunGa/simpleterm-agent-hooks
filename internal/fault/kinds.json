@@ -1,9 +1,10 @@
 {
- "about": "How an agent's turn failed (SimpleTerm if/error-kinds). The same bytes are in both repositories: simpleterm-agent-hooks internal/fault/kinds.json and simple-term test/fixtures/agent_error/kinds.json. Read in this order, the first that matches: names (the agent's own exact word), words (a pattern in the text, in list order), status (HTTP), coarse (an agent's word that covers several kinds), else unknown. Patterns are lower case, for Go's RE2 and Dart alike, on lower-cased text.",
+ "about": "How an agent's turn failed (SimpleTerm if/error-kinds). The kind is the first that matches: names (an exact name of the agent, its service or the system), status (HTTP), coarse (a name that covers several kinds), else unknown. In lower case.",
  "names": {
   "limit": [
    "usage_limit_reached",
-   "quota_exhausted"
+   "quota_exhausted",
+   "resource_exhausted"
   ],
   "auth": [
    "authentication_failed",
@@ -14,7 +15,8 @@
    "invalid_api_key",
    "api_key_invalid",
    "provider.auth",
-   "token_expired"
+   "token_expired",
+   "permission_denied"
   ],
   "billing": [
    "billing_error",
@@ -37,42 +39,18 @@
   ],
   "config": [
    "model_not_found"
+  ],
+  "network": [
+   "econnrefused",
+   "econnreset",
+   "econnaborted",
+   "enotfound",
+   "enetunreach",
+   "ehostunreach",
+   "etimedout",
+   "eai_again"
   ]
  },
- "words": [
-  [
-   "limit",
-   "too many tokens(,| per [a-z]+,) please wait"
-  ],
-  [
-   "billing",
-   "insufficient[_ ]quota|insufficient[_ ]credit|credit balance|credits? (are|is|have been|has been) (depleted|exhausted|used up)|out of credits|used all available credits|billing (issue|is not enabled|is disabled|hard limit)|payment (required|details|method)|spending limit|^quota exceeded\\. check your plan and billing"
-  ],
-  [
-   "context",
-   "(prompt|input|conversation|request) (is|as) too (long|large)|context[_ ](window|length)|maximum (number of tokens|context|prompt length)|maximum context|reduce context|too many tokens"
-  ],
-  [
-   "config",
-   "model[_ ]not[_ ]found|model .{1,80}(not found|does not exist|is not supported)|issue with the selected model"
-  ],
-  [
-   "auth",
-   "api[_ ]key[_ ](invalid|not valid)|(invalid|incorrect) (x-)?api[_ -]key|unauthenticated|unauthorized|not logged in|please (log|sign) ?in|run /login|sign in again|token (has )?expired|authentication (failed|credentials)"
-  ],
-  [
-   "network",
-   "econn(refused|reset|aborted)|enotfound|enetunreach|ehostunreach|etimedout|eai_again|connection (refused|reset|failed|error|closed|timed out|to the api was lost)|connect error|tcp connect|timed out|time-?out|no such host|network (error|is unreachable)|error sending request|getaddrinfo|unexpected (end of json|eof)|end of file|certificate|error unmarshalling"
-  ],
-  [
-   "limit",
-   "(session|usage|weekly|daily|hourly|5-hour|rate) limit|limit reached|quota_?exhausted|resource_exhausted|too many requests|exceeded your current quota|quota exceeded"
-  ],
-  [
-   "service",
-   "overloaded|service unavailable|internal server error|server had an error|bad gateway"
-  ]
- ],
  "status": {
   "400": "config",
   "401": "auth",

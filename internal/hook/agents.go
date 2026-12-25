@@ -76,7 +76,7 @@ const (
 var usualEvents = map[string]event{"SessionStart": evStart, "UserPromptSubmit": evPrompt, "PreInvocation": evModelStart,
 	"PostModelRequest": evModelEnd, "PermissionRequest": evAsk, "Form": evForm, "FormEnd": evAnswered, "ReqEnd": evAnswered,
 	"Notification": evNotice, "PreToolUse": evToolStart, "PostToolUse": evToolEnd, "PostToolUseFailure": evToolFail,
-	"SubagentStart": evSubStart, "SubagentStop": evSubStop, "Stop": evStop, "StopFailure": evFail, "StopCancelled": evCancel,
+	"SubagentStart": evSubStart, "SubagentStop": evSubStop, "Stop": evStop, "StopFailure": evFail, "StopCancelled": evCancel, "Interrupt": evCancel,
 	"PostCompact": evCompact, "PostModelSwitch": evSwitch, "View": evView, "SessionEnd": evEnd}
 
 // prompting is whether an event asks the person.
@@ -114,6 +114,8 @@ type requests interface {
 	watch(h *Hook) Watch
 	// window is how that window is seen, from these values alone; it may add to them.
 	window(h *Hook, w *Watch) window
+	// sees is what that look rests on.
+	sees(h *Hook) basis
 	// ends tells which waits this event ends.
 	ends(h *Hook) ending
 	// handed is what ends a request that its hook left to the agent's window (writeWait).
@@ -172,8 +174,6 @@ type sessions interface {
 	endedBy(h *Hook)
 	// speaks: its events have the last message.
 	speaks() bool
-	// titles: a turn's end may be that of a hidden one that names the thread.
-	titles() bool
 	// lists are the names of its background tasks and its schedules in a turn's end.
 	lists() (tasks, schedules string)
 	// doneWait is for how many seconds another event may still take a done back.
@@ -205,7 +205,6 @@ var usualQuestions = askFields{path: "questions", q: "question", label: "label",
 
 var agents = map[string]agent{
 	"claude": claude{}, "codex": codex{}, "opencode": openCode{}, "agy": agy{}, "grok": grok{}, "copilot": copilot{},
-	"codex-notify": codexNotify{},
 	// A script's request (simpleterm ask) has no agent.
 	"ask": script{}, "notify": script{},
 }
@@ -213,7 +212,7 @@ var agents = map[string]agent{
 // byApp is the agent that is app in what is sent, and its name; nil: none.
 func byApp(app string) (name string, a agent) {
 	for name, a := range agents {
-		if _, only := a.(codexNotify); !only && a.app() == app {
+		if a.app() == app {
 			return name, a
 		}
 	}
@@ -358,6 +357,7 @@ type script struct{}
 func (script) asks(*Hook) []subAsker       { return nil }
 func (script) watch(*Hook) Watch           { return Watch{} }
 func (script) window(*Hook, *Watch) window { return noWindow() }
+func (script) sees(*Hook) basis            { return byForm }
 func (script) ends(*Hook) ending           { return ending{} }
 func (script) handed(*Hook) string         { return "n" }
 
@@ -393,7 +393,6 @@ func (script) startedBy(h *Hook) (report string)                                
 func (script) joins(_, _ string) bool                                            { return false }
 func (script) endedBy(*Hook)                                                     {}
 func (script) speaks() bool                                                      { return true }
-func (script) titles() bool                                                      { return false }
 func (script) lists() (tasks, schedules string)                                  { return "background_tasks", "session_crons" }
 func (script) doneWait() int64                                                   { return 3 }
 func (script) opens(string) (turn string, is bool)                               { return "", false }

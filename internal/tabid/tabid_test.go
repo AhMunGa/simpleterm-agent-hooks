@@ -381,7 +381,6 @@ func TestCodexAppServer(t *testing.T) {
 		{"orca", "codex", orca, stale, ide, nil},
 		{"orca, herdr pane of the starting tab", "codex", orca, herdr, ide, nil},
 		{"orca, nothing of a tab", "codex", orca, map[string]string{}, ide, nil},
-		{"orca, the notify program", "codex-notify", orca, stale, ide, nil},
 		{"vscode", "codex", vscode, stale, ide, nil},
 		{"vscode, a marker of another form", "codex", vscode, map[string]string{"LC_SIMPLETERM_TAB": "st1-XYZ"}, ide, nil},
 		{"vscode server", "codex", server, stale, ide, nil},
@@ -389,8 +388,6 @@ func TestCodexAppServer(t *testing.T) {
 		{"daemon, the session's TUI", "codex", daemon(tui(50, "codex", mkB), tui(51, "codex resume "+sid, mkC)), stale, unbound,
 			&Tab{St: "a", Tm: mkC, Mux: "tmux", N: -1, Daemon: true, Judged: true, Bound: true, Tied: true}},
 		{"daemon, no TUI of the session", "codex", daemon(tui(50, "codex", mkB), tui(51, "codex -C /w", mkC)), stale, unbound,
-			&Tab{St: "c", Why: "daemon", Mux: "tmux", N: 2, Cl: []string{mkB, mkC}, Daemon: true}},
-		{"daemon, the notify program", "codex-notify", daemon(tui(50, "codex", mkB), tui(51, "codex -C /w", mkC)), stale, unbound,
 			&Tab{St: "c", Why: "daemon", Mux: "tmux", N: 2, Cl: []string{mkB, mkC}, Daemon: true}},
 		// Outside every tab and multiplexer: the process that tells where the session began.
 		{"daemon, the session's TUI at the desk", "codex", daemon(tui(50, "codex", mkB), tui(51, "codex resume "+sid, "")), stale, unbound,
