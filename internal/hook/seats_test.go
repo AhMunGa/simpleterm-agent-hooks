@@ -1021,3 +1021,87 @@ func TestPlacesAnyOrder(t *testing.T) {
 		})
 	}
 }
+
+// A sub-agent's hook never replaces the process's live conversation record with its own id.
+func TestSubagentKeepsLive(t *testing.T) {
+	type step struct {
+		name, mode, input string
+	}
+	for _, c := range []struct {
+		agent, app string
+		steps      []step
+	}{
+		{
+			agent: "agy", app: "antigravity",
+			steps: []step{
+				{"main starts", "PreInvocation", `{"conversationId":"main-1","invocationNum":0,"initialNumSteps":1,"lastUserInput":"hi"}`},
+				{"subagent model call", "PreInvocation", `{"conversationId":"sub-1","rootConversationId":"main-1","invocationNum":0,"initialNumSteps":0}`},
+				{"subagent tool call", "PreToolUse", `{"conversationId":"sub-1","rootConversationId":"main-1","toolCall":{"name":"run_command","args":{"CommandLine":"ls"}}}`},
+				{"subagent stop", "Stop", `{"conversationId":"sub-1","rootConversationId":"main-1"}`},
+				{"subagent first call without root", "PreInvocation", `{"conversationId":"sub-2","invocationNum":0,"initialNumSteps":0}`},
+			},
+		},
+		{
+			agent: "copilot", app: "copilot-cli",
+			steps: []step{
+				{"main prompt", "userPromptSubmitted", `{"hookEventName":"userPromptSubmitted","sessionId":"main-1","prompt":"hi"}`},
+				{"subagent start", "subagentStart", `{"hookEventName":"subagentStart","sessionId":"main-1","agentId":"sub-1","agentType":"explore"}`},
+				{"subagent prompt", "userPromptSubmitted", `{"hookEventName":"userPromptSubmitted","sessionId":"sub-1","agentId":"sub-1","prompt":"check"}`},
+				{"subagent tool", "preToolUse", `{"hookEventName":"preToolUse","sessionId":"sub-1","toolName":"bash"}`},
+				{"subagent stop", "agentStop", `{"hookEventName":"agentStop","sessionId":"sub-1","agentId":"sub-1","parentAgentId":"main-1"}`},
+			},
+		},
+		{
+			agent: "grok", app: "grok-build",
+			steps: []step{
+				{"main start", "", `{"hook_event_name":"SessionStart","sessionId":"main-1"}`},
+				{"main prompt", "", `{"hook_event_name":"UserPromptSubmit","sessionId":"main-1","prompt":"hi"}`},
+				{"subagent start", "", `{"hook_event_name":"SubagentStart","sessionId":"main-1","subagentId":"sub-1","subagentType":"explore"}`},
+				{"subagent start event", "", `{"hook_event_name":"SessionStart","sessionId":"sub-1","subagentType":"explore"}`},
+				{"subagent prompt", "", `{"hook_event_name":"UserPromptSubmit","sessionId":"sub-1","subagentType":"explore","prompt":"check"}`},
+				{"subagent tool", "", `{"hook_event_name":"PreToolUse","sessionId":"sub-1","subagentType":"explore","toolName":"bash"}`},
+				{"main stop", "", `{"hook_event_name":"Stop","sessionId":"main-1"}`},
+				{"background subagent stop", "", `{"hook_event_name":"SubagentStop","sessionId":"sub-1","subagentId":"sub-1"}`},
+			},
+		},
+	} {
+		t.Run(c.app, func(t *testing.T) {
+			askHome(t)
+			t.Setenv("SIMPLETERM_HOOK_TEST_ALMK", "herdr w1:p1")
+			wasOrigin := origin
+			t.Cleanup(func() { origin = wasOrigin })
+			origin = func(*Hook) tabid.Origin { return tabid.Origin{} }
+			seatProcs(t, func(pid int) string {
+				if pid == 7 {
+					return c.app
+				}
+				return ""
+			}, func() int { return 7 })
+
+			want := c.app + " main-1 - - herdr w1:p1"
+			now := int64(1793232000)
+			for i, s := range c.steps {
+				h := New(c.agent, s.mode)
+				if err := sys.MkPrivate(h.StDir, h.runDir(), h.linkDir()); err != nil {
+					t.Fatal(err)
+				}
+				h.Now = now + int64(i)
+				h.TS = h.Now
+				h.Start = h.Now
+				h.Began = true
+				h.Tab = &tabid.Tab{Mux: "herdr", Pane: "w1:p1"}
+				h.input = s.input
+				h.parse()
+				h.handle()
+				h.flush()
+
+				probe := New("notify", "")
+				probe.Now = h.Now
+				probe.App, probe.Al.Sid = "", ""
+				if got := strings.Join(probe.live(), ", "); got != want && !strings.HasPrefix(got, c.app+" main-1 ") {
+					t.Errorf("after %s: live = %q, want prefix %q", s.name, got, c.app+" main-1 ")
+				}
+			}
+		})
+	}
+}
