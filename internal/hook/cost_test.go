@@ -183,11 +183,12 @@ func TestLevels(t *testing.T) {
 func TestSubAgentAlert(t *testing.T) {
 	spawn := spawnFed
 	var wg sync.WaitGroup
-	t.Cleanup(func() { wg.Wait(); spawnFed = spawn })
 	ra, rb, tun := newFake(t), newFake(t), newFake(t)
 	h := costRun(t)
 	t.Setenv("SIMPLETERM_HOOK_TEST_SUB_GRACE", "0.01")
 	t.Setenv("SIMPLETERM_HOOK_TEST_PW_EVERY", "0.01")
+	// (The last one here is the first to run: the jobs write into the home that is removed after it.)
+	t.Cleanup(func() { wg.Wait(); spawnFed = spawn })
 	spawnFed = func(_ string, _ *os.File, args ...string) error {
 		wg.Go(func() { RunJobs(args[1]) })
 		return nil
