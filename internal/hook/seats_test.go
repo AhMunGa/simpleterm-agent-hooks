@@ -1078,7 +1078,6 @@ func TestSubagentKeepsLive(t *testing.T) {
 				return ""
 			}, func() int { return 7 })
 
-			want := c.app + " main-1 - - herdr w1:p1"
 			now := int64(1793232000)
 			for i, s := range c.steps {
 				h := New(c.agent, s.mode)
@@ -1098,9 +1097,49 @@ func TestSubagentKeepsLive(t *testing.T) {
 				probe := New("notify", "")
 				probe.Now = h.Now
 				probe.App, probe.Al.Sid = "", ""
-				if got := strings.Join(probe.live(), ", "); got != want && !strings.HasPrefix(got, c.app+" main-1 ") {
+				if got := strings.Join(probe.live(), ", "); !strings.HasPrefix(got, c.app+" main-1 ") {
 					t.Errorf("after %s: live = %q, want prefix %q", s.name, got, c.app+" main-1 ")
 				}
+			}
+		})
+	}
+}
+
+// A served agent (OpenCode) keeps one live record per session without a process of its own, so an
+// answer that returns reachWaits still refreshes its live record after more than heardFor.
+func TestServedRefreshesLiveOnWaitAnswer(t *testing.T) {
+	for _, ev := range []string{"FormEnd", "ReqEnd"} {
+		t.Run(ev, func(t *testing.T) {
+			askHome(t)
+			t.Setenv("SIMPLETERM_HOOK_TEST_ALMK", "herdr w1:p1")
+			wasOrigin := origin
+			t.Cleanup(func() { origin = wasOrigin })
+			origin = func(*Hook) tabid.Origin { return tabid.Origin{} }
+			seatProcs(t, func(int) string { return "" }, func() int { return 0 })
+
+			t0 := int64(1793232000)
+			run := func(at int64, input string) {
+				h := New("opencode", "")
+				if err := sys.MkPrivate(h.StDir, h.runDir(), h.linkDir()); err != nil {
+					t.Fatal(err)
+				}
+				h.Now, h.TS, h.Start, h.Began = at, at, at, true
+				h.Tab = &tabid.Tab{Mux: "herdr", Pane: "w1:p1"}
+				h.input = input
+				h.parse()
+				h.handle()
+				h.flush()
+			}
+
+			run(t0, `{"hook_event_name":"UserPromptSubmit","session_id":"ses_1","prompt":"hi"}`)
+			later := t0 + heardFor + 60
+			run(later, `{"hook_event_name":"`+ev+`","session_id":"ses_1","request_id":"req-1"}`)
+
+			probe := New("notify", "")
+			probe.Now = later
+			probe.App, probe.Al.Sid = "", ""
+			if got := strings.Join(probe.live(), ", "); !strings.HasPrefix(got, "opencode ses_1 ") {
+				t.Errorf("after %s at +%ds: live = %q, want prefix %q", ev, later-t0, got, "opencode ses_1 ")
 			}
 		})
 	}

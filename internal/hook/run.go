@@ -316,7 +316,15 @@ func (h *Hook) handle() {
 	// Before enter: a sub-agent's waits are kept under its own id.
 	h.FP = wire.Key(h.Tool + "\t" + jsonx.Trim(h.In.Detail, 200, 800))
 	h.waitEnds()
-	if far == reachWaits || !a.enter(h) {
+	if far == reachWaits {
+		// A served agent keeps one record per session, with no process of its own, so its live
+		// record stays refreshed here; all other agents record only after enter().
+		if a.served() && h.Ev != evEnd {
+			h.placeSeen(false)
+		}
+		return
+	}
+	if !a.enter(h) {
 		return
 	}
 	switch h.Ev {
