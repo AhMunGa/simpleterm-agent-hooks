@@ -10,6 +10,10 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
   the section becomes the release's notes (scripts/release-notes.py), and release-binaries.yml refuses a tag without it.
 -->
 
+## 0.21.3 - 2026-12-26
+
+- **A pane keeps its own conversation while a sub-agent works in it,** in Antigravity CLI, Copilot CLI and Grok Build.
+
 ## 0.21.2 - 2026-12-26
 
 - **A command that Claude Code's sandbox stopped rings once,** with the address and, where it is certain, the command.
