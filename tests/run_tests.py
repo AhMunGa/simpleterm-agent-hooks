@@ -1401,7 +1401,8 @@ def background_work(s, tctl):
     _, out, _, _ = s.run("claude", ev("Stop", stop_hook_active=False, last_assistant_message="Waiting for the tests.",
                                       background_tasks=[shell, agent], session_crons=[]), st)
     s.check("background work: Stop shows a background state, not done",
-            seqs(out) == "\x1b]9;simpleterm:state=background shell: Run the test suite (+1 more)\x07", repr(out))
+            seqs(out) == "\x1b]9;simpleterm:state=background shell: Run the test suite (+1 more)\x07"
+            "\x1b]9;simpleterm:state=bg_working shell: Run the test suite (+1 more)\x07", repr(out))
     _, out2, _, _ = s.run("claude", ev("Notification", notification_type="idle_prompt",
                                        message="Claude is waiting for your input"), st)
     _, out3, _, _ = s.run("claude", ev("PostToolUse", tool_name="Read", tool_input={"file_path": "/w/proj/a.dart"}, agent_id="a1b2c3d4e",
@@ -1413,7 +1414,7 @@ def background_work(s, tctl):
     s.check("background work: no relay event for that Stop or idle_prompt", not ingests(s), str(ingests(s))[:300])
 
     _, out4, _, _ = s.run("claude", ev("UserPromptSubmit", prompt="<task-notification>\n<status>completed</status>"), st)
-    s.check("background work: the wake-up turn is running", seqs(out4) == "\x1b]9;simpleterm:state=running\x07", repr(out4))
+    s.check("background work: the wake-up turn is running", seqs(out4) == "\x1b]9;simpleterm:state=running\x07\x1b]9;simpleterm:state=bg_clear\x07", repr(out4))
     _, out5, _, _ = s.run("claude", ev("Stop", stop_hook_active=False, last_assistant_message="Tests pass.",
                                        background_tasks=[], session_crons=[]), st)
     s.check("background work: the Stop with nothing in flight is done",
@@ -1458,8 +1459,8 @@ def t_background_work_kinds(s):
     s.ctl("/_ctl/reset", {})
     # The first task that counts names the pause.
     out = stop("k2", [task("dream", "Consolidate memory"), task("subagent", "Review the diff", agent_type="code-reviewer")])
-    s.check("kinds: the message skips housekeeping", seqs(out) == "\x1b]9;simpleterm:state=background subagent: Review the diff\x07",
-            repr(out))
+    s.check("kinds: the message skips housekeeping", seqs(out) == "\x1b]9;simpleterm:state=background subagent: Review the diff\x07"
+            "\x1b]9;simpleterm:state=bg_working subagent: Review the diff\x07", repr(out))
     # The agent wakes from each of these by itself, however long it takes: the list says that it waits, nothing rings
     # (the user's decision, AhMunGa/simple-term#2237).
     s.ctl("/_ctl/reset", {})
@@ -1819,7 +1820,7 @@ def t_question_while_background(s):
     q = "The reviewer is still running. Should I also fix the lint warnings meanwhile?"
     out = stop("qb1", q)
     s.check("question while waiting: the badge says waiting, with the question",
-            seqs(out) == "\x1b]9;simpleterm:state=waiting " + q + "\x07", repr(out))
+            seqs(out) == "\x1b]9;simpleterm:state=waiting " + q + "\x07\x1b]9;simpleterm:state=bg_question " + q + "\x07", repr(out))
     rec = wait_for(lambda: ingests(s, "question"), 20)
     s.check("question while waiting: a question event with the message",
             len(rec) == 1 and rec[0]["plain_json"].get("msg") == q, str(ingests(s))[:300])
@@ -2499,7 +2500,8 @@ def t_schedules(s):
         s.run("claude", cc_event("sc1", "UserPromptSubmit", prompt="check the deploy", source="schedule_wakeup"), st)
         out = stop("sc1", cron, "Deploy still running (%d)." % i)
         s.check("schedule: iteration %d (source) -> background, scheduled" % i,
-                seqs(out) == "\x1b]9;simpleterm:state=background scheduled: */5 * * * * (+1 more)\x07", repr(out))
+                seqs(out) == "\x1b]9;simpleterm:state=background scheduled: */5 * * * * (+1 more)\x07"
+                "\x1b]9;simpleterm:state=bg_working scheduled: */5 * * * * (+1 more)\x07", repr(out))
     # The prompt alone says it too (no `source`, as 2.1.316).
     s.run("claude", cc_event("sc1", "UserPromptSubmit", prompt="morning report"), st)
     out = stop("sc1", cron, "Report.")
@@ -2953,7 +2955,8 @@ def t_background_events_and_badges(s):
     out = stop("bev2", [old], last=q)
     out2 = run("bev2", "PostToolUse", tool_name="Read", tool_input={"file_path": "/w/a"}, agent_id="a42a3936ffcdae563")
     s.check("question while waiting: a subagent's tool call keeps the badge waiting",
-            seqs(out) == "\x1b]9;simpleterm:state=waiting " + q + "\x07" and seqs(out2) == "\x1b]9;simpleterm:state=waiting " + q + "\x07",
+            seqs(out) == "\x1b]9;simpleterm:state=waiting " + q + "\x07\x1b]9;simpleterm:state=bg_question " + q + "\x07"
+            and seqs(out2) == "\x1b]9;simpleterm:state=waiting " + q + "\x07",
             repr(out) + repr(out2))
     out3 = stop("bev3", [old], last="The reviewer is still running.")
     out4 = run("bev3", "PostToolUse", tool_name="Read", tool_input={"file_path": "/w/a"}, agent_id="a42a3936ffcdae563")
@@ -2965,7 +2968,7 @@ def t_background_events_and_badges(s):
     s.check("interrupted subagent tool: the wait goes on (background, not idle)",
             seqs(out5).startswith("\x1b]9;simpleterm:state=background subagent: Review the diff"), repr(out5))
     out6 = run("bev3", "PostToolUseFailure", tool_name="Bash", tool_input={"command": "ls"}, is_interrupt=True, error="interrupted")
-    s.check("interrupted main tool: idle", seqs(out6) == "\x1b]9;simpleterm:state=idle\x07", repr(out6))
+    s.check("interrupted main tool: idle", seqs(out6) == "\x1b]9;simpleterm:state=idle\x07\x1b]9;simpleterm:state=bg_clear\x07", repr(out6))
 
 
 def t_small_audit_fixes(s):
