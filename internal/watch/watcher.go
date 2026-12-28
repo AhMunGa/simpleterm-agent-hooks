@@ -122,6 +122,7 @@ func (e *echo) tell(told, now time.Time) {
 type doubt struct {
 	moved bool // it is new or gone, not only altered
 	open  bool // the system did not say whether it is a folder
+	nest  bool // the .git in it changed, and what it is to the repository around it was never found out
 }
 
 // share is how many times as long as its work took (effort) the program rests, where the app does not
@@ -667,7 +668,17 @@ func (w *watcher) hearTree(r *repo, rel string, s *sound) {
 		return
 	}
 	for _, d := range above(rel) {
-		if d == ".git/" || strings.HasSuffix(d, "/.git/") {
+		if d == ".git/" {
+			return
+		}
+		if in, is := strings.CutSuffix(d, "/.git/"); is {
+			// Of a repository that was met it is known: a submodule's .git is a place of its own. One that is tracked and
+			// that no .gitmodules names is met here first, when somebody commits in it.
+			if in += "/"; !w.sure {
+				if _, met := r.inner[in]; !met {
+					w.wonder(r, in, doubt{nest: true})
+				}
+			}
 			return
 		}
 		if !r.skips(d) {
@@ -751,13 +762,19 @@ func (w *watcher) hearTree(r *repo, rel string, s *sound) {
 		w.stir()
 		return
 	}
+	w.wonder(r, rel, d)
+}
+
+// wonder: git has to be asked about a path.
+func (w *watcher) wonder(r *repo, rel string, d doubt) {
 	if w.maybe == nil {
 		w.maybe = map[*repo]map[string]doubt{}
 	}
 	if w.maybe[r] == nil {
 		w.maybe[r] = map[string]doubt{}
 	}
-	d.moved = d.moved || w.maybe[r][rel].moved
+	was := w.maybe[r][rel]
+	d.moved, d.nest = d.moved || was.moved, d.nest || was.nest
 	if w.maybe[r][rel] = d; len(w.maybe[r]) > maxAsks {
 		w.sure, w.maybe = true, nil
 	}
@@ -907,7 +924,8 @@ func (w *watcher) asks() bool {
 			}
 			// (With p itself when it is a folder.)
 			for _, u := range above(p + "x") {
-				if _, known := r.said(u); known || all[u] {
+				// (A folder may be known since before it was a repository.)
+				if _, known := r.said(u); known && !(d.nest && u == p) || all[u] {
 					continue
 				}
 				if all[u] = true; isRepository(in(u)) {
