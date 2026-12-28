@@ -10,8 +10,10 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
   the section becomes the release's notes (scripts/release-notes.py), and release-binaries.yml refuses a tag without it.
 -->
 
-## Unreleased
+## 0.21.4 - 2026-12-28
 
+- **Usage limits for Claude Code and Antigravity refresh during subagent and team runs too,** whenever this session's macOS keychain is open.
+- **Session records now keep the active Git branch** so the app can show branch context for OpenCode and other agents.
 - **A commit in a repository inside yours shows in the app's Git screen,** also where no `.gitmodules` names it.
 - **With `done_delay=0` a command that Claude Code blocked rings once,** not as a `done` and as its card ([README](README.md#what-it-sends)).
 - **Only the agents' current versions are supported:** what was there for Grok Build 1.x, OpenCode before 2.4 and other old ones is gone.

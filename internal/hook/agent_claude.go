@@ -618,7 +618,8 @@ func (claude) joins(id, was string) bool { return id == "" || was == "" || id ==
 func (claude) probe() *probe {
 	var signedIn func() bool
 	return &probe{
-		login: ".credentials.json",
+		keychain: true,
+		login:    ".credentials.json",
 		at: func(e event) (ask, heal bool) {
 			switch e {
 			case evStop, evFail:
@@ -644,7 +645,13 @@ func (claude) probe() *probe {
 				"--strict-mcp-config", "--no-session-persistence", "--include-hook-events")
 		},
 		read: func(h *Hook, t *talk, ended bool) (usage.Report, string) {
-			return t.line(h, ended, func(line string, at int64) (usage.Report, string) { return usage.ClaudeAnswer(line, signedIn, at) })
+			return t.line(h, ended, func(line string, at int64) (usage.Report, string) {
+				r, fail := usage.ClaudeAnswer(line, signedIn, at)
+				if (fail == usage.NotSubscriber || fail == usage.Auth) && keychainLocked() {
+					return r, usage.Locked
+				}
+				return r, fail
+			})
 		},
 	}
 }

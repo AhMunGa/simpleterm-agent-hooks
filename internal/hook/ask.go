@@ -32,8 +32,9 @@ type askPlan struct {
 
 // probe is how an agent is asked.
 type probe struct {
-	only  bool   // no one but the agent can ask with its login (UsageVendor)
-	login string // the file of its login in its folder, "": none that tells
+	only     bool   // no one but the agent can ask with its login (UsageVendor)
+	keychain bool   // reads the macOS login keychain; shut sessions must not ask or write .auth
+	login    string // the file of its login in its folder, "": none that tells
 	// at tells whether an event asks, and whether only to heal an entry (usageAsk).
 	at func(e event) (ask, heal bool)
 	// again tells whether the login changed since a sign-in failed (mark), nil: by its file.
@@ -191,7 +192,13 @@ func (h *Hook) askReady(agent, exe string, measure func(exe string)) (p askPlan,
 // (usage.Stale: none, login_locked, every window past its reset), so a long turn does not show
 // nothing until its end (AhMunGa/simple-term#1541). With nothing to heal that costs one read of
 // the entry.
-func (h *Hook) usageAsk() {
+func (h *Hook) usageAsk() { h.usageAskAs(false) }
+
+// usageAskAs runs usageAsk for this hook. When accountOnly is true (a subordinate or
+// nested session whose own alerts and state are skipped by ours), it refreshes links and
+// creates run/ lazily only when an ask is actually needed, and sends only account-level
+// fields (no sid, dir, cwd, mux, or pane).
+func (h *Hook) usageAskAs(accountOnly bool) {
 	p := h.agent().probe()
 	if p == nil {
 		return
@@ -200,6 +207,9 @@ func (h *Hook) usageAsk() {
 	if !ask || (heal && !usage.CacheIn(h.StDir).Stale(usage.AccountOf(h.Agent), h.Now)) {
 		return
 	}
+	if accountOnly {
+		h.refreshLinks()
+	}
 	if !h.usageOn() || !h.confOn("usage_ask") || !(h.tunnelLive() || h.usageActive()) {
 		return
 	}
@@ -207,18 +217,30 @@ func (h *Hook) usageAsk() {
 	if exe == "" {
 		return
 	}
-	// A heal waits out the 5 minutes before it looks at the keychain, and a session the login
-	// keychain is shut to (an SSH login on macOS) asks nothing: Claude Code would answer
-	// not-subscriber there and stop the asks.
-	if heal && (h.askRecent(h.askSlot(usage.AccountOf(h.Agent))) || h.keychainShut()) {
+	if accountOnly {
+		_ = sys.MkPrivate(h.StDir, h.runDir())
+	}
+	// Wait out the 5 minutes before looking at the keychain, and a session the login
+	// keychain is shut to (an SSH login on macOS) asks nothing for keychain-backed
+	// agents: Claude Code would answer not-subscriber and write a permanent .auth mark,
+	// and agy would overwrite a healthy entry with login_locked.
+	if (heal || p.keychain) && h.askRecent(h.askSlot(usage.AccountOf(h.Agent))) {
+		return
+	}
+	if p.keychain && h.keychainShut() {
 		return
 	}
 	plan, why := h.askReady(h.Agent, exe, func(exe string) { h.measureVersion(h.Agent, exe) })
 	if why != "" {
 		return
 	}
-	// The report carries the common fields of this turn's end.
-	h.common()
+	// The report carries the common fields of this turn's end, or account-only fields
+	// when triggered by a subordinate/nested session.
+	if accountOnly {
+		h.accountCommon(plan.ver)
+	} else {
+		h.common()
+	}
 	h.later(Job{Kind: "ask", A: []string{plan.exe, plan.ver, plan.slot}})
 }
 
@@ -322,7 +344,11 @@ func (t *talk) hookRan() bool {
 // (run/<session>.kc: shut or open): a heal that askReady then turns down (a stopped
 // version, a refresh due) comes again at every model call.
 func (h *Hook) keychainShut() bool {
-	f := h.run(h.Sid + ".kc")
+	sid := h.Sid
+	if sid == "" {
+		sid = "usage"
+	}
+	f := h.run(sid + ".kc")
 	if a, ok := sys.Age(f); ok && a < 5*time.Minute && a > -time.Minute {
 		switch sys.Line(f, 1) {
 		case "shut":
@@ -341,10 +367,14 @@ func (h *Hook) keychainShut() bool {
 }
 
 // keychainLocked: macOS does not open the login keychain to this session.
+// In a test build (-tags hooktest / go test), SIMPLETERM_HOOK_TEST_KEYCHAIN ("open" or "locked")
+// overrides the host check, also in a run without SIMPLETERM_HOOK_TEST=1: a test's temporary HOME
+// has no macOS login keychain. Released builds have sys.Testing == false and ignore it.
 var keychainLocked = func() bool {
-	// Tests say which (macOS reads a test's own HOME as a shut keychain).
-	if v := sys.TestEnv("KEYCHAIN"); v != "" {
-		return v == "locked"
+	if sys.Testing {
+		if v := os.Getenv("SIMPLETERM_HOOK_TEST_KEYCHAIN"); v != "" {
+			return v == "locked"
+		}
 	}
 	if runtime.GOOS != "darwin" {
 		return false

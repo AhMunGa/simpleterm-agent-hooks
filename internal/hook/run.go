@@ -40,6 +40,11 @@ func New(agent, mode string) *Hook {
 func Skip(agent, mode string, stdin io.Reader) {
 	h := &Hook{Agent: agent, Mode: mode}
 	h.guard()
+	defer func() {
+		if h.limit != nil {
+			h.limit.Stop()
+		}
+	}()
 	_ = h.agent().input(nil, stdin)
 	h.undecided()
 }
@@ -66,6 +71,10 @@ func Run(agent, mode string, args []string, stdin io.Reader) {
 	}
 	h.parse()
 	if !h.ours() {
+		// A subordinate or nested session still spends the host account's plan limits
+		// and runs with this session's keychain: heal or refresh the account's usage
+		// cache without sending any session identity, state, or alert.
+		h.usageAskAs(true)
 		return
 	}
 	h.refreshLinks()
@@ -123,6 +132,9 @@ func (h *Hook) finish() {
 	h.undecided()
 	h.flush()
 	h.trimLog()
+	if h.limit != nil {
+		h.limit.Stop()
+	}
 }
 
 // inline does the sends of this run before it ends: the agent is exiting and may take its
