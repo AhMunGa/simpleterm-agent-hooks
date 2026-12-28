@@ -1,8 +1,11 @@
 package hook
 
 import (
+	"encoding/gob"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -158,4 +161,103 @@ func TestUsageHealGuards(t *testing.T) {
 	if asked(h) || *n != 3 {
 		t.Errorf("stopped: asked %v, keychain looked at %d", asked(h), *n)
 	}
+}
+
+// A subordinate session (SIMPLETERM_SUBAGENT=1 / SIMPLETERM_TEAM) still heals login_locked
+// and refreshes the host account's plan usage at Stop, without sending any session identity,
+// state, or alert.
+func TestSubordinateUsageAsk(t *testing.T) {
+	setup := func(t *testing.T, reset int64, errStr string, locked bool) (*Hook, []Job, func(string) []Job) {
+		t.Helper()
+		h, lk, _ := healHook(t, "claude", "PostToolUse", "2.1.400", "")
+		*lk = locked
+		if reset != 0 {
+			entry(t, h, h.Now+reset, errStr)
+		}
+		var captured []Job
+		oldSpawn := spawnFed
+		spawnFed = func(_ string, _ *os.File, args ...string) error {
+			if len(args) == 2 && args[0] == "__bg" {
+				f, err := os.Open(args[1])
+				if err != nil {
+					t.Errorf("open jobs: %v", err)
+					return nil
+				}
+				var jobs []Job
+				err = gob.NewDecoder(f).Decode(&jobs)
+				_ = f.Close()
+				_ = os.Remove(args[1])
+				if err != nil {
+					t.Errorf("decode jobs: %v", err)
+					return nil
+				}
+				captured = append(captured, jobs...)
+			}
+			return nil
+		}
+		t.Cleanup(func() { spawnFed = oldSpawn })
+		t.Setenv("SIMPLETERM_SUBAGENT", "1")
+		placeEnv(t, "HERDR_PANE_ID", "w3:p182", "HERDR_SESSION", "w3")
+		run := func(evName string) []Job {
+			captured = nil
+			in := `{"session_id":"wk-sub-1","cwd":"/tmp/wt-sub","hook_event_name":"` + evName + `"}`
+			Run("claude", "", nil, strings.NewReader(in))
+			return captured
+		}
+		return h, captured, run
+	}
+
+	t.Run("heals login_locked on PostToolUse with account-only fields", func(t *testing.T) {
+		_, _, run := setup(t, 3600, usage.Locked, false)
+		jobs := run("PostToolUse")
+		if len(jobs) != 1 || jobs[0].Kind != "ask" {
+			t.Fatalf("got jobs %+v, want 1 ask job", jobs)
+		}
+		jh := jobs[0].H
+		jh.UsageV1 = `,"lims":[{"id":"five_hour","pct":12,"win_min":300,"resets_at":1793240000,"src":"ask","at":1793232000}],"plan":"max"`
+		jh.UsageV2 = `,"uq":{"src":"ask","at":1793232000,"ok":true}`
+		jh.NoMsg = true
+		jh.prep(noClaim, nil)
+		plain, _ := jh.plain(askLink(true), jh.newEvent("usage", "0123456789abcdef"))
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(plain), &obj); err != nil {
+			t.Fatalf("unmarshal %s: %v", plain, err)
+		}
+		if obj["ev"] != "usage" || obj["app"] != "claude-code" || obj["av"] != "2.1.400" {
+			t.Errorf("unexpected usage event: %s", plain)
+		}
+		if cwd, _ := obj["cwd"].(string); cwd != "" {
+			t.Errorf("cwd leaked from subordinate session: %q", cwd)
+		}
+		for _, forbidden := range []string{"sid", "tid", "dir", "mux", "pane", "msess", "msock", "pm", "mdl", "eff", "began"} {
+			if _, has := obj[forbidden]; has {
+				t.Errorf("subordinate session field %q leaked into usage event: %s", forbidden, plain)
+			}
+		}
+	})
+
+	t.Run("refreshes healthy cache on Stop without sending done", func(t *testing.T) {
+		_, _, run := setup(t, 3600, "", false)
+		jobs := run("Stop")
+		if len(jobs) != 1 || jobs[0].Kind != "ask" {
+			t.Fatalf("got jobs %+v, want 1 ask job only (no done/state)", jobs)
+		}
+	})
+
+	t.Run("skips Notification and PermissionRequest", func(t *testing.T) {
+		_, _, run := setup(t, 3600, usage.Locked, false)
+		if jobs := run("Notification"); len(jobs) != 0 {
+			t.Errorf("Notification queued jobs: %+v", jobs)
+		}
+		if jobs := run("PermissionRequest"); len(jobs) != 0 {
+			t.Errorf("PermissionRequest queued jobs: %+v", jobs)
+		}
+	})
+
+	t.Run("respects locked keychain on heal", func(t *testing.T) {
+		_, _, run := setup(t, 3600, usage.Locked, true)
+		if jobs := run("PostToolUse"); len(jobs) != 0 {
+			t.Errorf("locked keychain queued heal jobs: %+v", jobs)
+		}
+	})
 }

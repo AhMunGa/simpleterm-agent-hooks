@@ -162,6 +162,25 @@ func (h *Hook) configDir() (name, path string) {
 	return name, path
 }
 
+// accountCommon fills AT with only non-session fields for an account-level usage
+// report triggered by a subordinate or nested session: no sid, dir, cwd, mux, or
+// pane leaks into the event.
+func (h *Hook) accountCommon(ver string) {
+	if h.Common {
+		return
+	}
+	h.Common = true
+	a := at(h.AT, "pv", version.Version)
+	if verOK(ver) && ver != "unknown" {
+		a = at(at(a, "av", ver), "avs", "cache")
+	}
+	if v, p := h.configDir(); v != "" {
+		a = at(at(a, "cfg.var", v), "cfg.path", jsonx.Text(p, 100000, 100000))
+	}
+	h.AT = a
+	h.CwdF = ""
+}
+
 // common fills AT with the common fields (if/event-v2#fields), once a run.
 func (h *Hook) common() {
 	if h.Common {
