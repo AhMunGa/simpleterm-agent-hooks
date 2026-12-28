@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
@@ -234,14 +235,14 @@ func (h *Hook) sessBranch(wasEsc string) string {
 	return ""
 }
 
-// branchOK matches if/session-record#fields: non-empty, <=255 bytes, no whitespace
-// or control chars, and not "HEAD" or Git's reftable stub ".invalid".
+// branchOK matches if/session-record#fields: valid UTF-8, non-empty, <=255 bytes,
+// no whitespace or control chars, and not "HEAD" or Git's reftable stub ".invalid".
 func branchOK(v string) bool {
-	if v == "" || v == "HEAD" || v == ".invalid" || len(v) > 255 {
+	if v == "" || v == "HEAD" || v == ".invalid" || len(v) > 255 || !utf8.ValidString(v) {
 		return false
 	}
 	for _, r := range v {
-		if r <= 0x20 || r == 0x7f || unicode.IsSpace(r) {
+		if r <= 0x20 || r == 0x7f || unicode.IsSpace(r) || unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
 			return false
 		}
 	}
@@ -275,7 +276,12 @@ func gitBranch(dir string) string {
 					at = filepath.Join(cur, at)
 				}
 			}
-			head, err := sys.Head(filepath.Join(at, "HEAD"), 512)
+			headPath := filepath.Join(at, "HEAD")
+			hst, err := os.Stat(headPath)
+			if err != nil || !hst.Mode().IsRegular() {
+				return ""
+			}
+			head, err := sys.Head(headPath, 512)
 			if err != nil {
 				return ""
 			}

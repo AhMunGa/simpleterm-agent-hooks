@@ -88,6 +88,14 @@ func TestGitBranch(t *testing.T) {
 	if got := gitBranch(filepath.Join(root, "space")); got != "" {
 		t.Errorf("branch with space: got %q, want empty", got)
 	}
+	write("badutf8/.git/HEAD", "ref: refs/heads/feat/\xff\xfe\n")
+	if got := gitBranch(filepath.Join(root, "badutf8")); got != "" {
+		t.Errorf("invalid utf-8 branch: got %q, want empty", got)
+	}
+	write("ctrl/.git/HEAD", "ref: refs/heads/feat/\u0085x\n")
+	if got := gitBranch(filepath.Join(root, "ctrl")); got != "" {
+		t.Errorf("C1 control branch: got %q, want empty", got)
+	}
 }
 
 func TestSessionWriteBranch(t *testing.T) {
