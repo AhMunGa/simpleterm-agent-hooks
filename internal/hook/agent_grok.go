@@ -53,7 +53,7 @@ func (grok) watch(h *Hook) Watch {
 	return Watch{Pid: pid, At: h.Start}
 }
 
-// Its hooks tell of every answer.
+// Nothing shows it: the end of the call, or of its turn, tells that it was answered.
 func (grok) window(*Hook, *Watch) window { return noWindow() }
 func (grok) sees(*Hook) basis            { return byForm }
 
