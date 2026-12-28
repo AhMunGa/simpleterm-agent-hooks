@@ -22,7 +22,7 @@ type eventFields struct {
 	// What a failed turn's event says beside Err: the server's answer (Claude Code, Grok Build),
 	// and as fields its code, HTTP status and the time a limit ends (OpenCode, our plugin's).
 	ErrText, ErrCode, ErrStatus, ErrReset string
-	CtxTok, Model, Effort                 string
+	CtxTok, CtxWin, Model, Effort         string
 	BgTask, BgFile                        string // Claude Code: a command left in the background, and where its output goes
 	Interrupt                             bool
 	Status, Try                           string // Codex PostModelRequest
@@ -148,6 +148,8 @@ func (h *Hook) parse() {
 			first(&h.TPath, v)
 		case "context_tokens":
 			in.CtxTok = v
+		case "context_window.context_window_size":
+			in.CtxWin = v
 		case "model", "modelName":
 			first(&in.Model, v)
 		case "to_model":

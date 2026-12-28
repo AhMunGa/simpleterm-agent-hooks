@@ -20,7 +20,8 @@ Hooks that connect a coding agent on your server to the SimpleTerm iPad/phone SS
 One repository serves six agents: Claude Code, Codex, GitHub Copilot CLI, Antigravity CLI, Grok Build
 and OpenCode 2.x, on macOS, Linux, Windows and the BSDs. Each agent gets a small file that only names
 the hooks. The work is done by one program, `simpleterm-hook`, in `~/.simpleterm/bin`. It is not a service: every hook starts
-it, and it ends by itself.
+it, and it ends by itself. OpenCode and Claude Code get a module of ours too, for what only a plugin inside them learns
+(in Claude Code [what fills its context](#what-fills-claude-codes-context)).
 
 ## What each agent supports
 
@@ -82,7 +83,7 @@ SimpleTerm's name, where the agent reads its user's hooks, and edits none of you
 
 | Agent | What is put there |
 |---|---|
-| Claude Code | `~/.claude/skills/simpleterm/` (`hooks/hooks.json`, `.claude-plugin/plugin.json`) |
+| Claude Code | `~/.claude/skills/simpleterm/` (`hooks/hooks.json`, `hooks/register.js`, `.claude-plugin/plugin.json`) |
 | Codex | the plugin `simpleterm@simpleterm`, by Codex's own `plugin` commands, from `~/.simpleterm/codex/` |
 | GitHub Copilot CLI | `~/.copilot/hooks/simpleterm.json` |
 | Antigravity CLI | `~/.gemini/config/plugins/simpleterm-antigravity/` |
@@ -1065,7 +1066,7 @@ notification.
 
 | Agent | Context | Window | Limits | From |
 |---|---|---|---|---|
-| Claude Code | last response's input + cache tokens, or the compaction's result | `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, `CLAUDE_CODE_DISABLE_1M_CONTEXT`, the `[1m]` model at session start (kept for the session until a model switch), else guessed from the model (marked `est`; a guess below the context in use becomes 1M) | 5-hour, 7-day and per-model; `reached` when a turn fails on a rate limit | the session transcript (only its last 2 MiB, only the `usage` keys); the limits by [asking Claude Code](#asking-the-agent-for-its-limits) |
+| Claude Code | last response's input + cache tokens, or the compaction's result; where it compacts by itself (`compact`, [below](#what-fills-claude-codes-context)) | what Claude Code names at a tool's and a turn's end (`context_window`), kept for the session until a model switch; before the first one `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, `CLAUDE_CODE_DISABLE_1M_CONTEXT`, the `[1m]` model at session start, else guessed from the model (marked `est`; a guess below the context in use becomes 1M) | 5-hour, 7-day and per-model; `reached` when a turn fails on a rate limit | the session transcript (only its last 2 MiB, only the `usage` keys); the limits by [asking Claude Code](#asking-the-agent-for-its-limits) |
 | Codex | the last request's tokens (`baseline` 12000, as the Codex TUI counts) | from Codex | primary/secondary windows of each limit id, plan | the session rollout file (with its record's time) and [asking Codex](#asking-the-agent-for-its-limits) |
 | GitHub Copilot CLI | none | none | premium requests, chat and completions (items with a quota; 100 less the remaining percentage, monthly) | the session's `events.jsonl` (the newest model call) and Copilot's `copilot-user-cache.json` (the quota numbers only) |
 | Antigravity CLI | none | none | the windows `agy usage` shows | [asking agy](#asking-the-agent-for-its-limits) |
@@ -1082,6 +1083,27 @@ account id is in it. `usage read` gives the cache in one answer, so a device tha
 the values at once.
 
 To send no context or limits at all, set `usage=0` in `~/.simpleterm/agent-hook.conf`.
+
+### What fills Claude Code's context
+
+How much of the context is tool results, messages, memory files, MCP servers or skills, and where Claude Code compacts by
+itself, is known inside Claude Code alone and told to no hook. So our plugin has a module that runs in it
+(`plugins/claude/hooks/register.js`): after each turn, and a second after a compaction, it asks Claude Code for the
+estimate that `/context` shows (`$.session.usage({ breakdown: 'summary' })`, counted on this host, with no request to a
+model) and writes `~/.simpleterm/run/context.claude.<session>.json` (600), which the app reads over SSH when it shows the
+session. That takes 10 to 40 ms once the turn's answer is there (measured, 2.1.358).
+
+- **Names and sizes alone**: each part's tokens, and by name the tools, servers, memory files (their paths), skills and
+  sub-agents in it, the largest 500 of each. It reads no message, no tool's input and no output, and writes none.
+- **The session's own**: a sub-agent's turn or compaction changes nothing in it. A worker (`SIMPLETERM_SUBAGENT=1`,
+  `SIMPLETERM_TEAM`) writes none.
+- **Whole or not at all**: a new file beside it takes its place in one step. Where `~/.simpleterm/run` is not there, nothing
+  is made. A file goes a day after it was last written, as the others there do.
+- **`compact`** in a context report comes from it, so it is told from a session's second turn on: the tokens at which
+  Claude Code compacts, or `false` where you turned that off. After a model switch or a resume it is left out until the
+  next turn has ended.
+- `usage=0` does not stop it: it sends nothing. `disableAllHooks` in Claude Code's settings, or turning the plugin off
+  in `/plugin`, does.
 
 ### Asking the agent for its limits
 
@@ -1225,6 +1247,8 @@ back to the default) and leaves the rest of the file as it is ([`conf set`](#adm
 - A context report holds only numbers: tokens used, window size, limit percentages, window lengths,
   reset times and the Codex plan name. To compute it the hook reads the end of the agent's
   transcript and takes the `usage` keys; it reads no message text.
+- What fills Claude Code's context stays on the server, in `~/.simpleterm/run`: sizes, and the names of tools, MCP
+  servers, memory files, skills and sub-agents ([above](#what-fills-claude-codes-context)). The app reads it over SSH.
 - `simpleterm notify` sends the title and body you give it.
 - Event format v2 (see above) also sends what an agent asks: the command, the file and its change,
   the URL, the MCP call's arguments, the questions, the plan, and the end of a turn's last message
@@ -1423,14 +1447,14 @@ internal/host/                         host: a Windows server's ports and number
 internal/setup/                        setup, status, remove: one type per agent (agents.go), Codex's registration and approval (codex.go)
 internal/admin/, sys/, version/        doctor, self-update, the admin commands; the system; the version
 scripts/                               build-release.sh, release-notes.py, release-check.py, ci.py, pre-pr-check.sh, install.*
-tests/                                 tests of the program, the hook commands and the OpenCode plugin
+tests/                                 tests of the program, the hook commands and the modules in OpenCode and Claude Code
 ```
 
 ## Development
 
 Go 1.27.4, the standard library only. `tests/run_tests.py` builds the program and runs it against a mock relay
 (`tests/mock_relay.py`), which also plays the device: it decrypts the envelope, checks the MAC and signs
-answers. It needs Python 3 (standard library) and `openssl`, and `node` for the OpenCode cases. Every case has
+answers. It needs Python 3 (standard library) and `openssl`, and `node` for the modules in OpenCode and Claude Code. Every case has
 its own home folder.
 
 ```sh

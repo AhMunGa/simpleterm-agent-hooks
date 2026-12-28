@@ -10,6 +10,12 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
   the section becomes the release's notes (scripts/release-notes.py), and release-binaries.yml refuses a tag without it.
 -->
 
+## Unreleased
+
+- **The app shows what fills Claude Code's context,** by kind and name: tools, messages, memory files, MCP servers, skills ([README](README.md#what-fills-claude-codes-context)).
+- **The size of Claude Code's context window is exact from the first turn's end on,** no longer guessed from the model's name.
+- **The app knows where Claude Code compacts by itself,** or that you turned that off.
+
 ## 0.21.4 - 2026-12-28
 
 - **Usage limits for Claude Code and Antigravity refresh during subagent and team runs too,** whenever this session's macOS keychain is open.

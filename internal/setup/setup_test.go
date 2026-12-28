@@ -351,6 +351,70 @@ func TestSetupAndRemove(t *testing.T) {
 	}
 }
 
+// Claude Code's folder has a module beside the hooks: on record with its SHA-256, there before the file that names it,
+// brought to a host that has the files of before, and gone with them; one that its user changed is theirs.
+func TestClaudeModule(t *testing.T) {
+	h := everyone(t)
+	const mod, hooks = "skills/simpleterm/hooks/register.js", "skills/simpleterm/hooks/hooks.json"
+	names := []string{}
+	for _, f := range byName("claude-code").files() {
+		names = append(names, f.path)
+	}
+	if !slices.Equal(names, []string{mod, hooks, "skills/simpleterm/.claude-plugin/plugin.json"}) {
+		t.Fatalf("%v", names)
+	}
+	at := func(rel string) string { return h.in(".claude", filepath.FromSlash(rel)) }
+	text := built(h)[at(mod)]
+	if !strings.Contains(built(h)[at(hooks)], "\"modules\": [\"./register.js\"]") || !strings.Contains(text, "export function register(on)") {
+		t.Error("the hooks name no module, or it is none")
+	}
+	onRecord := func() []string {
+		h, _ = here()
+		return h.place(byName("claude-code"), h.in(".claude")).rec.Files[mod]
+	}
+	want(t, Run(false), nil)
+	if got := onRecord(); !slices.Equal(got, []string{wire.Sha256(text)}) {
+		t.Errorf("on record: %v", got)
+	}
+
+	// The files of before: hooks that name no module, and none there.
+	before := "{\"hooks\": {}}\n"
+	put(t, at(hooks), before)
+	if err := os.Remove(at(mod)); err != nil {
+		t.Fatal(err)
+	}
+	rec := h.place(byName("claude-code"), h.in(".claude")).rec
+	delete(rec.Files, mod)
+	rec.Files[hooks] = []string{wire.Sha256(before)}
+	if err := h.save(); err != nil {
+		t.Fatal(err)
+	}
+	want(t, Report{OK: true, Agents: Look()}, map[string]string{"claude-code": Half + " incomplete"})
+	was := saveFile
+	t.Cleanup(func() { saveFile = was })
+	var wrote []string
+	saveFile = func(p string, b []byte, o sys.SaveOpts) (string, error) {
+		wrote = append(wrote, filepath.Base(p))
+		return was(p, b, o)
+	}
+	want(t, Run(true), nil)
+	saveFile = was
+	if s, _, _ := read(at(mod)); s != text || !slices.Equal(wrote, []string{"register.js", "hooks.json"}) || !slices.Equal(onRecord(), []string{wire.Sha256(text)}) {
+		t.Errorf("wrote %v, on record %v", wrote, onRecord())
+	}
+	if r := Remove(); !r.Done("remove") || sys.IsDir(at("skills/simpleterm")) || onRecord() != nil {
+		t.Errorf("%+v, on record %v", r, onRecord())
+	}
+
+	want(t, Run(false), nil)
+	put(t, at(mod), text+"// mine\n")
+	want(t, Report{OK: true, Agents: Look()}, map[string]string{"claude-code": Half + " not-ours"})
+	_ = Remove()
+	if s, _, _ := read(at(mod)); s != text+"// mine\n" || sys.IsFile(at(hooks)) {
+		t.Errorf("their own is gone, or ours is not: %q", s)
+	}
+}
+
 // built are the files that setup puts into the agents' folders, by their path.
 func built(h *host) map[string]string {
 	out := map[string]string{}
@@ -628,7 +692,7 @@ func TestMovedFolder(t *testing.T) {
 	ours := filepath.Join(moved, "skills", "simpleterm", "hooks", "hooks.json")
 	before(t, ours, "{\"was\":1}")
 	want(t, Run(true), nil)
-	if s, _, _ := read(ours); s != byName("claude-code").files()[0].text {
+	if s, _, _ := read(ours); s != built(h)[h.in(".claude", "skills", "simpleterm", "hooks", "hooks.json")] {
 		t.Error("the update left the moved folder as it was")
 	}
 	want(t, Status(), nil)

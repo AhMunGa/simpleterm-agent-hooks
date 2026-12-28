@@ -235,7 +235,7 @@ func (c claude) bin(h *host) string { return exe(h.in(".local", "bin", "claude")
 func (c claude) found(h *host) bool { return sys.IsDir(c.dir(h)) || c.bin(h) != "" }
 func (c claude) folder() string     { return "skills/simpleterm" }
 func (c claude) files() []file {
-	return from("claude", c.folder(), "hooks/hooks.json", ".claude-plugin/plugin.json")
+	return from("claude", c.folder(), "hooks/register.js", "hooks/hooks.json", ".claude-plugin/plugin.json")
 }
 
 // reads: a Claude Code that is open shows an error at every hook once the folder is gone, and none
