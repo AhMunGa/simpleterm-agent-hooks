@@ -5,13 +5,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 // mdl and eff of each agent (SimpleTerm if/hook-events-identification#model): from the hook
 // input, the end of the agent's own record and, before either names one, its settings. Line
 // shapes are the agents' own: Claude Code 2.1.353, Codex 0.177.4, Copilot CLI 1.0.125 (its
-// event schema), Grok Build 1.0.104, Antigravity CLI 1.6.1.
+// event schema), Grok Build 2.0.25, Antigravity CLI 1.6.4.
 func TestModelInfo(t *testing.T) {
 	d := askHome(t)
 	for _, v := range []string{"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_EFFORT_LEVEL", "CODEX_HOME"} {
@@ -161,44 +160,17 @@ func TestModelInfo(t *testing.T) {
 		`{"type":"user.message","data":{"content":"hi","responsesReasoning":{"effort":"medium"}},"id":"e4"}`)
 	check("copilot change", m, e, "gpt-6-luna", "medium")
 
-	// Grok Build: the prompt's model; no effort.
-	m, e = run("grok", "", `{"hook_event_name":"UserPromptSubmit","sessionId":"33333333","transcriptPath":"`+jrec+`"}`,
-		`{"timestamp":1793523600500,"method":"session/update","params":{"sessionId":"33333333","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hi"},"_meta":{"modelId":"grok-4.7","promptIndex":0}}}}`)
-	check("grok", m, e, "grok-4.7", "")
-	// Its summary.json has both from the session's start (1.0.104).
+	// Grok Build: a file of its own has both, from the session's start.
 	t.Setenv("GROK_HOME", filepath.Join(d, "grok"))
-	write(filepath.Join(d, "grok", "sessions", "%2Fw", "33333333", "summary.json"),
-		`{"info":{"id":"33333333","cwd":"/w"},"num_messages":0,"current_model_id":"grok-4.6","reasoning_effort":"high"}`)
-	m, e = run("grok", "", `{"hook_event_name":"SessionStart","sessionId":"33333333","cwd":"/w","source":"new"}`)
-	check("grok start", m, e, "grok-4.6", "high")
-	// 2.x has a file of its own for them, and goes on there with a session that 1.x began (2.0.25).
 	own := filepath.Join(d, "grok", "agent-host", "sessions", "33333333")
-	for text, want := range map[string][2]string{"other\nhigh": {"other", "high"}, "grok-5\n": {"grok-5", ""}, "grok-5\n\"x": {"grok-5", ""}, "": {"grok-4.6", "high"}} {
+	for text, want := range map[string][2]string{"other\nhigh": {"other", "high"}, "grok-5\n": {"grok-5", ""}, "grok-5\n\"x": {"grok-5", ""}, "": {"", ""}} {
 		write(filepath.Join(own, "grok-session-effort"), text)
 		m, e = run("grok", "", `{"hook_event_name":"UserPromptSubmit","sessionId":"33333333","cwd":"/w"}`)
-		check("grok 2.x", m, e, want[0], want[1])
-	}
-	// 1.x goes on with it, and 2.x again: each writes its own file anew.
-	write(filepath.Join(own, "grok-session-effort"), "grok-5\nhigh")
-	old := filepath.Join(d, "grok", "sessions", "%2Fw", "33333333", "summary.json")
-	for k, want := range []string{"grok-4.6", "grok-5"} {
-		at := time.Now().Add(time.Duration(k+1) * time.Minute)
-		if err := os.Chtimes([]string{old, filepath.Join(own, "grok-session-effort")}[k], at, at); err != nil {
-			t.Fatal(err)
-		}
-		m, e = run("grok", "", `{"hook_event_name":"UserPromptSubmit","sessionId":"33333333","cwd":"/w"}`)
-		check("grok, the version that went on with it last", m, e, want, "high")
+		check("grok", m, e, want[0], want[1])
 	}
 
-	// Antigravity CLI: the hook's own field, else the last reply's id; what a prompt says of a switch names none.
-	set := `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"The user changed setting ` + "`Model Selection`" + ` from None to Gemini 4 Neon (High). No need"}`
-	ainput := `{"conversationId":"fd3ab101","transcriptPath":"` + jrec + `","invocationNum":0,"initialNumSteps":1,"lastUserInput":"hi"}`
-	m, e = run("agy", "PreInvocation", ainput, set)
-	check("agy, a sentence", m, e, "", "")
-	m, e = run("agy", "Stop", ainput, set,
-		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"ok","model":"gemini-4-neon-xhigh"}`)
-	check("agy reply", m, e, "gemini-4-neon", "xhigh")
-	m, e = run("agy", "PreInvocation", strings.Replace(ainput, `"invocationNum"`, `"modelName":"gemini-4-carbon-low","invocationNum"`, 1), set)
+	// Antigravity CLI: the hook's own field.
+	m, e = run("agy", "PreInvocation", `{"conversationId":"fd3ab101","transcriptPath":"`+jrec+`","modelName":"gemini-4-carbon-low","invocationNum":0,"lastUserInput":"hi"}`)
 	check("agy modelName", m, e, "gemini-4-carbon", "low")
 
 	// OpenCode: its plugin gives none (the app asks the service).
@@ -241,38 +213,24 @@ func TestSessModelOf(t *testing.T) {
 	}
 }
 
-// The title Grok made for a session: 1.x beside its record, 2.x in a folder of its own, also of a session that
-// 1.x began (2.0.25).
+// The title Grok made for a session, in the folder it has for each.
 func TestGrokTitle(t *testing.T) {
-	d := askHome(t)
-	home := filepath.Join(d, "grok")
+	home := filepath.Join(askHome(t), "grok")
 	t.Setenv("GROK_HOME", home)
-	write := func(s string, at ...string) {
-		t.Helper()
-		f := filepath.Join(append([]string{home}, at...)...)
-		if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(f, []byte(s), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
 	h := New("grok", "")
 	h.input = `{"hook_event_name":"Stop","sessionId":"33333333","cwd":"/w"}`
 	h.parse()
-	h.TPath = strings.ReplaceAll(filepath.Join(home, "sessions", "w", "33333333", "updates.jsonl"), "\\", "\\\\")
-	is := func(want string) {
-		t.Helper()
+	for meta, want := range map[string]string{"": "", `{"sessionId":"33333333","createdAtMs":1}`: "",
+		`{"sessionId":"33333333","title":"Of \"it\"","isArchived":false}`: `Of \"it\"`} {
+		f := filepath.Join(home, "agent-host", "sessions", "33333333", "meta.json")
+		if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte(meta), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		if got := h.agent().title(h); got != want {
 			t.Errorf("title %q, want %q", got, want)
 		}
 	}
-	is("")
-	write("", "sessions", "w", "33333333", "updates.jsonl")
-	write(`{"generated_title":"By 1.x"}`, "sessions", "w", "33333333", "summary.json")
-	is("By 1.x")
-	write(`{"sessionId":"33333333","createdAtMs":1}`, "agent-host", "sessions", "33333333", "meta.json")
-	is("By 1.x")
-	write(`{"sessionId":"33333333","title":"By \"2.x\"","isArchived":false}`, "agent-host", "sessions", "33333333", "meta.json")
-	is(`By \"2.x\"`)
 }

@@ -405,19 +405,11 @@ func TestFallbackReasons(t *testing.T) {
 	}
 }
 
-func TestVersionAndSchemaGate(t *testing.T) {
+// What the service's API document lists decides, not its version.
+func TestSchemaGate(t *testing.T) {
 	f := newFake(t)
 	home(t, f.srv.URL, 0o600)
-	for v, good := range map[string]bool{"2.4.0": true, "2.5.1": true, "v2.9.0-beta.1": true, "2.3.9": false, "1.19.6": false, "3.0.0": false, "next": false, "": false} {
-		f.version = v
-		r := call(t, "probe", map[string]any{})
-		if good {
-			expect(t, r, ExitOK, "")
-		} else {
-			expect(t, r, ExitUnavailable, Version)
-		}
-	}
-	f.version = "2.4.5"
+	expect(t, call(t, "probe", map[string]any{}), ExitOK, "")
 	f.dropOp = "session.inbox.update"
 	expect(t, call(t, "probe", map[string]any{}), ExitUnavailable, Schema)
 	f.dropOp, f.noDoc = "", true

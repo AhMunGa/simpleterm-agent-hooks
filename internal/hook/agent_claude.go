@@ -518,7 +518,7 @@ func (claude) give(h *Hook, c choice) string {
 
 // --- what is known of its sessions ---------------------------------------------------------------
 
-func (claude) version(h *Hook) (v, src string)          { return lastVersion(h.recTail(), false), "transcript" }
+func (claude) version(h *Hook) (v, src string)          { return lastVersion(h.recTail()), "transcript" }
 func (claude) config() (name, usual string)             { return "CLAUDE_CONFIG_DIR", "" }
 func (claude) mode(h *Hook) string                      { return h.PMode }
 func (claude) used(h *Hook) (u *usageLine, cost string) { return h.claudeUsage(), "" }
@@ -649,38 +649,6 @@ func (claude) probe() *probe {
 	}
 }
 
-// speaks7501: Claude Code 2.1.295+ reports itself through OSC 7501, and SimpleTerm then
-// follows that. It drops a hook's OSC 7501, so the hook writes a pause as one more OSC 9
-// value after the state (if/terminal-signals-bg). A guess from the environment and the
-// transcript's version.
-func (h *Hook) speaks7501() bool {
-	if os.Getenv("TMUX") != "" || os.Getenv("STY") != "" {
-		return false
-	}
-	switch strings.ToLower(os.Getenv("CLAUDE_CODE_DISABLE_TERMINAL_TITLE")) {
-	case "", "0", "false":
-	default:
-		return false
-	}
-	f := inputFile(h.TPath)
-	if f == "" {
-		return false
-	}
-	s, cut, _ := sys.Tail(f, 65536)
-	v := strings.Split(lastVersion(s, cut), ".")
-	if len(v) < 3 {
-		return false
-	}
-	var n [3]int
-	for k := range n {
-		var err error
-		if n[k], err = strconv.Atoi(v[k]); err != nil {
-			return false
-		}
-	}
-	return n[0] > 2 || (n[0] == 2 && (n[1] > 1 || (n[1] == 1 && n[2] >= 295)))
-}
-
 func (h *Hook) askLater(j *Job) {
 	time.Sleep(time.Duration(j.N) * time.Second)
 	if !h.askOnce() {
@@ -699,4 +667,16 @@ func (claude) work(h *Hook, j *Job) {
 	}
 }
 
-func (claude) signals(h *Hook) bool { return h.speaks7501() }
+// signals: Claude Code reports itself through OSC 7501, and SimpleTerm then follows that. It drops a hook's OSC 7501,
+// so the hook writes a pause as one more OSC 9 value after the state (if/terminal-signals-bg). Not in tmux and screen, nor
+// where its title writes are off.
+func (claude) signals(*Hook) bool {
+	if os.Getenv("TMUX") != "" || os.Getenv("STY") != "" {
+		return false
+	}
+	switch strings.ToLower(os.Getenv("CLAUDE_CODE_DISABLE_TERMINAL_TITLE")) {
+	case "", "0", "false":
+		return true
+	}
+	return false
+}

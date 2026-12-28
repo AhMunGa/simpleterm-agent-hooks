@@ -1,12 +1,11 @@
 // Drives the OpenCode plugins with fake OpenCode objects (tests only).
 //   node tests/opencode_harness.mjs v2|tui <plugin file> '<scenario JSON>'
-// scenario: {directory, env?, getDelay?, instances?: [dir], sessions: {id: info}, schedules?: {id: [Schedule.Info]},
-//            steps: [{event, gap?} | {sleep: ms} | {schedules: {id: [Schedule.Info]}}], wait: ms}
+// scenario: {directory, env?, getDelay?, instances?: [dir], sessions: {id: info},
+//            steps: [{event, gap?} | {sleep: ms}], wait: ms}
 // wait: the most to wait at the end for the plugin to finish (settle()).
-// schedules: OpenCode's schedule_list tool (ctx.tool.list) answers with that session's list; a step replaces it.
-// automations: [Automation.Info] of the project (2.4's automation tools, after a browser tool also named `list`);
+// automations: [Automation.Info] of the project (the automation tools of ctx.tool.list, after a browser tool also named `list`);
 //   a step {automations: [...]} replaces it.
-// rpc: true gives the plugin ctx.rpc (2.4's plugin RPC); a step {claim: {...}, via?: directory} calls the `claim`
+// rpc: true gives the plugin ctx.rpc (the plugin RPC); a step {claim: {...}, via?: directory} calls the `claim`
 //   handler registered at that directory (default: the first instance's). In a claim "$self" is this process's pid,
 //   "$p0".."$pN" the pids of scenario.sleepers child processes, "$dead" one that has exited, "$now" and "$old"
 //   (91 s ago) times, "$ago:<ms>" that many ms ago.
@@ -23,7 +22,7 @@ const scenario = JSON.parse(scenarioJson);
 const calls = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // What the plugin has under way, as Node counts it: a hook it runs (ProcessWrap), a timer (its lane
-// limit, schedule_list's limit, a slow session lookup here), a file request. Between two of this
+// limit, the automation tool's limit, a slow session lookup here), a file request. Between two of this
 // harness's own sleeps nothing else can be pending: work that waits on none of these never resumes.
 const BUSY = new Set(["ProcessWrap", "Timeout", "Immediate", "FSReqCallback", "FSReqPromise", "FileHandle"]);
 const idle = () => !process.getActiveResourcesInfo().some((r) => BUSY.has(r));
@@ -44,7 +43,6 @@ async function settle(ms) {
 Object.assign(process.env, scenario.env || {});
 // scenario.getDelay: {sessionID: {ms, times}}: the first `times` session lookups of a session take `ms`.
 const delays = JSON.parse(JSON.stringify(scenario.getDelay || {}));
-const schedules = { ...(scenario.schedules || {}) };
 let automations = scenario.automations || null;
 // Live processes for the claims' pids (killed at the end), and one that has exited.
 const pids = { $self: process.pid };
@@ -146,15 +144,6 @@ if (kind === "tui") {
                     return { output: { now: new Date().toISOString(), automations: automations || [] }, content: [] };
                   } });
     }
-    if (scenario.schedules) {
-      list.push({
-        name: "schedule_list",
-        execute: async (_args, c) => {
-          calls.push({ schedule_list: c && c.sessionID });
-          return { output: { now: Date.now(), schedules: schedules[c && c.sessionID] || [] } };
-        },
-      });
-    }
     return list;
   };
   for (const directory of scenario.instances || [scenario.directory]) {
@@ -180,7 +169,7 @@ if (kind === "tui") {
         },
       },
       permission: { reply: async (args) => { calls.push({ reply: args, directory }); } },
-      ...(scenario.schedules || automations ? { tool: { list: async () => tools() } } : {}),
+      ...(automations ? { tool: { list: async () => tools() } } : {}),
       ...(scenario.rpc
         ? {
             rpc: {
@@ -225,7 +214,6 @@ if (kind === "tui") {
   const first = (scenario.instances || [scenario.directory])[0];
   for (const step of scenario.steps) {
     if (step.sleep) await sleep(step.sleep);
-    else if (step.schedules) Object.assign(schedules, step.schedules);
     else if (step.automations) automations = step.automations;
     else if (step.claim) {
       const reg = regs.find((r) => r.directory === (step.via || first)) || regs[0];

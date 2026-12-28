@@ -13,7 +13,6 @@ import (
 
 var (
 	reSender    = regexp.MustCompile("sender=([0-9A-Za-z-]+/task-[0-9]+)")
-	reAnySender = regexp.MustCompile("sender=([0-9A-Za-z_-]+) ")
 	reIdle      = regexp.MustCompile("Subagent ([0-9A-Za-z_-]+) has gone idle")
 	reTaskID    = regexp.MustCompile("task id: ([0-9A-Za-z-]+/task-[0-9]+)")
 	reCancelled = regexp.MustCompile("Task \\\\\"([0-9A-Za-z-]+/task-[0-9]+)\\\\\" cancelled\\.")
@@ -199,19 +198,4 @@ func readAgyTurn(file string) (r agyTurn, ok bool) {
 	}
 	r.crons, r.sched, r.subs, r.nsubs, r.agents = crons.out, crons.n, bg.out, bg.n-r.cmds, agents.m
 	return r, true
-}
-
-// agyParent is the conversation that started this one, for a sub-agent's: the sender of
-// the message its record starts with (measured on 1.5.16). A schedule's or a command's
-// message names <id>/task-<n> and the system's system: none.
-func agyParent(file string) string {
-	if file == "" {
-		return ""
-	}
-	s, _ := sys.Head(file, 4096)
-	l := sys.LineOf(s, 1)
-	if p := sub1(reAnySender, l); strings.Contains(l, "\"type\":\"SYSTEM_MESSAGE\"") && p != "system" {
-		return p
-	}
-	return ""
 }

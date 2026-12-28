@@ -238,8 +238,7 @@ func (agy) enter(h *Hook) bool {
 			}
 			return false
 		}
-		// A sub-agent's first model call may come before its record has a line: no steps and
-		// no input (a person's first call has 1 and the prompt).
+		// No steps and no input: a sub-agent's first model call, whoever it names (a person's first call has 1 and the prompt).
 		return h.Ev != evModelStart || h.In.Steps != "0" || h.In.LastInput != ""
 	case evToolStart, evToolEnd:
 		// A sub-agent's conversation (invoke_subagent) asks on its session's screen: a call of it
@@ -252,16 +251,12 @@ func (agy) enter(h *Hook) bool {
 }
 
 // agyUp is the session that a sub-agent's conversation of Antigravity CLI belongs to, "" for a
-// session's own: 1.6.3 names it in every hook, an older one in the sub-agent's record.
+// session's own: every hook names it.
 func (h *Hook) agyUp() string {
-	p := h.In.Root
-	if !wire.IsID(p) {
-		p = agyParent(inputFile(h.TPath))
+	if p := h.In.Root; wire.IsID(p) && p != h.RawSid {
+		return p
 	}
-	if p == h.RawSid {
-		return ""
-	}
-	return p
+	return ""
 }
 
 // agyLift makes the hook its session's, the sub-agent named as the session's own record has it.
@@ -523,19 +518,14 @@ func (agy) verdict(string, string, int64, int64) turnVerdict { return turnVerdic
 func (agy) records(*Hook, string) bool                       { return true }
 func (agy) served() bool                                     { return false }
 
-func (agy) model(h *Hook) (m, e string) {
-	// Every hook's input names it (1.6.1); before that only the record.
-	if m, e = agyID(jsonx.Decode(h.In.Model)); m == "" {
-		m, e = agyModel(h.recTail())
-	}
-	return m, e
-}
+// model: every hook's input names it.
+func (agy) model(h *Hook) (m, e string) { return agyID(jsonx.Decode(h.In.Model)) }
 
 // probe: its login cannot be used from outside it, so nobody else asks.
 func (agy) probe() *probe {
 	return &probe{
-		only: true, able: agyAsks,
-		at: func(e event) (ask, heal bool) { return e == evStop || e == evModelStart, e == evModelStart },
+		only: true,
+		at:   func(e event) (ask, heal bool) { return e == evStop || e == evModelStart, e == evModelStart },
 		// On macOS it has no file that could tell, so its mark ends after an hour.
 		again: func(mark string) bool {
 			a, _ := sys.Age(mark)
@@ -573,44 +563,6 @@ func agyID(id string) (model, eff string) {
 		pick(&model, &eff, id, "")
 	}
 	return model, eff
-}
-
-// agyModel is the model and effort last named in transcript_full.jsonl tail s: a reply's model
-// id (SimpleTerm if/transcript-antigravity#model). What a prompt says of a switch is a sentence for the model.
-func agyModel(s string) (model, eff string) {
-	sys.Lines(s, func(l string) {
-		if !strings.Contains(l, "\"PLANNER_RESPONSE\"") {
-			return
-		}
-		if g := jsonx.GetMap(l, "type", "model"); g["type"] == "PLANNER_RESPONSE" {
-			if m, e := agyID(jsonx.Decode(g["model"])); m != "" {
-				model = m
-				first(&e, eff)
-				eff = e
-			}
-		}
-	})
-	return model, eff
-}
-
-var reAgyVersion = regexp.MustCompile("^([0-9]+)[.]([0-9]+)[.]([0-9]+)")
-
-// agyAsks: 1.5.22 is the first agy with usage --json. A version that is not known is never
-// started with it.
-func agyAsks(v string) bool {
-	m := reAgyVersion.FindStringSubmatch(v)
-	if m == nil {
-		return false
-	}
-	n := 0
-	for _, p := range m[1:] {
-		k, err := strconv.Atoi(p)
-		if err != nil || k > 999 {
-			return false
-		}
-		n = n*1000 + k
-	}
-	return n >= 1005022
 }
 
 // agyTokens are the files where agy keeps its login, when it keeps it in a file. Only their

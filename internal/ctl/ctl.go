@@ -32,7 +32,6 @@ const (
 	UnsafeFile  = "unsafe_file" // the registration is not a private file of this user
 	Unreachable = "unreachable"
 	Auth        = "auth"
-	Version     = "version"
 	Schema      = "schema"
 	Session     = "session" // the session is not in this service (a --standalone TUI)
 	Agent       = "agent"   // an agent ctl does not know

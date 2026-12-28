@@ -101,7 +101,6 @@ func TestUsageHeal(t *testing.T) {
 		{"claude, a notification", "claude", "Notification", "2.1.400", "", 0, "", false, false},
 		{"claude, a turn end asks as before", "claude", "Stop", "2.1.400", "", 3600, "", false, true},
 		{"agy, a model call", "agy", "PreInvocation", "1.5.30", "", 0, "", false, true},
-		{"agy, before usage --json", "agy", "PreInvocation", "1.5.20", "", 0, "", false, false},
 		{"agy, a live window", "agy", "PreInvocation", "1.5.30", "", 3600, "", false, false},
 		{"codex is healed by its turn ends only", "codex", "SessionStart", "0.172.0", "", 0, "", false, false},
 	} {
