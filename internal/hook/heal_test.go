@@ -197,7 +197,7 @@ func TestSubordinateUsageAsk(t *testing.T) {
 		}
 		t.Cleanup(func() { spawnFed = oldSpawn })
 		t.Setenv("SIMPLETERM_SUBAGENT", "1")
-		placeEnv(t, "HERDR_PANE_ID", "w3:p182", "HERDR_SESSION", "w3")
+		placeEnv(t, "HERDR_ENV", "1", "HERDR_PANE_ID", "w3:p182", "HERDR_SESSION", "w3")
 		run := func(evName string) []Job {
 			captured = nil
 			in := `{"session_id":"wk-sub-1","cwd":"/tmp/wt-sub","hook_event_name":"` + evName + `"}`
@@ -254,10 +254,28 @@ func TestSubordinateUsageAsk(t *testing.T) {
 		}
 	})
 
-	t.Run("respects locked keychain on heal", func(t *testing.T) {
-		_, _, run := setup(t, 3600, usage.Locked, true)
+	t.Run("respects locked keychain on heal and Stop", func(t *testing.T) {
+		h, _, run := setup(t, 3600, usage.Locked, true)
 		if jobs := run("PostToolUse"); len(jobs) != 0 {
 			t.Errorf("locked keychain queued heal jobs: %+v", jobs)
+		}
+		if jobs := run("Stop"); len(jobs) != 0 {
+			t.Errorf("locked keychain queued Stop jobs: %+v", jobs)
+		}
+		if sys.IsFile(h.askSlot(usage.AccountOf("claude")) + ".auth") {
+			t.Errorf("locked keychain wrote .auth mark")
+		}
+	})
+
+	t.Run("claude probe maps NotSubscriber under locked keychain to login_locked", func(t *testing.T) {
+		h, lk, _ := healHook(t, "claude", "Stop", "2.1.400", "")
+		*lk = true
+		p := (claude{}).probe()
+		// Simulate rate_limits_available:false with zero model usage while keychain is locked.
+		tr := &talk{answer: `{"type":"control_response","response":{"subtype":"success","response":{"session":{"total_cost_usd":0,"total_api_duration_ms":0},"rate_limits_available":false}}}`}
+		_, fail := p.read(h, tr, true)
+		if fail != usage.Locked {
+			t.Errorf("got fail=%q, want %q", fail, usage.Locked)
 		}
 	})
 }

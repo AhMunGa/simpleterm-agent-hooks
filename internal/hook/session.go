@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
@@ -106,7 +107,7 @@ func (h *Hook) sessWrite(state, prompt string) {
 	}
 	h.common()
 	old, _ := sys.Head(f+".json", 4096)
-	was := jsonx.GetMap(old, "started_at", "last_at", "last_prompt", "last_words", "title", "title_src", "mux", "mdl", "eff", "state")
+	was := jsonx.GetMap(old, "started_at", "last_at", "last_prompt", "last_words", "title", "title_src", "mux", "mdl", "eff", "state", "br")
 	words := was["last_words"]
 	if prompt != "" {
 		// The user spoke after them.
@@ -201,6 +202,12 @@ func (h *Hook) sessWrite(state, prompt string) {
 		}
 	}
 	str("mux", mux)
+	if br := h.sessBranch(was["br"]); br != "" {
+		esc := jsonx.TextAll(br)
+		if b.Len()+len(esc)+len(",\"br\":\"\"}\n") <= 4096 {
+			str("br", esc)
+		}
+	}
 	// The words last, and only where they fit: a record is read without them too.
 	if words != "" && b.Len()+len(words)+len(",\"last_words\":\"\"}\n") <= 4096 {
 		str("last_words", words)
@@ -211,6 +218,81 @@ func (h *Hook) sessWrite(state, prompt string) {
 	}
 	_ = sys.Replace(f+".json", b.String()+"\n", 0o600)
 	h.sessKeep()
+}
+
+// sessBranch returns the current Git branch of the session's folder, or the
+// previously recorded branch when this event carries no existing folder.
+func (h *Hook) sessBranch(wasEsc string) string {
+	if dir := jsonx.Path(h.DirV); filepath.IsAbs(dir) {
+		if st, err := os.Stat(dir); err == nil && st.IsDir() {
+			return gitBranch(dir)
+		}
+	}
+	if br := jsonx.Decode(wasEsc); branchOK(br) {
+		return br
+	}
+	return ""
+}
+
+// branchOK matches if/session-record#fields: non-empty, <=255 bytes, no whitespace
+// or control chars, and not "HEAD" or Git's reftable stub ".invalid".
+func branchOK(v string) bool {
+	if v == "" || v == "HEAD" || v == ".invalid" || len(v) > 255 {
+		return false
+	}
+	for _, r := range v {
+		if r <= 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// gitBranch reads the active Git branch name by walking up from dir to .git/HEAD
+// (following a gitdir: file for worktrees and submodules) without spawning git.
+// Returns "" outside a repository or on a detached HEAD.
+func gitBranch(dir string) string {
+	cur := filepath.Clean(dir)
+	for range 64 {
+		at := filepath.Join(cur, ".git")
+		st, err := os.Stat(at)
+		if err == nil {
+			if !st.IsDir() {
+				if !st.Mode().IsRegular() || st.Size() > 4096 {
+					return ""
+				}
+				raw, err := sys.Head(at, 4096)
+				if err != nil {
+					return ""
+				}
+				first, _, _ := strings.Cut(raw, "\n")
+				to, ok := strings.CutPrefix(strings.TrimRight(first, "\r"), "gitdir: ")
+				if !ok || to == "" {
+					return ""
+				}
+				at = filepath.FromSlash(to)
+				if !filepath.IsAbs(at) {
+					at = filepath.Join(cur, at)
+				}
+			}
+			head, err := sys.Head(filepath.Join(at, "HEAD"), 512)
+			if err != nil {
+				return ""
+			}
+			line, _, _ := strings.Cut(head, "\n")
+			ref, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), "ref: refs/heads/")
+			if !ok || !branchOK(ref) {
+				return ""
+			}
+			return ref
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return ""
+		}
+		cur = parent
+	}
+	return ""
 }
 
 // lastWords are the last words of the turn that ends, JSON-escaped: the beginning of the agent's

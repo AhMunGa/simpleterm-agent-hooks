@@ -524,8 +524,9 @@ func (agy) model(h *Hook) (m, e string) { return agyID(jsonx.Decode(h.In.Model))
 // probe: its login cannot be used from outside it, so nobody else asks.
 func (agy) probe() *probe {
 	return &probe{
-		only: true,
-		at:   func(e event) (ask, heal bool) { return e == evStop || e == evModelStart, e == evModelStart },
+		only:     true,
+		keychain: true,
+		at:       func(e event) (ask, heal bool) { return e == evStop || e == evModelStart, e == evModelStart },
 		// On macOS it has no file that could tell, so its mark ends after an hour.
 		again: func(mark string) bool {
 			a, _ := sys.Age(mark)

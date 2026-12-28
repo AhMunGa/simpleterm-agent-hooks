@@ -40,6 +40,11 @@ func New(agent, mode string) *Hook {
 func Skip(agent, mode string, stdin io.Reader) {
 	h := &Hook{Agent: agent, Mode: mode}
 	h.guard()
+	defer func() {
+		if h.limit != nil {
+			h.limit.Stop()
+		}
+	}()
 	_ = h.agent().input(nil, stdin)
 	h.undecided()
 }

@@ -721,6 +721,8 @@ class Suite:
             # showed it (if/relay-seen#seen): t_relay_seen checks that.
             "SIMPLETERM_HOOK_TEST_SEEN": "0",
             "SIMPLETERM_HOOK_TEST_SEATS_WAIT": "0.1",
+            # A test's temp HOME has no macOS login keychain; locked-keychain cases override this.
+            "SIMPLETERM_HOOK_TEST_KEYCHAIN": "open",
         }
         if IS_WIN:
             env.update(win_env(self.home, self.tmp, self.bin))

@@ -32,8 +32,9 @@ type askPlan struct {
 
 // probe is how an agent is asked.
 type probe struct {
-	only  bool   // no one but the agent can ask with its login (UsageVendor)
-	login string // the file of its login in its folder, "": none that tells
+	only     bool   // no one but the agent can ask with its login (UsageVendor)
+	keychain bool   // reads the macOS login keychain; shut sessions must not ask or write .auth
+	login    string // the file of its login in its folder, "": none that tells
 	// at tells whether an event asks, and whether only to heal an entry (usageAsk).
 	at func(e event) (ask, heal bool)
 	// again tells whether the login changed since a sign-in failed (mark), nil: by its file.
@@ -219,10 +220,14 @@ func (h *Hook) usageAskAs(accountOnly bool) {
 	if accountOnly {
 		_ = sys.MkPrivate(h.StDir, h.runDir())
 	}
-	// A heal waits out the 5 minutes before it looks at the keychain, and a session the login
-	// keychain is shut to (an SSH login on macOS) asks nothing: Claude Code would answer
-	// not-subscriber there and stop the asks.
-	if heal && (h.askRecent(h.askSlot(usage.AccountOf(h.Agent))) || h.keychainShut()) {
+	// Wait out the 5 minutes before looking at the keychain, and a session the login
+	// keychain is shut to (an SSH login on macOS) asks nothing for keychain-backed
+	// agents: Claude Code would answer not-subscriber and write a permanent .auth mark,
+	// and agy would overwrite a healthy entry with login_locked.
+	if (heal || p.keychain) && h.askRecent(h.askSlot(usage.AccountOf(h.Agent))) {
+		return
+	}
+	if p.keychain && h.keychainShut() {
 		return
 	}
 	plan, why := h.askReady(h.Agent, exe, func(exe string) { h.measureVersion(h.Agent, exe) })
@@ -362,10 +367,14 @@ func (h *Hook) keychainShut() bool {
 }
 
 // keychainLocked: macOS does not open the login keychain to this session.
+// In a test build (-tags hooktest / go test), SIMPLETERM_HOOK_TEST_KEYCHAIN ("open" or "locked")
+// overrides the host check, also in a run without SIMPLETERM_HOOK_TEST=1: a test's temporary HOME
+// has no macOS login keychain. Released builds have sys.Testing == false and ignore it.
 var keychainLocked = func() bool {
-	// Tests say which (macOS reads a test's own HOME as a shut keychain).
-	if v := sys.TestEnv("KEYCHAIN"); v != "" {
-		return v == "locked"
+	if sys.Testing {
+		if v := os.Getenv("SIMPLETERM_HOOK_TEST_KEYCHAIN"); v != "" {
+			return v == "locked"
+		}
 	}
 	if runtime.GOOS != "darwin" {
 		return false

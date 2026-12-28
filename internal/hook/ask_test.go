@@ -162,6 +162,8 @@ func askHome(t *testing.T) string {
 	sys.Testing = true
 	t.Cleanup(func() { sys.Testing = old })
 	t.Setenv("SIMPLETERM_HOOK_TEST", "1")
+	// A test's temp HOME has no macOS login keychain; tests of locked sessions override this.
+	t.Setenv("SIMPLETERM_HOOK_TEST_KEYCHAIN", "open")
 	// The tests may be run by an agent that is another's worker: theirs are not (subordinate).
 	t.Setenv("SIMPLETERM_SUBAGENT", "")
 	t.Setenv("SIMPLETERM_TEAM", "")
