@@ -59,13 +59,13 @@ One line. The SimpleTerm app does the same when you turn it on for a server.
 macOS, Linux and the BSDs:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/AhMunGa/simpleterm-agent-hooks/v0.21.3/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/AhMunGa/simpleterm-agent-hooks/v0.21.4/scripts/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/AhMunGa/simpleterm-agent-hooks/v0.21.3/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/AhMunGa/simpleterm-agent-hooks/v0.21.4/scripts/install.ps1 | iex
 ```
 
 The script takes the file for your system from the newest [release](https://github.com/AhMunGa/simpleterm-agent-hooks/releases),
