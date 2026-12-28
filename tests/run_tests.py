@@ -9951,6 +9951,58 @@ def t_card_done(s):
         tun.wait(5)
 
 
+def t_card_done_at_once(s):
+    """done_delay=0: a done goes at once, but after a turn in which the sandbox or auto mode stopped a call: its card comes up as the last
+    Stop hook has ended, and rings alone (AhMunGa/simple-term#2311)."""
+    if IS_WIN:
+        return
+    tun, tctl = s.spawn_mock()
+    s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url})], conf={"done_delay": 0})
+    tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown")}})
+    a = SubClaude(s)
+    evs = lambda ev: [r["plain_json"] for r in ingests(s, ev, ctl=tctl)]
+    denied, kept = {"toolDenialKind": "automode-blocked"}, {"sandboxViolations": [{"kind": "network", "host": "example.com", "port": 443}]}
+    try:
+        for n, (name, mark, who, card, want) in enumerate((
+                ("the sandbox kept one from the network", kept, None, True, (0, 1)), ("auto mode stopped one", denied, None, True, (0, 1)),
+                ("a sub-agent's was stopped", kept, a.subs[0], True, (0, 1)), ("one was stopped, and no card comes", denied, None, False, (1, 0)),
+                ("one failed by itself", {}, None, False, (1, 0)))):
+            tctl("/_ctl/reset", {})
+            shutil.rmtree(a.dir / "win-1", ignore_errors=True)
+            pid, at = "p%d" % n, lambda k: "2026-12-28T04:%02d:%02d.000Z" % (n, k)
+            main = {"isSidechain": False, "promptId": pid}
+            call = dict({"isSidechain": bool(who), "promptId": pid}, **({"agentId": who} if who else {}))
+            write(a.dir / "win-1.jsonl", json.dumps(dict(main, type="user", turnOrigin="human", timestamp=at(0), message={"role": "user", "content": "go"}),
+                                                    separators=(",", ":")) + "\n")
+            f = a.dir / "win-1" / "subagents" / ("agent-%s.jsonl" % who) if who else a.dir / "win-1.jsonl"
+            f.parent.mkdir(parents=True, exist_ok=True)
+            with f.open("a") as o:
+                for l in (dict(call, type="assistant", timestamp=at(1), message={"content": [
+                              {"type": "tool_use", "id": "toolu_c%d" % n, "name": "Bash", "input": {"command": "curl https://example.com"}}]}),
+                          dict(call, type="user", timestamp=at(2), message={"role": "user", "content": [
+                              {"type": "tool_result", "tool_use_id": "toolu_c%d" % n, "is_error": True, "content": "Exit code 56"}]}, **mark)):
+                    o.write(json.dumps(l, separators=(",", ":")) + "\n")
+            a.state("busy")
+            a.event("UserPromptSubmit", prompt="go", source="user", prompt_id=pid)
+            a.event("Stop", stop_hook_active=False, last_assistant_message="It is blocked.", background_tasks=[], session_crons=[], prompt_id=pid)
+            pend = (s.home / ".simpleterm" / "run" / "win-1.pend").exists()
+            s.check("done at once: %s, the done %s" % (name, "waits" if mark else "does not wait"), pend == bool(mark), "")
+            a.state("idle", takesClicks=True) if card else a.state("idle")
+            if card:
+                time.sleep(4)  # (the notice of a card comes seconds after it)
+                a.event("Notification", notification_type="permission_prompt", message="A sandboxed command needs network access", prompt_id=pid)
+            s.check("done at once: %s, it is told" % name, bool(wait_for(lambda: evs("question") or evs("done"), 15)), "")
+            time.sleep(4 if mark else 1)
+            s.check("done at once: %s, one alarm" % name, (len(evs("done")), len(evs("question"))) == want, str((evs("done"), evs("question"))))
+            a.state("idle")
+            time.sleep(2)
+    finally:
+        a.quit()
+        s.settle("the card's sends")
+        tun.terminate()
+        tun.wait(5)
+
+
 def t_stop_records(s):
     """Ctrl+C in Copilot CLI and Esc in Antigravity CLI: no hook tells of either, the agent's record does at once. The session is
     at rest, once; a sub-agent's stop, a step that failed and what stands there from the turn before end nothing."""
@@ -15266,7 +15318,7 @@ TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t
          t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
          t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_agy_window, t_plan_approved, t_v2_link_waits, t_v2_window, t_v2_not_sent,
-         t_v2_state, t_v2_state_turns, t_sub_sessions, t_sub_claude, t_claude_untold, t_card_done, t_done_waits, t_stop_records, t_sub_codex, t_sub_opencode, t_sub_agy, t_sub_grok, t_sub_copilot, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
+         t_v2_state, t_v2_state_turns, t_sub_sessions, t_sub_claude, t_claude_untold, t_card_done, t_card_done_at_once, t_done_waits, t_stop_records, t_sub_codex, t_sub_opencode, t_sub_agy, t_sub_grok, t_sub_copilot, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
          t_v2_versions, t_v2_claude_question_once, t_alerts_vectors, t_alerts_file, t_alerts_relay, t_relay_cost,
          t_ask_remote, t_ask_devices, t_ask_choices, t_ask_timeout, t_ask_signal, t_ask_unreachable, t_ask_args, t_ask_tty,
          t_notify_strict, t_notify_stdin, t_ask_option, t_opencode_interrupt,
