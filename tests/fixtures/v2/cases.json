@@ -3110,7 +3110,7 @@
    "env": {},
    "conf": {},
    "files": {
-    ".grok/sessions/%2Fhome%2Fme%2Fwork%2Fapi/01a19b5d-19dc-7e22-ae1b-692475399cbb/usage.json": "{\"sessionId\": \"x\", \"session\": {\"inputTokens\": 34380, \"outputTokens\": 93, \"cachedReadTokens\": 25984, \"costUsdTicks\": 303420000, \"primaryModelId\": \"grok-4.7\"}}"
+    ".grok/agent-host/sessions/01a19b5d-19dc-7e22-ae1b-692475399cbb/usage.json": "{\"sessionId\": \"x\", \"session\": {\"inputTokens\": 34380, \"outputTokens\": 93, \"cachedReadTokens\": 25984, \"costUsdTicks\": 303420000, \"primaryModelId\": \"grok-4.7\"}}"
    },
    "note": ""
   },

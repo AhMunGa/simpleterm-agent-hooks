@@ -59,14 +59,12 @@ const sessions = (globalThis.__simpletermSessions ??= { running: new Set(), pare
 const shells = (globalThis.__simpletermShells ??= new Map());
 
 // Who started a turn (SimpleTerm if/hook-events-scheduled#by-schedule,
-// measured on 2.2.7). What starts or joins a turn comes
+// measured on 2.4.1). What starts or joins a turn comes
 // through the session's inbox: `session.inbox.enqueued` names an item, and
-// `session.inbox.delivered` hands it to the execution that runs then. A
-// schedule's prompt is a user item with payload.metadata.schedule (inbox id
-// msg_sch_<schedule>_<run>), from 2.4 an automation's one with
-// payload.metadata.automation (msg_aut_<automation>_<run>, with _send for
-// the prompt a code automation sends [static 2.4.1]; measured 2.4.1), a
-// person's prompt a user item with neither, the
+// `session.inbox.delivered` hands it to the execution that runs then. An
+// automation's prompt is a user item with payload.metadata.automation (inbox
+// id msg_aut_<automation>_<run>, with _send for the prompt a code automation
+// sends), a person's prompt a user item without it, the
 // report of a background shell a synthetic item naming the shell
 // (payload.metadata.shellID). inbox: inbox id -> {kind, shell}.
 const inbox = (globalThis.__simpletermInbox ??= new Map());
@@ -81,7 +79,7 @@ const shellExec = (globalThis.__simpletermShellExec ??= new Map());
 // execution.started 0-10 ms later [measured 2.2.7]), so they are that
 // execution's even when their session.inbox.delivered does not come.
 const idleQueue = (globalThis.__simpletermIdleQueue ??= new Map());
-const SCHED_ID = /^msg_(?:sch|aut)_[A-Za-z0-9]+_\d+(?:_send)?$/;
+const SCHED_ID = /^msg_aut_[A-Za-z0-9]+_\d+(?:_send)?$/;
 
 function newExec(sessionID) {
   const e = { sched: 0, human: 0, shells: [], ids: new Set() };
@@ -148,20 +146,18 @@ function triggerText(tr, name) {
 }
 
 // The session's schedules that will still run, as the hook's session_crons
-// (SimpleTerm if/hook-events-scheduled#by-schedule). OpenCode updates a
-// schedule or an automation when it sends the prompt, so at the end of that
-// turn the list is final [measured 2.2.7, 2.4.1]. 2.2.3 to 2.3.x: the
-// schedule_list tool, status `active` (a paused one does not wake the
-// session). 2.4: the tool `list` of the namespace automation (a browser tool
-// is named `list` too), the active prompt automations to this session (a
-// shell, code or sub-agent automation prompts no session of its own). No
-// tool, an error or over 3 s: none left.
+// (SimpleTerm if/hook-events-scheduled#by-schedule). OpenCode updates an
+// automation when it sends the prompt, so at the end of that turn the list is
+// final [measured 2.4.1]: the tool `list` of the namespace automation (a
+// browser tool is named `list` too), the active prompt automations to this
+// session (a paused one does not wake it; a shell, code or sub-agent
+// automation prompts no session of its own). No tool, an error or over 3 s:
+// none left.
 async function activeSchedules(ctx, sessionID) {
   try {
     const tools = await ctx.tool.list();
     if (!Array.isArray(tools)) return [];
-    const sched = tools.find((t) => t && t.name === "schedule_list");
-    const tool = sched || tools.find((t) => t && t.name === "list" && t.options && t.options.namespace === "automation");
+    const tool = tools.find((t) => t && t.name === "list" && t.options && t.options.namespace === "automation");
     if (!tool) return [];
     const ac = new AbortController();
     let timer;
@@ -174,22 +170,11 @@ async function activeSchedules(ctx, sessionID) {
         }, 3000);
       }),
     ]).finally(() => clearTimeout(timer));
-    if (!sched) {
-      const autos = r && r.output && Array.isArray(r.output.automations) ? r.output.automations : [];
-      return autos
-        .filter((a) => a && a.status === "active" && a.action && a.action.type === "prompt" && a.action.to && a.action.to.session === sessionID)
-        .slice(0, 5)
-        .map((a) => ({ id: String(a.id || ""), schedule: triggerText(a.trigger, a.name).slice(0, 80), prompt: String(a.action.prompt || "").slice(0, 200) }));
-    }
-    const list = r && r.output && Array.isArray(r.output.schedules) ? r.output.schedules : [];
-    return list
-      .filter((s) => s && s.status === "active")
+    const autos = r && r.output && Array.isArray(r.output.automations) ? r.output.automations : [];
+    return autos
+      .filter((a) => a && a.status === "active" && a.action && a.action.type === "prompt" && a.action.to && a.action.to.session === sessionID)
       .slice(0, 5)
-      .map((s) => {
-        const w = s.when && typeof s.when === "object" ? s.when : {};
-        const at = w.type && w[w.type] !== undefined ? `${w.type} ${w[w.type]}` : String(s.name || "schedule");
-        return { id: String(s.id || ""), schedule: at.slice(0, 80), prompt: String((s.action && s.action.prompt) || "").slice(0, 200) };
-      });
+      .map((a) => ({ id: String(a.id || ""), schedule: triggerText(a.trigger, a.name).slice(0, 80), prompt: String(a.action.prompt || "").slice(0, 200) }));
   } catch {
     return [];
   }
@@ -305,7 +290,7 @@ function track(event) {
       const meta = p.metadata && typeof p.metadata === "object" ? p.metadata : {};
       let kind = "";
       let shell = "";
-      if (item.type === "user") kind = meta.schedule || meta.automation ? "schedule" : "human";
+      if (item.type === "user") kind = meta.automation ? "schedule" : "human";
       else if (item.type === "synthetic" && meta.source === "shell") {
         kind = "shell";
         shell = String(meta.shellID || "");
@@ -520,7 +505,7 @@ const TAB_RPC = {
   events: {},
 };
 // One table per service process, shared by every instance. active: an
-// instance registered the RPC (without it every hook works as in 0.9.0).
+// instance registered the RPC (until then no hook is told of a tab).
 const tab = (globalThis.__simpletermTab ??= { active: false, claims: new Map(), waiters: new Set(), views: new Map(), startedAt: Date.now() });
 
 async function tabRpc() {
@@ -659,7 +644,7 @@ async function rootOf(ctx, sessionID) {
 }
 
 // A hook input and environment for an event of the session: with oc_tab and
-// the bound TUI's values once the RPC is registered; as 0.9.0 before.
+// the bound TUI's values once the RPC is registered.
 async function tabbed(ctx, sessionID, input) {
   if (!tab.active || !sessionID) return { input, env: process.env };
   const b = await bindTab(await rootOf(ctx, sessionID));
@@ -731,25 +716,22 @@ export default {
       }
     }
 
-    // The RPC the TUI parts call (if/hook-tab-opencode#claims). A build
-    // without the plugin RPC: no claims, every hook as in 0.9.0.
-    if (ctx.rpc && typeof ctx.rpc.register === "function") {
-      (async () => {
-        const reg = await ctx.rpc.register(await tabRpc(), {
-          claim: async (input) => {
-            const c = takeClaim(input);
-            if (c) viewOf(c);
-            return {};
-          },
-        });
-        if (closed) {
-          if (reg && typeof reg.dispose === "function") reg.dispose();
-          return;
-        }
-        registration = reg;
-        tab.active = true;
-      })().catch(() => {});
-    }
+    // The RPC the TUI parts call (if/hook-tab-opencode#claims).
+    (async () => {
+      const reg = await ctx.rpc.register(await tabRpc(), {
+        claim: async (input) => {
+          const c = takeClaim(input);
+          if (c) viewOf(c);
+          return {};
+        },
+      });
+      if (closed) {
+        if (reg && typeof reg.dispose === "function") reg.dispose();
+        return;
+      }
+      registration = reg;
+      tab.active = true;
+    })().catch(() => {});
 
     async function handle(event) {
       track(event);

@@ -431,12 +431,16 @@ func (h *Hook) doneMsg(what string) string {
 
 // doneLater sends done done_delay seconds from now unless something of the session
 // happens first: another Stop hook may have kept the agent going, and then its next
-// event comes within moments.
+// event comes within moments. With done_delay=0 it goes at once, but where the turn left something that the
+// agent asks for only once this hook has ended (asksAfter): then it waits as by default, for one alarm of the two.
 func (h *Hook) doneLater() {
 	if len(h.Links) == 0 {
 		return
 	}
 	w := h.doneDelay()
+	if a, ok := h.agent().(laterAsker); ok && w <= 0 && a.asksAfter(h) {
+		w = h.agent().doneWait()
+	}
 	if w <= 0 || sys.Write(h.run(h.Sid+".pend"), h.Rid+"\n") != nil {
 		h.send("done", h.Rid, "all", "", "")
 		return
@@ -454,9 +458,10 @@ func (h *Hook) worksOn(pid string) bool {
 }
 
 // laterAsker is an agent that can ask for something as its turn ends and tells of it by a hook only seconds after the turn's
-// done would go. asksLater: that stands now.
+// done would go. asksLater: that stands now. asksAfter: it is to come up when the turn's Stop hooks have ended.
 type laterAsker interface {
 	asksLater(h *Hook, pid int) bool
+	asksAfter(h *Hook) bool
 }
 
 // asksInstead: what the agent asks for stands as its turn ends, and one alarm of the two is enough. The session is told to

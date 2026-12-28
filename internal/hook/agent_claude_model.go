@@ -85,10 +85,10 @@ func claudeKey(v string) string {
 // sameModel tells whether two Claude models, as ids or names, are the same.
 func sameModel(a, b string) bool { return a != "" && claudeKey(a) == claudeKey(b) }
 
-// claudeMain tells whether an api-request's querySource is the session's own thread: absent
-// on older lines, repl_main_thread (with ":…" after it on 2.1.353), sdk for claude -p.
+// claudeMain tells whether an api-request's querySource is the session's own thread:
+// repl_main_thread (with ":…" after it on 2.1.353), sdk for claude -p.
 func claudeMain(q string) bool {
-	return q == "" || q == "sdk" || q == "repl_main_thread" || strings.HasPrefix(q, "repl_main_thread:")
+	return q == "sdk" || q == "repl_main_thread" || strings.HasPrefix(q, "repl_main_thread:")
 }
 
 // What Claude Code answers a /model and an /effort in the transcript, colors and backquotes aside.

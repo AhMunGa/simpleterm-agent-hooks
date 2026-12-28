@@ -14,43 +14,19 @@ import (
 )
 
 // Grok Build: the notification of a prompt comes 0.1 to 0.4 s after the asking call's own hook, under
-// the session, and names neither the call nor whose it is.
-//
-// 1.0.104: the session and each of its sub-agents have a folder side by side, and events.jsonl there says
-// when a prompt came up and when it was answered (permission_requested, permission_resolved) [measured].
-// 2.0.25 keeps a database instead (~/.grok/agent-host): there the hooks alone tell (grokCalls).
+// the session, and names neither the call nor whose it is. No record of it tells either: the hooks alone do (grokCalls)
+// [measured 2.0.25].
 type grok struct{}
 
 func (grok) app() string { return "grok-build" }
 
-func (grok) asks(h *Hook) (may []subAsker) {
-	rec, subs := inputFile(h.TPath), h.subIDs()
+func (grok) asks(h *Hook) []subAsker {
+	subs := h.subIDs()
 	if len(subs) == 0 {
 		return nil
 	}
-	file := func(id string) string {
-		return filepath.Join(filepath.Dir(filepath.Dir(rec)), id, "events.jsonl")
-	}
-	told := h.askedIDs()
 	pid, _ := agentPid()
-	if rec == "" || !sys.IsFile(file(h.RawSid)) {
-		return h.grokCalls(subs, told, pid)
-	}
-	tellsSoon(func(bool) bool {
-		// The one that came up last.
-		who, at, off := "", "", int64(0)
-		for _, id := range append([]string{h.RawSid}, subs...) {
-			s, size := lastOf(file(id))
-			if t := grokOpen(s); t > at && !told[cleanID(id+t)] {
-				who, at, off = id, t, size
-			}
-		}
-		if who != "" && who != h.RawSid {
-			may = []subAsker{h.grokSub(who, Watch{Pid: pid, At: h.Start, File: file(who), Off: off, Asked: who + at})}
-		}
-		return who != ""
-	})
-	return may
+	return h.grokCalls(subs, h.askedIDs(), pid)
 }
 
 func (h *Hook) grokSub(id string, w Watch) subAsker {
@@ -72,30 +48,14 @@ func (h *Hook) grokCalls(subs []string, told map[string]bool, pid int) (may []su
 	return may
 }
 
-// grokOpen is when the prompt that is open at the end of events s came up, "" for none.
-func grokOpen(s string) (at string) {
-	sys.Lines(s, func(l string) {
-		if strings.Contains(l, "\"permission_re") {
-			g := jsonx.GetMap(l, "type", "ts")
-			if at = ""; g["type"] == "permission_requested" {
-				at = g["ts"]
-			}
-		}
-	})
-	return at
-}
-
 func (grok) watch(h *Hook) Watch {
 	pid, _ := agentPid()
 	return Watch{Pid: pid, At: h.Start}
 }
 
-// sees: its record.
-func (grok) sees(*Hook) basis { return byForm }
-
-func (grok) window(_ *Hook, w *Watch) window {
-	return recordWindow(w, func(s string) bool { return strings.Contains(s, "\"permission_resolved\"") })
-}
+// Nothing shows it: the end of the call, or of its turn, tells that it was answered.
+func (grok) window(*Hook, *Watch) window { return noWindow() }
+func (grok) sees(*Hook) basis            { return byForm }
 
 func (grok) ends(h *Hook) ending { return endsUsual(h) }
 
@@ -192,11 +152,6 @@ func (grok) enter(h *Hook) bool {
 		if top := h.grokTop(h.RawSid); h.SubType != "" && wire.IsID(top) && top != h.RawSid {
 			h.SubName = sys.Line(h.run(h.Sid+".subof"), 3)
 			return h.liftTo(top)
-		}
-	case evNotice:
-		// Before 1.0.104 it came under the sub-agent's id. Whose it is must be known.
-		if top := h.grokTop(h.RawSid); h.SubType != "" {
-			return top != h.RawSid && h.liftTo(top)
 		}
 	}
 	return true
@@ -403,31 +358,18 @@ func (grok) records(*Hook, string) bool                       { return true }
 func (grok) served() bool                                     { return false }
 
 func (grok) model(h *Hook) (m, e string) {
-	// Its summary.json is there before the first prompt and has the effort; the record names the
-	// model of each prompt only.
 	if wire.IsID(h.RawSid) {
 		sm, se := usage.GrokModel(usage.AccountOf(h.Agent).Dir, h.RawSid)
 		pick(&m, &e, sm, se)
-	}
-	if m == "" {
-		m = grokModel(h.recTail())
 	}
 	return m, e
 }
 
 func (grok) title(h *Hook) string {
-	if wire.IsID(h.RawSid) {
-		if t := usage.GrokTitle(usage.AccountOf(h.Agent).Dir, h.RawSid); t != "" {
-			return t
-		}
+	if !wire.IsID(h.RawSid) {
+		return ""
 	}
-	// 1.x has it beside the session's record.
-	f := inputFile(h.TPath)
-	if f != "" {
-		s, _ := sys.Head(filepath.Join(filepath.Dir(f), "summary.json"), 65536)
-		return jsonx.GetMap(s, "generated_title")["generated_title"]
-	}
-	return ""
+	return usage.GrokTitle(usage.AccountOf(h.Agent).Dir, h.RawSid)
 }
 
 func (grok) used(h *Hook) (u *usageLine, cost string) {
@@ -471,18 +413,6 @@ func (grok) startedBy(h *Hook) (report string) {
 		}
 	}
 	return report
-}
-
-// grokModel is the model of the last prompt in updates tail s (SimpleTerm
-// if/transcript-grok#model). Grok's record names no effort.
-func grokModel(s string) (model string) {
-	sys.Lines(s, func(l string) {
-		if strings.Contains(l, "\"modelId\"") {
-			var e string
-			pick(&model, &e, jsonx.GetMap(l, "params.update._meta.modelId")["params.update._meta.modelId"], "")
-		}
-	})
-	return model
 }
 
 func (grok) signals(*Hook) bool { return false }

@@ -178,11 +178,9 @@ func (copilot) enter(h *Hook) bool {
 			}
 			return h.Ev == evStop && h.liftTo(h.SubPar)
 		}
-	case evNotice, evToolStart:
-		// Its approval comes as its session's (1.0.118), before that under its own id.
-		if p := sys.Line(h.run(h.Sid+".subof"), 1); wire.IsID(p) {
-			return h.Ev == evNotice && h.liftTo(p)
-		}
+	case evToolStart:
+		// Its approval comes as its session's.
+		return !wire.IsID(sys.Line(h.run(h.Sid+".subof"), 1))
 	}
 	return true
 }

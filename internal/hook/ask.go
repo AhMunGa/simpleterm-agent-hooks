@@ -34,8 +34,6 @@ type askPlan struct {
 type probe struct {
 	only  bool   // no one but the agent can ask with its login (UsageVendor)
 	login string // the file of its login in its folder, "": none that tells
-	// able tells whether a version can be asked, nil: every one.
-	able func(ver string) bool
 	// at tells whether an event asks, and whether only to heal an entry (usageAsk).
 	at func(e event) (ask, heal bool)
 	// again tells whether the login changed since a sign-in failed (mark), nil: by its file.
@@ -147,9 +145,6 @@ func (h *Hook) askReady(agent, exe string, measure func(exe string)) (p askPlan,
 		if p.ver = h.askVersion(agent, p.exe); p.ver == "" {
 			return p, "version_pending"
 		}
-	}
-	if ask.able != nil && !ask.able(p.ver) {
-		return p, "unsupported"
 	}
 	if h.askStopped(agent, p.ver) || h.askFails(agent, p.ver) >= 3 {
 		return p, "stopped"

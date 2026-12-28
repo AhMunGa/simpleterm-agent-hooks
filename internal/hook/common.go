@@ -81,14 +81,10 @@ func (h *Hook) agentVersion() {
 }
 
 // lastVersion is the top-level "version" of the last transcript line that has one,
-// not one inside a tool result or message. cut: the first line is a partial one.
-func lastVersion(s string, cut bool) string {
+// not one inside a tool result or message.
+func lastVersion(s string) string {
 	ls := strings.Split(s, "\n")
-	first := 0
-	if cut {
-		first = 1
-	}
-	for k := len(ls) - 1; k >= first; k-- {
+	for k := len(ls) - 1; k >= 0; k-- {
 		if !strings.Contains(ls[k], "\"version\"") {
 			continue
 		}

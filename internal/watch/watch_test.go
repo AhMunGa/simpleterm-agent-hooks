@@ -543,6 +543,30 @@ func TestATrackedRepositoryThatIsIgnored(t *testing.T) {
 	a.rests()
 }
 
+// A commit changes nothing but the .git of the repository it is made in. The one around it shows it, though it may
+// have come by that repository in no other way: it is tracked, no .gitmodules names it, and no file of it changed.
+func TestACommitInARepositoryNobodyMet(t *testing.T) {
+	for _, tracked := range []string{"before the watch began", "while it listens"} {
+		t.Run(tracked, func(t *testing.T) {
+			b := newBox(t)
+			b.git("clone", "-q", b.clone(), "n/lib")
+			add := func() { b.git("add", "n/lib") }
+			if tracked == "before the watch began" {
+				add()
+			}
+			a := watchBox(t, b.dir)
+			a.expect("ready")
+			if tracked == "while it listens" {
+				a.step(b, "add", add)
+			}
+			for _, n := range []string{"first", "second"} {
+				a.step(b, n+" commit in it", func() { b.git("-C", b.path("n/lib"), "commit", "-q", "--allow-empty", "-m", n) })
+			}
+			a.rests()
+		})
+	}
+}
+
 // However repositories lie in one another, a watch comes to rest.
 func TestRests(t *testing.T) {
 	for _, s := range []struct {

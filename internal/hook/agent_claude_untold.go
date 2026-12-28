@@ -47,6 +47,17 @@ func (claude) asksLater(h *Hook, pid int) bool {
 	return ok && s.standing() == "card"
 }
 
+// asksAfter: the sandbox or auto mode stopped a call since the user's last word, the session's or a sub-agent's: its card
+// comes up as the last Stop hook has ended.
+func (claude) asksAfter(h *Hook) bool {
+	t := h.claudeTurn()
+	if len(t.kept) > 0 {
+		return true
+	}
+	subs, _ := t.subs(true)
+	return len(subs.kept) > 0
+}
+
 // untold asks for the window or the card that stands: with its call where that is certain, else with the words of the notice.
 func (h *Hook) untold() {
 	what, pid := h.claudeStands()
@@ -190,48 +201,68 @@ func (c *claudeCalls) line(l string) {
 	}
 }
 
-// claudeCall is the call that the window or the card is about, as the records have it, nil unless it can be no other: for a
-// window the only one of the turn, which the notice names, that has no result; for a card the only one since the user's last
-// word that was stopped; and none like it in a sub-agent, whose window the notice does not tell from the session's own
-// [measured 2.1.358]. For a card, with the addresses.
-// The call's id only for a window: a card's call is over.
-func (h *Hook) claudeCall(card bool) (call []jsonx.Line, id string) {
-	f := inputFile(h.TPath)
-	s, cut, _ := sys.Tail(f, recordMax)
-	turn, since, last, prompts, c, begun := "", "", "", map[string]bool{}, newCalls(), !cut
+// claudeTurn is what the session's record has since the user's last word.
+type claudeTurn struct {
+	claudeCalls
+	file        string
+	id          string // the newest prompt's
+	since, last string // when that word came, and the newest line
+	prompts     map[string]bool
+	begun       bool // it is read from its beginning
+}
+
+func (h *Hook) claudeTurn() claudeTurn {
+	t := claudeTurn{claudeCalls: newCalls(), file: inputFile(h.TPath), prompts: map[string]bool{}}
+	s, cut, _ := sys.Tail(t.file, recordMax)
+	t.begun = !cut
 	sys.Lines(s, func(l string) {
 		if strings.Contains(l, "\"isSidechain\"") && jsonx.GetMap(l, "isSidechain")["isSidechain"] == "true" {
 			return
 		}
 		if strings.Contains(l, "\"promptId\"") {
 			g := jsonx.GetMap(l, "promptId", "timestamp", "turnOrigin")
-			last = max(last, g["timestamp"])
-			if g["promptId"] != "" && g["promptId"] != turn {
-				turn, c.open = g["promptId"], nil
+			t.last = max(t.last, g["timestamp"])
+			if g["promptId"] != "" && g["promptId"] != t.id {
+				t.id, t.open = g["promptId"], nil
 			}
 			// The card of a turn may stand still in one that a report woke: what was stopped counts from the user's own word on.
 			if g["turnOrigin"] == "human" {
-				since, prompts, c, begun = g["timestamp"], map[string]bool{}, newCalls(), true
+				t.since, t.prompts, t.claudeCalls, t.begun = g["timestamp"], map[string]bool{}, newCalls(), true
 			}
-			prompts[turn] = true
+			t.prompts[t.id] = true
 		}
-		c.line(l)
+		t.line(l)
 	})
-	if turn == "" || turn != h.Tid {
+	return t
+}
+
+// subs are the calls of its sub-agents (claudeSubs).
+func (t *claudeTurn) subs(card bool) (claudeCalls, bool) {
+	return claudeSubs(t.file, card, func(p string) bool { return claudeSubOver(p, t.prompts, t.since, t.last) })
+}
+
+// claudeCall is the call that the window or the card is about, as the records have it, nil unless it can be no other: for a
+// window the only one of the turn, which the notice names, that has no result; for a card the only one since the user's last
+// word that was stopped; and none like it in a sub-agent, whose window the notice does not tell from the session's own
+// [measured 2.1.358]. For a card, with the addresses.
+// The call's id only for a window: a card's call is over.
+func (h *Hook) claudeCall(card bool) (call []jsonx.Line, id string) {
+	t := h.claudeTurn()
+	if t.id == "" || t.id != h.Tid {
 		return nil, ""
 	}
-	subs, sure := claudeSubs(f, card, func(p string) bool { return claudeSubOver(p, prompts, since, last) })
-	sure = sure && begun && len(subs.open) == 0 && len(subs.kept) == 0
+	subs, sure := t.subs(card)
+	sure = sure && t.begun && len(subs.open) == 0 && len(subs.kept) == 0
 	if !card {
-		if sure && len(c.open) == 1 {
-			return c.all[c.open[0]], c.open[0]
+		if sure && len(t.open) == 1 {
+			return t.all[t.open[0]], t.open[0]
 		}
 		return nil, ""
 	}
-	if sure && len(c.kept) == 1 {
-		call = c.kept[0]
+	if sure && len(t.kept) == 1 {
+		call = t.kept[0]
 	}
-	hosts := c.hosts
+	hosts := t.hosts
 	for _, a := range subs.hosts {
 		if !slices.Contains(hosts, a) {
 			hosts = append(hosts, a)

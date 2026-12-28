@@ -921,7 +921,7 @@ class Suite:
 
 
 # What Claude Code passes on in a hook's terminalSequence (if/terminal-signals-bg#bytes):
-# only OSC 0, 1, 2, 9, 99 and 777 and BEL, the whole field 4096 bytes at most, and (2.1.295+) no OSC 9 whose body starts
+# only OSC 0, 1, 2, 9, 99 and 777 and BEL, the whole field 4096 bytes at most, and no OSC 9 whose body starts
 # with a digit but 9;4 (progress). One sequence outside drops the whole field, the hook's OSC 9 with it.
 ALLOWED_OSC = {"0", "1", "2", "9", "99", "777"}
 
@@ -1401,7 +1401,8 @@ def background_work(s, tctl):
     _, out, _, _ = s.run("claude", ev("Stop", stop_hook_active=False, last_assistant_message="Waiting for the tests.",
                                       background_tasks=[shell, agent], session_crons=[]), st)
     s.check("background work: Stop shows a background state, not done",
-            seqs(out) == "\x1b]9;simpleterm:state=background shell: Run the test suite (+1 more)\x07", repr(out))
+            seqs(out) == "\x1b]9;simpleterm:state=background shell: Run the test suite (+1 more)\x07"
+            "\x1b]9;simpleterm:state=bg_working shell: Run the test suite (+1 more)\x07", repr(out))
     _, out2, _, _ = s.run("claude", ev("Notification", notification_type="idle_prompt",
                                        message="Claude is waiting for your input"), st)
     _, out3, _, _ = s.run("claude", ev("PostToolUse", tool_name="Read", tool_input={"file_path": "/w/proj/a.dart"}, agent_id="a1b2c3d4e",
@@ -1413,7 +1414,7 @@ def background_work(s, tctl):
     s.check("background work: no relay event for that Stop or idle_prompt", not ingests(s), str(ingests(s))[:300])
 
     _, out4, _, _ = s.run("claude", ev("UserPromptSubmit", prompt="<task-notification>\n<status>completed</status>"), st)
-    s.check("background work: the wake-up turn is running", seqs(out4) == "\x1b]9;simpleterm:state=running\x07", repr(out4))
+    s.check("background work: the wake-up turn is running", seqs(out4) == "\x1b]9;simpleterm:state=running\x07\x1b]9;simpleterm:state=bg_clear\x07", repr(out4))
     _, out5, _, _ = s.run("claude", ev("Stop", stop_hook_active=False, last_assistant_message="Tests pass.",
                                        background_tasks=[], session_crons=[]), st)
     s.check("background work: the Stop with nothing in flight is done",
@@ -1458,8 +1459,8 @@ def t_background_work_kinds(s):
     s.ctl("/_ctl/reset", {})
     # The first task that counts names the pause.
     out = stop("k2", [task("dream", "Consolidate memory"), task("subagent", "Review the diff", agent_type="code-reviewer")])
-    s.check("kinds: the message skips housekeeping", seqs(out) == "\x1b]9;simpleterm:state=background subagent: Review the diff\x07",
-            repr(out))
+    s.check("kinds: the message skips housekeeping", seqs(out) == "\x1b]9;simpleterm:state=background subagent: Review the diff\x07"
+            "\x1b]9;simpleterm:state=bg_working subagent: Review the diff\x07", repr(out))
     # The agent wakes from each of these by itself, however long it takes: the list says that it waits, nothing rings
     # (the user's decision, AhMunGa/simple-term#2237).
     s.ctl("/_ctl/reset", {})
@@ -1517,10 +1518,9 @@ def screen_values(seq):
 
 def t_background_screen_values(s):
     """The background pause on the screen (SimpleTerm if/terminal-signals-bg#plugin, #vectors; issue #804). Claude
-    Code 2.1.295+ reports `done` for its own turn through OSC 7501 even while a background shell runs, and drops a
-    hook's OSC 7501 from terminalSequence. Where it speaks 7501 itself (claude_speaks_7501)
-    the hook writes the pause as one more OSC 9 value after the old one: bg_working, bg_question when the turn asks,
-    bg_clear in the first output of the next turn; elsewhere the old values only."""
+    Code reports `done` for its own turn through OSC 7501 even while a background shell runs, and drops a
+    hook's OSC 7501 from terminalSequence: the hook writes the pause as one more OSC 9 value after the old one: bg_working, bg_question when the turn asks,
+    bg_clear in the first output of the next turn; in tmux and screen, and where its title writes are off, the old values only."""
     s.setup([(LINK_A, {})])
     st = {"SIMPLETERM": "1"}
     shell = {"id": "bhk40d9z9", "type": "shell", "status": "running",
@@ -1592,13 +1592,11 @@ def t_background_screen_values(s):
     out = prompt("b79")
     s.check("screen: a 0.6.0 pause -> no bg_clear", seqs(out) == "\x1b]9;simpleterm:state=running\x07", repr(out))
 
-    for label, trx, extra in (("2.1.294 (no OSC 7501 of its own)", transcript("2.1.294"), None),
-                              ("inside tmux", tr, {"TMUX": "/tmp/tmux-1/default,1,0"}),
-                              ("inside screen", tr, {"STY": "123.pts-1.host"}),
-                              ("terminal title writes off", tr, {"CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1"}),
-                              ("no transcript", s.tmp / "missing.jsonl", None)):
+    for label, extra in (("inside tmux", {"TMUX": "/tmp/tmux-1/default,1,0"}),
+                         ("inside screen", {"STY": "123.pts-1.host"}),
+                         ("terminal title writes off", {"CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1"})):
         sid = "b75-" + label.split()[0] + label.split()[-1]
-        out = stop(sid, trx, extra)
+        out = stop(sid, tr, extra)
         s.check("screen: none for %s" % label, "bg_" not in seqs(out) and "state=background" in seqs(out), repr(out))
         _, out4, _, _ = s.run("claude", json.dumps({"session_id": sid, "hook_event_name": "Stop",
                                                     "last_assistant_message": "x", "background_tasks": []}),
@@ -1822,7 +1820,7 @@ def t_question_while_background(s):
     q = "The reviewer is still running. Should I also fix the lint warnings meanwhile?"
     out = stop("qb1", q)
     s.check("question while waiting: the badge says waiting, with the question",
-            seqs(out) == "\x1b]9;simpleterm:state=waiting " + q + "\x07", repr(out))
+            seqs(out) == "\x1b]9;simpleterm:state=waiting " + q + "\x07\x1b]9;simpleterm:state=bg_question " + q + "\x07", repr(out))
     rec = wait_for(lambda: ingests(s, "question"), 20)
     s.check("question while waiting: a question event with the message",
             len(rec) == 1 and rec[0]["plain_json"].get("msg") == q, str(ingests(s))[:300])
@@ -1832,7 +1830,7 @@ def t_question_while_background(s):
     s.settle("the hooks' background work")
     s.check("question while waiting: no done and no second question", len(ingests(s)) == 1, str(ingests(s))[:300])
 
-    # Claude Code 2.1.295+: bg_question instead of bg_working; bg_clear at the next turn.
+    # bg_question instead of bg_working; bg_clear at the next turn.
     s.ctl("/_ctl/reset", {})
     tr = cc_transcript(s)
     out = s.run("claude", cc_event("qb2", "Stop", stop_hook_active=False, last_assistant_message=q, background_tasks=[SUBAGENT],
@@ -2502,14 +2500,15 @@ def t_schedules(s):
         s.run("claude", cc_event("sc1", "UserPromptSubmit", prompt="check the deploy", source="schedule_wakeup"), st)
         out = stop("sc1", cron, "Deploy still running (%d)." % i)
         s.check("schedule: iteration %d (source) -> background, scheduled" % i,
-                seqs(out) == "\x1b]9;simpleterm:state=background scheduled: */5 * * * * (+1 more)\x07", repr(out))
+                seqs(out) == "\x1b]9;simpleterm:state=background scheduled: */5 * * * * (+1 more)\x07"
+                "\x1b]9;simpleterm:state=bg_working scheduled: */5 * * * * (+1 more)\x07", repr(out))
     # The prompt alone says it too (no `source`, as 2.1.316).
     s.run("claude", cc_event("sc1", "UserPromptSubmit", prompt="morning report"), st)
     out = stop("sc1", cron, "Report.")
     s.check("schedule: a prompt equal to a schedule's -> background", seqs(out).startswith("\x1b]9;simpleterm:state=background scheduled:"), repr(out))
     s.settle("the hooks' background work")
     s.check("schedule: no event from the scheduled turns", not ingests(s), str(ingests(s))[:300])
-    # Claude Code 2.1.295+: bg_working, with the schedule as its text.
+    # bg_working, with the schedule as its text.
     tr = cc_transcript(s)
     s.run("claude", cc_event("sc2", "UserPromptSubmit", prompt="x", source="loop_wakeup"), st)
     out = stop("sc2", cron[:1], "Check.", extra={"transcript_path": str(tr)})
@@ -2956,7 +2955,8 @@ def t_background_events_and_badges(s):
     out = stop("bev2", [old], last=q)
     out2 = run("bev2", "PostToolUse", tool_name="Read", tool_input={"file_path": "/w/a"}, agent_id="a42a3936ffcdae563")
     s.check("question while waiting: a subagent's tool call keeps the badge waiting",
-            seqs(out) == "\x1b]9;simpleterm:state=waiting " + q + "\x07" and seqs(out2) == "\x1b]9;simpleterm:state=waiting " + q + "\x07",
+            seqs(out) == "\x1b]9;simpleterm:state=waiting " + q + "\x07\x1b]9;simpleterm:state=bg_question " + q + "\x07"
+            and seqs(out2) == "\x1b]9;simpleterm:state=waiting " + q + "\x07",
             repr(out) + repr(out2))
     out3 = stop("bev3", [old], last="The reviewer is still running.")
     out4 = run("bev3", "PostToolUse", tool_name="Read", tool_input={"file_path": "/w/a"}, agent_id="a42a3936ffcdae563")
@@ -2968,7 +2968,7 @@ def t_background_events_and_badges(s):
     s.check("interrupted subagent tool: the wait goes on (background, not idle)",
             seqs(out5).startswith("\x1b]9;simpleterm:state=background subagent: Review the diff"), repr(out5))
     out6 = run("bev3", "PostToolUseFailure", tool_name="Bash", tool_input={"command": "ls"}, is_interrupt=True, error="interrupted")
-    s.check("interrupted main tool: idle", seqs(out6) == "\x1b]9;simpleterm:state=idle\x07", repr(out6))
+    s.check("interrupted main tool: idle", seqs(out6) == "\x1b]9;simpleterm:state=idle\x07\x1b]9;simpleterm:state=bg_clear\x07", repr(out6))
 
 
 def t_small_audit_fixes(s):
@@ -5216,10 +5216,9 @@ def t_v2_usage(s):
         s.check("usage codex: a null limit_id is codex, reached false is not reached",
                 [x["id"] for x in p.get("lims", [])] == ["codex.primary", "codex.secondary"], str(p)[:300])
         # Grok: usage.json of its session (costUsdTicks 10^-10 USD each).
-        # 2.x keeps it in a folder of its own, and counts from 0 there in a session that 1.x began (measured, 2.0.25: no
-        # costUsdTicks in it, though the model's answer gave a cost).
-        def grok_used(folder, tokens, **more):
-            return write(s.home / ".grok" / folder / "gk-1" / "usage.json",
+        # (Measured, 2.0.25: no costUsdTicks in it, though the model's answer gave a cost.)
+        def grok_used(tokens, **more):
+            return write(s.home / ".grok" / "agent-host" / "sessions" / "gk-1" / "usage.json",
                          json.dumps({"sessionId": "gk-1", "session": dict({"inputTokens": tokens, "outputTokens": 93}, **more)}))
 
         def grok_turn(prompt):
@@ -5228,7 +5227,7 @@ def t_v2_usage(s):
             s.run("claude", inp, env)
             u = wait_for(got, 20)
             return json.loads(u[0]).get("cost") if u else None
-        old = grok_used("sessions/%2Fw%2Fgrokproj", 34380, costUsdTicks=303420000)
+        grok_used(34380, costUsdTicks=303420000)
         got = usage()
         inp, env = grok_input("Stop", reason="end_turn", promptId="p1", stopHookActive=False, lastAssistantMessage="Grok done.")
         s.run("claude", inp, env)
@@ -5236,13 +5235,9 @@ def t_v2_usage(s):
         p = json.loads(u[0]) if u else {}
         s.check("usage grok: cost from usage.json, no limits", p.get("cost") == {"usd": 0.030342, "tok_in": 34380, "tok_out": 93, "scope": "session"}
                 and "lims" not in p and "ctx" not in p, str(p)[:300])
-        grok_used("agent-host/sessions", 40000)
+        grok_used(40000)
         c = grok_turn("p2")
-        s.check("usage grok: a session of 1.x that went on in 2.x: the tokens of both, no dollars, as 2.x's are not known",
-                c == {"tok_in": 74380, "tok_out": 186, "scope": "session"}, str(c))
-        unlink_q(old)
-        c = grok_turn("p3")
-        s.check("usage grok 2.x: tokens from its own folder", c == {"tok_in": 40000, "tok_out": 93, "scope": "session"}, str(c))
+        s.check("usage grok: the tokens alone where it wrote no dollars", c == {"tok_in": 40000, "tok_out": 93, "scope": "session"}, str(c))
         s.check("usage: not to the relay", not [r for r in s.records("/v1/ingest") if r["body"]["ev"] == "usage"])
     finally:
         tun.terminate()
@@ -6899,8 +6894,8 @@ def t_wait_ends_alert(s):
     settle("copilot postToolUse")
     end_ok("copilot exit_plan_mode -> postToolUse", rid[0] if rid else None)
 
-    # Sub-agents under their own session id (if/event-v2-turn#sub). Antigravity (own conversationId, record starting with
-    # sender=<parent>): it has no question of its own [measured 1.6.3], so an ask_question is not sent, and nothing is
+    # Sub-agents under their own session id (if/event-v2-turn#sub). Antigravity (own conversationId, and its session's as
+    # rootConversationId): it has no question of its own [measured 1.6.3], so an ask_question is not sent, and nothing is
     # left to end at its next model call and its Stop.
     AP, AS = "f41d4660-7c54-484e-8d2b-51aa2eac1f33", "3013f634-dd4f-45cc-9e16-998a5b47e2b4"
     atx = s.tmp / "asub2" / AS / "transcript_full.jsonl"
@@ -6908,7 +6903,7 @@ def t_wait_ends_alert(s):
     atx.write_text(json.dumps({"step_index": 0, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE", "content":
                                "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-24T14:54:13Z sender=%s priority=MESSAGE_PRIORITY_HIGH content=SUBTASK\n"
                                "</SYSTEM_MESSAGE>" % AP}, separators=(",", ":")) + "\n")
-    asub = {"conversationId": AS, "cwd": "/w/agyproj", "workspacePaths": ["/w/agyproj"], "transcriptPath": str(atx), "modelName": "m"}
+    asub = {"conversationId": AS, "rootConversationId": AP, "cwd": "/w/agyproj", "workspacePaths": ["/w/agyproj"], "transcriptPath": str(atx), "modelName": "m"}
     for agy_end, agy_args in ((dict(asub, hookEventName="PreInvocation", initialNumSteps=2, invocationNum=1, lastUserInput=""), ("PreInvocation",)),
                               (dict(asub, hookEventName="Stop", executionNum=0, terminationReason="NO_TOOL_CALL", fullyIdle=True,
                                     lastUserInput="", continuationActive=False, error=""), ("Stop",))):
@@ -6921,72 +6916,30 @@ def t_wait_ends_alert(s):
         run("agy", agy_end, args=agy_args)
         settle("agy sub-agent " + agy_args[0])
         none_yet("agy sub-agent under its own id: its " + agy_args[0])
-    # Grok: a permission prompt under a sub-agent's own id (before 1.0.104) whose session is not known is not sent.
     GS = "01a2308a-5555-7bf1-a82d-ce9fadd561c7"
     gsub = {"sessionId": GS, "session_id": GS, "cwd": "/w/grokproj", "workspaceRoot": "/w/grokproj", "subagentType": "general-purpose",
             "agentType": "general-purpose"}
-    for gnote in (gsub, dict(gsub, subagentId=GS)):
-        s.setup([relay])
-        run("claude", dict(gnote, hookEventName="notification", hook_event_name="Notification", notificationType="permission_prompt",
-                           message="Permission needed", level="info", timestamp="2026-12-01T08:01:00.0Z"), dict(genv, GROK_HOOK_EVENT="notification"))
-        settle("grok sub-agent permission_prompt")
-        s.check("wait end grok sub-agent of an unknown session: permission_prompt%s is not sent" % (" with subagentId" if "subagentId" in gnote else ""),
-                not ingests(s), str(ingests(s))[:300])
-        run("claude", dict(gsub, subagentId=GS, hookEventName="subagent_stop", hook_event_name="SubagentStop", timestamp="2026-12-01T08:01:09.0Z"),
-            dict(genv, GROK_HOOK_EVENT="subagent_stop"))
-        settle("grok sub-agent SubagentStop")
-        none_yet("grok sub-agent under its own id: its SubagentStop")
-    # Grok 1.0.104: the sub-agent's call comes under its own id, its prompt under the session's, naming no call: its record
-    # says whose it is, and the request has the command and the sub-agent's name. The session's own call after it is its own
+    # Grok: the sub-agent's call comes under its own id, its prompt under the session's, naming no call: the call that began just
+    # before says whose it is, and the request has the command and the sub-agent's name. The session's own call after it is its own
     # again. (A tunnel: no relay link gets a sub-agent's request.)
     s.setup([(relay[0], dict(relay[1], kind="tunnel"))])
-
-    def grecord(sid, *kinds):
-        f = s.tmp / "grokrec" / sid / "events.jsonl"
-        f.parent.mkdir(parents=True, exist_ok=True)
-        (f.parent / "updates.jsonl").touch()
-        with f.open("a") as o:
-            for k in kinds:
-                o.write(json.dumps({"ts": "2026-12-01T08:01:%06.3fZ" % (time.time() % 60), "type": k}, separators=(",", ":")) + "\n")
-        return str(f.parent / "updates.jsonl")
     GP = "01a2308a-7777-7bf1-a82d-ce9fadd561c7"
-    gtop = {"sessionId": GP, "session_id": GP, "cwd": "/w/grokproj", "workspaceRoot": "/w/grokproj", "transcriptPath": grecord(GP, "turn_started")}
+    gtop = {"sessionId": GP, "session_id": GP, "cwd": "/w/grokproj", "workspaceRoot": "/w/grokproj"}
     run("claude", dict(gtop, hookEventName="subagent_start", hook_event_name="SubagentStart", subagentId=GS, subagentType="general-purpose",
                        description="Install\nthe deps", timestamp="2026-12-01T08:01:00.0Z"), dict(genv, GROK_HOOK_EVENT="subagent_start"))
     for who, cmd, stamp in ((gsub, "npm install left-pad", "2026-12-01T08:01:01.0Z"), (gtop, "make", "2026-12-01T08:01:05.0Z")):
-        run("claude", dict(who, hookEventName="pre_tool_use", hook_event_name="PreToolUse", toolName="run_terminal_command", toolUseId="call_1",
-                           toolInput={"command": cmd}, timestamp=stamp), dict(genv, GROK_HOOK_EVENT="pre_tool_use"))
-        grecord(who["sessionId"], "permission_requested")
+        gcall = dict(who, toolName="run_terminal_command", toolUseId="call_" + cmd.split()[0], toolInput={"command": cmd}, timestamp=stamp)
+        run("claude", dict(gcall, hookEventName="pre_tool_use", hook_event_name="PreToolUse"), dict(genv, GROK_HOOK_EVENT="pre_tool_use"))
+        for f in (s.home / ".simpleterm" / "run").glob(GP + ".grokpre*"):
+            os.utime(f, (time.time() + 30,) * 2)  # (just now, however slow this computer is)
         run("claude", dict(gtop, hookEventName="notification", hook_event_name="Notification", notificationType="permission_prompt",
                            message="Tool permission requested", level="info", timestamp=stamp), dict(genv, GROK_HOOK_EVENT="notification"))
-        grecord(who["sessionId"], "permission_resolved")
+        run("claude", dict(gcall, hookEventName="post_tool_use", hook_event_name="PostToolUse"), dict(genv, GROK_HOOK_EVENT="post_tool_use"))
     settle("grok permission_prompts")
     asked = [r.get("plain_json") or {} for r in ingests(s, "question") if not held(r)]
     s.check("grok: a sub-agent's prompt is its session's, with the command and who asks; the session's own has no sub",
             [(a.get("sid"), ((a.get("req") or {}).get("ask") or {}).get("cmd"), (a.get("sub") or {}).get("id"), (a.get("sub") or {}).get("name"))
              for a in asked] == [(GP, "npm install left-pad", GS, "Install the deps"), (GP, "make", None, None)], str(asked)[:600])
-    # Copilot: a sub-agent's permission prompt came under its own sessionId without agentId before 1.0.118. Its start
-    # (subagentStart under the parent, with agentId) names it: it goes as its session's; its agentStop forgets it.
-    CS = "2b8bb664-8b88-426d-a079-519b4e6c0cf0"
-    cnote = dict(cp, sessionId=CS, message="Run command: touch x", title="Permission needed", hook_event_name="Notification",
-                 notification_type="permission_prompt")
-    s.setup([(relay[0], dict(relay[1], kind="tunnel"))])
-    run("copilot", dict(cp, timestamp=1796112940000, agentId=CS, agentName="explore"), cenv, args=("subagentStart",))
-    run("copilot", dict(cnote, timestamp=1796112948386), cenv, args=("notification",))
-    wait_for(lambda: len(ingests(s, "question")) >= 2, 10)  # (a process goes on with it until its end)
-    asked = [r.get("plain_json") or {} for r in ingests(s, "question") if not held(r)]
-    s.check("copilot sub-agent under its own id: its permission_prompt is its session's",
-            [(a.get("sid"), (a.get("sub") or {}).get("id")) for a in asked] == [(cp["sessionId"], CS)], str(asked)[:300])
-    run("copilot", dict(cp, sessionId=CS, agentId=CS, parentAgentId=cp["sessionId"], agentName="explore", timestamp=1796112970000,
-                        stopReason="end_turn"), cenv, args=("agentStop",))
-    settle("copilot sub-agent agentStop")
-    s.check("wait end copilot sub-agent under its own id: its agentStop: the tunnel hears of the end",
-            (asked[0].get("rid") if asked else None, "terminal") in [(res(r).get("rrid"), res(r).get("out")) for r in ends()] and len(ends()) == 2,
-            str([res(r) for r in ends()])[:300])
-    run("copilot", dict(cnote, timestamp=1796112980000), cenv, args=("notification",))
-    settle("copilot permission_prompt once the id is no sub-agent's")
-    s.check("wait end copilot: an id that is no sub-agent's any more asks as a session", bool(ingests(s)), s.log_text()[-300:])
-
     # Grok: a cancel report that comes after the next prompt (PR #29 review L1) ends nothing of the new turn.
     s.setup([relay])
     gp = dict(g, sessionId="01a2308a-6666-7bf1-a82d-ce9fadd561c7", session_id="01a2308a-6666-7bf1-a82d-ce9fadd561c7")
@@ -8769,13 +8722,13 @@ def t_sub_sessions(s):
         step(tsub, 1, "PLANNER_RESPONSE", content="SUB-DONE counted one two three.")
 
         def pre(sid, n, steps0, last, path):
-            j = {"conversationId": sid, "workspacePaths": ["/w/agyproj"], "transcriptPath": str(path), "modelName": "m",
+            j = {"conversationId": sid, "rootConversationId": P, "workspacePaths": ["/w/agyproj"], "transcriptPath": str(path), "modelName": "m",
                  "artifactDirectoryPath": "/x/art", "hookEventName": "PreInvocation", "invocationNum": n,
                  "initialNumSteps": steps0, "lastUserInput": last}
             return json.dumps(j)
 
         def stop_(sid, idle, last, path):
-            return agy_stop(conversationId=sid, transcriptPath=str(path), executionNum=0, fullyIdle=idle, lastUserInput=last,
+            return agy_stop(conversationId=sid, rootConversationId=P, transcriptPath=str(path), executionNum=0, fullyIdle=idle, lastUserInput=last,
                             continuationActive=False, error="", hookEventName="Stop")
 
         t0 = time.time()
@@ -9419,15 +9372,19 @@ class SubAgy(SubAgent):
         shutil.rmtree(self.dir / "screens")  # (its pane is gone)
 
 
-class SubGrok1(SubAgent):
-    """Grok Build 1.0.104: the prompt's notification names the session alone and no call; events.jsonl of whoever asks says when the prompt
-    came up and when it was answered."""
-    name = "grok 1"
+class SubGrok(SubAgent):
+    """Grok Build 2.0.25: the prompt's notification names the session alone and no call. The asking call's own hook comes just before it, and
+    that call's end or its turn's (StopCancelled, at a refusal) is all that tells of the answer."""
+    name = "grok"
+    sees_allowed = False
     subs = ("01a2308a-5555-7bf1-a82d-ce9fadd561c7", "01a2308a-6666-7bf1-a82d-ce9fadd561c7")
     top = "01a2308a-7777-7bf1-a82d-ce9fadd561c7"
 
     def path(self, sid):
-        return str(self.dir / sid / "updates.jsonl")
+        f = self.dir / "agent-transcripts" / self.top / (("subagents/%s/" % sid if sid != self.top else "") + sid + ".jsonl")
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.touch()
+        return str(f)
 
     def h(self, who, event, snake, **kw):
         self.k = getattr(self, "k", 0) + 1
@@ -9436,18 +9393,7 @@ class SubGrok1(SubAgent):
              "timestamp": "2026-12-01T08:%02d:%02d.0Z" % divmod(self.k, 60), "transcriptPath": self.path(sid)}
         self.hook(dict(d, **(dict(kw, subagentType="general-purpose") if who else kw)), agent="grok", GROK_HOOK_EVENT=snake)
 
-    def event(self, who, **kw):
-        f = self.dir / (who or self.top) / "events.jsonl"
-        f.parent.mkdir(parents=True, exist_ok=True)
-        (f.parent / "updates.jsonl").touch()
-        with f.open("a") as o:
-            o.write(json.dumps(dict({"ts": time.strftime("%Y-%m-%dT%H:%M:%S.", time.gmtime()) + "%03dZ" % (time.time() * 1000 % 1000)}, **kw), separators=(",", ":")) + "\n")
-
-    def began(self):
-        self.event(None, type="turn_started")
-
     def sub(self, who):
-        self.event(who, type="turn_started")
         self.h(None, "SubagentStart", "subagent_start", subagentId=who, subagentType="general-purpose", description="bg")
 
     def tool(self, who, event, snake):
@@ -9455,7 +9401,6 @@ class SubGrok1(SubAgent):
 
     def asks(self, who, cmd):
         self.tool(who, "PreToolUse", "pre_tool_use")
-        self.event(who, type="permission_requested", tool_name="run_terminal_command")
         self.h(None, "Notification", "notification", notificationType="permission_prompt", message="Tool permission requested", level="info")
 
     def works(self, who, cmd):
@@ -9463,7 +9408,8 @@ class SubGrok1(SubAgent):
         self.tool(who, "PreToolUse", "pre_tool_use")
 
     def answered(self, who, yes):
-        self.event(who, type="permission_resolved", tool_name="run_terminal_command", decision="allow" if yes else "deny")
+        if not yes:
+            self.h(who, "StopCancelled", "stop_cancelled", promptId="r%d" % self.n, reason="permission_rejected")
 
     def ran(self, who):
         self.tool(who, "PostToolUse", "post_tool_use")
@@ -9476,26 +9422,6 @@ class SubGrok1(SubAgent):
 
     def prompt(self):
         self.h(None, "UserPromptSubmit", "user_prompt_submit", promptId="q%d" % self.n, prompt="and now?")
-
-
-class SubGrok(SubGrok1):
-    """Grok Build 2.0.25: no such record. The asking call's own hook comes just before the notification, and that call's end or its turn's
-    (StopCancelled, at a refusal) is all that tells of the answer."""
-    name = "grok"
-    sees_allowed = False
-
-    def path(self, sid):
-        f = self.dir / "agent-transcripts" / self.top / (("subagents/%s/" % sid if sid != self.top else "") + sid + ".jsonl")
-        f.parent.mkdir(parents=True, exist_ok=True)
-        f.touch()
-        return str(f)
-
-    def event(self, who, **kw):
-        pass
-
-    def answered(self, who, yes):
-        if not yes:
-            self.h(who, "StopCancelled", "stop_cancelled", promptId="r%d" % self.n, reason="permission_rejected")
 
 
 class SubCopilot(SubAgent):
@@ -10028,6 +9954,58 @@ def t_card_done(s):
         tun.wait(5)
 
 
+def t_card_done_at_once(s):
+    """done_delay=0: a done goes at once, but after a turn in which the sandbox or auto mode stopped a call: its card comes up as the last
+    Stop hook has ended, and rings alone (AhMunGa/simple-term#2311)."""
+    if IS_WIN:
+        return
+    tun, tctl = s.spawn_mock()
+    s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url})], conf={"done_delay": 0})
+    tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, unknown_error="unknown")}})
+    a = SubClaude(s)
+    evs = lambda ev: [r["plain_json"] for r in ingests(s, ev, ctl=tctl)]
+    denied, kept = {"toolDenialKind": "automode-blocked"}, {"sandboxViolations": [{"kind": "network", "host": "example.com", "port": 443}]}
+    try:
+        for n, (name, mark, who, card, want) in enumerate((
+                ("the sandbox kept one from the network", kept, None, True, (0, 1)), ("auto mode stopped one", denied, None, True, (0, 1)),
+                ("a sub-agent's was stopped", kept, a.subs[0], True, (0, 1)), ("one was stopped, and no card comes", denied, None, False, (1, 0)),
+                ("one failed by itself", {}, None, False, (1, 0)))):
+            tctl("/_ctl/reset", {})
+            shutil.rmtree(a.dir / "win-1", ignore_errors=True)
+            pid, at = "p%d" % n, lambda k: "2026-12-28T04:%02d:%02d.000Z" % (n, k)
+            main = {"isSidechain": False, "promptId": pid}
+            call = dict({"isSidechain": bool(who), "promptId": pid}, **({"agentId": who} if who else {}))
+            write(a.dir / "win-1.jsonl", json.dumps(dict(main, type="user", turnOrigin="human", timestamp=at(0), message={"role": "user", "content": "go"}),
+                                                    separators=(",", ":")) + "\n")
+            f = a.dir / "win-1" / "subagents" / ("agent-%s.jsonl" % who) if who else a.dir / "win-1.jsonl"
+            f.parent.mkdir(parents=True, exist_ok=True)
+            with f.open("a") as o:
+                for l in (dict(call, type="assistant", timestamp=at(1), message={"content": [
+                              {"type": "tool_use", "id": "toolu_c%d" % n, "name": "Bash", "input": {"command": "curl https://example.com"}}]}),
+                          dict(call, type="user", timestamp=at(2), message={"role": "user", "content": [
+                              {"type": "tool_result", "tool_use_id": "toolu_c%d" % n, "is_error": True, "content": "Exit code 56"}]}, **mark)):
+                    o.write(json.dumps(l, separators=(",", ":")) + "\n")
+            a.state("busy")
+            a.event("UserPromptSubmit", prompt="go", source="user", prompt_id=pid)
+            a.event("Stop", stop_hook_active=False, last_assistant_message="It is blocked.", background_tasks=[], session_crons=[], prompt_id=pid)
+            pend = (s.home / ".simpleterm" / "run" / "win-1.pend").exists()
+            s.check("done at once: %s, the done %s" % (name, "waits" if mark else "does not wait"), pend == bool(mark), "")
+            a.state("idle", takesClicks=True) if card else a.state("idle")
+            if card:
+                time.sleep(4)  # (the notice of a card comes seconds after it)
+                a.event("Notification", notification_type="permission_prompt", message="A sandboxed command needs network access", prompt_id=pid)
+            s.check("done at once: %s, it is told" % name, bool(wait_for(lambda: evs("question") or evs("done"), 15)), "")
+            time.sleep(4 if mark else 1)
+            s.check("done at once: %s, one alarm" % name, (len(evs("done")), len(evs("question"))) == want, str((evs("done"), evs("question"))))
+            a.state("idle")
+            time.sleep(2)
+    finally:
+        a.quit()
+        s.settle("the card's sends")
+        tun.terminate()
+        tun.wait(5)
+
+
 def t_stop_records(s):
     """Ctrl+C in Copilot CLI and Esc in Antigravity CLI: no hook tells of either, the agent's record does at once. The session is
     at rest, once; a sub-agent's stop, a step that failed and what stands there from the turn before end nothing."""
@@ -10133,10 +10111,6 @@ def t_sub_agy(s):
 
 def t_sub_grok(s):
     sub_suite(s, SubGrok, sub_grok_starts)
-
-
-def t_sub_grok_1(s):
-    sub_suite(s, SubGrok1)
 
 
 def t_sub_copilot(s):
@@ -10905,11 +10879,10 @@ def t_v2_opencode_js(s):
 
 
 def t_opencode_schedule(s):
-    """OpenCode 2.2.3+ schedules (flag `schedules`; SimpleTerm if/hook-events-scheduled#scheduled-end, if/hook-events-turn#turn-end).
-    The events are those 2.2.7 sent with a model stub (2026-11-16): a schedule's prompt is a user
-    inbox item with payload.metadata.schedule, a person's one without it, a background shell's report a synthetic item
-    naming the shell. A scheduled turn rests while schedule_list has an active schedule, its last one is a done with by
-    schedule to the tunnels only; a schedule's prompt inside a person's turn leaves it the person's; the report of a shell
+    """Who started a turn of OpenCode (SimpleTerm if/hook-events-scheduled#scheduled-end, if/hook-events-turn#turn-end): an automation's
+    prompt is a user inbox item with payload.metadata.automation, a person's one without it, a background shell's report a synthetic
+    item naming the shell. A scheduled turn rests while an automation to this session is active, its last one is a done with by
+    schedule to the tunnels only; an automation's prompt inside a person's turn leaves it the person's; the report of a shell
     a scheduled turn started is the schedule's."""
     if not NODE or IS_WIN:
         return
@@ -10924,7 +10897,7 @@ def t_opencode_schedule(s):
             return {"event": {"id": "evt_%d" % n[0], "type": typ, "location": {"directory": d}, "data": data}}
 
         sid = "ses_s"
-        sch = "sch_1e29c1c1c001LYyOwyXTrzGqiq"
+        sch = "aut_1e29c1c1c001LYyOwyXTrzGqiq"
 
         def human(inbox):
             return [ev("session.inbox.enqueued", sessionID=sid, inboxID=inbox,
@@ -10933,8 +10906,8 @@ def t_opencode_schedule(s):
         def scheduled(run):
             inbox = "msg_%s_%d" % (sch, run)
             return [ev("session.inbox.enqueued", sessionID=sid, inboxID=inbox,
-                       item={"type": "user", "payload": {"text": "say tick", "metadata": {"schedule": {
-                           "id": sch, "name": "twice", "run": run, "dueAt": 1794803274060, "late": False, "check": {}}}},
+                       item={"type": "user", "payload": {"text": "say tick", "metadata": {"automation": {
+                           "id": sch, "name": "twice", "run": run, "dueAt": 1794803274060, "late": False}}},
                            "delivery": "steer"}),
                     ev("session.execution.started", sessionID=sid),
                     ev("session.inbox.delivered", sessionID=sid, inboxID=inbox)]
@@ -10944,14 +10917,14 @@ def t_opencode_schedule(s):
                                 ev("session.inbox.delivered", sessionID=sid, inboxID=start[0]["event"]["data"]["inboxID"])]
 
         def info(status, left):
-            return [{"id": sch, "sessionID": sid, "name": "twice", "when": {"type": "every", "every": "15 seconds"},
-                     "action": {"type": "prompt", "prompt": "say tick"}, "status": status, "remainingRuns": left}]
+            return [{"id": sch, "name": "twice", "trigger": {"type": "every", "every": "15 seconds"}, "runCount": 2 - left,
+                     "action": {"type": "prompt", "prompt": "say tick", "to": {"session": sid}}, "status": status}]
 
         def run(steps, sched, instances=None):
             s.ctl("/_ctl/reset", {})
             tctl("/_ctl/reset", {})
             tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T)}})
-            sc = {"directory": d, "sessions": {sid: {"title": "Ticks"}}, "schedules": {sid: sched}, "steps": steps, "wait": 3000}
+            sc = {"directory": d, "sessions": {sid: {"title": "Ticks"}}, "automations": sched, "steps": steps, "wait": 3000}
             if instances:
                 sc["instances"] = instances
             return node_plugin(s, "v2", sc)
@@ -10970,7 +10943,7 @@ def t_opencode_schedule(s):
         calls = run(turn(human("msg_1e29c1412001eEc8auhRq89EUd")) + [succeeded], info("active", 2))
         s.check("opencode schedule: the person's turn -> done (by user)",
                 by(wait_for(lambda: ingests(s, "done"), 20)) == ["user"], str(ingests(s))[:300])
-        s.check("opencode schedule: a person's turn does not ask schedule_list", not [c for c in calls if "schedule_list" in c],
+        s.check("opencode schedule: a person's turn does not ask for the automations", not [c for c in calls if "tool" in c],
                 str(calls)[:300])
         # Run 1 of 2: a schedule is left -> state scheduled, no done.
         run(scheduled(1) + [ev("session.execution.succeeded", sessionID=sid)], info("active", 1))
@@ -10991,9 +10964,9 @@ def t_opencode_schedule(s):
              ev("session.execution.succeeded", sessionID=sid)], [])
         dn = wait_for(lambda: tunnel("done"), 10)
         s.settle("the plugin's hooks' background work")
-        s.check("opencode schedule: a delivered msg_sch_ id alone -> the schedule's turn",
+        s.check("opencode schedule: a delivered msg_aut_ id alone -> the schedule's turn",
                 by(dn) == ["schedule"] and not ingests(s, "done"), str(dn)[:300] + str(ingests(s))[:300])
-        # No session.inbox.delivered (every 2.2.7 run had one, nothing promises it): an item enqueued while the session
+        # No session.inbox.delivered (nothing promises it): an item enqueued while the session
         # was idle is the execution's that starts next, so the last run stays quiet (AhMunGa/simple-term#469) ...
         run(scheduled(2)[:2] + [ev("session.execution.succeeded", sessionID=sid)], info("done", 0))
         dn = wait_for(lambda: tunnel("done"), 10)
@@ -11015,7 +10988,7 @@ def t_opencode_schedule(s):
                 by(dn) == ["schedule"] and not ingests(s, "done"), str(dn)[:300] + str(ingests(s))[:300])
         steps = turn(human("msg_1e29c1412001cccccccccccccccc"))
         steps += [ev("session.inbox.enqueued", sessionID=sid, inboxID="msg_%s_1" % sch,
-                     item={"type": "user", "payload": {"text": "say tick", "metadata": {"schedule": {"id": sch, "run": 1}}},
+                     item={"type": "user", "payload": {"text": "say tick", "metadata": {"automation": {"id": sch, "run": 1}}},
                            "delivery": "steer"}),
                   ev("session.inbox.delivered", sessionID=sid, inboxID="msg_%s_1" % sch), succeeded]
         run(steps, info("active", 1), two)
@@ -11024,7 +10997,7 @@ def t_opencode_schedule(s):
         # A schedule's prompt that comes during a person's turn joins it: the person's done.
         steps = turn(human("msg_1e29c1412001aaaaaaaaaaaaaaaa"))
         steps += [ev("session.inbox.enqueued", sessionID=sid, inboxID="msg_%s_1" % sch,
-                     item={"type": "user", "payload": {"text": "say tick", "metadata": {"schedule": {"id": sch, "run": 1}}},
+                     item={"type": "user", "payload": {"text": "say tick", "metadata": {"automation": {"id": sch, "run": 1}}},
                            "delivery": "steer"}),
                   ev("session.inbox.delivered", sessionID=sid, inboxID="msg_%s_1" % sch), succeeded]
         run(steps, info("done", 0))
@@ -11388,8 +11361,7 @@ def t_opencode_automation(s):
     """OpenCode 2.4 automations (SimpleTerm if/hook-events-scheduled#by-schedule; the events and
     automation_list output of 2.4.1, 2026-11-24): an automation's prompt (payload.metadata.automation, or the inbox id
     msg_aut_<id>_<run> with or without _send) opens a scheduled turn; what is left is read with the automation tool of
-    the namespace automation (not the browser's list), counting only active prompt automations to this session; a
-    build that still has schedule_list reads that one."""
+    the namespace automation (not the browser's list), counting only active prompt automations to this session."""
     if not NODE or IS_WIN:
         return
     d = str(s.tmp)
@@ -11475,16 +11447,6 @@ def t_opencode_automation(s):
             s.settle("the plugin's hooks' background work")
             s.check("opencode automation: a delivered %s id alone -> the automation's turn" % label,
                     dn and (dn[0].get("turn") or {}).get("by") == "schedule" and not ingests(s, "done"), str(dn)[:300])
-        # A build with schedule_list (2.2.3 to 2.3.x) reads it, not the automations.
-        calls = run(run_of(5), left, schedules={sid: [{"id": "sch_1", "sessionID": sid, "name": "s", "when": {"type": "every",
-                                                                                                         "every": "15 seconds"},
-                                                       "action": {"type": "prompt", "prompt": "tick"}, "status": "active"}]})
-        st = wait_for(scheduled, 10)
-        s.settle("the plugin's hooks' background work")
-        s.check("opencode automation: schedule_list first when the build has it",
-                [c for c in calls if "schedule_list" in c] and not [c for c in calls if "tool" in c]
-                and [c.get("sched") for c in (((st[0].get("turn") or {}).get("crons") or []) if st else [])] == ["every 15 seconds"],
-                str(calls)[:400] + str(st)[:300])
     finally:
         tun.terminate()
         tun.wait(5)
@@ -13812,7 +13774,7 @@ def t_usage_read(s):
     day = s.home / ".codex" / "sessions" / "2026" / "12" / "09"
     ro = write(day / "rollout-2026-12-09T00-00-00-x.jsonl", re.sub(r'"resets_at": ?\d+', '"resets_at":%d' % (now + 9000), codex_token_line(ts=iso)) + "\n")
     tr = write(s.home / ".claude" / "projects" / "p" / "cc-open.jsonl", claude_line() + "\n")
-    write(s.home / "grok2" / "sessions" / "w" / "gk-open" / "usage.json",
+    write(s.home / "grok2" / "agent-host" / "sessions" / "gk-open" / "usage.json",
           json.dumps({"session": {"inputTokens": 34380, "outputTokens": 93, "costUsdTicks": 303420000}}))
 
     def rec(app, sid, age=0, ended=False, **kw):
@@ -15359,7 +15321,7 @@ TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t
          t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
          t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_agy_window, t_plan_approved, t_v2_link_waits, t_v2_window, t_v2_not_sent,
-         t_v2_state, t_v2_state_turns, t_sub_sessions, t_sub_claude, t_claude_untold, t_card_done, t_done_waits, t_stop_records, t_sub_codex, t_sub_opencode, t_sub_agy, t_sub_grok, t_sub_grok_1, t_sub_copilot, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
+         t_v2_state, t_v2_state_turns, t_sub_sessions, t_sub_claude, t_claude_untold, t_card_done, t_card_done_at_once, t_done_waits, t_stop_records, t_sub_codex, t_sub_opencode, t_sub_agy, t_sub_grok, t_sub_copilot, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
          t_v2_versions, t_v2_claude_question_once, t_alerts_vectors, t_alerts_file, t_alerts_relay, t_relay_cost,
          t_ask_remote, t_ask_devices, t_ask_choices, t_ask_timeout, t_ask_signal, t_ask_unreachable, t_ask_args, t_ask_tty,
          t_notify_strict, t_notify_stdin, t_ask_option, t_opencode_interrupt,

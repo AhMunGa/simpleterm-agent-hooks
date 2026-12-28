@@ -30,7 +30,7 @@ it, and it ends by itself.
 | Codex | permission, plan, done, sign-in | allow, deny, deny with a reason: in the connected app, or from another device when no app is connected (Codex hides its prompt while a hook waits, up to 60 s) | Codex sends OSC 7501 itself | context, limits (the rollout and [asking Codex](#asking-the-agent-for-its-limits)), plan |
 | GitHub Copilot CLI | permission and question (alerts), plan, done, error, sign-in | not yet: its permission hook also runs for calls that never prompt, so it is not used until those can be told apart | no | premium requests, chat and completions quota (from its session events and its own cache) |
 | Antigravity CLI (`agy`) | question, plan, done, error, sign-in; commands, file writes and edits, reads outside the workspace, MCP calls in tmux, herdr and Zellij, or with `agy_wait` | opt-in (`agy_wait`, only while the app is not connected): allow, deny, deny with a reason, approve a plan | agy sends OSC 7501 itself | limits by [asking agy](#asking-the-agent-for-its-limits) (1.5.22 and later) |
-| Grok Build | permission, question and plan (alerts), idle question, done, error, sign-in | no: a Grok hook can block but not approve | no | session tokens (1.x: and their cost) |
+| Grok Build | permission, question and plan (alerts), idle question, done, error, sign-in | no: a Grok hook can block but not approve | no | session tokens |
 | OpenCode 2.x | permission, question (input form, alert), done, error, sign-in | allow, always (the pattern), deny, deny with a reason; device or terminal, first answer wins | the TUI sends OSC 7501 itself | no |
 
 "Alert only" means the device shows that the agent is waiting; you answer in the terminal.
@@ -139,7 +139,7 @@ program is missing, fails or crashes, and Antigravity's `PreToolUse` then answer
   pane. The service then sends a session's alerts and requests with the tab of the TUI that shows it, and keeps a
   record for resuming a session that a SimpleTerm tab shows. A session that runs in another tab of the TUI is
   marked so that the app does not move the row to it, and a session that several TUIs show at once is sent
-  without a tab. OpenCode 2.4 automations count as scheduled turns, as the schedules of 2.2 and 2.3 did. abduco and
+  without a tab. Its automations count as scheduled turns. abduco and
   dtach are not detected for OpenCode 2.x.
 
 #### Antigravity CLI (`agy`)
@@ -308,12 +308,12 @@ before, so the next turn's `running` always arrives; a state still waiting for i
 dropped then, so that it does not arrive after the turn's end. `sub_start` and `sub_stop` go each
 time, at once.
 
-**Background work is not done.** Claude Code (2.1.145+), Grok Build and OpenCode end a turn while a
+**Background work is not done.** Claude Code, Grok Build and OpenCode end a turn while a
 shell, subagent or monitor started in the background still runs, and take the turn up again when
 it reports back (OpenCode: `shell.created`/`shell.exited`, sent as `background_tasks`, and
 running child sessions). Such a `Stop` lists that work (`background_tasks`, Grok `backgroundTasks`), so the
 hook sends no `done` and no idle question then; the turn the agent takes up later sends `done` as
-usual. The badge says `background`. Claude Code 2.1.295+ also reports its own turns through OSC
+usual. The badge says `background`. Claude Code also reports its own turns through OSC
 7501 and counts only background subagents as working, and it drops a hook's OSC 7501 (it passes
 on only OSC 0, 1, 2, 9, 99, 777 and BEL in `terminalSequence`, and drops the whole field for one
 sequence outside them). So the hook writes the pause as one more OSC 9 value after the badge's:
@@ -321,8 +321,8 @@ sequence outside them). So the hook writes the pause as one more OSC 9 value aft
 the next turn, also when the pause ended without an output meanwhile (the late `done` below) and
 in the new session of `/clear`, `/resume` or `/branch` in the same folder (a mark,
 `~/.simpleterm/run/<session>.bgclr`, says the screen still shows the pause; it is kept 30 days);
-SimpleTerm reads them as a record of the terminal (`simpleterm-bg`). It writes them only when the
-transcript names 2.1.295 or later, outside tmux and screen, and without
+SimpleTerm reads them as a record of the terminal (`simpleterm-bg`). It writes them only
+outside tmux and screen, and without
 `CLAUDE_CODE_DISABLE_TERMINAL_TITLE`.
 Codex's background terminals and subagents do not wake it,
 so its `Stop` is done then; a `/goal` does (Codex starts each next turn itself), so no `done` while
@@ -343,7 +343,7 @@ there):
   `lastAssistantMessage`) ends with a question mark, you get a `question` alert with that text and the
   badge says `waiting`. The last sentence ends with `?` or a full-width `？`; code and table rows are left
   out. The mark alone counts, no word of any language: "tell me if you need more" asks nothing, nor does a
-  question with one more sentence after it. Claude Code 2.1.295+ gets `simpleterm:state=bg_question <the question>` instead of
+  question with one more sentence after it. Claude Code gets `simpleterm:state=bg_question <the question>` instead of
   `bg_working`; the next turn writes `bg_clear`. The idle question 60 s later stays suppressed.
 - **A server is not waited for.** It never ends, so nothing wakes the agent, and the turn is over: `done`,
   ending with `(still running in the background: <task>)`. A command is a server by its state, never by its
@@ -353,7 +353,7 @@ there):
   later, so the first `done` comes about ten seconds late, twenty where the server opens its port after the turn's end;
   at a later turn's end the server is known, and
   `done` goes at once. The processes are found by the file the command's output goes to (Claude Code tells it
-  when the command starts), by the shell's process id (OpenCode 2.x, Grok Build 2.x) or as the agent's own children that lead
+  when the command starts), by the shell's process id (OpenCode, Grok Build) or as the agent's own children that lead
   a group (Antigravity CLI and Copilot CLI, which name no process).
   Linux and macOS only: elsewhere, and for a watcher that holds no port (`tsc --watch`, `tail -f`), the pause goes on until you
   or the agent start the next turn.
@@ -374,7 +374,7 @@ there):
   from the 1.0.70 binary; your prompts carry a UUID).
 - **Loops and schedules are quiet.** While `session_crons` (Grok `sessionCrons`: `/loop`,
   CronCreate, ScheduleWakeup) is set, a turn the schedule started sends no `done` and the badge
-  says `background`, `scheduled: <schedule>` (`+N more`); Claude Code 2.1.295+ gets a `working`
+  says `background`, `scheduled: <schedule>` (`+N more`); Claude Code gets a `working`
   record with that text. A turn you typed still ends with `done`, so does a turn a task's report
   started once none of its work is left, a question still alerts, and an error always does. The
   first `Stop` that finds no schedule left after a turn the schedule started is the `done`: to the
@@ -402,7 +402,9 @@ with `stop_hook_active: true`. Any newer event of the same session within the de
 a prompt, a permission request) cancels the `done`, and a newer `Stop` replaces it, so such a turn
 sends one `done`, for its real end. The badge changes at once; only the alert is late. For
 the other agents the wait would only delay the alert: their default is 0 (at once; set `done_delay` to wait anyway,
-a newer `Stop` then still replaces the first). Only events of the main thread cancel the wait: a
+a newer `Stop` then still replaces the first). With `done_delay=0` a `done` goes at once, but for one: after a turn in
+which Claude Code's sandbox or auto mode stopped a command, whose card comes up only when the last `Stop` hook has
+ended, it waits those 3 seconds, so that the card rings alone and not the `done` as well. Only events of the main thread cancel the wait: a
 subagent's own tool calls (their hook input carries `agent_id`, foreground or background; from the
 binary's schema, not yet captured from a background subagent's `PostToolUse`) carry the
 session id too, but are no sign of the main thread going on, so a `done` that leaves background
@@ -447,15 +449,14 @@ its own:
 | Agent | Whose the prompt is | That it stands, and that it was answered |
 |---|---|---|
 | Claude Code | `agent_id` | its session file says that a prompt stands and since when, not whose: one that came up after the call is the call's. A call made while another's prompt stands is told when a new one comes up, or after a minute: the first may have been allowed and run on. The sub-agent's transcript has the result of a call you refused |
-| Codex (0.177.4, 0.180.0) | `agent_id`; one older than 0.177.4 gives none: its request stays its session's | the hook holds it, then the prompt has it. The sub-agent's rollout says that you refused; a call you allowed there is not to be seen before it ends (after 10 s at most for one that goes on) |
+| Codex (0.177.4, 0.180.0) | `agent_id` | the hook holds it, then the prompt has it. The sub-agent's rollout says that you refused; a call you allowed there is not to be seen before it ends (after 10 s at most for one that goes on) |
 | OpenCode (2.6.7) | the child session | the hook holds it beside the prompt; the plugin tells of every answer |
 | Antigravity CLI (1.6.3) | a conversation that another one started | the pane: a strip with the command above the input. It gives up on a sub-agent's call by itself after 60 s without an answer, and does not run it |
-| Grok Build (1.0.104) | the notification names the session alone; `events.jsonl` of the session and of each sub-agent has the prompt | the same file: `permission_resolved` |
-| Grok Build (2.0.25) | no such file: the sub-agent with a call that began within 1 s before the notification, where it is the only one; else the session | not to be seen before the call or its turn ends, as in Codex |
+| Grok Build (2.0.25) | the notification names the session alone: the sub-agent with a call that began within 1 s before the notification, where it is the only one; else the session | not to be seen before the call or its turn ends, as in Codex |
 | Copilot CLI (1.0.118) | the notification names the session alone; the session's `events.jsonl` has the request, with the sub-agent's id | the same file: `permission.completed` |
 
-In doubt a prompt is the session's own, and alerts as one: where more than one may have asked, where the record of Grok
-Build 1.x or Copilot CLI does not tell within 1.5 s, and until a window stood for half a second. Two sub-agents of Claude Code that ask at the same moment cannot be told apart by its session
+In doubt a prompt is the session's own, and alerts as one: where more than one may have asked, where the record of
+Copilot CLI does not tell within 1.5 s, and until a window stood for half a second. Two sub-agents of Claude Code that ask at the same moment cannot be told apart by its session
 file: a call that your rules allow just then shows in the app as asking until it has run.
 
 **The end of a Copilot CLI session.** Copilot CLI writes no OSC 7501 `clear` when it exits
@@ -535,7 +536,7 @@ Every event carries the v1 fields and the fields of format v2 after them (the nu
   names one: Claude Code's `SessionStart` and `PostModelSwitch` input (the effort an `/effort` set
   for the session, else from `CLAUDE_CODE_EFFORT_LEVEL` or the settings; the session after a `/clear`
   has the model of the one before), Codex's input (the effort from the rollout or `config.toml`),
-  Grok Build's `summary.json` (2.x: `grok-session-effort`), Antigravity CLI's input (`modelName`), otherwise the end of the
+  Grok Build's `grok-session-effort`, Antigravity CLI's input (`modelName`), otherwise the end of the
   agent's own record (Copilot CLI). OpenCode's plugin sends none: the app asks its service.
 - **Which terminal tab** (`tab`, SSH tunnel only, from 0.8.0): the app gives every shell it opens
   a marker in the environment (`LC_SIMPLETERM_TAB`), and the hook says what it can tell from it:
@@ -924,7 +925,7 @@ later `v=`), `not-set-up`, `no-home`, `absent`, `not-a-link`, `symlink`, `dangli
 
 ## OpenCode control (`ctl`)
 
-OpenCode 2.4 and later run every session of a user in one background service on `127.0.0.1`, which keeps
+OpenCode runs every session of a user in one background service on `127.0.0.1`, which keeps
 the session's pending input (its inbox) and its permission requests and question forms. The TUI is a view of it.
 `ctl` lets the SimpleTerm app use that service for the session it shows, in a plain tab, tmux, herdr or Zellij alike:
 send a prompt to steer or to queue, list the queue, drop an item, switch it between steer and queue, stop the
@@ -935,7 +936,7 @@ at once.
   its channel (or after 30 minutes, when the app opens another). There is no service of SimpleTerm's own.
 - The request comes as base64url JSON in `--b64`, so no text reaches the login shell's command line. One JSON
   line answers. Exit 3 (`"reason"`: `no_service`, `disabled`, `not_local`, `unsafe_file`, `unreachable`,
-  `auth`, `version`, `schema`, `session`, `agent`) means there is no such control here: the app goes on through the
+  `auth`, `schema`, `session`, `agent`) means there is no such control here: the app goes on through the
   terminal as before. Exit 4 means the service refused (`gone`: answered or delivered already; `conflict`;
   `invalid`). Once the service may have taken a write (an answer it cannot read, a connection cut after
   the request), the answer is exit 1, never 3, so the app does not type the same text as well.
@@ -945,8 +946,7 @@ at once.
 - A `--standalone` TUI runs its session in a private server, but the session is in the same database, so the
   service would find it too. Each hook run notes which OpenCode process it came from
   (`~/.simpleterm/run/ocsrv.<session>`), and `ctl` leaves a session to the terminal while another live process has it.
-- Only versions 2.4 to 2.x are driven, and only when the service's API document lists every operation `ctl`
-  uses; an answer of another shape also ends in exit 3.
+- The service is driven only when its API document lists every operation `ctl` uses, whatever its version; an answer of another shape also ends in exit 3.
 - `model-list` gives the enabled models of the session's folder with only their id, provider, name, variants and
   status (never a model's settings, such as its API key, nor its headers or body), and the session's own model;
   `model-set` switches it. Both need `model.list` and `session.switchModel` in the API document, and `probe` names
@@ -1069,7 +1069,7 @@ notification.
 | Codex | the last request's tokens (`baseline` 12000, as the Codex TUI counts) | from Codex | primary/secondary windows of each limit id, plan | the session rollout file (with its record's time) and [asking Codex](#asking-the-agent-for-its-limits) |
 | GitHub Copilot CLI | none | none | premium requests, chat and completions (items with a quota; 100 less the remaining percentage, monthly) | the session's `events.jsonl` (the newest model call) and Copilot's `copilot-user-cache.json` (the quota numbers only) |
 | Antigravity CLI | none | none | the windows `agy usage` shows | [asking agy](#asking-the-agent-for-its-limits) |
-| Grok Build | none | none | none; the session's tokens, in 1.x their cost too | the session's `usage.json` (2.x: under `agent-host/sessions/`); the tokens of both where a session went from one to the other |
+| Grok Build | none | none | none; the session's tokens | the session's `usage.json` (under `agent-host/sessions/`) |
 | OpenCode | none | none | none | |
 
 Every window carries where it came from (`src`: `ask`, `file`, `vendor`) and when it was checked (`at`),
@@ -1100,8 +1100,7 @@ hooks one read of a small file. Every ask, and only:
   24 hours after SimpleTerm last looked at this server's usage (`~/.simpleterm/run/usage.active`);
 - once per 5 minutes per agent and settings folder (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`), also when several
   sessions end a turn at once;
-- while asks of that agent version are not stopped (below). Every version and system is asked; for
-  Antigravity from 1.5.22, the first with `agy usage --json`;
+- while asks of that agent version are not stopped (below). Every version and system is asked;
 - while the agent is not about to refresh its sign-in (below).
 
 The answer is kept on the server in `~/.simpleterm` (the cache above) and, while the app is connected,
@@ -1198,7 +1197,7 @@ agy_wait=0        # the same for Antigravity (commands, file writes and edits, r
 usage=1           # 0: send no context or rate limits
 usage_ask=on      # off: never ask an agent for its limits
 codex_goal_check=5 # seconds to wait for a Codex /goal's next turn before sending done
-done_delay=3      # seconds a done waits for a newer event of the session (another Stop hook); 0: at once (default 3 on Claude Code and Grok Build, 0 on the others)
+done_delay=3      # seconds a done waits for a newer event of the session (another Stop hook); 0: at once, but for a turn whose blocked command Claude Code asks about next (default 3 on Claude Code and Grok Build, 0 on the others)
 ask_delay=2       # seconds a Claude Code question from PreToolUse waits for its PermissionRequest (the answerable one)
 relay_cooldown=45 # seconds a session's done (one that asks nothing) or error stays off the relays after one went there; 0: off
 ```

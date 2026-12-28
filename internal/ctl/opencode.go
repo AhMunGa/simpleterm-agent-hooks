@@ -22,14 +22,6 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 )
 
-// The OpenCode versions whose service API ctl speaks: the 2.x line from 2.4 on, where the
-// inbox, the prompt's delivery and form replies are what if/ext-opencode-service names.
-const (
-	minMajor = 2
-	minMinor = 4
-	maxMajor = 2
-)
-
 // callTimeout bounds one request; the service is on this host.
 var callTimeout = 10 * time.Second
 
@@ -111,7 +103,7 @@ func client() *http.Client {
 	}}
 }
 
-// discover finds the service and checks its version (GET /api/info). The failure is a reason
+// discover finds the service, its version and its process (GET /api/info). The failure is a reason
 // for ExitUnavailable, or a result to hand on.
 func discover(ctx context.Context) (*service, result) {
 	if b, missing, _ := readPrivate(filepath.Join(configDir(), "service.json")); !missing && b != nil {
@@ -148,29 +140,8 @@ func discover(ctx context.Context) (*service, result) {
 	if r := s.call(ctx, "GET", "/api/info", nil, &info); r.code != ExitOK {
 		return nil, r
 	}
-	if !supported(info.Version) {
-		return nil, unavailable(Version)
-	}
 	s.version, s.pid = info.Version, info.Pid
 	return s, ok(nil)
-}
-
-// supported: 2.4 or later on the 2.x line. A pre-release counts as its version.
-func supported(v string) bool {
-	v = strings.TrimPrefix(v, "v")
-	if i := strings.IndexAny(v, "-+"); i >= 0 {
-		v = v[:i]
-	}
-	p := strings.Split(v, ".")
-	if len(p) < 2 {
-		return false
-	}
-	major, e1 := strconv.Atoi(p[0])
-	minor, e2 := strconv.Atoi(p[1])
-	if e1 != nil || e2 != nil {
-		return false
-	}
-	return major >= minMajor && major <= maxMajor && (major > minMajor || minor >= minMinor)
 }
 
 // apiError is the service's error body ({"_tag": ..., "kind": ...}).
@@ -551,7 +522,7 @@ func oneShot(cmd string, req Request) result {
 	switch cmd {
 	case "probe":
 		// The service's API document must list every operation ctl uses; a service without the
-		// document is judged by its version and by its answers alone.
+		// document is judged by its answers alone.
 		doc, r := s.document(ctx)
 		if r.code != ExitOK {
 			return r

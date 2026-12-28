@@ -401,34 +401,19 @@ func (r *Report) Merge(o Report) {
 }
 
 // GrokCost is the cost object of a Grok session's usage.json, "" without one: its tokens, and what they
-// cost where that is known. A session that went on from 1.x to 2.x, or back, has two files, and each counts
-// from 0 what was used in its own [measured 1.0.104, 2.0.25: five turns, to and fro]: the numbers are
-// added, and one that a file does not say is not told, for it would be less than was used. 2.x wrote no
-// dollars so far. costUsdTicks are 10^-10 USD each; what is below a micro-dollar is dropped.
+// cost where that is known (it wrote no dollars so far [measured 2.0.25]). costUsdTicks are 10^-10 USD each; what is
+// below a micro-dollar is dropped.
 func GrokCost(home, sid string) string {
-	var parts []map[string]string
-	own, old := grokFiles(home, sid, "usage.json")
-	for _, f := range [...]string{own, old} {
-		if f != "" {
-			parts = append(parts, jsonx.GetMap(grokHead(f), "session.costUsdTicks", "session.inputTokens", "session.outputTokens"))
+	g := jsonx.GetMap(grokHead(grokFile(home, sid, "usage.json")), "session.costUsdTicks", "session.inputTokens", "session.outputTokens")
+	num := func(k string) string {
+		n, err := strconv.ParseUint(g["session."+k], 10, 62)
+		if err != nil {
+			return ""
 		}
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	total := func(k string) string {
-		sum := uint64(0)
-		for _, p := range parts {
-			n, err := strconv.ParseUint(p["session."+k], 10, 62)
-			if err != nil {
-				return ""
-			}
-			sum += n
-		}
-		return strconv.FormatUint(sum, 10)
+		return strconv.FormatUint(n, 10)
 	}
 	var kv []string
-	if t := total("costUsdTicks"); t != "" {
+	if t := num("costUsdTicks"); t != "" {
 		t = strings.TrimLeft(t, "0")
 		t = "0000000" + t[:max(len(t)-4, 0)]
 		usd := strings.TrimLeft(t[:len(t)-6], "0")
@@ -441,7 +426,7 @@ func GrokCost(home, sid string) string {
 		kv = append(kv, "\"usd\":"+usd)
 	}
 	for _, k := range [...][2]string{{"tok_in", "inputTokens"}, {"tok_out", "outputTokens"}} {
-		if v := total(k[1]); v != "" {
+		if v := num(k[1]); v != "" {
 			kv = append(kv, "\""+k[0]+"\":"+v)
 		}
 	}
@@ -452,46 +437,32 @@ func GrokCost(home, sid string) string {
 }
 
 // GrokModel is the model and the effort a Grok session runs on now, JSON-escaped as read: Grok writes
-// both as the session starts and at every /model and /effort, 1.x into its summary.json [measured
-// 1.0.104], 2.x into grok-session-effort, a line each [measured 2.0.25]. Each writes its own again as it
-// goes on with a session of the other, so the one that changed last tells. The effort is "" for a model
-// without one.
+// both as the session starts and at every /model and /effort, into grok-session-effort, a line each [measured 2.0.25].
+// The effort is "" for a model without one.
 func GrokModel(home, sid string) (model, effort string) {
-	own, _ := grokFiles(home, sid, "grok-session-effort")
-	_, old := grokFiles(home, sid, "summary.json")
-	if own != "" && !sys.Newer(old, own) {
-		model, effort, _ = strings.Cut(strings.TrimRight(strings.ReplaceAll(grokHead(own), "\r", ""), "\n"), "\n")
-		if reGrokModel.MatchString(model) {
-			if !reGrokModel.MatchString(effort) {
-				effort = ""
-			}
-			return model, effort
-		}
+	s := grokHead(grokFile(home, sid, "grok-session-effort"))
+	model, effort, _ = strings.Cut(strings.TrimRight(strings.ReplaceAll(s, "\r", ""), "\n"), "\n")
+	if !reGrokModel.MatchString(model) {
+		return "", ""
 	}
-	g := jsonx.GetMap(grokHead(old), "current_model_id", "reasoning_effort")
-	return g["current_model_id"], g["reasoning_effort"]
+	if !reGrokModel.MatchString(effort) {
+		effort = ""
+	}
+	return model, effort
 }
 
-// GrokTitle is the title that Grok 2.x gave a session, JSON-escaped as read: in its meta.json since its
+// GrokTitle is the title that Grok gave a session, JSON-escaped as read: in its meta.json since its
 // first answer, "" before [measured 2.0.25].
 func GrokTitle(home, sid string) string {
-	own, _ := grokFiles(home, sid, "meta.json")
-	return jsonx.GetMap(grokHead(own), "title")["title"]
+	return jsonx.GetMap(grokHead(grokFile(home, sid, "meta.json")), "title")["title"]
 }
 
 // (A model's id is the user's own word for one in config.toml. No byte that JSON escapes.)
 var reGrokModel = regexp.MustCompile(`^[^\x00-\x1f"\\]{1,200}$`)
 
-// grokFiles are where file name of a Grok session is, "" where it is not: own in the folder that 2.x has
-// for each session, old in 1.x's. One that went on from the one to the other has both.
-func grokFiles(home, sid, name string) (own, old string) {
-	if own = filepath.Join(home, "agent-host", "sessions", sid, name); !sys.IsFile(own) {
-		own = ""
-	}
-	if fs, _ := filepath.Glob(filepath.Join(globQuote(home), "sessions", "*", sid, name)); len(fs) > 0 {
-		old = fs[len(fs)-1]
-	}
-	return own, old
+// grokFile is file name in the folder that Grok has for each session.
+func grokFile(home, sid, name string) string {
+	return filepath.Join(home, "agent-host", "sessions", sid, name)
 }
 
 func grokHead(f string) string {
