@@ -256,7 +256,11 @@ func (u *usageLine) claudeWin(model, was string) (sure bool) {
 func (h *Hook) claudeUsage() *usageLine {
 	in := &h.In
 	u := &usageLine{src: "transcript"}
-	model := in.Model
+	model, win := in.Model, in.CtxWin
+	if h.AgentID != "" {
+		// They are the subagent's here; the context is the session's.
+		model, win = "", ""
+	}
 	if n, ok := sys.Uint(in.CtxTok); ok && n > 0 {
 		// SessionStart (resume, fork) and PostModelSwitch say it themselves.
 		u.ctx, u.src = n, "hook"
@@ -270,11 +274,16 @@ func (h *Hook) claudeUsage() *usageLine {
 	f := h.run(h.Sid + ".win")
 	line := sys.Line(f, 1)
 	was := line
-	// They name the model in use: what was known before no longer holds.
-	if h.Ev == evStart || h.Ev == evSwitch {
+	// Another model, or another process: what was known before no longer holds. (After a compaction it does.)
+	anew := h.Ev == evSwitch || (h.Ev == evStart && h.Src != "compact")
+	if anew {
 		was = ""
 	}
 	ok := u.claudeWin(model, was)
+	if n, told := sys.Uint(win); told && n > 0 {
+		// Claude Code says it with a tool's end and a turn's end [measured 2.1.358].
+		u.win, u.est = n, false
+	}
 	now := "- 1"
 	if !u.est {
 		now = itoa(u.win) + " 0"
@@ -284,7 +293,31 @@ func (h *Hook) claudeUsage() *usageLine {
 	if now != line {
 		_ = sys.Write(f, now+"\n")
 	}
+	if !anew {
+		u.compact = h.claudeCompact(h.Sid, u.win)
+	}
 	return u
+}
+
+// claudeCompact is where Claude Code compacts session sid by itself: in tokens, "false" where its user turned that
+// off, "" where it is not known. No hook is told; our mod in Claude Code (plugins/claude/hooks/register.js) writes it
+// with what fills the context, after each turn (SimpleTerm if/context-breakdown). What it wrote before the model was
+// switched or the session resumed (keepModel), or for another window, says nothing of now.
+func (h *Hook) claudeCompact(sid string, win int64) string {
+	f := h.run("context.claude." + sid + ".json")
+	if sys.Newer(h.run(sid+".mdl"), f) {
+		return ""
+	}
+	// (The parts come after these.)
+	s, _ := sys.Head(f, 1024)
+	g := jsonx.GetMap(s, "v", "sid", "win", "compact")
+	if g["v"] != "1" || g["sid"] != sid || g["win"] != itoa(win) {
+		return ""
+	}
+	if n, ok := sys.Uint(g["compact"]); g["compact"] == "false" || (ok && n > 0 && n <= win) {
+		return g["compact"]
+	}
+	return ""
 }
 
 // --- what goes on under a new session id --------------------------------------------------------

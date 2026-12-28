@@ -16,6 +16,7 @@ type usageLine struct {
 	src      string // "" without a context
 	est      bool
 	baseline int64
+	compact  string // where the agent compacts by itself: tokens, "false": it does not, "": not known
 	usage.Report
 }
 
@@ -29,6 +30,9 @@ func (u *usageLine) context() string {
 		js += ",\"baseline\":" + itoa(u.baseline)
 	}
 	js += ",\"src\":\"" + u.src + "\""
+	if u.compact != "" {
+		js += ",\"compact\":" + u.compact
+	}
 	if u.est {
 		js += ",\"est\":true"
 	}

@@ -230,9 +230,9 @@ func (h *Hook) ownWindowOver() {
 // claudeFields are what an event in Claude Code's format has; OpenCode's plugin writes it too.
 const claudeFields = "hook_event_name notification_type tool_name tool_input.command tool_input.file_path tool_input.url " +
 	"tool_input.description tool_input.questions.0.question session_id cwd message last_assistant_message " +
-	"error error_details error_code error_status error_reset transcript_path context_tokens model " +
-	"to_model effort prompt source stop_hook_active is_interrupt agent_id tool_use_id prompt_id " +
-	"permission_mode agent_type agent_name agent_background parent_agent_id reason request_id " +
+	"error error_details error_code error_status error_reset transcript_path context_tokens " +
+	"context_window.context_window_size model to_model effort prompt source stop_hook_active is_interrupt " +
+	"agent_id tool_use_id prompt_id permission_mode agent_type agent_name agent_background parent_agent_id reason request_id " +
 	"parent_session_id message_id title tool_response.backgroundTaskId tool_response.backgroundOutputPath"
 
 func (claude) reads() []string { return strings.Fields(claudeFields) }
@@ -607,6 +607,7 @@ func (claude) usedIn() func(h *Hook, dir, sid, file string) (*usageLine, string)
 		}
 		u := &usageLine{ctx: n, src: "transcript"}
 		u.claudeWin(model, sys.Line(h.run(sidKey(sid)+".win"), 1))
+		u.compact = h.claudeCompact(sidKey(sid), u.win)
 		return u, ""
 	}
 }

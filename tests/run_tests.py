@@ -3398,6 +3398,14 @@ def t_usage_window(s):
     s.check("usage window: a leading zero in CLAUDE_CODE_MAX_CONTEXT_TOKENS is dropped",
             got == U + "ctx=52000 win=200000 src=hook" and isinstance(p, dict) and p["ctx"].get("win") == 200000,
             "%s %s" % (got, rec[0].get("plain") if rec else None))
+    # The size that a turn's end names (2.1.358) is exact, and where it compacts comes from our mod's file (t_claude_context): the
+    # terminal's line has no field for that.
+    write(s.home / ".simpleterm" / "run" / "context.claude.w5.json", '{"v":1,"sid":"w5","used":100010,"win":500000,"compact":367000,"parts":[]}')
+    got = osc("w5", "Stop", small, last_assistant_message="ok", model="claude-sonnet-4-6", context_window={"context_window_size": 500000})
+    rec = wait_for(lambda: [r for r in ingests(s, "usage") if (r.get("plain_json") or {}).get("sid") == "w5"], 20)
+    s.check("usage window: a turn's end names it, exact", got == U + "ctx=100010 win=500000 src=transcript", got)
+    s.check("usage window: where it compacts, to the tunnel", rec and ',"ctx":{"used":100010,"win":500000,"src":"transcript","compact":367000},' in rec[0]["plain"],
+            rec[0].get("plain") if rec else None)
 
 
 def t_usage_claude_big(s):
@@ -11454,6 +11462,158 @@ def t_opencode_automation(s):
         tun.wait(5)
 
 
+def cc_context(tokens=380000, window=1000000, **kw):
+    """What $.session.usage({breakdown: 'summary'}) answers in Claude Code 2.1.358, with texts no field of it has."""
+    cat = lambda i, n, kind="used": {"id": i, "name": i, "tokens": n, "color": "x", "isDeferred": kind == "deferred", "kind": kind}
+    b = {"categories": [cat("system_prompt", 2400), cat("system_tools", 11500), cat("mcp_tools", 900), cat("mcp_instructions", 176),
+                        cat("mcp_tools_deferred", 7001, "deferred"), cat("system_tools_deferred", 7002, "deferred"), cat("custom_agents", 300),
+                        cat("memory_files", 5600), cat("skills", 2100), cat("messages", 327200), cat("autocompact_buffer", 7003, "buffer"),
+                        cat("free_space", 7004, "free")],
+         "totalTokens": 380100, "maxTokens": 400000, "rawMaxTokens": 400000, "autocompactSource": "settings", "percentage": 95, "model": "claude-opus-5-6",
+         "memoryFiles": [{"path": "/home/u/.claude/CLAUDE.md", "type": "User", "tokens": 100}, {"path": "/srv/app/CLAUDE.md", "type": "Project", "tokens": 5500}],
+         "mcpTools": [{"name": "mcp__a__x", "serverName": "a", "tokens": 100, "isLoaded": True}, {"name": "mcp__b__y", "serverName": "b", "tokens": 500, "isLoaded": True},
+                      {"name": "mcp__a__z", "serverName": "a", "tokens": 300, "isLoaded": True}, {"name": "mcp__c__w", "serverName": "c", "tokens": 7005, "isLoaded": False}],
+         "agents": [{"agentType": "reviewer", "source": "userSettings", "tokens": 300}],
+         "skills": {"totalSkills": 2, "includedSkills": 2, "tokens": 2100, "skillFrontmatter": [
+             {"name": "pdf", "source": "plugin", "tokens": 600}, {"name": "docs", "source": "plugin", "tokens": 1500}, {"name": "none", "source": "plugin", "tokens": 0}]},
+         "autoCompactThreshold": 367000, "isAutoCompactEnabled": True, "apiUsage": None,
+         "messageBreakdown": {"toolCallTokens": 13400, "toolResultTokens": 200000, "attachmentTokens": 1, "assistantMessageTokens": 2, "userMessageTokens": 3,
+                              "toolCallsByType": [{"name": "Bash", "callTokens": 12000, "resultTokens": 60000, "input": "SECRET"},
+                                                  {"name": "Read", "callTokens": 1000, "resultTokens": 100000, "output": "SECRET"}]}}
+    b.update(kw)
+    c = {"window": window, "breakdown": {k: v for k, v in b.items() if v is not None}}
+    if tokens is not None:
+        c["tokens"] = tokens
+    return {"startedAt": 1, "context": c, "rateLimits": []}
+
+
+def t_claude_context(s):
+    """Our mod in Claude Code writes what fills the context for the app (SimpleTerm if/context-breakdown): names and sizes, the
+    file whole or not at all, of the session itself alone (node with a fake `$`; skipped without node)."""
+    if not NODE:
+        return
+    js = write(s.tmp / "mod" / "register.mjs", (ROOT / "plugins" / "claude" / "hooks" / "register.js").read_text(encoding="utf-8"))
+    sid, other = "872e63d5-f55f-46fa-93db-a0062d1259fb", "0f2e63d5-f55f-46fa-93db-a0062d1259fb"
+    homes = []
+
+    def mod(*steps, **kw):
+        """Its steps in a home of their own: what each did, and the folder run/ after them."""
+        home = s.tmp / "mod" / ("home%d" % len(homes))
+        homes.append(home)
+        run = home / ".simpleterm" / "run"
+        (run if kw.get("run", True) else home).mkdir(parents=True)
+        env = {"HOME": str(home), "OS": "Windows_NT", "USERPROFILE": str(home)} if IS_WIN else {"HOME": str(home)}
+        steps = [dict(x, env=dict(env, **x["env"])) if "env" in x else x for x in steps]
+        # (By a file: the long lists below are more than a command line of Windows takes.)
+        scenario = write(home.parent / (home.name + ".json"), json.dumps({"env": env, "sid": sid, "usage": cc_context(), "steps": steps}))
+        p = s.proc_run([NODE, str(HERE / "claude_harness.mjs"), str(js), str(scenario)], env=s.env(), timeout=60, cwd=str(s.tmp))
+        try:
+            return json.loads(p.stdout.decode("utf-8").strip().splitlines()[-1]), run
+        except (ValueError, IndexError):
+            return [{"calls": [], "error": (p.stdout + p.stderr).decode("utf-8", "replace")[-600:]}] * len(steps), run
+
+    def files(run):
+        return {f.name: f.read_text(encoding="utf-8") for f in sorted(run.iterdir())} if run.is_dir() else {}
+
+    turn, name = {"event": "session.measure", "input": {"changed": ["context"]}}, "context.claude.%s.json" % sid
+    told = lambda run: json.loads(files(run).get(name, "{}"))
+    part = lambda got, i: ([p for p in got.get("parts", []) if p["id"] == i] or [{}])[0]
+
+    out, run = mod(turn)
+    s.check("claude context: one file, named by the session", list(files(run)) == [name], "%s %s" % (files(run), out))
+    text = files(run).get(name, "{}")
+    want = {"v": 1, "sid": sid, "used": 380000, "win": 1000000, "compact": 367000, "parts": [
+        {"id": "tool_results", "tok": 213400, "items": [["Read", 101000], ["Bash", 72000]]}, {"id": "messages", "tok": 113800},
+        {"id": "mcp", "tok": 1076, "items": [["b", 500], ["a", 400]]}, {"id": "tools", "tok": 11500},
+        {"id": "instructions", "tok": 5600, "items": [["/srv/app/CLAUDE.md", 5500], ["/home/u/.claude/CLAUDE.md", 100]]},
+        {"id": "skills", "tok": 2100, "items": [["docs", 1500], ["pdf", 600]]}, {"id": "subagents", "tok": 300, "items": [["reviewer", 300]]},
+        {"id": "system", "tok": 2400}]}
+    s.check("claude context: each part from its rows, the largest name first", json.loads(text) == want, text)
+    s.check("claude context: nothing that is not in the window, and no text", not re.search(r"\b700[1-5]\b", text) and "SECRET" not in text, text)
+    s.check("claude context: Claude Code goes on with its own event", out[0].get("answer") == "beneath", str(out))
+    names = [c[0] for c in out[0]["calls"]]
+    moved = [c for c in out[0]["calls"] if c[0] in ("fs.write", "fs.rename")]
+    s.check("claude context: written aside, then put in its place in one step", [c[0] for c in moved] == ["fs.write", "fs.rename"]
+            and moved[0][1] == moved[1][1] != moved[1][2] and moved[1][2].endswith("/" + name) and moved[0][1].startswith(moved[1][2]), str(moved)[:600])
+    s.check("claude context: it asks for the estimate alone, which asks no model",
+            [c[1:] for c in out[0]["calls"] if c[0] == "session.usage"] == [[{"breakdown": "summary"}]]
+            and set(names) <= {"env.get", "session.id", "session.usage", "fs.stat", "fs.write", "fs.rename"}, str(names))
+    if not IS_WIN:
+        s.check("claude context: the user's alone", (run / name).exists() and (run / name).stat().st_mode & 0o777 == 0o600)
+
+    # Where SimpleTerm is not set up nothing is made: $.fs.write would make the folder.
+    out, run = mod(turn, run=False)
+    s.check("claude context: no folder, no file and no folder made", not run.parent.exists() and out[0].get("answer") == "beneath"
+            and "fs.write" not in [c[0] for c in out[0]["calls"]], str(out))
+    # A worker of another session, and an ask for the limits, tell nothing.
+    for env in ({"SIMPLETERM_SUBAGENT": "1"}, {"SIMPLETERM_TEAM": "red"}, {"SIMPLETERM_PROBE": "1"}):
+        out, run = mod(dict(turn, env=env))
+        s.check("claude context: nothing with %s" % env, files(run) == {} and out[0].get("answer") == "beneath", "%s %s" % (files(run), out))
+    out, run = mod(dict(turn, env={"SIMPLETERM_SUBAGENT": "0", "SIMPLETERM_TEAM": ""}))
+    s.check("claude context: a session that is no worker", list(files(run)) == [name], str(out))
+
+    # A subagent's work leaves the session's file as it is.
+    start = {"event": "classic.SessionStart", "input": {"session_id": sid, "source": "compact"}}
+    small = cc_context(tokens=9000)
+    out, run = mod(turn, {"event": "session.measure", "input": {"changed": ["context"], "agentId": "a1"}, "usage": small},
+                   dict(start, input=dict(start["input"], agent_id="a1")))
+    s.check("claude context: a subagent's turn and compaction write nothing", told(run).get("used") == 380000
+            and [x["calls"] for x in out[1:]] == [[], []] and [x["waits"] for x in out] == [[], [], []], str(out)[:900])
+
+    # A compaction: measured once it counts, by Claude Code's own estimate until its next answer.
+    empty = cc_context(tokens=None, totalTokens=41000, messageBreakdown=None)
+    out, run = mod(turn, dict(start, after={"usage": empty}))
+    got = told(run)
+    s.check("claude context: after a compaction", got.get("used") == 41000 and out[1].get("waits") == [1000] and out[1].get("answer") == "beneath"
+            and [p["id"] for p in got["parts"]][:2] == ["conversation", "mcp"] and got["parts"][0] == {"id": "conversation", "tok": 327200}, "%s %s" % (got, out[1]))
+    out, run = mod(dict(start, after={"usage": empty, "sid": other}))
+    s.check("claude context: a /clear came before that", files(run) == {} and out[0].get("waits") == [1000], "%s %s" % (files(run), out))
+    for src in ("startup", "resume", "clear"):
+        out, run = mod({"event": "classic.SessionStart", "input": {"session_id": sid, "source": src}})
+        s.check("claude context: nothing at a %s" % src, files(run) == {} and out[0]["calls"] == [] and out[0].get("waits") == [], str(out))
+    out, run = mod(dict(turn, usage=empty))
+    s.check("claude context: no answer yet, nothing told", files(run) == {} and out[0].get("answer") == "beneath", "%s %s" % (files(run), out))
+
+    # What is told of the window and of where it compacts.
+    for what, usage, win, compact in (
+            ("turned off", cc_context(isAutoCompactEnabled=False, autoCompactThreshold=None), 1000000, [False]),
+            ("turned off, a threshold there all the same", cc_context(isAutoCompactEnabled=False), 1000000, [False]),
+            ("not known", cc_context(autoCompactThreshold=None), 1000000, []),
+            ("past the window", cc_context(autoCompactThreshold=1000001), 1000000, []),
+            ("in a smaller window", cc_context(tokens=90000, window=200000, autoCompactThreshold=167000), 200000, [167000])):
+        out, run = mod(dict(turn, usage=usage))
+        got = told(run)
+        s.check("claude context: compact, %s" % what, got.get("win") == win and repr([v for k, v in got.items() if k == "compact"]) == repr(compact), str(got)[:300])
+    for what, usage in (("no breakdown", {"context": {"tokens": 5, "window": 10}}), ("no context", {}), ("no window", cc_context(window=0))):
+        out, run = mod(dict(turn, usage=usage))
+        s.check("claude context: %s, no file" % what, files(run) == {} and out[0].get("answer") == "beneath", str(out)[:300])
+
+    # Long lists: 500 names, 300 characters each, and never more than the app reads.
+    out, run = mod(dict(turn, usage=cc_context(memoryFiles=[{"path": "/p/%d" % k, "tokens": k + 1} for k in range(700)])))
+    items = part(told(run), "instructions").get("items", [])
+    s.check("claude context: 500 names at most, the largest", len(items) == 500 and items[0] == ["/p/699", 700] and items[-1] == ["/p/200", 201], str(items[:2]))
+    wide = (chr(0xE9) + chr(0x4E2D)) * 200
+    out, run = mod(dict(turn, usage=cc_context(memoryFiles=[{"path": "/p/%d/%s" % (k, wide), "tokens": k + 1} for k in range(700)],
+                                               skills={"skillFrontmatter": [{"name": "s%d-%s" % (k, wide), "tokens": k + 1} for k in range(700)]})))
+    n = len(files(run).get(name, "").encode("utf-8"))
+    for i in ("instructions", "skills"):
+        items = part(told(run), i).get("items", [])
+        s.check("claude context: within the 512 KiB the app reads, %s" % i, 0 < n <= 512 * 1024 and len(items) == 50 and items[0][1] == 700
+                and all(len(x[0]) == 300 for x in items), "%d bytes, %d names" % (n, len(items)))
+
+    # What fails leaves the file before it, nothing half made, and Claude Code goes on.
+    for call in ("env.get", "session.id", "session.usage", "fs.stat", "fs.write", "fs.rename"):
+        out, run = mod(turn, dict(turn, usage=small, fail=[call]))
+        s.check("claude context: %s fails" % call, list(files(run)) == [name] and told(run).get("used") == 380000 and out[1].get("answer") == "beneath",
+                "%s %s" % (files(run), out[1]))
+    stuck = dict(turn, fail=["fs.rename", "fs.remove"])
+    out, run = mod(stuck, stuck)
+    s.check("claude context: one new file at most stays where none can be taken away", len(files(run)) == 1 and name not in files(run)
+            and out[1].get("answer") == "beneath", str(list(files(run))))
+    out, run = mod(dict(turn, sid="../../x"), dict(turn, sid="a/b-12345678"))
+    s.check("claude context: a session id that is no name", files(run) == {} and [x.get("answer") for x in out] == ["beneath"] * 2, str(out)[:300])
+
+
 def t_opencode_js(s):
     """The OpenCode plugins themselves (node with fake OpenCode objects; skipped without node)."""
     if not NODE or IS_WIN:
@@ -13974,6 +14134,7 @@ def t_setup(s):
     for p, text in mine.items():
         write(s.home / p, text)
     ours = {".claude/skills/simpleterm/hooks/hooks.json": "claude/hooks/hooks.json", ".claude/skills/simpleterm/.claude-plugin/plugin.json": "claude/.claude-plugin/plugin.json",
+            ".claude/skills/simpleterm/hooks/register.js": "claude/hooks/register.js",
             ".grok/hooks/simpleterm.json": "grok/simpleterm.json", ".copilot/hooks/simpleterm.json": "copilot/simpleterm.json",
             ".gemini/config/plugins/simpleterm-antigravity/hooks.json": "antigravity/hooks.json", ".gemini/config/plugins/simpleterm-antigravity/plugin.json": "antigravity/plugin.json",
             ".config/opencode/plugins/simpleterm/index.js": "opencode/index.js", ".config/opencode/plugins/simpleterm/tui.js": "opencode/tui.js",
@@ -15319,7 +15480,7 @@ def t_watchdog(s):
 TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t_timeout, t_multi_link,
          t_tunnel, t_revoked, t_simpleterm_gating, t_hook_needs, t_local_answer, t_same_second_prompt, t_notifications, t_background_work, t_background_work_kinds, t_teammates, t_background_screen_values, t_background_screen_clear, t_words_ring_nobody, t_question_while_background, t_copilot_session_end, t_usage_ask_deadline, t_servers, t_interrupt, t_notified, t_user_prompt_old_tasks, t_schedules, t_schedule_end, t_done_delay, t_background_events_and_badges, t_small_audit_fixes, t_codex_goal, t_agent_gone, t_run_limit, t_events,
          t_hostile_input, t_log, t_commands, t_command_ended, t_argv, t_release_build, t_versions_rule, t_release_notes, t_changelog_rule, t_release_check, t_ci_gate, t_cli, t_image_preview, t_watch, t_usage_read, t_usage_active, t_usage_vendor, t_setup, t_doctor, t_admin, t_install, t_opencode_sub,
-         t_usage_claude, t_usage_window, t_usage_claude_big, t_usage_claude_huge, t_usage_relay_policy, t_usage_delivery, t_usage_codex, t_notify,
+         t_usage_claude, t_usage_window, t_claude_context, t_usage_claude_big, t_usage_claude_huge, t_usage_relay_policy, t_usage_delivery, t_usage_codex, t_notify,
          t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
          t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_agy_window, t_plan_approved, t_v2_link_waits, t_v2_window, t_v2_not_sent,
