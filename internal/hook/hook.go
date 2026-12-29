@@ -7,6 +7,7 @@ package hook
 
 import (
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -31,9 +32,9 @@ type Hook struct {
 	Start, Now, TS          int64     // seconds: the run's, this step's, the event's
 	Rid                     string
 	RidUsed                 bool
-	Links                   []string // the devices that hear of its events and answer them; a worker has none (refreshLinks)
-	Ears                    []string // the tunnels among them, which hear its state: also a worker's
-	Worker                  bool     // it answers to the session that started it, not to a person (hears)
+	Links                   []string // the devices that hear of its events and answer them; of a worker's only the tunnels
+	Linked                  bool     // a device is linked here, whether or not it hears of this session
+	Worker                  bool     // it answers to the session that started it, not to a person (hears, workerTells)
 
 	// The session: its file-name key, the agent's own id, and what it told.
 	Sid, RawSid, Tid, TPath string
@@ -189,17 +190,12 @@ func inputFile(esc string) string {
 	return ""
 }
 
-// refreshLinks takes the links as they are now. A worker has none, so whatever its hooks do rings no device, asks nobody and
-// waits for no one: all of that goes by Links. Its state alone has another way (sendState), to the apps that are connected.
+// refreshLinks takes the links as they are now. A worker has the tunnels alone: no relay hears of it, so it rings no device.
 func (h *Hook) refreshLinks() {
-	h.Links, h.Ears = links.List(h.linkDir(), h.runDir()), nil
-	for _, f := range h.Links {
-		if tunnelKind(f) {
-			h.Ears = append(h.Ears, f)
-		}
-	}
+	h.Links = links.List(h.linkDir(), h.runDir())
+	h.Linked = len(h.Links) > 0
 	if h.Worker {
-		h.Links = nil
+		h.Links = slices.DeleteFunc(h.Links, func(f string) bool { return !tunnelKind(f) })
 	}
 }
 

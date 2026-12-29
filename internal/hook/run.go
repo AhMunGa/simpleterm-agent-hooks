@@ -258,12 +258,8 @@ func (h *Hook) ask(on basis, kind string, extra ...wire.Param) {
 	h.prep(on, append([]wire.Param{{K: "rkind", V: kind}, {K: "rid", V: h.Rid}}, extra...))
 }
 
-// alert sends the event of this run to every link. A worker's app hears of a request that it waits, and not what it asks.
+// alert sends the event of this run to every link.
 func (h *Hook) alert(ev string) {
-	if h.Worker && ev == "question" {
-		h.sendState("waiting", nil)
-		return
-	}
 	h.send(ev, h.Rid, "all", "", "")
 }
 
@@ -285,6 +281,12 @@ func (h *Hook) idleAlert() {
 	h.turnClose()
 }
 
+// begunSince: the first prompt's hook was quicker than this one, of the session's start: the session does not rest.
+func (h *Hook) begunSince() bool {
+	st, err := sys.Stat(h.run(h.Sid + ".turn"))
+	return err == nil && st.ModTime().After(h.T0)
+}
+
 // sessBegins: a session started or was resumed and rests: its state, with the model it starts on,
 // before any prompt, so the app knows the session (and the one after a /clear) from then on. A
 // compaction starts none, and one can run inside a turn.
@@ -293,8 +295,7 @@ func (h *Hook) sessBegins() {
 	if h.Src == "compact" {
 		return
 	}
-	// The first prompt's hook was quicker than this one: the session does not rest.
-	if st, err := sys.Stat(h.run(h.Sid + ".turn")); err == nil && st.ModTime().After(h.T0) {
+	if h.begunSince() {
 		return
 	}
 	// A turn its last run left open (Esc, then the end) is over.
@@ -392,8 +393,8 @@ func (h *Hook) handle() {
 		}
 	}
 	h.alertEarly()
-	if h.Ev == evStart && h.Src != "compact" && !sys.IsFile(h.doingFile(h.Sid)) {
-		h.noteDoing("idle") // nothing was said in it yet
+	if h.Ev == evStart && h.Src != "compact" && !h.begunSince() {
+		h.noteDoing("idle") // whatever its last run was at when it went
 	}
 	switch h.Ev {
 	case evView, evPrompt, evStart, evEnd:
@@ -449,7 +450,7 @@ func (h *Hook) permission(kind, mode string) {
 
 // sessionOver is what goes with the session, its record first: Codex gives this hook 3 seconds at most.
 func (h *Hook) sessionOver() {
-	for _, e := range [...]string{".ownwin", ".cerr", ".fault", ".schedtasks", ".cronids", ".aw.sent", ".out", ".serve"} {
+	for _, e := range [...]string{".ownwin", ".cerr", ".fault", ".schedtasks", ".cronids", ".aw.sent", ".out", ".serve", ".doing"} {
 		_ = sys.Remove(h.run(h.Sid + e))
 	}
 	h.sessEnd()

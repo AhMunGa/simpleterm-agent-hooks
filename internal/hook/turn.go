@@ -232,6 +232,11 @@ func (h *Hook) turnClose() { h.turnShut("") }
 // one's id is this event's; Grok Build's tools name none, and a turn that a report wakes there has another than the last, with
 // no prompt that tells it [measured 2.0.25].
 func (h *Hook) turnShut(how string) {
+	if how == "open" {
+		h.noteDoing("running")
+	} else {
+		h.noteDoing("idle")
+	}
 	f := h.run(h.Sid + ".turn")
 	if s, err := sys.Head(f, 65536); err == nil {
 		id := sys.LineOf(s, 5)
@@ -434,7 +439,7 @@ func (h *Hook) doneMsg(what string) string {
 // event comes within moments. With done_delay=0 it goes at once, but where the turn left something that the
 // agent asks for only once this hook has ended (asksAfter): then it waits as by default, for one alarm of the two.
 func (h *Hook) doneLater() {
-	if len(h.Links) == 0 {
+	if !h.Linked {
 		return
 	}
 	w := h.doneDelay()

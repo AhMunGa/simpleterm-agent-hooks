@@ -354,16 +354,8 @@ func (h *Hook) offFor(l *links.Link) time.Duration {
 	return min(relayPause-a, relayPause)
 }
 
-// toApps is the scope of an event that says what a session does, and no more: it goes to the apps that are connected (Ears).
-// Everything else goes to Links, which a worker has none of.
-const toApps = "apps"
-
-func (h *Hook) loadLinks(scope string) (tunnels, relays []*links.Link) {
-	files := h.Links
-	if scope == toApps {
-		files = h.Ears
-	}
-	for _, f := range files {
+func (h *Hook) loadLinks() (tunnels, relays []*links.Link) {
+	for _, f := range h.Links {
 		if l := h.loadLink(f); l == nil {
 			continue
 		} else if l.Tunnel {
@@ -375,10 +367,14 @@ func (h *Hook) loadLinks(scope string) (tunnels, relays []*links.Link) {
 	return tunnels, relays
 }
 
-// send hands event ev to the background child (scope all, tunnel or relay, toApps for a state); once a
+// send hands event ev to the background child (scope all, tunnel or relay); once a
 // link took it, text is written to file.
 func (h *Hook) send(ev, rid, scope, file, text string) {
-	if (len(h.Links) == 0 && scope != toApps) || rid == "" {
+	if h.Worker && ev != "state" {
+		h.workerTells(ev)
+		return
+	}
+	if len(h.Links) == 0 || rid == "" {
 		return
 	}
 	// One rid per event: a receiver shows a rid once.
@@ -387,7 +383,7 @@ func (h *Hook) send(ev, rid, scope, file, text string) {
 	}
 	// Decided now, so that the run's later steps read it.
 	var hold holds
-	if scope != "tunnel" && scope != toApps {
+	if scope != "tunnel" {
 		hold = h.holdRelays(ev, rid)
 	}
 	h.later(Job{Kind: "send", Ev: h.newEvent(ev, rid), Scope: scope, Hold: hold, File: file, Text: text})
@@ -412,7 +408,11 @@ func (h *Hook) sendNow(ev string) int {
 // It gives the number of links that took the event (HTTP 200), for a caller that waits for it
 // (sendNow: simpleterm notify --strict).
 func (h *Hook) deliver(j *Job) (took int) {
-	tunnels, relays := h.loadLinks(j.Scope)
+	if h.Worker && j.Ev.Ev != "state" {
+		h.workerTells(j.Ev.Ev)
+		return 0
+	}
+	tunnels, relays := h.loadLinks()
 	var mu sync.Mutex
 	var told []answer
 	if j.Scope != "relay" {
@@ -436,7 +436,7 @@ func (h *Hook) deliver(j *Job) (took int) {
 		}
 	}
 	taken()
-	if j.Scope == "tunnel" || j.Scope == toApps {
+	if j.Scope == "tunnel" {
 		return took
 	}
 	// The relay links, but those the levels keep the event from (holdRelays) and those the route leaves out.
@@ -478,7 +478,7 @@ func testInt(name string, def int64) int64 {
 // error unknown, and not shown:false, to a decision poll of an unknown rid.
 func (h *Hook) tunnelProbe() bool {
 	h.allow(5*time.Second + runLimit)
-	tunnels, _ := h.loadLinks("tunnel")
+	tunnels, _ := h.loadLinks()
 	got := make([]bool, len(tunnels))
 	var wg sync.WaitGroup
 	for k, l := range tunnels {
@@ -512,7 +512,7 @@ const stNotified, stRetry = "notified", "retry"
 // a state that ends a turn (turn: its fields) is followed by whatever state comes
 // next. A subagent's start or stop is an event of its own, and so are notified and retry: sent each time, at once.
 func (h *Hook) sendState(st string, turn []wire.Param) {
-	if len(h.Ears) == 0 {
+	if !h.hasTunnel() {
 		return
 	}
 	file, sub := h.run(h.Sid+".st"), st == "sub_start" || st == "sub_stop" || st == stNotified || st == stRetry
@@ -530,7 +530,7 @@ func (h *Hook) sendState(st string, turn []wire.Param) {
 	h.prep(byForm, append(append(turn[:len(turn):len(turn)], wire.Param{K: "st", V: st}), h.alertParams()...))
 	h.NoMsg = true
 	if sub {
-		h.send("state", rid, toApps, "", "")
+		h.send("state", rid, "tunnel", "", "")
 		return
 	}
 	// Line: the state to compare with (- after a turn's end), its second, its rid (a
@@ -545,7 +545,7 @@ func (h *Hook) sendState(st string, turn []wire.Param) {
 		h.later(Job{Kind: "state", A: []string{rid}})
 		return
 	}
-	h.send("state", rid, toApps, "", "")
+	h.send("state", rid, "tunnel", "", "")
 }
 
 func (h *Hook) lateState(j *Job) {
@@ -553,7 +553,7 @@ func (h *Hook) lateState(j *Job) {
 	if f := strings.Fields(sys.Line(h.run(h.Sid+".st"), 1)); len(f) < 3 || f[2] != j.A[0] {
 		return
 	}
-	h.sendAgain("state", toApps)
+	h.sendAgain("state", "tunnel")
 }
 
 // sendAgain sends event ev from a child, with a new rid and the time it is now, to the links as they are now: the app
@@ -567,7 +567,7 @@ func (h *Hook) sendAgain(ev, scope string) {
 		h.respec()
 	}
 	var hold holds
-	if scope != "tunnel" && scope != toApps {
+	if scope != "tunnel" {
 		hold = h.holdRelays(ev, h.Rid)
 	}
 	h.deliver(&Job{Ev: h.newEvent(ev, h.Rid), Scope: scope, Hold: hold})
@@ -575,16 +575,29 @@ func (h *Hook) sendAgain(ev, scope string) {
 
 // turnEnded: a turn ended without a state event (done, a question, error, auth). The
 // comparison starts over, so the next turn's running goes though it was the last
-// state sent, and a state still waiting for its second is dropped. A worker sends none of those events: its app hears that it
-// rests.
+// state sent, and a state still waiting for its second is dropped: not a worker's, which is what tells of the end (workerTells).
 func (h *Hook) turnEnded() {
-	if h.Worker {
-		h.sendState("idle", []wire.Param{{K: "turn", V: "1"}, {K: "end", V: "idle"}})
-		return
-	}
 	f := h.run(h.Sid + ".st")
 	if w := strings.Fields(sys.Line(f, 1)); len(w) > 1 {
-		_ = sys.Write(f, "- "+w[1]+" -\n")
+		waits := "-"
+		if h.Worker && len(w) > 2 {
+			waits = w[2]
+		}
+		_ = sys.Write(f, "- "+w[1]+" "+waits+"\n")
+	}
+}
+
+// workerTells is what goes out in the place of event ev of a worker, on every path that sends one (send, deliver): its app
+// hears that it waits, or that its turn is over, and nobody is asked or alerted (if/event-v2-turn#subordinate).
+func (h *Hook) workerTells(ev string) {
+	switch asks := h.Spec.S("req.id") != ""; {
+	case ev == "permission", ev == "question" && asks:
+		h.sendState("waiting", nil)
+	case ev == "question" && h.Spec.S("turn.end") == "background":
+		// Its turn ended on a question, beside work that goes on.
+		h.sendState("background", []wire.Param{{K: "turn", V: "1"}, {K: "end", V: "background"}})
+	case ev == "question", ev == "done", ev == "error", ev == "auth":
+		h.sendState("idle", []wire.Param{{K: "turn", V: "1"}, {K: "end", V: "idle"}})
 	}
 }
 

@@ -91,7 +91,7 @@ func (u *usageLine) text(app string) (osc, js string) {
 // agent (usageAsk). It tells whether an event goes to a tunnel.
 func (h *Hook) usageReport() bool {
 	h.UsageSeq = ""
-	if !h.usageOn() {
+	if h.Worker || !h.usageOn() {
 		return false
 	}
 	u, cost := h.agent().used(h)

@@ -182,7 +182,7 @@ func (h *Hook) recordScan(file string, off int64, turn string, cut int64, last b
 // failWatch starts the watch of a record; turn: "" where the record alone names it (opens).
 func (h *Hook) failWatch(file, turn string) {
 	size := sys.Size(file)
-	if len(h.Links) == 0 || size < 0 {
+	if !h.Linked || size < 0 {
 		return
 	}
 	off, id, ok := h.recordStart(file, size)
