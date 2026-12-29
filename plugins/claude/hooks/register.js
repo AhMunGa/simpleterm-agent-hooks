@@ -14,22 +14,17 @@ const LARGEST = 512 * 1024 // bytes the app reads
 const fresh = '.new-' + Math.random().toString(36).slice(2)
 
 export function register(on) {
-  // After each turn of the session itself: a subagent's raises none [measured 2.1.358].
+  // After each turn of the session itself: a subagent's raises none, and a compaction raises none [measured 2.1.358], so
+  // the file says when it was measured (at). (No classic.* event: the policy of a Team or Enterprise organization keeps
+  // those from the plugins a person installs, and Claude Code shows that as an error of ours.)
   on('session.measure', async ($, e, next) => {
     if (e.agentId === undefined) await put($)
     return next(e)
   })
-  // A compaction raises none either, and counts only once its hooks are through [measured 2.1.358]. (session.compact
-  // would hand us the conversation.)
-  on('classic.SessionStart', { source: 'compact' }, async ($, e, next) => {
-    const done = await next(e)
-    if (e.agent_id === undefined) $.clock.after(1000, () => put($, e.session_id))
-    return done
-  })
 }
 
-// put writes the file of the session. compacted: the id of the one that was compacted just now.
-async function put($, compacted) {
+// put writes the file of the session.
+async function put($) {
   try {
     // A worker of another session, or one that only asks for the limits, tells nothing (the program's own rule).
     if ((await $.env.get('SIMPLETERM_SUBAGENT')) === '1' || (await $.env.get('SIMPLETERM_TEAM'))) return
@@ -37,12 +32,14 @@ async function put($, compacted) {
     const windows = (await $.env.get('OS')) === 'Windows_NT'
     const home = windows ? await $.env.get('USERPROFILE') : await $.env.get('HOME')
     const sid = await $.session.id()
-    if (!home || !/^[A-Za-z0-9-]{8,64}$/.test(sid) || (compacted && compacted !== sid)) return
+    if (!home || !/^[A-Za-z0-9-]{8,64}$/.test(sid)) return
     // $.fs.write would make the folder: without it SimpleTerm is not set up here.
     const run = home + '/.simpleterm/run'
     if ((await $.fs.stat(run)).kind !== 'dir') return
+    // (Taken before the sizes are: a compaction in between is then the later one.)
+    const at = Date.now()
     const { context } = await $.session.usage({ breakdown: 'summary' })
-    const text = breakdown(sid, context, compacted !== undefined)
+    const text = breakdown(sid, at, context)
     if (text === undefined) return
     const file = run + '/context.claude.' + sid + '.json'
     try {
@@ -56,19 +53,20 @@ async function put($, compacted) {
   }
 }
 
-// breakdown is the text of the file, undefined where there is nothing to tell. Until the first answer after a
-// compaction Claude Code has no count of the whole, only its estimate: estimated takes that.
-export function breakdown(sid, context, estimated) {
+// breakdown is the text of the file, undefined where there is nothing to tell: before the first answer, and from a
+// compaction to the next one, Claude Code has no count of the whole. at: when it was measured, in milliseconds since 1970
+// by this host's clock.
+export function breakdown(sid, at, context) {
   const b = context?.breakdown
-  const used = size(context?.tokens) || (estimated ? size(b?.totalTokens) : 0)
+  const used = size(context?.tokens)
   // (Not rawMaxTokens: that is the smaller window a user can set for auto-compact.)
   const win = size(context?.window)
   if (!b || !used || !win) return undefined
-  const at = size(b.autoCompactThreshold)
-  const compact = b.isAutoCompactEnabled === false ? false : at && at <= win ? at : undefined
+  const full = size(b.autoCompactThreshold)
+  const compact = b.isAutoCompactEnabled === false ? false : full && full <= win ? full : undefined
   let text
   for (const most of [MOST, 50, 0]) {
-    text = JSON.stringify({ v: 1, sid, used, win, compact, parts: parts(b, most) })
+    text = JSON.stringify({ v: 1, sid, at, used, win, compact, parts: parts(b, most) })
     // (A character is 3 bytes of UTF-8 at most.)
     if (text.length * 3 <= LARGEST) break
   }

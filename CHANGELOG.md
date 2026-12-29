@@ -10,6 +10,11 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
   the section becomes the release's notes (scripts/release-notes.py), and release-binaries.yml refuses a tag without it.
 -->
 
+## Unreleased
+
+- **No more error for our plugin in Claude Code's `/plugin` on Team and Enterprise plans,** whose policy refused one of its hooks.
+- **After a compaction, what fills Claude Code's context is measured when the next turn ends,** and says when that was.
+
 ## 0.21.5 - 2026-12-29
 
 - **The app shows what fills Claude Code's context,** by kind and name: tools, messages, memory files, MCP servers, skills ([README](README.md#what-fills-claude-codes-context)).

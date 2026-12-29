@@ -59,7 +59,7 @@ func TestClaudeWindowTold(t *testing.T) {
 		}
 	}
 	said := func(win, compact string) string {
-		return `{"v":1,"sid":"` + sid + `","used":5010,"win":` + win + `,"compact":` + compact + `,"parts":[{"id":"system","tok":3}]}`
+		return `{"v":1,"sid":"` + sid + `","at":1798500000000,"used":5010,"win":` + win + `,"compact":` + compact + `,"parts":[{"id":"system","tok":3}]}`
 	}
 
 	check("not told", run("UserPromptSubmit", ""), "1000000"+src+est)
@@ -84,11 +84,11 @@ func TestClaudeWindowTold(t *testing.T) {
 	check("turned off", run("Stop", size("500000")), "500000"+src+`,"compact":false`)
 	for what, body := range map[string]string{
 		"of another window": said("200000", "167000"), "past the window": said("500000", "500001"), "none": said("500000", "0"), "a word": said("500000", `"true"`),
-		"not known":             `{"v":1,"sid":"` + sid + `","used":5010,"win":500000,"parts":[]}`,
+		"not known":             `{"v":1,"sid":"` + sid + `","at":1798500000000,"used":5010,"win":500000,"parts":[]}`,
 		"of another session":    strings.Replace(said("500000", "367000"), sid, "0"+sid[1:], 1),
 		"of another form":       strings.Replace(said("500000", "367000"), `"v":1`, `"v":2`, 1),
 		"no JSON":               "{",
-		"in the parts, no more": `{"v":1,"sid":"` + sid + `","used":5010,"win":500000,"parts":[{"compact":367000}]}`,
+		"in the parts, no more": `{"v":1,"sid":"` + sid + `","at":1798500000000,"used":5010,"win":500000,"parts":[{"compact":367000}]}`,
 	} {
 		mod(body)
 		check("compact "+what, run("Stop", size("500000")), "500000"+src)
