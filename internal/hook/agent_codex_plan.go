@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
-	"github.com/AhMunGa/simpleterm-agent-hooks/internal/links"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
@@ -256,7 +255,7 @@ func (h *Hook) planWatch(rid string) {
 			if miss++; seen && miss >= 2 {
 				// The links as they are now: a tunnel made while the picker was open gets the
 				// end too.
-				h.Links = links.List(h.linkDir(), h.runDir())
+				h.refreshLinks()
 				if h.planEnd(byScreen, h.Sid, rid, "terminal") {
 					say("closed")
 				}

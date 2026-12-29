@@ -50,6 +50,9 @@ func costLink(t *testing.T, h *Hook, id, url string, routing, tunnel bool) *link
 		t.Fatal(err)
 	}
 	h.Links = append(h.Links, f)
+	if tunnel {
+		h.Ears = append(h.Ears, f)
+	}
 	l, _ := links.Load(f, h.runDir())
 	if l == nil {
 		t.Fatal("no link")

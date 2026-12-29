@@ -64,6 +64,9 @@ func (h *Hook) level() string {
 func (h *Hook) bells() (out []Bell) {
 	living, had, mine := h.living(), make([]bool, len(h.Al.Lines)), seatName(h.App, h.Al.Sid)
 	for _, s := range living {
+		if s.role == worker {
+			continue // it rings no device, whoever wrote to it
+		}
 		b := Bell{Agent: s.agent, Sid: s.sid, Marker: s.marker, Level: "needs-reply", Spoke: max(s.order(), 0)}
 		if seatName(s.agent, s.sid) == mine && h.Al.Mk != "" {
 			s.pane = h.Al.Mk
@@ -393,7 +396,7 @@ const maxLive = 64
 
 // Live are the sessions known to live here, for simpleterm-hook state: the app shows also those begun
 // in no tab or pane that it reads. <agent> <sid> <waiting, running, idle or -, and +<seconds it has been so>
-// where that is known> <terminal, ssh or -> <marker or ->, and nothing that was said in them. One that ended is not among them (living).
+// where that is known> <terminal, ssh or -> <worker or -> <marker or ->, and nothing that was said in them. One that ended is not among them (living).
 func Live() []string {
 	h := New("notify", "")
 	if h == nil {
@@ -407,15 +410,15 @@ func (h *Hook) live() (w []string) {
 	asks := h.asking()
 	for _, s := range h.living() {
 		if len(w) < maxLive {
-			w = append(w, strings.Join([]string{s.agent, s.sid, h.doing(s, asks), s.began, s.marker}, " "))
+			w = append(w, strings.Join([]string{s.agent, s.sid, h.doing(s, asks), s.began, s.role, s.marker}, " "))
 		}
 	}
 	return w
 }
 
-// doing is what session s does now, "-" where nothing tells. What its agent says goes before a request that no hook ended; its
-// record here says that it rests, where the agent's has no turn that began since: a /goal of Codex starts one with no hook. That
-// one runs is not told by either.
+// doing is what session s does now, "-" where nothing tells. The last word stands: what its agent says for sure goes before a
+// request that no hook ended, and that before its turn. Of the turn the hooks tell the beginning and the end (heardDoing), and
+// the agent's own record what they did not hear: that one was stopped, or began by itself (a /goal of Codex).
 func (h *Hook) doing(s seat, asks map[string]int64) string {
 	name, a := byApp(s.agent)
 	if a == nil {
@@ -423,12 +426,14 @@ func (h *Hook) doing(s seat, asks map[string]int64) string {
 	}
 	st, since := a.doing(h, s.sid, s.pid)
 	if st == "" || st == turnGoes {
-		began := since
-		st, since = "", 0
-		if at := asks[name+"."+sidKey(s.sid)]; at > 0 {
-			st, since = "waiting", at
-		} else if at := h.restsSince(s.agent, s.sid); at > began {
-			st, since = "idle", at
+		goes, began := st == turnGoes, since
+		heard, at := h.heardDoing(s.sid)
+		if asked := asks[name+"."+sidKey(s.sid)]; asked > 0 {
+			st, since = "waiting", asked
+		} else if goes && (heard == "idle" && began >= at || heard == "" && a.keepsTurns()) {
+			st, since = "running", began
+		} else {
+			st, since = heard, at
 		}
 	}
 	if st != "" && since > 0 {
@@ -467,7 +472,7 @@ func (h *Hook) asking() map[string]int64 {
 
 // seat is what this host keeps of a session, in two files that no two events write from what they
 // read: run/live.<its agent's process>, by every hook event (seen, that process, whose it is, where it
-// began and its marker), and run/spoke.<session>, by a prompt alone (at, sign). A process has one file, and the
+// began, its role and its marker), and run/spoke.<session>, by a prompt alone (at, sign). A process has one file, and the
 // conversation it was heard with last (/clear, a new one) is in it, whatever the clock says. A session
 // with no process of its own has one for itself, with the process that serves it, as -<number>, or 0.
 type seat struct {
@@ -478,7 +483,18 @@ type seat struct {
 	sign               tabid.Sign
 	agent, sid, marker string
 	began              string // terminal, ssh, or - for a tab of the app, a multiplexer and what is not known
+	role               string // worker, or -: it answers to the session that started it (Hook.Worker)
 	pane               string // as marker, which of two sessions in one pane only the one heard last keeps; this the last of each agent (lineOf)
+}
+
+// worker is the role of a session that answers to the one that started it (subordinate), as the app is told it.
+const worker = "worker"
+
+func (h *Hook) role() string {
+	if h.Worker {
+		return worker
+	}
+	return "-"
 }
 
 func seatName(agent, sid string) string { return agent + "." + recName(sid) }
@@ -510,11 +526,11 @@ func (h *Hook) living() (out []seat) {
 	var all []seat
 	for _, f := range fs {
 		w := strings.Fields(sys.Line(f, 1))
-		if len(w) < 6 || !isAgentName(w[2]) || !wire.IsID(w[3]) {
+		if len(w) < 7 || !isAgentName(w[2]) || !wire.IsID(w[3]) {
 			continue
 		}
 		seen, _ := sys.Uint(w[0])
-		s := seat{seen: seen, agent: w[2], sid: w[3], began: w[4], marker: strings.Join(w[5:], " ")}
+		s := seat{seen: seen, agent: w[2], sid: w[3], began: w[4], role: w[5], marker: strings.Join(w[6:], " ")}
 		if n, isServer := strings.CutPrefix(w[1], "-"); isServer {
 			v, _ := sys.Uint(n)
 			s.server = int(v)
@@ -530,7 +546,7 @@ func (h *Hook) living() (out []seat) {
 	// Another conversation of its process may have written over what it told a moment ago.
 	if wire.IsID(h.Al.Sid) && h.Ev != evEnd &&
 		!slices.ContainsFunc(all, func(s seat) bool { return seatName(s.agent, s.sid) == own }) {
-		s := seat{seen: h.Now, agent: h.App, sid: h.Al.Sid, began: "-", marker: cmp.Or(h.Al.Mk, "-")}
+		s := seat{seen: h.Now, agent: h.App, sid: h.Al.Sid, began: "-", role: h.role(), marker: cmp.Or(h.Al.Mk, "-")}
 		s.at, s.sign = h.spoken(own)
 		all = append(all, s)
 	}
@@ -731,7 +747,7 @@ func (h *Hook) placeSeen(anew bool) {
 		h.seatsSoon()
 	}
 	at, _ := h.began()
-	_ = sys.Write(f, strings.Join([]string{itoa(h.Now), num, h.App, id, cmp.Or(at, "-"), h.alertMarker()}, " ")+"\n")
+	_ = sys.Write(f, strings.Join([]string{itoa(h.Now), num, h.App, id, cmp.Or(at, "-"), h.role(), h.alertMarker()}, " ")+"\n")
 	// (turnCleanup goes by its time.)
 	now := time.Now()
 	_ = os.Chtimes(h.run("spoke."+name), now, now)

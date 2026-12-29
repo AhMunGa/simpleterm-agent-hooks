@@ -66,6 +66,8 @@ func (grok) handed(h *Hook) string {
 	return "n"
 }
 
+func (grok) keepsTurns() bool { return false }
+
 func (grok) doing(*Hook, string, int) (string, int64) { return "", 0 }
 
 // grokPre is where the call that may ask next is kept: the session's (""), or one for each sub-agent.

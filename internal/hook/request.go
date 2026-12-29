@@ -159,6 +159,9 @@ func has(list []string, v string) bool {
 func (h *Hook) wait(ev, mode string) {
 	if len(h.Links) == 0 {
 		h.keepAlert(h.Rid, h.agent().handed(h))
+		if h.Worker {
+			h.sendState("waiting", nil)
+		}
 		return
 	}
 	limit := h.waitCap()

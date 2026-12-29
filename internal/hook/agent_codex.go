@@ -52,6 +52,8 @@ func (codex) handed(*Hook) string { return "t" }
 
 // doing: a plan of it waits to be confirmed. Else Esc ends a turn, and closes its window, with no hook; the
 // session's rollout says so.
+func (codex) keepsTurns() bool { return true }
+
 func (codex) doing(h *Hook, id string, _ int) (string, int64) {
 	if at := h.planSince(id); at > 0 {
 		return "waiting", at

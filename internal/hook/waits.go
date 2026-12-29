@@ -303,6 +303,16 @@ func (h *Hook) over(on basis, files []string, out string) {
 	if n > 0 {
 		h.log("wait-end out="+out, "n="+strconv.Itoa(n))
 	}
+	switch h.Ev {
+	case evPrompt, evStop, evFail, evCancel, evEnd: // (these say themselves what it does now)
+	default:
+		if n > 0 && h.Worker && h.turnGoesOn() {
+			// Its app heard that it waits (alert, wait), and hears of no request's end.
+			w := h.fork()
+			w.sendState("running", nil)
+			h.adopt(w)
+		}
+	}
 	if len(to) > 0 || due {
 		c.jobs = nil
 		c.later(Job{Kind: "results", To: to})

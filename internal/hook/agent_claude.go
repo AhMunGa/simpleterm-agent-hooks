@@ -43,6 +43,8 @@ func (claude) handed(h *Hook) string {
 
 // doing: its session file, one for each process: busy, idle, or waiting for a person, by whom an open menu
 // of its own (/model) counts too and nobody is asked [measured 2.1.357].
+func (claude) keepsTurns() bool { return false }
+
 func (claude) doing(h *Hook, id string, pid int) (string, int64) {
 	c := *h
 	c.RawSid = id

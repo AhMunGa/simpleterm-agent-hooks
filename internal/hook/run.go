@@ -70,13 +70,19 @@ func Run(agent, mode string, args []string, stdin io.Reader) {
 		return
 	}
 	h.parse()
-	if !h.ours() {
+	who := h.hears()
+	if who != everyone {
 		// A subordinate or nested session still spends the host account's plan limits
 		// and runs with this session's keychain: heal or refresh the account's usage
 		// cache without sending any session identity, state, or alert.
-		h.usageAskAs(true)
-		return
+		c := h.fork()
+		c.usageAskAs(true)
+		h.adopt(c)
+		if who == nobody {
+			return
+		}
 	}
+	h.Worker = who == appsAlone
 	h.refreshLinks()
 	// Where it cannot be made the states still go to the screen.
 	_ = sys.MkPrivate(h.StDir, h.runDir())
@@ -84,31 +90,44 @@ func Run(agent, mode string, args []string, stdin io.Reader) {
 	h.carryOn()
 }
 
-// ours tells whether this run is reported (AhMunGa/simple-term#1590). An agent that another
+// audience is who hears of a session.
+type audience int
+
+const (
+	nobody    audience = iota
+	appsAlone          // the apps that are connected, of what it does; it rings no device and asks nobody (Worker)
+	everyone
+)
+
+// hears tells who hears of this run (AhMunGa/simple-term#1590). An agent that another
 // agent's session started (a command it ran, its MCP server) has that session's environment and
-// terminal, and nobody at a prompt of its own: nothing of it is sent, recorded or waited for. So
-// for a session started as another's worker in a pane or tab of its own (subordinate), where the
-// process table shows no agent above it, but for one whose bell the user switched on (belled). A run of one prompt (claude -p, codex exec, ...) is
+// terminal, and nobody at a prompt of its own: nothing of it is sent, recorded or waited for. A
+// session started as another's worker in a pane or tab of its own (subordinate), where the
+// process table shows no agent above it, is a session there like any other, and its app shows what it does; but it answers to
+// the one that started it, so it rings and asks nobody, unless the user switched its bell on (belled). A run of one prompt
+// (claude -p, codex exec, ...) is
 // reported, but asks nobody: no one answers at its prompt, and a wait would only hold it up. A
 // sub-agent of a session (agent_id) runs in the session's own process and is the session's; so is
 // what it asks, for its window stands on the session's screen (if/event-v2-turn#sub). What the
 // process table cannot tell is reported.
-func (h *Hook) ours() bool {
-	why, asks := "", h.agent().prompts(h)
-	if subordinate() && !h.belled() {
-		why = "subordinate"
-	} else if o := h.look().Origin(); o.Under != "" {
+func (h *Hook) hears() audience {
+	o, asks, sub := origin(h), h.agent().prompts(h), subordinate()
+	why := ""
+	switch {
+	case o.Under != "": // (first: what a worker runs has its environment)
 		why = "nested under=" + o.Under
-	} else if o.Headless && asks != noPrompt {
+	case o.Headless && (asks != noPrompt || sub):
 		why = "headless"
-	} else {
-		return true
+	case sub && !h.belled():
+		return appsAlone
+	default:
+		return everyone
 	}
 	// A request it would have sent.
 	if asks == isPrompt {
 		h.log("skip "+why, h.Event)
 	}
-	return false
+	return nobody
 }
 
 // subordinate tells whether whoever started this session marked it as another session's worker:
@@ -222,6 +241,7 @@ func (h *Hook) keptCall(name string) string {
 
 // sessTurn is the session's record at a turn's start (running, its prompt) or end.
 func (h *Hook) sessTurn(state, prompt string) {
+	h.noteDoing(state)
 	if h.sessFile() == "" {
 		return
 	}
@@ -238,7 +258,14 @@ func (h *Hook) ask(on basis, kind string, extra ...wire.Param) {
 	h.prep(on, append([]wire.Param{{K: "rkind", V: kind}, {K: "rid", V: h.Rid}}, extra...))
 }
 
-func (h *Hook) alert(ev string) { h.send(ev, h.Rid, "all", "", "") }
+// alert sends the event of this run to every link. A worker's app hears of a request that it waits, and not what it asks.
+func (h *Hook) alert(ev string) {
+	if h.Worker && ev == "question" {
+		h.sendState("waiting", nil)
+		return
+	}
+	h.send(ev, h.Rid, "all", "", "")
+}
 
 // turnOpen tells whether the session has a turn that began and whose end no hook told: Esc while
 // the model writes runs none, and a hook can be killed.
@@ -365,6 +392,9 @@ func (h *Hook) handle() {
 		}
 	}
 	h.alertEarly()
+	if h.Ev == evStart && h.Src != "compact" && !sys.IsFile(h.doingFile(h.Sid)) {
+		h.noteDoing("idle") // nothing was said in it yet
+	}
 	switch h.Ev {
 	case evView, evPrompt, evStart, evEnd:
 	default:

@@ -47,6 +47,8 @@ func (agy) ends(h *Hook) ending {
 func (agy) handed(*Hook) string { return "n" }
 
 // doing: Esc cancels its step and with it the turn, and runs no hook [measured 1.6.4].
+func (agy) keepsTurns() bool { return false }
+
 func (agy) doing(h *Hook, id string, _ int) (string, int64) {
 	return recordSays(h.recorded(agy{}.app(), id), []string{`"status":"CANCELED"`}, []string{`"type":"USER_INPUT"`, `"type":"PLANNER_RESPONSE"`})
 }

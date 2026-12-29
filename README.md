@@ -432,13 +432,16 @@ that you or a script start (`claude -p`, `codex exec`, `e`, `review` or `mcp-ser
 its permission requests, questions, forms and plans are sent nowhere and wait for nothing, and the
 agent decides as it does without the hook. Where the process table cannot be read, the hook goes on
 as before. A request it skips leaves a line in `agent-hook.log` (`skip nested under=<agent>`,
-`skip headless` or `skip subordinate`).
+`skip headless`).
 
 **Workers ask nobody, and sub-agents raise no alert.** A session that another session started as its worker in a pane
 or tab of its own (a team lead's worker) has no agent above it in the process table, so whoever starts
-it says so in its environment: `SIMPLETERM_SUBAGENT=1`, or a team's name in `SIMPLETERM_TEAM`. The hook
-then sends, records and waits for nothing of it, as for an agent another agent started (Antigravity CLI
-still gets its default answer). Switch its bell on in the app, or write to it there, and it is told as any session.
+it says so in its environment: `SIMPLETERM_SUBAGENT=1`, or a team's name in `SIMPLETERM_TEAM`. It answers to that
+session, not to you: it rings no device, takes no place among the sessions that may, asks nobody and waits for nothing
+(Antigravity CLI still gets its default answer), and it is no conversation to resume. An app that is connected sees what
+it does all the same: its `state` events (`running`, `waiting`, `idle`, `ended`, …) go over the SSH tunnel, each with
+`role` `worker`, and `simpleterm-hook state` names it among `live`. Switch its bell on in the app, and it is told as any
+session. What a worker itself runs (`claude -p`, another agent) has its environment and is no session of its own.
 
 A sub-agent of a session runs in the session's own process. Its start and stop are reported as before, and its
 permission requests, questions and plans go to the app over the SSH tunnel, with who asks, but to no relay link

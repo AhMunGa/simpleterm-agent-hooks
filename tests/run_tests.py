@@ -15058,7 +15058,8 @@ def t_daemon_tabid(s):
             s.check("nested %s: the hook ends at once and prints %s" % (sid, want or "nothing"), code == 0 and out == want and took < 4,
                     "%s %r %.1f s" % (code, out[-200:], took))
         # A session started as another's worker in a pane or tab of its own (SIMPLETERM_SUBAGENT=1, or a team's name in
-        # SIMPLETERM_TEAM): no agent stands above it in the process table, and it is as a nested one all the same.
+        # SIMPLETERM_TEAM): no agent stands above it in the process table. It asks and rings nobody; the app that is connected
+        # hears what it does, and no more.
         workers = [
             ("wk-sub-claude", {"SIMPLETERM_SUBAGENT": "1"}, [["claude", "--model", "opus"]], ["claude"], v2_perm(session="wk-sub-claude")),
             ("wk-team-codex", {"SIMPLETERM_TEAM": "lead-a"}, [["codex", "--no-daemon"]], ["codex"], cx_perm("wk-team-codex")),
@@ -15094,8 +15095,13 @@ def t_daemon_tabid(s):
         s.check("nested: no request of a nested agent or of a run of one prompt is sent",
                 not [sid for sid, *_ in quiet if sid in got] and not [r for r in ingests(s, None, tctl) if (r.get("plain_json") or {}).get("sid") in
                                                                        {q[0] for q in quiet[:-1]}], str(sorted(got)))
-        s.check("subordinate: nothing of a worker session is sent, its turn's end neither",
-                not [r for r in ingests(s, None, tctl) if (r.get("plain_json") or {}).get("sid") in {w[0] for w in workers}], str(sorted(got)))
+        told = [r.get("plain_json") or {} for r in ingests(s, None, tctl) if (r.get("plain_json") or {}).get("sid") in {w[0] for w in workers} | {"wk-bell-off"}]
+        s.check("subordinate: of a worker session the app hears its states alone, each named a worker's",
+                told and all(p.get("ev") == "state" and p.get("role") == "worker" for p in told), str(told)[-600:])
+        s.check("subordinate: that it waits, and that it rests as its turn ends",
+                all("waiting" in states(w[0]) for w in workers) and states("wk-sub-claude")[-1] == "idle", str({w[0]: states(w[0]) for w in workers}))
+        s.check("subordinate: no relay gets any of it",
+                not [r for r in ingests(s) if (r.get("plain_json") or {}).get("role")], str(sorted(got)))
         bell = {(r.get("plain_json") or {}).get("sid") for r in ingests(s, "done", tctl)}
         s.check("subordinate: a worker whose bell the user switched on is told as any session, one whose bell is off is not",
                 "wk-bell-on" in bell and "wk-bell-off" not in bell, str(sorted(str(b) for b in bell)))
@@ -15106,7 +15112,7 @@ def t_daemon_tabid(s):
         log = s.log_text()
         s.check("nested: the log names why a request was not sent",
                 "skip nested under=agy PermissionRequest" in log and "skip nested under=claude PermissionRequest" in log
-                and "skip headless PermissionRequest" in log and "skip subordinate PermissionRequest" in log, log[-800:])
+                and "skip headless PermissionRequest" in log, log[-800:])
     finally:
         tun.terminate()
         tun.wait(5)

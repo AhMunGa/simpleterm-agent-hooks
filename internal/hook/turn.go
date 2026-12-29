@@ -136,7 +136,7 @@ func (h *Hook) turnCleanup() {
 			continue
 		}
 		keep := 24 * time.Hour
-		if strings.HasSuffix(n, ".bgclr") || strings.HasPrefix(n, "live.") || strings.HasPrefix(n, "spoke.") {
+		if strings.HasSuffix(n, ".bgclr") || strings.HasSuffix(n, ".doing") || strings.HasPrefix(n, "live.") || strings.HasPrefix(n, "spoke.") {
 			keep *= 30
 		}
 		if st, err := e.Info(); err == nil && time.Since(st.ModTime()) > keep {

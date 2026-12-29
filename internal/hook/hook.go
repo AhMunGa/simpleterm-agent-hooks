@@ -31,7 +31,9 @@ type Hook struct {
 	Start, Now, TS          int64     // seconds: the run's, this step's, the event's
 	Rid                     string
 	RidUsed                 bool
-	Links                   []string
+	Links                   []string // the devices that hear of its events and answer them; a worker has none (refreshLinks)
+	Ears                    []string // the tunnels among them, which hear its state: also a worker's
+	Worker                  bool     // it answers to the session that started it, not to a person (hears)
 
 	// The session: its file-name key, the agent's own id, and what it told.
 	Sid, RawSid, Tid, TPath string
@@ -187,7 +189,19 @@ func inputFile(esc string) string {
 	return ""
 }
 
-func (h *Hook) refreshLinks() { h.Links = links.List(h.linkDir(), h.runDir()) }
+// refreshLinks takes the links as they are now. A worker has none, so whatever its hooks do rings no device, asks nobody and
+// waits for no one: all of that goes by Links. Its state alone has another way (sendState), to the apps that are connected.
+func (h *Hook) refreshLinks() {
+	h.Links, h.Ears = links.List(h.linkDir(), h.runDir()), nil
+	for _, f := range h.Links {
+		if tunnelKind(f) {
+			h.Ears = append(h.Ears, f)
+		}
+	}
+	if h.Worker {
+		h.Links = nil
+	}
+}
 
 // tunnelKind tells whether a link file says kind=tunnel, without judging the rest.
 func tunnelKind(file string) bool {
