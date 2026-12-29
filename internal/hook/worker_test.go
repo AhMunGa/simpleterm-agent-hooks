@@ -3,6 +3,7 @@ package hook
 import (
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -262,7 +263,7 @@ func TestWorkerPlan(t *testing.T) {
 	rollout := filepath.Join(t.TempDir(), "rollout.jsonl")
 	putFile(t, rollout, `{"type":"event_msg","payload":{"type":"item_completed","turn_id":"t1","item":{"type":"Plan","text":"First this."}}}`+"\n")
 	with := func(s string) string {
-		return strings.Replace(s, "{", `{"transcript_path":"`+rollout+`",`, 1)
+		return strings.Replace(s, "{", `{"transcript_path":`+strconv.Quote(rollout)+`,`, 1) // (a Windows path has backslashes)
 	}
 	// (No pane whose screen would be watched for the picker, nor a record for Esc.)
 	placeEnv(t)
