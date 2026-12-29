@@ -1088,14 +1088,16 @@ To send no context or limits at all, set `usage=0` in `~/.simpleterm/agent-hook.
 
 How much of the context is tool results, messages, memory files, MCP servers or skills, and where Claude Code compacts by
 itself, is known inside Claude Code alone and told to no hook. So our plugin has a module that runs in it
-(`plugins/claude/hooks/register.js`): after each turn, and a second after a compaction, it asks Claude Code for the
-estimate that `/context` shows (`$.session.usage({ breakdown: 'summary' })`, counted on this host, with no request to a
-model) and writes `~/.simpleterm/run/context.claude.<session>.json` (600), which the app reads over SSH when it shows the
-session. That takes 10 to 40 ms once the turn's answer is there (measured, 2.1.358).
+(`plugins/claude/hooks/register.js`): after each turn it asks Claude Code for the estimate that `/context` shows
+(`$.session.usage({ breakdown: 'summary' })`, counted on this host, with no request to a model) and writes
+`~/.simpleterm/run/context.claude.<session>.json` (600), which the app reads over SSH when it shows the session. That
+takes 10 to 40 ms once the turn's answer is there (measured, 2.1.358).
 
 - **Names and sizes alone**: each part's tokens, and by name the tools, servers, memory files (their paths), skills and
   sub-agents in it, the largest 500 of each. It reads no message, no tool's input and no output, and writes none.
-- **The session's own**: a sub-agent's turn or compaction changes nothing in it. A worker (`SIMPLETERM_SUBAGENT=1`,
+- **`at`** is when it was measured, in milliseconds since 1970 by this host's clock. A compaction measures nothing: until the
+  next turn has ended the file is the one from before it, as its `at` tells.
+- **The session's own**: a sub-agent's turn changes nothing in it. A worker (`SIMPLETERM_SUBAGENT=1`,
   `SIMPLETERM_TEAM`) writes none.
 - **Whole or not at all**: a new file beside it takes its place in one step. Where `~/.simpleterm/run` is not there, nothing
   is made. A file goes a day after it was last written, as the others there do.

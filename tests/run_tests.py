@@ -3400,7 +3400,7 @@ def t_usage_window(s):
             "%s %s" % (got, rec[0].get("plain") if rec else None))
     # The size that a turn's end names (2.1.358) is exact, and where it compacts comes from our mod's file (t_claude_context): the
     # terminal's line has no field for that.
-    write(s.home / ".simpleterm" / "run" / "context.claude.w5.json", '{"v":1,"sid":"w5","used":100010,"win":500000,"compact":367000,"parts":[]}')
+    write(s.home / ".simpleterm" / "run" / "context.claude.w5.json", '{"v":1,"sid":"w5","at":1798500000000,"used":100010,"win":500000,"compact":367000,"parts":[]}')
     got = osc("w5", "Stop", small, last_assistant_message="ok", model="claude-sonnet-4-6", context_window={"context_window_size": 500000})
     rec = wait_for(lambda: [r for r in ingests(s, "usage") if (r.get("plain_json") or {}).get("sid") == "w5"], 20)
     s.check("usage window: a turn's end names it, exact", got == U + "ctx=100010 win=500000 src=transcript", got)
@@ -11493,7 +11493,7 @@ def t_claude_context(s):
     if not NODE:
         return
     js = write(s.tmp / "mod" / "register.mjs", (ROOT / "plugins" / "claude" / "hooks" / "register.js").read_text(encoding="utf-8"))
-    sid, other = "872e63d5-f55f-46fa-93db-a0062d1259fb", "0f2e63d5-f55f-46fa-93db-a0062d1259fb"
+    sid = "872e63d5-f55f-46fa-93db-a0062d1259fb"
     homes = []
 
     def mod(*steps, **kw):
@@ -11519,10 +11519,16 @@ def t_claude_context(s):
     told = lambda run: json.loads(files(run).get(name, "{}"))
     part = lambda got, i: ([p for p in got.get("parts", []) if p["id"] == i] or [{}])[0]
 
+    began = int(time.time() * 1000)
     out, run = mod(turn)
+    ended = int(time.time() * 1000) + 1
+    # Another event would be an error in /plugin where an organization's policy keeps it from us (classic.*).
+    s.check("claude context: it hooks the measure after a turn alone", out[0].get("on") == ["session.measure"], str(out))
     s.check("claude context: one file, named by the session", list(files(run)) == [name], "%s %s" % (files(run), out))
     text = files(run).get(name, "{}")
-    want = {"v": 1, "sid": sid, "used": 380000, "win": 1000000, "compact": 367000, "parts": [
+    at = json.loads(text).get("at")
+    s.check("claude context: when it was measured, in whole milliseconds", type(at) is int and began <= at <= ended, "%s <= %s <= %s" % (began, at, ended))
+    want = {"v": 1, "sid": sid, "at": at, "used": 380000, "win": 1000000, "compact": 367000, "parts": [
         {"id": "tool_results", "tok": 213400, "items": [["Read", 101000], ["Bash", 72000]]}, {"id": "messages", "tok": 113800},
         {"id": "mcp", "tok": 1076, "items": [["b", 500], ["a", 400]]}, {"id": "tools", "tok": 11500},
         {"id": "instructions", "tok": 5600, "items": [["/srv/app/CLAUDE.md", 5500], ["/home/u/.claude/CLAUDE.md", 100]]},
@@ -11553,26 +11559,22 @@ def t_claude_context(s):
     s.check("claude context: a session that is no worker", list(files(run)) == [name], str(out))
 
     # A subagent's work leaves the session's file as it is.
-    start = {"event": "classic.SessionStart", "input": {"session_id": sid, "source": "compact"}}
     small = cc_context(tokens=9000)
-    out, run = mod(turn, {"event": "session.measure", "input": {"changed": ["context"], "agentId": "a1"}, "usage": small},
-                   dict(start, input=dict(start["input"], agent_id="a1")))
-    s.check("claude context: a subagent's turn and compaction write nothing", told(run).get("used") == 380000
-            and [x["calls"] for x in out[1:]] == [[], []] and [x["waits"] for x in out] == [[], [], []], str(out)[:900])
+    out, run = mod(turn, {"event": "session.measure", "input": {"changed": ["context"], "agentId": "a1"}, "usage": small})
+    s.check("claude context: a subagent's turn writes nothing", told(run).get("used") == 380000 and out[1]["calls"] == []
+            and out[1].get("answer") == "beneath", str(out)[:900])
 
-    # A compaction: measured once it counts, by Claude Code's own estimate until its next answer.
+    # No count of the whole (no answer yet, or none since a compaction): the file before it stays, with its time.
     empty = cc_context(tokens=None, totalTokens=41000, messageBreakdown=None)
-    out, run = mod(turn, dict(start, after={"usage": empty}))
-    got = told(run)
-    s.check("claude context: after a compaction", got.get("used") == 41000 and out[1].get("waits") == [1000] and out[1].get("answer") == "beneath"
-            and [p["id"] for p in got["parts"]][:2] == ["conversation", "mcp"] and got["parts"][0] == {"id": "conversation", "tok": 327200}, "%s %s" % (got, out[1]))
-    out, run = mod(dict(start, after={"usage": empty, "sid": other}))
-    s.check("claude context: a /clear came before that", files(run) == {} and out[0].get("waits") == [1000], "%s %s" % (files(run), out))
-    for src in ("startup", "resume", "clear"):
-        out, run = mod({"event": "classic.SessionStart", "input": {"session_id": sid, "source": src}})
-        s.check("claude context: nothing at a %s" % src, files(run) == {} and out[0]["calls"] == [] and out[0].get("waits") == [], str(out))
     out, run = mod(dict(turn, usage=empty))
     s.check("claude context: no answer yet, nothing told", files(run) == {} and out[0].get("answer") == "beneath", "%s %s" % (files(run), out))
+    out, run = mod(turn, dict(turn, usage=empty))
+    s.check("claude context: none since a compaction, the file stays", told(run).get("used") == 380000 and out[1].get("answer") == "beneath"
+            and "fs.write" not in [c[0] for c in out[1]["calls"]], "%s %s" % (told(run), out[1]))
+    out, run = mod(turn, dict(turn, usage=cc_context(tokens=52000, messageBreakdown=None)))
+    got = told(run)
+    s.check("claude context: the next turn's end measures anew", got.get("used") == 52000 and got.get("at", 0) >= began
+            and got["parts"][0] == {"id": "conversation", "tok": 327200}, str(got)[:600])
 
     # What is told of the window and of where it compacts.
     for what, usage, win, compact in (
