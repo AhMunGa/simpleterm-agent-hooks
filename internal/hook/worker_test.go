@@ -55,7 +55,7 @@ var workerTurns = map[string]struct{ start, prompt, ask, went, stop string }{
 // hookNames are the events of the agents whose hooks name them on the command line, not in what they are told.
 var hookNames = map[string]map[string]string{
 	"agy":     {"prompt": "PreInvocation", "ask": "PreToolUse", "stop": "Stop"},
-	"copilot": {"start": "sessionStart", "prompt": "userPromptSubmitted", "ask": "notification", "stop": "agentStop"},
+	"copilot": {"start": "sessionStart", "prompt": "userPromptSubmitted", "ask": "notification", "stop": "agentStop", "fail": "errorOccurred"},
 }
 
 // workerHome is a host with a relay link, which the user's phone listens at, and a tunnel, the app that is connected. Its
@@ -281,6 +281,29 @@ func TestWorkerPlan(t *testing.T) {
 		t.Errorf("once it is gone: live %q", got)
 	}
 	if sts, others := heardStates(t, plain); strings.Join(sts, " ") != "running waiting idle" || len(others) > 0 || relay.n() > 0 {
+		t.Errorf("states %q beside %q, %d calls to the relay", sts, others, relay.n())
+	}
+}
+
+// A worker's turn that failed, which no hook tells and its record alone does, is over for the app that is there and for one
+// that connects.
+func TestWorkerFails(t *testing.T) {
+	relay, _, plain := workerHome(t)
+	t.Setenv("SIMPLETERM_SUBAGENT", "1")
+	rec := filepath.Join(copilotHome(), "session-state", "wk", "events.jsonl")
+	hookSays(t, "copilot", "prompt", workerTurns["copilot"].prompt)
+	// (Written after that, or the turn would be watched for Esc in the hook's own time.)
+	putFile(t, rec, `{"type":"user.message","data":{"content":"go on"}}`+"\n")
+	// (Its watch runs in the hook's own time here: the record fails while that does.)
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		_ = sys.Append(rec, `{"type":"session.error","data":{"errorType":"query","message":"model overloaded"}}`+"\n")
+	}()
+	hookSays(t, "copilot", "fail", `{"sessionId":"wk","cwd":"/w/api","error":{"message":"overloaded","name":"Error"},"errorContext":"model_call","recoverable":true}`)
+	if got := liveNow(); !strings.HasPrefix(got, "copilot-cli wk idle") {
+		t.Errorf("live %q", got)
+	}
+	if sts, others := heardStates(t, plain); strings.Join(sts, " ") != "running idle" || len(others) > 0 || relay.n() > 0 {
 		t.Errorf("states %q beside %q, %d calls to the relay", sts, others, relay.n())
 	}
 }
