@@ -10,6 +10,16 @@ Only the latest program, plugins, app and relay exist: replace an old form outri
 version, no fallback and no order in which the parts are deployed. From the first public release on, new fields are
 optional and an old form stays while both exist.
 
+## Root-cause design & extension-axis interfaces
+
+- **Fix root causes, never stack workarounds**: Never patch around an immediate symptom with ad-hoc special cases,
+  fragile line/output matching, split file ownership, or layered conditionals. Diagnose the root cause and fix the
+  underlying single model (both orchestrator briefs/reviews and lead implementations).
+- **Isolate extension axes behind interfaces**: Keep per-agent (Claude Code, Codex, OpenCode, Antigravity CLI,
+  Grok Build, Copilot CLI, …), per-multiplexer (plain tab, tmux, herdr, Zellij, Orca, …), and per-OS (Windows, macOS,
+  Ubuntu/Linux) specifics behind shared Go/plugin interfaces and adapters rather than scattering `if`/`switch` branches
+  across callers, so adding a new agent, multiplexer, or OS reuses the pipeline at equal quality.
+
 ## Before you push: check here, not on CI
 
 For a code change CI runs one `test` job on each of Linux and Windows for about 10 minutes, so a fault it finds costs
