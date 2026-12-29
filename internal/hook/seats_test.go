@@ -30,7 +30,7 @@ func putSeat(h *Hook, s seat) {
 	if pid == 0 {
 		pid = -s.server
 	}
-	_ = sys.Write(h.run(liveName(s.agent, s.sid, s.pid)), strings.Join([]string{itoa(s.seen), itoa(int64(pid)), s.agent, s.sid, cmp.Or(s.began, "-"), cmp.Or(s.role, "-"), s.marker}, " ")+"\n")
+	_ = sys.Write(h.run(liveName(s.agent, s.sid, s.pid)), strings.Join([]string{itoa(s.seen), itoa(int64(pid)), s.agent, s.sid, cmp.Or(s.began, "-"), placed(s.worker, s.marker)}, " ")+"\n")
 	if s.at > 0 {
 		_ = sys.Write(h.run("spoke."+name), itoa(s.at)+" "+itoa(int64(s.sign))+"\n")
 	}
@@ -367,7 +367,7 @@ func TestLive(t *testing.T) {
 		s.sign = tabid.Person
 		putSeat(h, s)
 	}
-	want := "claude-code s2 - - - tmux %3 work, codex s1 - terminal - -, opencode ses_3 - - - -"
+	want := "claude-code s2 - - tmux %3 work, codex s1 - terminal -, opencode ses_3 - - -"
 	if got := strings.Join(h.live(), ", "); got != want {
 		t.Errorf("%s\nwant %s", got, want)
 	}
@@ -459,7 +459,7 @@ func TestDoing(t *testing.T) {
 			putFile(t, filepath.Join(h.StDir, "sessions", c.agent, "s1.json"), `{"v":1,"sid":"s1"`+tpath+"}")
 			h.App, h.Al.Sid = "", ""
 			putSeat(h, seat{agent: c.agent, sid: "s1", pid: 7, seen: h.Now, began: "terminal", marker: "-"})
-			if got, want := strings.Join(h.live(), ", "), c.agent+" s1 "+c.want+" terminal - -"; got != want {
+			if got, want := strings.Join(h.live(), ", "), c.agent+" s1 "+c.want+" terminal -"; got != want {
 				t.Errorf("%q, want %q", got, want)
 			}
 		})
@@ -476,12 +476,12 @@ func TestPlanWaits(t *testing.T) {
 	_ = os.Chtimes(f, at, at)
 	h.App, h.Al.Sid = "", ""
 	putSeat(h, seat{agent: "codex", sid: "s1", pid: 7, seen: h.Now, began: "terminal", marker: "-"})
-	if got, want := strings.Join(h.live(), ", "), "codex s1 waiting+60 terminal - -"; got != want {
+	if got, want := strings.Join(h.live(), ", "), "codex s1 waiting+60 terminal -"; got != want {
 		t.Errorf("%q, want %q", got, want)
 	}
 	h.Links = nil
 	h.planEnd(byScreen, "s1", testRid, "terminal")
-	if got, want := strings.Join(h.live(), ", "), "codex s1 - terminal - -"; got != want {
+	if got, want := strings.Join(h.live(), ", "), "codex s1 - terminal -"; got != want {
 		t.Errorf("ended: %q, want %q", got, want)
 	}
 }
@@ -669,7 +669,7 @@ func TestPlaceSeen(t *testing.T) {
 	}
 	is := func(when, got string, seen int64, pid int) {
 		t.Helper()
-		if want := itoa(seen) + " " + itoa(int64(pid)) + " claude-code s1 terminal - -"; got != want {
+		if want := itoa(seen) + " " + itoa(int64(pid)) + " claude-code s1 terminal -"; got != want {
 			t.Errorf("%s: %q, want %q", when, got, want)
 		}
 	}
