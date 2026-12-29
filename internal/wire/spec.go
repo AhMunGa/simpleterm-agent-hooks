@@ -858,7 +858,7 @@ func MakeSpec(facts []jsonx.Line, params ...[]Param) Spec {
 		x.s1("cfg.var", P["cfg.var"])
 		x.s1("cfg.path", P["cfg.path"])
 	}
-	for _, k := range [...]string{"pm", "mdl", "eff", "mux", "pane", "msess", "msock", "began"} {
+	for _, k := range [...]string{"pm", "mdl", "eff", "mux", "pane", "msess", "msock", "began", "role"} {
 		x.s1(k, P[k])
 	}
 	if P["tab.st"] != "" {

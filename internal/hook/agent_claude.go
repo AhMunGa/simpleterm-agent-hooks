@@ -43,6 +43,8 @@ func (claude) handed(h *Hook) string {
 
 // doing: its session file, one for each process: busy, idle, or waiting for a person, by whom an open menu
 // of its own (/model) counts too and nobody is asked [measured 2.1.357].
+func (claude) keepsTurns() bool { return false }
+
 func (claude) doing(h *Hook, id string, pid int) (string, int64) {
 	c := *h
 	c.RawSid = id
@@ -66,7 +68,7 @@ func (claude) watch(h *Hook) Watch {
 // helperAsks: a subagent's call may ask.
 func (h *Hook) helperAsks() {
 	w := h.agent().watch(h)
-	if len(h.Links) == 0 || w.Pid == 0 {
+	if !h.Linked || w.Pid == 0 {
 		return
 	}
 	h.claudeAgent()
@@ -369,7 +371,7 @@ func (claude) on(h *Hook) {
 		// PermissionRequest reports the same question, decidable: it goes first. This one is
 		// the safety net for a question without one.
 		h.ask(byForm, "claude_askpre")
-		if len(h.Links) > 0 {
+		if h.Linked {
 			h.later(Job{Kind: "askpre", N: h.confSecs("ask_delay")})
 		}
 	case evNotice:
@@ -386,6 +388,9 @@ func (claude) on(h *Hook) {
 			// agent_needs_input: another session of the user's needs input, or auto mode opened a menu here.
 			what, pid := h.claudeStands()
 			other := h.NType == "agent_needs_input" && !strings.HasPrefix(what, "dialog open ")
+			if other && h.Worker {
+				return // another session's: this one goes on
+			}
 			if !other {
 				h.printState("waiting", "")
 			}

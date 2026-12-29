@@ -357,7 +357,7 @@ func deliverHome(t *testing.T, ls map[string]*fakeLink, dead ...string) (*Hook, 
 		n++
 		id := strings.Repeat(strconv.Itoa(n%10), 8) + strings.Repeat("0", 22) + hex.EncodeToString([]byte{byte(n)})
 		ids[name] = id
-		h.Links = append(h.Links, linkFile(t, h.linkDir(), id, url, strings.HasPrefix(name, "t")))
+		h.Links, h.Linked = append(h.Links, linkFile(t, h.linkDir(), id, url, strings.HasPrefix(name, "t"))), true
 	}
 	for _, name := range []string{"t1", "t2", "ra", "rb"} {
 		if f := ls[name]; f != nil {

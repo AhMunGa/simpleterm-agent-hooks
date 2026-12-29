@@ -227,9 +227,9 @@ func (h *Hook) undecided() {
 
 // inTab: the agent passes terminal sequences on, and the session is in SimpleTerm. Not in
 // Zellij: it sends an OSC 9 of any pane on (0.46.1, measured), as a notice the user reads, and
-// the app would take it for the tab's own agent.
+// the app would take it for the tab's own agent. Not of a worker: what the screen says of a state alerts.
 func (h *Hook) inTab() bool {
-	return h.agent().sequences() && os.Getenv("SIMPLETERM") == "1" && os.Getenv("ZELLIJ") == ""
+	return !h.Worker && h.agent().sequences() && os.Getenv("SIMPLETERM") == "1" && os.Getenv("ZELLIJ") == ""
 }
 
 func (h *Hook) stateJSON(st string) string {

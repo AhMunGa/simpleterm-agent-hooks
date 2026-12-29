@@ -63,8 +63,11 @@ func (h *Hook) keepRelays(rid string) bool {
 	return len(o.To) > 0
 }
 
-// tunnelWaits are the tunnels, as a record of what rid goes to names them.
+// tunnelWaits are the tunnels, as a record of what rid goes to names them. None hears of a worker's request, nor of its end.
 func (h *Hook) tunnelWaits(rid string) (to []waitLink) {
+	if h.Worker {
+		return nil
+	}
 	for _, f := range h.Links {
 		if tunnelKind(f) {
 			to = append(to, waitLink{rid, f})
@@ -302,6 +305,16 @@ func (h *Hook) over(on basis, files []string, out string) {
 	}
 	if n > 0 {
 		h.log("wait-end out="+out, "n="+strconv.Itoa(n))
+	}
+	switch h.Ev {
+	case evPrompt, evStop, evFail, evCancel, evEnd: // (these say themselves what it does now)
+	default:
+		if n > 0 && h.Worker && h.turnGoesOn() {
+			// Its app heard that it waits (workerTells), and hears of no request's end.
+			w := h.fork()
+			w.sendState("running", nil)
+			h.adopt(w)
+		}
 	}
 	if len(to) > 0 || due {
 		c.jobs = nil

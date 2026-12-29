@@ -182,7 +182,7 @@ func (h *Hook) recordScan(file string, off int64, turn string, cut int64, last b
 // failWatch starts the watch of a record; turn: "" where the record alone names it (opens).
 func (h *Hook) failWatch(file, turn string) {
 	size := sys.Size(file)
-	if len(h.Links) == 0 || size < 0 {
+	if !h.Linked || size < 0 {
 		return
 	}
 	off, id, ok := h.recordStart(file, size)
@@ -232,6 +232,8 @@ func (h *Hook) runFailWatch(j *Job) {
 	if !mine() {
 		return
 	}
+	// (Asked before anything goes out: a worker's failure goes as a state of its own.)
+	same := sys.Line(h.run(h.Sid+".st"), 1) == state
 	if r.V == "fail" {
 		if sys.Rename(mark, mark+".sent") != nil {
 			return
@@ -244,7 +246,7 @@ func (h *Hook) runFailWatch(j *Job) {
 	}
 	// These turns end with no hook: the state comparison starts over, unless a newer
 	// state went meanwhile (the next turn's running).
-	if (r.V == "fail" || r.V == "over") && sys.Line(h.run(h.Sid+".st"), 1) == state {
+	if (r.V == "fail" || r.V == "over") && same {
 		h.turnEnded()
 		h.sessTurn("idle", "")
 	}

@@ -183,6 +183,8 @@ type sessions interface {
 	// seconds, 0: not told); "" where nothing tells. No agent runs a hook for every turn or window that Esc
 	// closed.
 	doing(h *Hook, id string, pid int) (st string, since int64)
+	// keepsTurns: its record has the beginning of a turn and its end, however it ended, so that one that only began goes on.
+	keepsTurns() bool
 	// opens tells whether a line of its record starts a turn, and verdict what one says of a turn (failWatch).
 	opens(line string) (turn string, is bool)
 	verdict(line, turn string, at, cut int64) turnVerdict
@@ -419,3 +421,4 @@ func (script) signals(*Hook) bool { return false }
 func (script) work(*Hook, *Job)   {}
 
 func (script) doing(*Hook, string, int) (string, int64) { return "", 0 }
+func (script) keepsTurns() bool                         { return false }

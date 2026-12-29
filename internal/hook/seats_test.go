@@ -30,7 +30,7 @@ func putSeat(h *Hook, s seat) {
 	if pid == 0 {
 		pid = -s.server
 	}
-	_ = sys.Write(h.run(liveName(s.agent, s.sid, s.pid)), strings.Join([]string{itoa(s.seen), itoa(int64(pid)), s.agent, s.sid, cmp.Or(s.began, "-"), s.marker}, " ")+"\n")
+	_ = sys.Write(h.run(liveName(s.agent, s.sid, s.pid)), strings.Join([]string{itoa(s.seen), itoa(int64(pid)), s.agent, s.sid, cmp.Or(s.began, "-"), placed(s.worker, s.marker)}, " ")+"\n")
 	if s.at > 0 {
 		_ = sys.Write(h.run("spoke."+name), itoa(s.at)+" "+itoa(int64(s.sign))+"\n")
 	}
@@ -393,7 +393,7 @@ func TestDoing(t *testing.T) {
 		name, agent, record string
 		asks                bool
 		want                string
-		rest                int64 // its record here: idle, so many seconds ago
+		rest                int64 // the hooks heard its turn end so many seconds ago
 	}{
 		{"claude asks", "claude-code", fmt.Sprintf(claudeSays, "waiting", "permission prompt"), false, "waiting+35", 0},
 		{"claude has a question", "claude-code", fmt.Sprintf(claudeSays, "waiting", "input needed"), false, "waiting+35", 0},
@@ -402,7 +402,7 @@ func TestDoing(t *testing.T) {
 		{"claude rests after Esc in the window", "claude-code", fmt.Sprintf(claudeSays, "idle", ""), true, "idle+35", 0},
 		{"another session is in claude's process", "claude-code", strings.Replace(fmt.Sprintf(claudeSays, "busy", ""), "s1", "s2", 1), true, "waiting+60", 0},
 		{"codex asks", "codex", line("task_started"), true, "waiting+60", 0},
-		{"codex works", "codex", line("task_started"), false, "-", 0},
+		{"codex works", "codex", line("task_started"), false, "running", 0},
 		{"codex rests after Esc in the window", "codex", line("task_started") + line("turn_aborted"), true, "idle", 0},
 		{"codex asks in the turn after it", "codex", line("turn_aborted") + line("task_started"), true, "waiting+60", 0},
 		{"antigravity rests after Esc in the window", "antigravity", `{"type":"USER_INPUT","status":"DONE"}` + "\n" + `{"type":"PLANNER_RESPONSE","status":"DONE"}` + "\n" + `{"type":"GENERIC","status":"CANCELED"}` + "\n", false, "idle", 0},
@@ -415,9 +415,10 @@ func TestDoing(t *testing.T) {
 		{"codex rests", "codex", ago("task_started", 50) + ago("task_complete", 20), false, "idle+20", 20},
 		{"codex failed, and no hook told its end", "codex", ago("task_started", 50) + ago("task_complete", 20), false, "idle+20", 0},
 		{"codex was stopped", "codex", ago("task_started", 50) + ago("turn_aborted", 20), false, "idle+20", 0},
-		{"codex began a goal's next turn, with no hook", "codex", ago("task_complete", 20) + ago("task_started", 20), false, "-", 20},
+		{"codex began a goal's next turn, with no hook", "codex", ago("task_complete", 20) + ago("task_started", 20), false, "running+20", 20},
 		{"copilot rests", "copilot-cli", ago("user.message", 50), false, "idle+20", 20},
-		{"copilot goes on with the next prompt", "copilot-cli", ago("user.message", 10), false, "-", 20},
+		{"copilot goes on with the next prompt", "copilot-cli", ago("user.message", 10), false, "running+10", 20},
+		{"copilot has a prompt whose end no hook could tell", "copilot-cli", ago("user.message", 10), false, "-", 0},
 		{"antigravity rests", "antigravity", `{"type":"PLANNER_RESPONSE","status":"DONE"}` + "\n", false, "idle+20", 20},
 		{"grok rests", "grok-build", "", false, "idle+20", 20},
 		{"opencode rests", "opencode", "", false, "idle+20", 20},
@@ -452,11 +453,10 @@ func TestDoing(t *testing.T) {
 				putFile(t, f, c.record)
 				tpath = `,"tpath":"` + jsonx.Esc(f) + `"`
 			}
-			rec := `{"v":1,"sid":"s1"` + tpath
 			if c.rest > 0 {
-				rec += `,"state":"idle","last_at":` + itoa(h.Now-c.rest)
+				putFile(t, h.doingFile("s1"), "idle "+itoa(h.Now-c.rest)+"\n")
 			}
-			putFile(t, filepath.Join(h.StDir, "sessions", c.agent, "s1.json"), rec+"}")
+			putFile(t, filepath.Join(h.StDir, "sessions", c.agent, "s1.json"), `{"v":1,"sid":"s1"`+tpath+"}")
 			h.App, h.Al.Sid = "", ""
 			putSeat(h, seat{agent: c.agent, sid: "s1", pid: 7, seen: h.Now, began: "terminal", marker: "-"})
 			if got, want := strings.Join(h.live(), ", "), c.agent+" s1 "+c.want+" terminal -"; got != want {

@@ -370,6 +370,10 @@ func (h *Hook) loadLinks() (tunnels, relays []*links.Link) {
 // send hands event ev to the background child (scope all, tunnel or relay); once a
 // link took it, text is written to file.
 func (h *Hook) send(ev, rid, scope, file, text string) {
+	if h.Worker && ev != "state" {
+		h.workerTells(ev)
+		return
+	}
 	if len(h.Links) == 0 || rid == "" {
 		return
 	}
@@ -404,6 +408,10 @@ func (h *Hook) sendNow(ev string) int {
 // It gives the number of links that took the event (HTTP 200), for a caller that waits for it
 // (sendNow: simpleterm notify --strict).
 func (h *Hook) deliver(j *Job) (took int) {
+	if h.Worker && j.Ev.Ev != "state" {
+		h.workerTells(j.Ev.Ev)
+		return 0
+	}
 	tunnels, relays := h.loadLinks()
 	var mu sync.Mutex
 	var told []answer
@@ -504,7 +512,7 @@ const stNotified, stRetry = "notified", "retry"
 // a state that ends a turn (turn: its fields) is followed by whatever state comes
 // next. A subagent's start or stop is an event of its own, and so are notified and retry: sent each time, at once.
 func (h *Hook) sendState(st string, turn []wire.Param) {
-	if len(h.Links) == 0 || !h.hasTunnel() {
+	if !h.hasTunnel() {
 		return
 	}
 	file, sub := h.run(h.Sid+".st"), st == "sub_start" || st == "sub_stop" || st == stNotified || st == stRetry
@@ -567,11 +575,29 @@ func (h *Hook) sendAgain(ev, scope string) {
 
 // turnEnded: a turn ended without a state event (done, a question, error, auth). The
 // comparison starts over, so the next turn's running goes though it was the last
-// state sent, and a state still waiting for its second is dropped.
+// state sent, and a state still waiting for its second is dropped: not a worker's, which is what tells of the end (workerTells).
 func (h *Hook) turnEnded() {
 	f := h.run(h.Sid + ".st")
 	if w := strings.Fields(sys.Line(f, 1)); len(w) > 1 {
-		_ = sys.Write(f, "- "+w[1]+" -\n")
+		waits := "-"
+		if h.Worker && len(w) > 2 {
+			waits = w[2]
+		}
+		_ = sys.Write(f, "- "+w[1]+" "+waits+"\n")
+	}
+}
+
+// workerTells is what goes out in the place of event ev of a worker, on every path that sends one (send, deliver): its app
+// hears that it waits, or that its turn is over, and nobody is asked or alerted (if/event-v2-turn#subordinate).
+func (h *Hook) workerTells(ev string) {
+	switch asks := h.Spec.S("req.id") != ""; {
+	case ev == "permission", ev == "question" && asks:
+		h.sendState("waiting", nil)
+	case ev == "question" && h.Spec.S("turn.end") == "background":
+		// Its turn ended on a question, beside work that goes on.
+		h.sendState("background", []wire.Param{{K: "turn", V: "1"}, {K: "end", V: "background"}})
+	case ev == "question", ev == "done", ev == "error", ev == "auth":
+		h.sendState("idle", []wire.Param{{K: "turn", V: "1"}, {K: "end", V: "idle"}})
 	}
 }
 

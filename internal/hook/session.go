@@ -22,13 +22,13 @@ import (
 // sessFile is the session's record without its extension, "" when the session has none and gets none:
 // a run of one prompt (claude -p, codex exec) is no conversation, one whose prompts a program writes may be a
 // script's, which would push the others out, and a sub-agent's is its session's.
-// (A worker's run ends before: ours.)
+// So is a worker's: a team's many would push out what the user said.
 func (h *Hook) sessFile() string {
 	if !wire.IsID(h.RawSid) {
 		return ""
 	}
 	f := filepath.Join(h.StDir, "sessions", h.App, recName(h.RawSid))
-	if !h.agent().records(h, f) {
+	if h.Worker || !h.agent().records(h, f) {
 		return ""
 	}
 	if o := origin(h); o.Headless || o.Driven {
@@ -46,14 +46,27 @@ func (h *Hook) recorded(app, id string) string {
 	return inputFile(jsonx.GetMap(rec, "tpath")["tpath"])
 }
 
-// restsSince is when the last turn of session id of app ended, as its record here says; 0 where one goes on, or none is known.
-func (h *Hook) restsSince(app, id string) int64 {
-	rec, _ := sys.Head(filepath.Join(h.StDir, "sessions", app, recName(id)+".json"), 4096)
-	g := jsonx.GetMap(rec, "state", "last_at")
-	if at, ok := sys.Uint(g["last_at"]); ok && g["state"] == "idle" {
-		return at
+// What the hooks heard of a session's turns last, of any session that lives here, a worker too: run/<session>.doing, running
+// or idle, and since when. Its record is what a session can be resumed by, and not every one has it.
+func (h *Hook) doingFile(key string) string { return h.run(key + ".doing") }
+
+func (h *Hook) noteDoing(state string) {
+	if h.Sid != "" && !origin(h).Headless {
+		_ = sys.Write(h.doingFile(h.Sid), state+" "+itoa(h.Now)+"\n")
 	}
-	return 0
+}
+
+// turnGoesOn: this session's turn is told to run.
+func (h *Hook) turnGoesOn() bool { st, _ := h.heardDoing(h.Sid); return st == "running" }
+
+// heardDoing is that of session id, "" where no hook told.
+func (h *Hook) heardDoing(id string) (state string, since int64) {
+	w := strings.Fields(sys.Line(h.doingFile(sidKey(id)), 1))
+	if len(w) != 2 || (w[0] != "running" && w[0] != "idle") {
+		return "", 0
+	}
+	since, _ = sys.Uint(w[1])
+	return w[0], since
 }
 
 func hasRecord(f string) bool { return sys.IsFile(f+".json") || sys.IsFile(f+".beat") }

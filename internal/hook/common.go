@@ -233,6 +233,9 @@ func (h *Hook) common() {
 		began, _ := h.began()
 		a = at(a, "began", began)
 	}
+	if h.Worker {
+		a = at(a, "role", worker)
+	}
 	if t.St != "" {
 		a = at(at(at(a, "tab.st", t.St), "tab.tm", t.Tm), "tab.why", t.Why)
 		// cl goes with n, empty or not (if/hook-tab-identity#tab-field).
@@ -248,7 +251,10 @@ func (h *Hook) common() {
 	// The session's alert line follows it before any level is read. A script's event (notify,
 	// ask, the doctor's test) is of no agent session: no level applies to it
 	// (if/session-alerts-hook#levels).
-	if h.App != "script" {
+	if h.Worker {
+		// Nor to a worker: it must not take the line of the session that its pane had before.
+		h.Al.Synced, h.Al.Mk = true, h.alertMarker()
+	} else if h.App != "script" {
 		h.alertSync()
 		h.AT = h.whose(h.AT)
 	}

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
-	"github.com/AhMunGa/simpleterm-agent-hooks/internal/links"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
@@ -634,7 +633,7 @@ func (h *Hook) tellWindow(kind, match string) {
 	h.Now = time.Now().Unix()
 	h.TS, h.Rid = h.Now, wire.RandHex(8)
 	// The links as they are now: the app may have connected since the call.
-	h.Links = links.List(h.linkDir(), h.runDir())
+	h.refreshLinks()
 	h.ask(h.agent().sees(h), kind)
 	h.flush()
 	h.log(kind+" rid="+h.Rid, "open")

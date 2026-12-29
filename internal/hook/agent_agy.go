@@ -47,6 +47,8 @@ func (agy) ends(h *Hook) ending {
 func (agy) handed(*Hook) string { return "n" }
 
 // doing: Esc cancels its step and with it the turn, and runs no hook [measured 1.6.4].
+func (agy) keepsTurns() bool { return false }
+
 func (agy) doing(h *Hook, id string, _ int) (string, int64) {
 	return recordSays(h.recorded(agy{}.app(), id), []string{`"status":"CANCELED"`}, []string{`"type":"USER_INPUT"`, `"type":"PLANNER_RESPONSE"`})
 }
@@ -69,7 +71,7 @@ func agyKey(cmd string) string {
 // agyCall follows a call that agy may ask about.
 func (h *Hook) agyCall() {
 	// With no pane to read there is no look at other processes either.
-	if len(h.Links) == 0 || !tabid.InPane() {
+	if !h.Linked || !tabid.InPane() {
 		return
 	}
 	if look, _, _ := h.agyLook(); look != nil {
@@ -321,7 +323,7 @@ func (agy) on(h *Hook) {
 			// connected sees agy's own prompt), does a request go out and wait. Else the pane is
 			// looked at for the window (agyCall). agy asks before a read only outside the
 			// workspace.
-			if len(h.Links) == 0 || (h.Tool == "read_file" && h.inWorkspace(in.Path)) {
+			if !h.Linked || (h.Tool == "read_file" && h.inWorkspace(in.Path)) {
 				return
 			}
 			d := in.Detail
@@ -330,7 +332,7 @@ func (agy) on(h *Hook) {
 				d = in.Server + "/" + in.MTool
 			}
 			h.MsgF = "approve " + h.Tool + ": " + d
-			if h.SubID != "" || h.waitCap() <= 0 {
+			if h.SubID != "" || h.Worker || h.waitCap() <= 0 {
 				h.agyCall()
 				return
 			}

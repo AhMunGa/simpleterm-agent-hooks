@@ -13,6 +13,8 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 ## Unreleased
 
 - **No more error for our plugin in Claude Code's `/plugin` on Team and Enterprise plans,** whose policy refused one of its hooks.
+- **The app shows what a team's workers do** (working, waiting, at rest), live, while they still ring no device and ask nobody.
+- **An app that connects in the middle of a turn sees that it goes on,** for all six agents, not only Claude Code.
 - **After a compaction, what fills Claude Code's context is measured when the next turn ends,** and says when that was.
 
 ## 0.21.5 - 2026-12-29

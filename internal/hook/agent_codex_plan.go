@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
-	"github.com/AhMunGa/simpleterm-agent-hooks/internal/links"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
@@ -27,7 +26,7 @@ import (
 func planPrint(esc string) string { return wire.Sha256(jsonx.Decode(esc)) }
 
 func (h *Hook) planOpen(plan string) {
-	if len(h.Links) == 0 {
+	if !h.Linked {
 		return
 	}
 	relays := h.keepRelays(h.Rid)
@@ -54,7 +53,14 @@ func (h *Hook) planEnd(on basis, sid, rid, out string) bool {
 	}
 	_ = sys.Remove(mine)
 	// One that nobody can be told of any more ends without a send.
-	if age > owedLife || len(h.Links) == 0 {
+	if age > owedLife || !h.Linked {
+		return true
+	}
+	if h.Worker {
+		// Its app heard that it waits. What a prompt and the session's end say of it goes by itself.
+		if sid == h.Sid && h.Ev != evPrompt && h.Ev != evEnd {
+			h.sendState("idle", []wire.Param{{K: "turn", V: "1"}, {K: "end", V: "idle"}})
+		}
 		return true
 	}
 	due := h.relayOver(rid, out)
@@ -256,7 +262,7 @@ func (h *Hook) planWatch(rid string) {
 			if miss++; seen && miss >= 2 {
 				// The links as they are now: a tunnel made while the picker was open gets the
 				// end too.
-				h.Links = links.List(h.linkDir(), h.runDir())
+				h.refreshLinks()
 				if h.planEnd(byScreen, h.Sid, rid, "terminal") {
 					say("closed")
 				}

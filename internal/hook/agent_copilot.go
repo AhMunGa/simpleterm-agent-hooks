@@ -68,6 +68,8 @@ func (copilot) ends(h *Hook) ending { return endsUsual(h) }
 func (copilot) handed(*Hook) string { return "n" }
 
 // doing: Esc cancels a request and its turn with no hook; the session's events say so [measured 1.0.129].
+func (copilot) keepsTurns() bool { return false }
+
 func (copilot) doing(_ *Hook, id string, _ int) (string, int64) {
 	return recordSays(filepath.Join(copilotHome(), "session-state", id, "events.jsonl"), []string{`"type":"abort"`}, []string{`"type":"user.message"`})
 }

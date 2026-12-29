@@ -49,7 +49,7 @@ func costLink(t *testing.T, h *Hook, id, url string, routing, tunnel bool) *link
 	if err := os.WriteFile(f, []byte(s), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h.Links = append(h.Links, f)
+	h.Links, h.Linked = append(h.Links, f), true
 	l, _ := links.Load(f, h.runDir())
 	if l == nil {
 		t.Fatal("no link")
