@@ -27,6 +27,12 @@ type stopper interface {
 	stops(h *Hook, since int64) func(l string) turnLine
 }
 
+// stillStopper is a stopper whose record does not have every stop: stopsStill gives what tells, at a look, that the turn is
+// over though no hook and no line said so.
+type stillStopper interface {
+	stopsStill(record string) func() bool
+}
+
 // watchStop starts the watch of the turn that begins, by the agent's record.
 func (h *Hook) watchStop(record string) {
 	if record == "" || h.AgentID != "" || h.SubID != "" {
@@ -75,6 +81,10 @@ func (h *Hook) stopWatch(j *Job) {
 		}
 		return true
 	}
+	still := func() bool { return false }
+	if a, ok := a.(stillStopper); ok {
+		still = a.stopsStill(j.A[0])
+	}
 	start, grew := time.Now(), time.Now()
 	for pid := int(j.N); sys.Sleep(pace(start), 15*time.Second, mine); {
 		// Where the agent's process is not known, a record that did not grow for an hour is nobody's any more.
@@ -100,7 +110,7 @@ func (h *Hook) stopWatch(j *Job) {
 			}
 			next = false
 		}
-		if stopped && mine() {
+		if stopped = stopped || still(); stopped && mine() {
 			h.Ev, h.Now, h.Rid, h.RidUsed = evCancel, time.Now().Unix(), wire.RandHex(8), false
 			h.TS = h.Now
 			h.refreshLinks()

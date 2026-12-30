@@ -2,7 +2,7 @@
   "simpleterm-agent-hooks": {
     "PreToolUse": [
       {
-        "matcher": "run_command|ask_question|write_file|edit_file|read_file|call_mcp_tool",
+        "matcher": "*",
         "hooks": [
           {
             "type": "command",

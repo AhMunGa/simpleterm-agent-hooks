@@ -261,12 +261,13 @@ type kind struct {
 	server func(d *detector, pid int) bool
 	// clients counts the tabs that look at the pane; nil: none is looked for.
 	clients func(d *detector)
-	// screen is the command that prints the bottom of the hook's own pane, nil where none does;
-	// every is how often it may run.
+	// screen is the command that prints the bottom of the hook's own pane, nil where none does. Only for a window
+	// that nothing tells of in a form (Codex's plan question). every is how often a command of it may run.
 	screen func(pane string) []string
-	// told is the command that prints what the agents in its panes say of themselves (OSC 7501),
-	// which it keeps for each pane (Tab.Blocked reads it), nil where none does.
-	told  func() []string
+	// told is the command that prints what the agent in a pane told the multiplexer of itself, in a form of a
+	// terminal's protocol that it keeps (OSC 7501, 9;4), and says reads it (Tab.Told); nil where it keeps none.
+	told  func(pane string) []string
+	says  func(out, pane, app string) (Said, bool)
 	every time.Duration
 	// front asks whether somebody has the pane in front, where clients does not tell it (Tab.Front).
 	front func(pane string) Sign
@@ -301,6 +302,14 @@ func init() {
 				}
 				return []string{Tool("tmux"), "-u", "-S", sock, "capture-pane", "-p", "-t", pane}
 			},
+			told: func(pane string) []string {
+				sock, _, _ := strings.Cut(os.Getenv("TMUX"), ",")
+				if sock == "" || os.Getenv("TMUX_PANE") != pane {
+					return nil
+				}
+				return []string{Tool("tmux"), "-S", sock, "display-message", "-p", "-t", pane, "#{pane_pb_state}"}
+			},
+			says:  tmuxSaid,
 			every: time.Second,
 		},
 		{
@@ -345,7 +354,8 @@ func init() {
 			// No screen: dump-screen prints where the user has scrolled to, without the lines
 			// below (with --full too), and nothing says that a pane is scrolled. What is not on
 			// it may still be there. What an agent told of itself stands there either way.
-			told:  func() []string { return []string{Tool("zellij"), "action", "list-panes", "--json", "--all"} },
+			told:  func(string) []string { return []string{Tool("zellij"), "action", "list-panes", "--json", "--all"} },
+			says:  zellijSaid,
 			every: 2 * time.Second,
 		},
 		{
@@ -401,20 +411,45 @@ func (t Tab) ScreenCmd() ([]string, time.Duration) {
 	return k.screen(t.Pane), k.every
 }
 
-// ToldCmd is the command whose output Blocked reads, and how often it may run; nil where the
-// multiplexer keeps nothing its agents say of themselves.
+// ToldCmd is the command whose output Told reads, and how often it may run; nil where the
+// multiplexer keeps nothing its agents say of themselves (herdr 0.9.5: its own word of an agent is read off
+// the screen).
 func (t Tab) ToldCmd() ([]string, time.Duration) {
 	k := kindOf(t.Mux)
 	if t.Pane == "" || k == nil || k.told == nil {
 		return nil, 0
 	}
-	return k.told(), k.every
+	return k.told(t.Pane), k.every
 }
 
-// Blocked tells from Zellij's list of panes (0.46.1, measured) whether app says in this pane that
-// it waits for the user, and with which words; ok is false for a list without the pane. The record
-// of an agent that was killed stays: it counts only for one that runs.
-func (t Tab) Blocked(out, app string) (blocked bool, msg string, ok bool) {
+// Said is what an agent told the multiplexer of itself: that it waits for the user, and its words, where that
+// keeps them.
+type Said struct {
+	Waits bool
+	Msg   string
+}
+
+// Told reads the output of ToldCmd for agent app; false where it tells nothing. What an agent said that was
+// killed stays: it counts only for one that runs.
+func (t Tab) Told(out, app string) (Said, bool) {
+	k := kindOf(t.Mux)
+	if k == nil || k.says == nil {
+		return Said{}, false
+	}
+	return k.says(out, t.Pane, app)
+}
+
+// tmuxSaid reads a pane's progress (OSC 9;4), which tmux keeps since 3.7 (an older one prints an empty line).
+// "paused" is what the protocol has for a program that waits [measured on 3.8a: Antigravity CLI 1.6.5 sets it
+// for each window of its own and takes it back with the answer].
+func tmuxSaid(out, _, _ string) (Said, bool) {
+	state := strings.TrimSpace(out)
+	return Said{Waits: state == "paused"}, state != ""
+}
+
+// zellijSaid reads Zellij's list of panes (0.46.1, measured) for what app says of itself in this one (OSC
+// 7501); false for a list without the pane.
+func zellijSaid(out, pane, app string) (Said, bool) {
 	var panes []struct {
 		ID     int64 `json:"id"`
 		Plugin bool  `json:"is_plugin"`
@@ -426,34 +461,21 @@ func (t Tab) Blocked(out, app string) (blocked bool, msg string, ok bool) {
 		} `json:"program_status"`
 	}
 	if json.Unmarshal([]byte(out), &panes) != nil {
-		return false, "", false
+		return Said{}, false
 	}
 	for _, p := range panes {
-		if p.Plugin || "terminal_"+strconv.FormatInt(p.ID, 10) != t.Pane {
+		if p.Plugin || "terminal_"+strconv.FormatInt(p.ID, 10) != pane {
 			continue
 		}
 		for _, s := range p.Status {
 			// One with an id is a part of the program's own (a sub-agent).
 			if s.App == app && s.ID == nil {
-				return strings.EqualFold(s.State, "blocked"), s.Msg, true
+				return Said{strings.EqualFold(s.State, "blocked"), s.Msg}, true
 			}
 		}
-		return false, "", true
+		return Said{}, true
 	}
-	return false, "", false
-}
-
-// InPane tells by the variables alone, with no look at other processes, whether this run may be
-// in a pane that ScreenCmd or ToldCmd can look at.
-func InPane() bool {
-	for _, k := range kinds {
-		if k.screen != nil || k.told != nil {
-			if pane, _, _, ok := k.vars(os.Getenv); ok && pane != "" {
-				return true
-			}
-		}
-	}
-	return false
+	return Said{}, false
 }
 
 func hasWord(args, w string) bool {

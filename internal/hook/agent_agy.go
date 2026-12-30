@@ -20,13 +20,11 @@ import (
 )
 
 // agy: Antigravity CLI's own approval window (if/hook-events#agy-window). Its PreToolUse runs for
-// every call, before it is known whether agy asks, and no hook tells that it does. In a
-// multiplexer that tells of its pane the hook looks: a window that opens within seconds of a call
-// is that call's, told as a question a phone can only show, and ended when the window closed.
-// A call agy allows by itself sends nothing. agy runs its calls one after the other, and writes
-// the result of one before the next one's hook: the next call, the next model call and the turn's end
-// say that the one before is over. A sub-agent's conversation has its own: its session goes on and ends
-// its turn beside it. The screen is only tested; it is never stored, logged or sent.
+// every call, before it is known whether agy asks, and no hook tells that it does. The hook goes with
+// the call by agy's own store (agent_agy_store.go): a call whose step waits for the person is told as a
+// question a phone can only show, and ended when it waits no more. A call agy allows by itself sends
+// nothing. agy runs the calls of one answer side by side; the next model call and the turn's end say that all
+// before are over. A sub-agent's conversation has its own: its session goes on and ends its turn beside it.
 type agy struct{}
 
 func (agy) app() string { return "antigravity" }
@@ -36,156 +34,64 @@ func (agy) asks(*Hook) []subAsker { return nil }
 
 func (agy) ends(h *Hook) ending {
 	switch h.Ev {
-	case evToolStart, evModelStart:
+	case evToolStart, evToolEnd:
+		return ending{} // (another call of the same answer; its end is its step's)
+	case evModelStart:
 		return ending{what: endTurn, out: "terminal"}
-	case evToolEnd:
-		return ending{}
 	}
 	return endsUsual(h)
 }
 
-func (agy) handed(*Hook) string { return "n" }
+func (agy) handed(h *Hook) string { return "c " + h.ToolUseID }
 
-// doing: Esc cancels its step and with it the turn, and runs no hook [measured 1.6.4].
 func (agy) keepsTurns() bool { return false }
 
+// doing: its store says whether the conversation is in a turn, however the last one ended (Esc and a refused call run no
+// hook) [measured 1.6.5]; it may be late by a second with one that has just begun. Without it, its record has the step that
+// Esc cancelled.
 func (agy) doing(h *Hook, id string, _ int) (string, int64) {
+	_, all, conv := agyStores(h.recorded(agy{}.app(), id))
+	if rests, ok := agyRests(all, conv); conv != "" && ok {
+		// (Where the hooks heard the end too, a sub-agent of it may still ask: that is told first.)
+		if heard, at := h.heardDoing(id); !rests || heard == "idle" || (heard == "running" && h.Now-at < 3) {
+			return turnGoes, 0
+		}
+		return "idle", 0
+	}
 	return recordSays(h.recorded(agy{}.app(), id), []string{`"status":"CANCELED"`}, []string{`"type":"USER_INPUT"`, `"type":"PLANNER_RESPONSE"`})
 }
 
+// watch: the call's step, and the store it stands in.
 func (agy) watch(h *Hook) Watch {
 	pid, _ := agentPid()
-	w := Watch{Pid: pid, At: h.Start}
-	if cmd := jsonx.Decode(jsonx.Map(h.facts())["toolCall.args.CommandLine"].V); noBlanks(cmd) != "" {
-		w.Asked = agyKey(cmd)
-	}
+	w := Watch{Pid: pid, At: h.Start, Asked: h.ToolUseID}
+	w.File, _, _ = agyStores(inputFile(h.TPath))
 	return w
-}
-
-// agyKey is a command as a window shows it, whatever its width. A long one need not be shown whole.
-func agyKey(cmd string) string {
-	s := noBlanks(cmd)
-	return wire.Key(s[:min(len(s), 400)])
 }
 
 // agyCall follows a call that agy may ask about.
 func (h *Hook) agyCall() {
-	// With no pane to read there is no look at other processes either.
-	if !h.Linked || !tabid.InPane() {
-		return
-	}
-	if look, _, _ := h.agyLook(); look != nil {
-		h.mayAsk("n", h.agent().watch(h))
+	if h.Linked && h.ToolUseID != "" {
+		h.mayAsk("c "+h.ToolUseID, h.agent().watch(h))
 	}
 }
 
-// agy counts what waits for the user in its last line, whatever the width: "⚑ 1 needs you"
-// (measured on 1.6.1 and 1.6.2).
-var reAgyNeeds = regexp.MustCompile("⚑ [0-9]+ needs? you")
+// sees: its store, or what it told its multiplexer.
+func (agy) sees(*Hook) basis { return byForm }
 
-// agySeen is what a look at agy told: whether it waits for the user (ok is false where nothing can
-// be told), and whether a sub-agent of it asks, with what then. A sub-agent's window is a strip
-// above the input, "self: <role> needs approval for Bash", the command, "ctrl+k approve · alt+j
-// manage" (1.6.3, measured); the last line is the same for both.
-type agySeen struct {
-	open, sub, ok bool
-	what          string // without its blanks, "": not shown
-}
-
-// agyScreen reads a screen by its last two lines (a window quoted in the conversation above does
-// not count), and the strip above the input.
-func agyScreen(s string) (a agySeen) {
-	var last [2]string
-	var bar []string
-	for _, l := range strings.Split(s, "\n") {
-		l = strings.TrimSpace(l)
-		if r, ok := strings.CutPrefix(l, "┃"); ok {
-			if bar = append(bar, strings.TrimSpace(r)); strings.HasPrefix(bar[len(bar)-1], "ctrl+k approve") {
-				a.sub, a.what = agyStrip(bar[:len(bar)-1])
-			}
-		} else if l != "" {
-			bar = nil
-		}
-		if l = strings.Trim(l, " \t\r│┃╭╮╰╯─━"); l != "" {
-			last[0], last[1] = last[1], l
-		}
-	}
-	a.open, a.ok = reAgyNeeds.MatchString(last[0]+" "+last[1]), last[1] != ""
-	return a
-}
-
-// agyStrip reads the rows of a strip, which a narrow pane breaks anywhere: who asks for what, a rule, the
-// command.
-func agyStrip(rows []string) (sub bool, what string) {
-	head := rows
-	for k, r := range rows {
-		if r != "" && strings.Trim(r, "─") == "" {
-			head, what = rows[:k], noBlanks(strings.Join(rows[k+1:], ""))
-			break
-		}
-	}
-	return strings.Contains(noBlanks(strings.Join(head, "")), "needsapprovalfor"), what
-}
-
-func noBlanks(s string) string { return strings.Join(strings.Fields(s), "") }
-
-// agyLook is the command that looks at the hook's own pane, how often it may run, and how its
-// output is read: the pane's screen, or where that cannot be trusted (Zellij) what agy told of
-// itself there ("Approve subagent action" for a sub-agent's window).
-func (h *Hook) agyLook() (look []string, every time.Duration, read func(string) agySeen) {
-	t := h.tab()
-	if look, every = t.ScreenCmd(); look != nil {
-		return look, every, agyScreen
-	}
-	look, every = t.ToldCmd()
-	return look, every, func(out string) agySeen {
-		open, msg, ok := t.Blocked(out, "antigravity")
-		return agySeen{open: open, ok: ok, sub: strings.Contains(strings.ToLower(msg), "subagent")}
-	}
-}
-
-// sees: agy tells no hook of its window. Zellij keeps what agy says of itself; tmux and herdr show its screen.
-func (agy) sees(h *Hook) basis {
-	if look, _ := h.tab().ScreenCmd(); look != nil {
-		return byScreen
-	}
-	return byForm
-}
-
-// window looks at the hook's own pane every second (tmux) or 2. It counts for the call when no window
-// opened within 10 s that there is none. A pane that cannot be read 3 times in a row is gone, and so is
-// its agent.
+// window goes with a call until its step ends, however long that takes: a call may ask more than once.
 func (agy) window(h *Hook, w *Watch) window {
-	look, every, read := h.agyLook()
-	if look != nil && h.tab().Mux == "tmux" && tabid.TmuxCaptureRisk() != "" {
-		look = nil
-	}
-	wait, limit := testSeconds("PW_EVERY", every.Seconds()), testSeconds("PW_READ", 5)
-	return window{first: testSeconds("PW_FIRST", 10), misses: 2, lost: 3, kind: "agy_seen", match: "n",
-		every: func(time.Duration) time.Duration { return max(wait, time.Millisecond) },
-		look: func(bool) see {
-			if look == nil {
-				return seeLost
-			}
-			s, err := sys.Output(limit, look[0], look[1:]...)
-			a := read(s)
-			switch {
-			case err != nil || !a.ok:
-				return seeLost
-			case !a.open:
-				return seeNone
-			// The session's own window shows no strip, and a sub-agent's shows its command there.
-			case a.sub != (h.SubID != "") || (a.what != "" && w.Asked != "" && agyKey(a.what) != w.Asked):
-				return seeOther
-			}
-			return seeMine
-		}}
+	step, _ := sys.Uint(strings.TrimPrefix(w.Asked, "s"))
+	a := &agyWindow{h: h, store: w.File, step: step, place: placeLook{t: h.tab(), was: seeLost}, since: time.Now()}
+	return window{first: subLife, misses: 1, lost: 10, kind: "agy_seen", match: "c " + w.Asked,
+		every: func(age time.Duration) time.Duration { return min(agyPace(age), testSeconds("PW_EVERY", 1)) },
+		look:  a.look, over: a.over, again: func() bool { return !a.lost && !a.over() && a.now != agyWaits }}
 }
 
 // --- its events ---------------------------------------------------------------------------------
 
 func (agy) reads() []string {
-	w := strings.Fields("conversationId toolCall.name toolCall.args.CommandLine toolCall.args.questions.0.question toolCall.args.Path " +
+	w := strings.Fields("conversationId stepIdx toolCall.name toolCall.args.CommandLine toolCall.args.questions.0.question toolCall.args.Path " +
 		"toolCall.args.ServerName toolCall.args.ToolName toolCall.args.ArtifactMetadata.RequestFeedback terminationReason error fullyIdle " +
 		"executionNum transcriptPath lastUserInput invocationNum initialNumSteps modelName rootConversationId")
 	for k := range 8 {
@@ -194,9 +100,12 @@ func (agy) reads() []string {
 	return w
 }
 
-// event: its hooks name their event on the command line.
+// event: its hooks name their event on the command line, and their call by its step.
 func (agy) event(h *Hook) event {
 	h.Event = h.Mode
+	if n, ok := sys.Uint(h.In.Step); ok {
+		h.ToolUseID = "s" + strconv.FormatInt(n, 10)
+	}
 	return usualEvents[h.Event]
 }
 
@@ -246,7 +155,7 @@ func (agy) enter(h *Hook) bool {
 		// A sub-agent's conversation (invoke_subagent) asks on its session's screen: a call of it
 		// that agy may ask about is its session's (agyCall). Nothing else of it is kept.
 		if p := h.agyUp(); p != "" {
-			return h.Ev == evToolStart && h.Tool != "write_file" && h.agyLift(p)
+			return h.Ev == evToolStart && h.In.Feedback != "true" && h.agyLift(p)
 		}
 	}
 	return true
@@ -317,11 +226,17 @@ func (agy) on(h *Hook) {
 			h.ask(byForm, "agy_ask")
 			h.keepAlert(h.Rid, "n")
 			h.alert("question")
+		case "update_steps": // its checklist
+		default:
+			// Any other tool may ask (its rules know addresses to read and to act on, and leaving the plan mode is
+			// asked): its step tells.
+			h.MsgF = "approve " + h.Tool
+			h.agyCall()
 		case "run_command", "write_file", "edit_file", "read_file", "call_mcp_tool":
 			// This hook runs before every call, before agy's permission policy: only with
 			// agy_wait > 0 (opt-in), and then only when no tunnel answers (an app that is
-			// connected sees agy's own prompt), does a request go out and wait. Else the pane is
-			// looked at for the window (agyCall). agy asks before a read only outside the
+			// connected sees agy's own prompt), does a request go out and wait. Else the call's
+			// step tells of the window (agyCall). agy asks before a read only outside the
 			// workspace.
 			if !h.Linked || (h.Tool == "read_file" && h.inWorkspace(in.Path)) {
 				return
@@ -370,8 +285,7 @@ func (agy) on(h *Hook) {
 	}
 }
 
-// stops: Esc cancels the step that runs and with it the turn [measured 1.6.4]. ("No, cancel" at an approval ends the turn too,
-// and leaves a step as one that failed does: not told apart.)
+// stops: Esc cancels the step that runs and with it the turn [measured 1.6.4].
 func (agy) stops(*Hook, int64) func(l string) turnLine {
 	return func(l string) turnLine {
 		if !strings.Contains(l, "\"USER_INPUT\"") && !strings.Contains(l, "\"CANCELED\"") {
@@ -384,6 +298,25 @@ func (agy) stops(*Hook, int64) func(l string) turnLine {
 			return turnStopped
 		}
 		return turnNothing
+	}
+}
+
+// stopsStill: "No, cancel" at an approval ends the turn too, and leaves a step like one that failed; Esc while the model
+// thinks leaves none. Its store says then that the conversation rests, and no Stop hook came, which would have ended this
+// watch [measured 1.6.5]. Asked once a second; the store may be late by one.
+func (agy) stopsStill(record string) func() bool {
+	_, all, id := agyStores(record)
+	start, worked, n := time.Now(), false, 0
+	return func() bool {
+		if id == "" {
+			return false
+		}
+		if rests, ok := agyRests(all, id); !rests {
+			worked, n = worked || ok, 0
+			return false
+		}
+		n++
+		return n > 1 && (worked || time.Since(start) > 5*time.Second)
 	}
 }
 

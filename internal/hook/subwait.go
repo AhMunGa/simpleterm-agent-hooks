@@ -583,7 +583,7 @@ func (h *Hook) mayAsk(match string, w Watch) {
 	m, fields := h.matchLines(match)
 	slot := ""
 	if match != "n" {
-		slot = wire.Key(h.FP + "\n" + fields)
+		slot = wire.Key(h.FP + "\n" + m + "\n" + fields)
 	}
 	if h.AwSid == "" || sys.Write(h.callFile(slot), h.Rid+"\n"+m+"\n"+fields) != nil {
 		return
@@ -613,7 +613,13 @@ func (h *Hook) goWithCall(slot string) {
 	key, _ := h.session()
 	near := h.run("up." + key + "." + call)
 	defer sys.Remove(near)
-	h.follow(follow{window: v, self: h.Follows, pid: h.Watch.Pid, near: near, over: func() bool { return !mine() || (v.over != nil && v.over()) }})
+	for {
+		h.follow(follow{window: v, self: h.Follows, pid: h.Watch.Pid, near: near, over: func() bool { return !mine() || (v.over != nil && v.over()) }})
+		if v.again == nil || !v.again() || !mine() || (h.Watch.Pid > 0 && !alive(h.Watch.Pid)) {
+			return
+		}
+		h.flush() // (the end of the window before goes out while the call runs on)
+	}
 }
 
 // callsOver: the calls of files run/call.<pre>... ask no more; toolEnd: the one this event is the end of.

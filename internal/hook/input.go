@@ -30,6 +30,7 @@ type eventFields struct {
 	Feedback, Path, Server, MTool         string // Antigravity
 	Workspaces                            []string
 	LastInput, Invocation, Steps, Root    string
+	Step                                  string
 	FullyIdle, Ended                      string
 	Recoverable, ErrContext               string // Copilot
 	Stamp, Key                            string
@@ -228,6 +229,8 @@ func (h *Hook) parse() {
 			in.LastInput = v
 		case "invocationNum":
 			in.Invocation = v
+		case "stepIdx":
+			in.Step = v
 		case "initialNumSteps":
 			in.Steps = v
 		case "fullyIdle":

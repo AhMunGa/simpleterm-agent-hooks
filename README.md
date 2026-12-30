@@ -30,7 +30,7 @@ it, and it ends by itself. OpenCode and Claude Code get a module of ours too, fo
 | Claude Code | permission, question, plan, done, error, sign-in | allow, allow for a suggested scope, deny, deny with a reason, answer a question, approve a plan (default or accept edits) or ask for changes; the terminal prompt stays open, first answer wins (waits up to 540 s) | yes | context; 5-hour, 7-day and per-model limits by [asking Claude Code](#asking-the-agent-for-its-limits) |
 | Codex | permission, plan, done, sign-in | allow, deny, deny with a reason: in the connected app, or from another device when no app is connected (Codex hides its prompt while a hook waits, up to 60 s) | Codex sends OSC 7501 itself | context, limits (the rollout and [asking Codex](#asking-the-agent-for-its-limits)), plan |
 | GitHub Copilot CLI | permission and question (alerts), plan, done, error, sign-in | not yet: its permission hook also runs for calls that never prompt, so it is not used until those can be told apart | no | premium requests, chat and completions quota (from its session events and its own cache) |
-| Antigravity CLI (`agy`) | question, plan, done, error, sign-in; commands, file writes and edits, reads outside the workspace, MCP calls in tmux, herdr and Zellij, or with `agy_wait` | opt-in (`agy_wait`, only while the app is not connected): allow, deny, deny with a reason, approve a plan | agy sends OSC 7501 itself | limits by [asking agy](#asking-the-agent-for-its-limits) (1.5.22 and later) |
+| Antigravity CLI (`agy`) | question, plan, done, error, sign-in; every prompt for an approval, a sub-agent's too | opt-in (`agy_wait`, only while the app is not connected): allow, deny, deny with a reason, approve a plan | agy sends OSC 7501 itself | limits by [asking agy](#asking-the-agent-for-its-limits) (1.5.22 and later) |
 | Grok Build | permission, question and plan (alerts), idle question, done, error, sign-in | no: a Grok hook can block but not approve | no | session tokens |
 | OpenCode 2.x | permission, question (input form, alert), done, error, sign-in | allow, always (the pattern), deny, deny with a reason; device or terminal, first answer wins | the TUI sends OSC 7501 itself | no |
 
@@ -158,13 +158,15 @@ hook before it calls the model: about 14 ms at a turn's start and 8 ms at each l
 alone, on an Apple silicon Mac).
 
 agy has no "waiting for permission" event: its `PreToolUse` hook runs before every tool call,
-before agy decides whether to ask. In tmux, herdr and Zellij the hook therefore looks at agy's own
-pane after such a call (every second in tmux, every two in the others, at most until the call is
-over): a prompt that opens is an alert, answered in the terminal, and the alert ends when the prompt
-closes. What a tmux or herdr pane shows is only tested for the prompt, never stored or sent; in
-Zellij agy's own state is asked for (`zellij action list-panes`). Elsewhere the plugin only
-alerts for agy's own questions (`ask_question`), a plan waiting for review, and when the agent
-stops. To answer from the device
+before agy decides whether to ask. agy's own store tells: the database of the conversation
+(`~/.gemini/antigravity-cli/conversations/<id>.db`) has the status of each call, also that it waits
+for you. The hook goes with a call there until it is over (four looks a second at first, then one, a few
+hundred bytes each; read only, without a lock): a prompt that opens is an alert within half a second,
+answered in the terminal, and the alert ends when the prompt closes. It is the same in a plain tab, in
+every multiplexer and on every system, whatever agy shows on the screen and whatever status line
+you have; the screen is never read. A call agy allows by itself sends nothing. Where the store cannot
+be read, the multiplexer is asked for what agy told it of itself (Zellij: `zellij action list-panes`;
+tmux 3.7 and later: `#{pane_pb_state}`). To answer from the device
 (`run_command`, `write_file`, `edit_file`, `call_mcp_tool`, and `read_file` of a path outside the
 workspace folders: agy asks before those reads only), set `agy_wait` (seconds, at most 110) in
 `~/.simpleterm/agent-hook.conf`: such a call then first asks the SSH tunnel whether
@@ -247,12 +249,12 @@ app.
 | Codex `UserPromptSubmit`, `PreToolUse`, `PostToolUse` | none (session records; `state` `running`) | none |
 | Codex `PostModelRequest` (after every model request; any but `failed` ends the hook at once) | `error` (`auth` for a refused sign-in) when the turn ends on one: from the turn's first failed request the hook reads the turn's lines in the rollout (`transcript_path`, its last MiB) for 120 s at most, and the turn's `task_complete` with an `error` is one event. Nothing when a retry fixed it | none |
 | Codex' record says that the turn was stopped (Esc: `turn_aborted`), read once a second while the turn runs, and through those that a `/goal` starts | `state` `idle` (`turn.end: interrupt`; SSH tunnel only) | none |
-| The record of Copilot CLI (Ctrl+C: `abort`) or Antigravity CLI (Esc: a step `CANCELED`) says the same, read in the same way; "No, cancel" at an approval of Antigravity ends its turn too and is not told | `state` `idle` (`turn.end: interrupt`; SSH tunnel only) | none |
+| The record of Copilot CLI (Ctrl+C: `abort`) or Antigravity CLI (Esc: a step `CANCELED`) says the same, read in the same way; "No, cancel" at an approval of Antigravity ends its turn too: its store says that the conversation rests | `state` `idle` (`turn.end: interrupt`; SSH tunnel only) | none |
 | Codex `SessionStart` (resumed or forked session), `PostCompact` | none (context) | none |
 | Codex `SubagentStart`, `SubagentStop` | `sub_start`, `sub_stop` (SSH tunnel only) | none |
 | Codex `SessionEnd` | `state` `ended` (SSH tunnel only) and the session record's `.ended`. Codex runs it when it exits normally (`/quit`, Ctrl+D, Ctrl+C, the end of `codex exec`), not when killed by a signal (an SSH drop); by default (its shared daemon) only when the conversation is closed there, about 30 minutes later, or the daemon stops. It gives the hook 3 seconds at most | none |
 | agy `PreToolUse` `run_command`, `write_file`, `edit_file`, `call_mcp_tool`, `read_file` outside the workspace (only with `agy_wait` and no app connected) | `permission` | none |
-| the same calls without that, in tmux, herdr or Zellij, when agy's own prompt opens within 10 s | `question`, ended when the prompt closed | none |
+| any other call, or the same calls without that, when agy's own prompt opens | `question`, ended when the prompt closed | none |
 | agy `PreToolUse` `ask_question` | `question` | none |
 | agy `PreToolUse`/`PostToolUse` `write_file` of a plan for review | none (the next `Stop` is the review) | none |
 | agy `PreInvocation` (the first of a turn, `invocationNum` 0) | `state` `running` (SSH tunnel only) | none |
@@ -455,7 +457,7 @@ its own:
 | Claude Code | `agent_id` | its session file says that a prompt stands and since when, not whose: one that came up after the call is the call's. A call made while another's prompt stands is told when a new one comes up, or after a minute: the first may have been allowed and run on. The sub-agent's transcript has the result of a call you refused |
 | Codex (0.177.4, 0.180.0) | `agent_id` | the hook holds it, then the prompt has it. The sub-agent's rollout says that you refused; a call you allowed there is not to be seen before it ends (after 10 s at most for one that goes on) |
 | OpenCode (2.6.7) | the child session | the hook holds it beside the prompt; the plugin tells of every answer |
-| Antigravity CLI (1.6.3) | a conversation that another one started | the pane: a strip with the command above the input. It gives up on a sub-agent's call by itself after 60 s without an answer, and does not run it |
+| Antigravity CLI (1.6.5) | a conversation that another one started | that conversation's own store: the status of the call. It gives up on a sub-agent's call by itself after 60 s without an answer, and does not run it |
 | Grok Build (2.0.25) | the notification names the session alone: the sub-agent with a call that began within 1 s before the notification, where it is the only one; else the session | not to be seen before the call or its turn ends, as in Codex |
 | Copilot CLI (1.0.118) | the notification names the session alone; the session's `events.jsonl` has the request, with the sub-agent's id | the same file: `permission.completed` |
 
