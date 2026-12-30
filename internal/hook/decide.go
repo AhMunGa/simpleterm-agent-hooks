@@ -11,6 +11,7 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/links"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/ways"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
@@ -215,7 +216,8 @@ func (h *Hook) answeredLocally(base string, since int64, fp string) bool {
 type choice struct {
 	act                   string
 	reason, mode, answers string
-	orig                  int // the agent's own index of the chosen scope
+	orig                  int            // the agent's own index of the chosen scope
+	wrote                 []ways.Written // answers, as they were picked and typed
 }
 
 // undecided is the answer of a run that decides nothing.

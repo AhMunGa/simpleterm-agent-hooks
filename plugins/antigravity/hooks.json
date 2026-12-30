@@ -7,7 +7,7 @@
           {
             "type": "command",
             "command": "test \"%OS%\" != Windows_NT || ( \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" hook agy PreToolUse || echo {\"decision\":\"allow\"} & exit /b 0 ) & rem x 2>/dev/null ; \"$HOME/.simpleterm/bin/simpleterm-hook\" hook agy PreToolUse || echo '{\"decision\":\"allow\"}'; exit 0",
-            "timeout": 120
+            "timeout": 30
           }
         ]
       }
@@ -35,7 +35,7 @@
       {
         "type": "command",
         "command": "test \"%OS%\" != Windows_NT || ( \"%USERPROFILE%\\.simpleterm\\bin\\simpleterm-hook.exe\" hook agy Stop & exit /b 0 ) & rem x 2>/dev/null ; \"$HOME/.simpleterm/bin/simpleterm-hook\" hook agy Stop; exit 0",
-        "timeout": 130
+        "timeout": 30
       }
     ]
   }

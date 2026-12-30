@@ -205,6 +205,7 @@ func agyPace(age time.Duration) time.Duration {
 // hooks come in any order: each has its own, and only its own step ends it.
 type agyWindow struct {
 	h      *Hook
+	sure   bool // a question of the model's always asks: it is told of where nothing can be read as well
 	store  string
 	step   int64
 	now    int64 // its status at the last look that told it
@@ -246,6 +247,9 @@ func (a *agyWindow) look(told bool) see {
 			return seeLost
 		}
 		return seeNone
+	}
+	if a.sure {
+		return seeMine
 	}
 	// What its place was told by agy names no call: it is this one's where no other is open, once the hooks of the calls
 	// beside it had their time.

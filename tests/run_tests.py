@@ -3752,7 +3752,7 @@ class AgyStore:
 
     @staticmethod
     def _open(path, table):
-        c = sqlite3.connect(str(path), isolation_level=None)
+        c = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False)
         c.execute("pragma journal_mode=wal")
         c.execute(table)
         return c
@@ -4211,22 +4211,12 @@ def t_copilot_schedules(s):
 
 def t_agy(s):
     """Antigravity: PreToolUse always answers with a decision (what agy does with `{}` or no
-    answer is not documented); device waits are opt-in."""
-    s.setup([(LINK_A, {"decision": "allow", "after": 1})])
-    rc, out, err, el = s.run("agy", agy_input(), args=("PreToolUse",))
-    s.check("agy: no wait by default -> allow (policy decides)", out.strip() == '{"decision":"allow"}', out + err)
-    s.check("agy: no wait by default -> nothing sent", not ingests(s) and el < 3, "%.2fs" % el)
-    for verdict, want in (("allow", '{"decision":"auto_approve"}'), ("deny", '{"decision":"deny","reason":"Denied from SimpleTerm"}')):
-        s.setup([(LINK_A, {"decision": verdict, "after": 1})], conf={"agy_wait": 30})
+    answer is not documented), and at once: it runs before agy's own policy, for calls that policy allows too."""
+    for conf in ({}, {"agy_wait": 540}, {"agy_wait": 0}):
+        s.setup([(LINK_A, {"decision": "deny", "after": 0})], conf=conf)
         rc, out, err, el = s.run("agy", agy_input(), args=("PreToolUse",))
-        s.check("agy: device %s -> %s" % (verdict, want), out.strip() == want, out + err)
-        rec = ingests(s, "permission")
-        p = rec[0].get("plain_json", {}) if rec else {}
-        s.check("agy: %s request" % verdict, p.get("app") == "antigravity" and p.get("msg") == "approve run_command: npm test"
-                and p.get("cwd") == "agyproj" and rec[0].get("nh_ok") is True, str(p))
-    s.setup([(LINK_A, {})], conf={"agy_wait": 3})
-    rc, out, err, el = s.run("agy", agy_input(), args=("PreToolUse",))
-    s.check("agy: no answer in agy_wait -> allow", out.strip() == '{"decision":"allow"}' and 1.5 < el < 30, "%s %.2fs" % (out, el))
+        s.check("agy: no call is held before agy's own policy, and none is told of (%s)" % conf,
+                out.strip() == '{"decision":"allow"}' and not ingests(s) and el < 3, "%s %.2fs" % (out + err, el))
     s.setup([(LINK_A, {})])
     q = agy_input("ask_question", {"questions": [{"question": "Which port?", "options": ["80", "8080"], "is_multi_select": False}]})
     rc, out, err, el = s.run("agy", q, args=("PreToolUse",))
@@ -6461,12 +6451,11 @@ def t_relay_wait_ends(s):
                 str([res(r) for r in t_end + r_end])[:400])
         # An end while a relay's ingest has not answered yet (the relay holds a pushed request about 4 s before it
         # answers): every relay link the request went to still hears it. Shared (Claude Code, with a tunnel),
-        # relay-only (OpenCode bridge, Codex without a tunnel, Antigravity).
+        # relay-only (OpenCode bridge, Codex without a tunnel).
         for agent, inp, want, conf, tunnel, args in (
                 ("claude", v2_perm(session="wi1"), "gone", None, True, ()),
                 ("opencode", perm_input(tool="bash", command="rm -rf dist", cwd="/w/ocproj", session="wi2"), "terminal", None, False, ()),
-                ("codex", v2_perm(session="wi3"), "gone", None, False, ()),
-                ("agy", agy_input(), "gone", {"agy_wait": 30}, False, ("PreToolUse",))):
+                ("codex", v2_perm(session="wi3"), "gone", None, False, ())):
             setup(None, {"push": "sent", "ingest_delay": 6}, conf=conf, tunnel=tunnel)
             p = s.start(agent, inp, {"SIMPLETERM": "1"} if agent == "opencode" else None, args=args)
             time.sleep(2.5)
@@ -6525,24 +6514,6 @@ def t_relay_wait_ends(s):
         b_res = ingests(s, "resolved", tctl)
         s.check("wait ends: a relay that refused the request (400) gets no end, the other relay does",
                 not a_res and len(b_res) == 1 and res(b_res[0]).get("out") == "gone", str(len(a_res)) + str([res(r) for r in b_res]))
-        # Antigravity's tool approval (relays only, agy_wait > 0): a signal -> gone to the relay.
-        setup(None, {"push": "sent"}, conf={"agy_wait": 30}, tunnel=False)
-        p = s.start("agy", agy_input(), args=("PreToolUse",))
-        wait_for(lambda: ingests(s, "permission"), 15)
-        time.sleep(1.5)
-        p.send_signal(signal.SIGTERM)
-        s.finish(p)
-        s.settle("the hook's sends (agy signal)")
-        r_req, r_end = ingests(s, "permission"), ingests(s, "resolved")
-        s.check("wait ends agy signal: relay gets resolved gone naming its rid",
-                len(r_end) == 1 and r_req and r_end[0]["body"].get("rrid") == r_req[0]["body"]["rid"] and res(r_end[0]).get("out") == "gone",
-                str([(res(r), r["body"].get("rrid")) for r in r_end])[:400])
-        # Antigravity, nobody decides within agy_wait -> window: nothing to the relay.
-        setup(None, {"push": "sent"}, conf={"agy_wait": 3}, tunnel=False)
-        rc, out, err, el = s.run("agy", agy_input(), args=("PreToolUse",))
-        s.settle("the hook's sends (agy window)")
-        s.check("wait ends agy window: relay gets no resolved", ingests(s, "permission") and not ingests(s, "resolved"),
-                str([res(r) for r in ingests(s, "resolved")])[:300])
     finally:
         tun.terminate()
         tun.wait(5)
@@ -7289,6 +7260,136 @@ def t_agy_window(s):
                 and ends() == ["terminal"] * 2, "%s %s" % (str(asked)[:400], ends()))
     finally:
         store.close()
+
+
+class AgyServer:
+    """The server of an Antigravity CLI process, as measured on 1.6.6: what a step asks, and one answer for it while it asks."""
+
+    def __init__(self, store, sid):
+        import http.server
+        self.store, self.sid, self.asks, self.given, self.refused = store, sid, {}, [], 0
+        me = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                b = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+                code, out = me.call(self.path.rsplit("/", 1)[1], b) if self.headers.get("X-Codeium-Csrf-Token") == "tok" else (401, {})
+                d = json.dumps(out).encode()
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(d)))
+                self.end_headers()
+                self.wfile.write(d)
+
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        d = store.root / "daemon"
+        d.mkdir(parents=True, exist_ok=True)
+        f = d / "cli_1.json"
+        f.write_text(json.dumps({"httpPort": self.srv.server_address[1], "csrfToken": "tok", "pid": os.getpid()}))
+        f.chmod(0o600)
+
+    def ask(self, idx, cmd):
+        self.asks[idx] = cmd
+        self.store.step(self.sid, idx, AgyStore.WAITS)
+
+    def done(self, idx, status):
+        self.asks.pop(idx, None)
+        self.store.step(self.sid, idx, status)
+
+    def call(self, method, b):
+        if b.get("cascadeId") != self.sid:
+            return 500, {}
+        if method == "GetCascadeTrajectorySteps":
+            idx = b.get("stepOffset", 0)
+            st = {"status": "CORTEX_STEP_STATUS_DONE", "metadata": {"sourceTrajectoryStepInfo": {"trajectoryId": "tr-1", "stepIndex": idx}}}
+            if idx in self.asks:
+                st.update(status="CORTEX_STEP_STATUS_WAITING", requestedInteraction={"permission": {"resource": {"action": "command", "target": self.asks[idx]}}})
+            return 200, {"steps": [st]}
+        i = b["interaction"]
+        if i["stepIndex"] not in self.asks:
+            self.refused += 1
+            return 500, {"code": "unknown"}
+        self.given.append((i["stepIndex"], self.asks[i["stepIndex"]], i["permission"]))
+        self.done(i["stepIndex"], AgyStore.DONE if i["permission"]["allow"] else AgyStore.FAILED)
+        return 200, {}
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+def t_agy_answer(s):
+    """SimpleTerm if/event-decision#ways: a window of agy's stands, and a device answers beside it. The answer goes to agy's own server for
+    that very step; one for a step that asks no more, or asks for something else, goes nowhere."""
+    store = AgyStore(s.tmp / "agy-ans")
+    srv = AgyServer(store, "an-1")
+
+    def call(idx, cmd):
+        return s.run("agy", agy_input("run_command", {"CommandLine": cmd}, {"conversationId": "an-1", "rootConversationId": "an-1", "stepIdx": idx,
+                                                                         "transcriptPath": store.record("an-1")}),
+                     {"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_PW_EVERY": "0.1"}, args=("PreToolUse",))
+
+    def outs():
+        return [((r.get("plain_json") or {}).get("res") or {}).get("out") for r in ingests(s, "resolved")]
+
+    try:
+        for idx, (what, link, want) in enumerate((
+                ("allow", {"decision": "allow"}, {"allow": True, "scope": "PERMISSION_SCOPE_ONCE"}),
+                ("deny", {"decision": "deny"}, {"allow": False, "userDenyInstruction": "Denied from SimpleTerm"}),
+                ("deny with a reason", {"decision": "deny", "dext": {"act": "deny_reason", "reason": 'not "now" 안 돼'}},
+                 {"allow": False, "userDenyInstruction": 'not "now" 안 돼'})), 20):
+            s.setup([(LINK_A, dict({"push": "sent", "after": 1}, **link))])
+            store.step("an-1", idx, AgyStore.WORKS)
+            rc, out, err, el = call(idx, "npm test")
+            s.check("agy answer, %s: the hook answers at once" % what, out.strip() == '{"decision":"allow"}' and el < 3, "%s %.2fs" % (out, el))
+            srv.ask(idx, "npm test")
+            wait_for(lambda: any(g[0] == idx for g in srv.given), 20)
+            s.settle("the wait beside agy's window")
+            rec = ingests(s, "permission")
+            p = rec[0].get("plain_json") or {} if rec else {}
+            s.check("agy answer, %s: one request that takes a decision while its window stands" % what,
+                    len(rec) == 1 and p.get("nonce") and p["req"].get("wait") == "shared" and p["req"].get("can") == ["allow", "deny", "deny_reason"]
+                    and p["req"]["ask"].get("cmd") == "npm test" and 500 < p.get("wait_sec", 0) <= 540, str(p)[:400])
+            s.check("agy answer, %s: agy has it for that step, once" % what, [g for g in srv.given if g[0] == idx] == [(idx, "npm test", want)], str(srv.given))
+            s.check("agy answer, %s: the relay hears that it was applied" % what, outs() == ["applied"], str(outs()))
+
+        def late(name, idx, meanwhile, end):
+            n = len(srv.given)
+            s.setup([(LINK_A, {"push": "sent", "decision": "allow", "after": 4})])
+            store.step("an-1", idx, AgyStore.WORKS)
+            call(idx, "npm test")
+            srv.ask(idx, "npm test")
+            wait_for(lambda: ingests(s, "permission"), 20)
+            time.sleep(0.5)
+            meanwhile(idx)
+            time.sleep(6)
+            srv.done(idx, AgyStore.DONE) if idx in srv.asks else None
+            s.settle("the wait beside agy's window")
+            s.check("agy answer, %s: nothing is given to agy" % name, len(srv.given) == n, str(srv.given[n:]))
+            s.check("agy answer, %s: the relay hears %s" % (name, end), outs()[:1] == [end], str(outs()))
+
+        late("answered at the terminal", 30, lambda i: srv.done(i, AgyStore.DONE), "terminal")
+        late("cancelled at the terminal", 31, lambda i: srv.done(i, AgyStore.CANCELED), "terminal")
+        late("the step asks for something else by now", 32, lambda i: srv.asks.update({i: "rm -rf /"}), "terminal")
+
+        # No wait set: the same window is an alert, answered at the terminal.
+        s.setup([(LINK_A, {"push": "sent", "decision": "allow", "after": 0})], conf={"agy_wait": 0})
+        store.step("an-1", 40, AgyStore.WORKS)
+        call(40, "npm test")
+        srv.ask(40, "npm test")
+        rec = wait_for(lambda: ingests(s, "question"), 20)
+        p = rec[0].get("plain_json") or {} if rec else {}
+        s.check("agy answer: agy_wait 0 is an alert without a decision", "nonce" not in p and (p.get("req") or {}).get("wait") == "none"
+                and not ingests(s, "permission") and not (p.get("req") or {}).get("can"), str(p)[:300])
+        srv.done(40, AgyStore.DONE)
+        s.settle("the look at agy's window")
+        s.check("agy answer: no call went without agy's token, and none was refused", srv.refused == 0, str(srv.refused))
+        s.check("agy answer: neither the token nor a command reaches the log", "tok" not in s.log_text() and "npm test" not in s.log_text(), s.log_text()[-300:])
+    finally:
+        srv.close()
 
 
 def t_agy_place(s):
@@ -8187,8 +8288,7 @@ def t_v2_window(s):
 
 def t_v2_not_sent(s):
     """SimpleTerm if/hook-events#request-source: requests that may never show a prompt are not sent. Copilot permissionRequest: nothing
-    and an empty output; Antigravity run_command: only with agy_wait > 0 and when no tunnel answers the
-    probe (404 unknown, not shown:false)."""
+    and an empty output; Antigravity PreToolUse: nothing, whatever it is for and whatever agy_wait says."""
     if IS_WIN:
         return
     s.setup([(LINK_A, {})])
@@ -8198,61 +8298,12 @@ def t_v2_not_sent(s):
     rc, out, err, el = s.run("claude", json.dumps({"hook_event_name": "PermissionRequest", "sessionId": "c1", "toolName": "bash", "toolInput": {"command": "ls"}}),
                              {"COPILOT_CLI": "1"})
     s.check("not sent: the Claude Code plugin under Copilot (COPILOT_CLI=1) does not wait", rc == 0 and out == "" and not s.records() and el < 20, "%r %.2fs" % (out, el))
-    agy = json.dumps({"conversationId": "c-1", "workspacePaths": ["/w/a"], "stepIdx": 4, "toolCall": {"name": "run_command", "args": {"CommandLine": "make"}}})
-    rc, out, err, el = s.run("agy", agy, args=("PreToolUse",))
-    s.check("not sent: agy run_command with agy_wait 0", out.strip() == '{"decision":"allow"}' and not s.records(), out)
-    # agy asks before a read only outside the workspace: a read inside it does not wait, even with agy_wait.
-    for name, paths, path, sent in (("inside", ["/w/a"], "/w/a/README.md", False), ("in the second folder", ["/w/a", "/w/b/"], "/w/b/src/x.ts", False),
-                                    ("outside", ["/w/a"], "/etc/hosts", True), ("a name that only starts the same", ["/w/a"], "/w/ab/x", True),
-                                    ("climbing out with ..", ["/w/a"], "/w/a/../../etc/passwd", True)):
-        s.setup([(LINK_A, {"push": "disabled"})], conf={"agy_wait": 5})
-        rd = json.dumps({"conversationId": "c-1", "workspacePaths": paths, "stepIdx": 3, "toolCall": {"name": "read_file", "args": {"Path": path}}})
-        rc, out, err, el = s.run("agy", rd, args=("PreToolUse",))
-        got = s.records("/v1/ingest")
-        s.check("agy read_file %s: %s" % (name, "asked" if sent else "not asked, no wait"),
-                out.strip() == '{"decision":"allow"}' and bool(got) == sent and (sent or el < 15), "%s %.2fs %s" % (out, el, str(got)[:150]))
-    probe = __import__("socket").socket()
-    probe.bind(("127.0.0.1", 0))
-    closed = probe.getsockname()[1]
-    probe.close()
-    tun, tctl = s.spawn_mock()
-    tun2, tctl2 = s.spawn_mock()
-    try:
-        for name, opts, sent in (("404 unknown", {}, False), ("404 unknown, shown:true", {"shown": True}, False),
-                                 ("shown:false", {"shown": False}, True), ("401", {"decision_http": 401, "decision_error": "unauthorized"}, True),
-                                 ("503", {"decision_http": 503, "decision_error": "x"}, True), ("other body", {"unknown_error": "not-found"}, True),
-                                 ("slower than 5 s", {"decision_delay": 40}, True), ("connection refused", None, True)):
-            url = tctl.url if opts is not None else "http://127.0.0.1:%d" % closed
-            s.setup([(LINK_T, {"kind": "tunnel", "relay_url": url}), (LINK_A, {"push": "disabled"})], conf={"agy_wait": 8})
-            if opts is not None:
-                tctl("/_ctl/reset", {})
-                tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T, **dict({"unknown_error": "unknown"}, **opts))}})
-            rc, out, err, el = s.run("agy", agy, args=("PreToolUse",))
-            got = s.records("/v1/ingest")
-            s.check("probe %s: %s" % (name, "sent to the relay" if sent else "not sent"), bool(got) == sent and out.strip() == '{"decision":"allow"}',
-                    "%s %.2fs" % (out, el))
-            # A probe that is not cut at 5 s takes 40 s here.
-            s.check("probe %s: within the 5 s" % name, el < 30, "%.2fs" % el)
-        # Three tunnels answering in 2.5 s each (well inside the probe's 5 s, also on a loaded machine):
-        # probed at once, not one after another (2.5 s apart).
-        link_c = {"id": "17" * 16, "secret": "28" * 32, "enc": "39" * 32, "mac": "4a" * 32, "label": "box-c"}
-        tun3, tctl3 = s.spawn_mock()
-        s.setup([(LINK_T, {"kind": "tunnel", "relay_url": tctl.url}), (LINK_B, {"kind": "tunnel", "relay_url": tctl2.url}),
-                 (link_c, {"kind": "tunnel", "relay_url": tctl3.url}), (LINK_A, {})], conf={"agy_wait": 5})
-        for ctl, link in ((tctl, LINK_T), (tctl2, LINK_B), (tctl3, link_c)):
-            ctl("/_ctl/reset", {})
-            ctl("/_ctl/config", {"links": {link["id"]: dict(link, unknown_error="unknown", decision_delay=2.5)}})
-        rc, out, err, el = s.run("agy", agy, args=("PreToolUse",))
-        # When each probe reached its tunnel: at once, not 4 s apart (the mocks' clocks, not the run's time).
-        got = [r["received"] for ctl in (tctl, tctl2, tctl3) for r in ctl("/_ctl/records")["records"] if r["path"] == "/v1/decision"]
-        tun3.terminate()
-        tun3.wait(5)
-        s.check("probe: tunnels probed at the same time", not s.records("/v1/ingest") and len(got) == 3 and max(got) - min(got) < 2,
-                "%.2fs %s" % (el, [round(g - min(got), 2) for g in got] if got else got))
-    finally:
-        for t in (tun, tun2):
-            t.terminate()
-            t.wait(5)
+    for name, call in (("run_command", {"name": "run_command", "args": {"CommandLine": "make"}}),
+                       ("a read inside the workspace", {"name": "read_file", "args": {"Path": "/w/a/README.md"}}),
+                       ("a read outside it", {"name": "read_file", "args": {"Path": "/etc/hosts"}})):
+        s.setup([(LINK_A, {})], conf={"agy_wait": 540})
+        rc, out, err, el = s.run("agy", json.dumps({"conversationId": "c-1", "workspacePaths": ["/w/a"], "stepIdx": 4, "toolCall": call}), args=("PreToolUse",))
+        s.check("not sent: agy %s, before it asked" % name, out.strip() == '{"decision":"allow"}' and not s.records() and el < 5, "%s %.2fs" % (out, el))
 
 
 def t_v2_state(s):
@@ -14340,6 +14391,14 @@ def t_doctor(s):
     try:
         s.setup([(LINK_A, {}), (LINK_T, {"kind": "tunnel", "relay_url": tctl.url})])
         tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T)}})
+        rc, out, err = s.cli("doctor", "--json", "--send-test", "--to", LINK_T["id"][:8] + "," + LINK_B["id"][:8])
+        s.check("doctor --send-test --to: every link is asked, the alert goes to the named ones alone",
+                rc == 0 and len(ingests(s, "test", tctl)) == 1 and not ingests(s, "test")
+                and {x["link"]: x["state"] for x in json.loads(out)["links"]} == {LINK_A["id"][:8]: "ok", LINK_T["id"][:8]: "ok"}, out[:500])
+        for bad in (["--to", LINK_T["id"][:8]], ["--send-test", "--to", LINK_T["id"][:7]], ["--send-test", "--to", LINK_T["id"][:8] + ","], ["--send-test", "--to", "../../etc"]):
+            s.check("doctor %s: refused, nothing sent" % " ".join(bad), s.cli("doctor", *bad)[0] == 2 and len(ingests(s, "test", tctl)) == 1 and not ingests(s, "test"))
+        tctl("/_ctl/reset", {})
+        tctl("/_ctl/config", {"links": {LINK_T["id"]: dict(LINK_T)}})
         rc, out, err = s.cli("doctor", "--send-test", env={"TMUX": "/tmp/tmux-1000/default,4242,0", "TMUX_PANE": "%7"})
         pr = ([r.get("plain_json") or {} for r in ingests(s, "test")] or [{}])[0]
         pt = ([r.get("plain_json") or {} for r in ingests(s, "test", tctl)] or [{}])[0]
@@ -15628,7 +15687,7 @@ TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t
          t_usage_claude, t_usage_window, t_claude_context, t_usage_claude_big, t_usage_claude_huge, t_usage_relay_policy, t_usage_delivery, t_usage_codex, t_notify,
          t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
-         t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_agy_window, t_agy_place, t_plan_approved, t_v2_link_waits, t_v2_window, t_v2_not_sent,
+         t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_agy_window, t_agy_answer, t_agy_place, t_plan_approved, t_v2_link_waits, t_v2_window, t_v2_not_sent,
          t_v2_state, t_v2_state_turns, t_sub_sessions, t_sub_claude, t_claude_untold, t_card_done, t_card_done_at_once, t_done_waits, t_stop_records, t_sub_codex, t_sub_opencode, t_sub_agy, t_sub_grok, t_sub_copilot, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
          t_v2_versions, t_v2_claude_question_once, t_alerts_vectors, t_alerts_file, t_alerts_relay, t_relay_cost,
          t_ask_remote, t_ask_devices, t_ask_choices, t_ask_timeout, t_ask_signal, t_ask_unreachable, t_ask_args, t_ask_tty,

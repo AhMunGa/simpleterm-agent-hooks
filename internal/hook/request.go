@@ -57,6 +57,7 @@ type request struct {
 	got      chan gotVerdict
 	pid      int // the agent, 0: not known
 	w        standing
+	by       way
 	parent   int
 	shells   []int
 
@@ -147,16 +148,17 @@ func has(list []string, v string) bool {
 //	shared   every link, decidable (Claude Code, OpenCode): the tunnels first, then the
 //	         relays their answers leave, beside the wait on the tunnels
 //	hidden   tunnels first; if one answered, the relays it leaves only get an alert
-//	         without a nonce; otherwise the relay is decidable (Codex, agy)
-//	relay    the relay only, decidable (agy after an unanswered probe)
-//	agyplan  tunnels an alert (wait none); the relays decidable when no tunnel answered
-//	         and agy_wait > 0, else an alert
+//	         without a nonce; otherwise the relay is decidable (Codex)
 //
 // The agent's own window shows meanwhile in shared alone: there the hook goes on trying a relay
 // that is away. Elsewhere it holds nobody up for one (reachable).
 //
 // Which relay links get it, and with fast, the tunnels' answers say (route).
-func (h *Hook) wait(ev, mode string) {
+func (h *Hook) wait(ev, mode string) { h.waitBy(ev, mode, h.agent().way(h), nil) }
+
+// waitBy is that wait for a decision that reaches the agent by way by. window: the agent's own window stands already, and
+// this process is none that the agent waits for.
+func (h *Hook) waitBy(ev, mode string, by way, window *beside) {
 	if len(h.Links) == 0 || h.Worker {
 		h.keepAlert(h.Rid, h.agent().handed(h))
 		h.send(ev, h.Rid, "all", "", "") // (a worker's: that it waits)
@@ -167,14 +169,18 @@ func (h *Hook) wait(ev, mode string) {
 	h.allow(time.Duration(limit)*time.Second + 20*time.Second)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	r := &request{h: h, ev: ev, mode: mode, id: h.Spec.S("req.id"), win: h.Spec.S("req.win"), base: h.resNotes(),
+	r := &request{h: h, ev: ev, mode: mode, by: by, id: h.Spec.S("req.id"), win: h.Spec.S("req.win"), base: h.resNotes(),
 		// The limit counts from the hook's start.
 		deadline: time.Unix(h.Start+limit, 0), ctx: ctx, got: make(chan gotVerdict, 4*links.Max),
 		parent: os.Getppid()}
-	r.pid, r.shells = agentPid()
 	r.ready()
 	h.RidUsed = true
-	r.w = h.agent().shown(h, r.pid, r.id)
+	if window != nil {
+		r.pid, r.parent, r.w = h.Watch.Pid, 0, window
+	} else {
+		r.pid, r.shells = agentPid()
+		r.w = h.agent().shown(h, r.pid, r.id)
+	}
 	// The agent may end the wait (Claude Code when a turn is interrupted, the OpenCode
 	// bridge when its prompt was answered): print nothing, leave the decision to it.
 	stop := sys.OnEnd(cancel)
@@ -187,12 +193,9 @@ func (h *Hook) wait(ev, mode string) {
 	// with the window open.
 	r.w.answered()
 	r.links = h.linksFor(r.patient())
-	// A tunnel that opens while the request waits gets it too, where the hook waits on the
-	// tunnels (agy's relay and plan modes do not). Waited for after a lost connection only where
+	// A tunnel that opens while the request waits gets it too. Waited for after a lost connection only where
 	// the agent's own window shows meanwhile.
-	if r.mode == "shared" || r.mode == "hidden" {
-		r.relink(r.mode == "shared")
-	}
+	r.relink(r.mode == "shared")
 	h.hold(r.id)
 	r.sendAll()
 	for _, k := range r.links {
@@ -213,18 +216,27 @@ func (h *Hook) wait(ev, mode string) {
 	cancel()
 	r.w.leave(out == inWindow && c.act == "")
 	if from != nil && c.act != "" {
-		if s := h.agent().give(h, c); s != "" {
-			r.relaysOver("applied", from)
-			h.answer()
-			if h.print(s) != nil {
-				_, _, out = r.ended()
-				r.relaysUnused()
-				r.finish(out, nil, "")
-				return
-			}
+		r.relaysOver("applied", from)
+		how := by.hand(c)
+		if how == handedOver {
 			h.log("permission", c.act)
 			r.given = true
 			r.finish("applied", from, c.act)
+			return
+		}
+		r.relaysUnused()
+		switch how {
+		case handedGone:
+			_, _, out = r.ended()
+		case handedLate:
+			h.log("permission", c.act, "late: nothing done")
+			out = "terminal"
+		default:
+			h.log("permission", c.act, "not handed over")
+			out = inWindow
+		}
+		if window != nil || how == handedGone {
+			r.finish(out, nil, "")
 			return
 		}
 	}
@@ -264,14 +276,10 @@ func (r *request) left() time.Duration {
 // sendAll sends the request. A relay link gets it with fast where the tunnels were asked and
 // none took it: no device will tell the relay it showed it (if/relay-http#fast).
 func (r *request) sendAll() {
-	h := r.h
 	switch r.mode {
 	case "shared":
 		r.pass(true, "")
 		r.askRelays(r.route(), "")
-	case "relay":
-		// After agy's probe of the tunnels: none answered.
-		r.askRelays(route{fast: r.tunnels()}, "")
 	case "hidden":
 		r.pass(true, "")
 		if r.tunnelTook() {
@@ -280,13 +288,6 @@ func (r *request) sendAll() {
 			r.alertRelays("question", r.route())
 		} else {
 			r.askRelays(r.route(), "")
-		}
-	case "agyplan":
-		r.pass(false, "none")
-		if !r.tunnelTook() && h.waitCap() > 0 {
-			r.askRelays(r.route(), "hidden")
-		} else {
-			r.alertRelays(r.ev, r.route())
 		}
 	}
 }
@@ -654,6 +655,7 @@ func (r *request) judge(k *reqLink, v verdict) (choice, string) {
 		if c.answers = picked(h.Facts, ext, h.agent().questions(), m.Qs); c.answers == "" {
 			return choice{}, "bad"
 		}
+		c.wrote = written(ext, m.Qs)
 	}
 	// The other requests that this decision also settles were
 	// all seen.

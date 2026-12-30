@@ -16,6 +16,7 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/ways"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
@@ -82,7 +83,7 @@ func (agy) sees(*Hook) basis { return byForm }
 // window goes with a call until its step ends, however long that takes: a call may ask more than once.
 func (agy) window(h *Hook, w *Watch) window {
 	step, _ := sys.Uint(strings.TrimPrefix(w.Asked, "s"))
-	a := &agyWindow{h: h, store: w.File, step: step, place: placeLook{t: h.tab(), was: seeLost}, since: time.Now()}
+	a := &agyWindow{h: h, sure: h.Tool == "ask_question", store: w.File, step: step, place: placeLook{t: h.tab(), was: seeLost}, since: time.Now()}
 	return window{first: subLife, misses: 1, lost: 10, kind: "agy_seen", match: "c " + w.Asked,
 		every: func(age time.Duration) time.Duration { return min(agyPace(age), testSeconds("PW_EVERY", 1)) },
 		look:  a.look, over: a.over, again: func() bool { return !a.lost() && !a.over() && a.now != agyWaits }}
@@ -217,48 +218,37 @@ func (agy) on(h *Hook) {
 		if h.Ev != evToolStart {
 			return
 		}
+		// This hook runs before every call, before agy's permission policy, and holds none of them: whether agy asks,
+		// the call's step tells (agyCall). A tool that is not named here may ask as well: its rules know addresses to
+		// read and to act on, and leaving the plan mode is asked.
+		h.MsgF = "approve " + h.Tool
 		switch h.Tool {
-		case "ask_question":
-			if h.SubID != "" {
-				return
-			}
-			h.MsgF = in.Question
-			h.ask(byForm, "agy_ask")
-			h.keepAlert(h.Rid, "n")
-			h.alert("question")
 		case "update_steps": // its checklist
-		default:
-			// Any other tool may ask (its rules know addresses to read and to act on, and leaving the plan mode is
-			// asked): its step tells.
-			h.MsgF = "approve " + h.Tool
-			h.agyCall()
-		case "run_command", "write_file", "edit_file", "read_file", "call_mcp_tool":
-			// This hook runs before every call, before agy's permission policy: only with
-			// agy_wait > 0 (opt-in), and then only when no tunnel answers (an app that is
-			// connected sees agy's own prompt), does a request go out and wait. Else the call's
-			// step tells of the window (agyCall). agy asks before a read only outside the
-			// workspace.
-			if !h.Linked || (h.Tool == "read_file" && h.inWorkspace(in.Path)) {
+			return
+		case "ask_question":
+			// It always asks: with no store to go by it is told of at once, and the next model call ends it.
+			if h.MsgF = in.Question; !sys.IsFile(h.agent().watch(h).File) {
+				if h.SubID == "" {
+					h.ask(byForm, "agy_seen")
+					h.keepAlert(h.Rid, "n")
+					h.alert("question")
+				}
 				return
 			}
+		case "read_file":
+			// agy asks before a read only outside the workspace.
+			if h.inWorkspace(in.Path) {
+				return
+			}
+			h.MsgF += ": " + in.Path
+		case "run_command", "write_file", "edit_file":
 			d := in.Detail
 			first(&d, in.Path)
-			if h.Tool == "call_mcp_tool" {
-				d = in.Server + "/" + in.MTool
-			}
-			h.MsgF = "approve " + h.Tool + ": " + d
-			if h.SubID != "" || h.Worker || h.waitCap() <= 0 {
-				h.agyCall()
-				return
-			}
-			if h.tunnelProbe() {
-				h.log("permission tunnel-answered: no request")
-				h.agyCall()
-				return
-			}
-			h.ask(byForm, "agy_tool")
-			h.wait("permission", "relay")
+			h.MsgF += ": " + d
+		case "call_mcp_tool":
+			h.MsgF += ": " + in.Server + "/" + in.MTool
 		}
+		h.agyCall()
 	case evModelStart:
 		// Antigravity has no prompt hook, and this one comes for a person's prompt, a
 		// background task's report and a scheduled run alike.
@@ -329,13 +319,14 @@ func (h *Hook) agyStop() {
 		in.Err = ""
 	}
 	if f := h.run(h.Sid + ".agyplan"); sys.IsFile(f) && in.FullyIdle != "false" && in.Err == "" {
-		// The turn ended on a plan for review: a question, decidable only on a v2 relay while
-		// no tunnel answers (if/hook-events#request-source).
+		// The turn ended on a plan for review: a question. Nothing waits for it at agy's server, and a hook that held the
+		// turn's end would keep the screen at work and the review from it [measured 1.6.6].
 		h.addFacts(h.keptFacts("agyplan", time.Hour))
 		_ = sys.Remove(f)
 		h.MsgF = "approve plan"
 		h.ask(byForm, "agy_plan")
-		h.wait("question", "agyplan")
+		h.keepAlert(h.Rid, "n")
+		h.alert("question")
 		h.turnEnded()
 		h.turnCleanup()
 		h.sessTurn("idle", "")
@@ -392,9 +383,11 @@ func (h *Hook) agyStop() {
 
 // --- its answers --------------------------------------------------------------------------------
 
-func (agy) waitKey() string                             { return "agy_wait" }
-func (agy) sequences() bool                             { return false }
-func (agy) questions() askFields                        { return usualQuestions }
+func (agy) waitKey() string { return "agy_wait" }
+func (agy) sequences() bool { return false }
+func (agy) questions() askFields {
+	return askFields{path: "toolCall.args.questions", q: "question", label: "label", free: true}
+}
 func (agy) others(*Hook, string) (ids, settle []string) { return nil, nil }
 func (agy) cut() string                                 { return "gone" }
 func (agy) shown(*Hook, int, string) standing           { return untold{} }
@@ -408,23 +401,38 @@ func (agy) undecided(h *Hook) string {
 	return "{}"
 }
 
-// What an Antigravity Stop hook says to go on with an approved plan.
-const agyPlanOK = "The user approved the plan in SimpleTerm. Implement it now."
-
-// give: auto_approve approves a call that would ask.
-func (agy) give(_ *Hook, c choice) string {
-	switch c.act {
-	case "allow":
-		return "{\"decision\":\"auto_approve\"}"
-	case "deny":
-		return "{\"decision\":\"deny\"," + field("reason", denied) + "}"
-	case "deny_reason":
-		return "{\"decision\":\"deny\"," + field("reason", c.reason) + "}"
-	case "plan_approve":
-		return "{\"decision\":\"continue\"," + field("reason", agyPlanOK) + "}"
+// way: a call's window is answered by its step, at agy's own server, wherever agy runs.
+func (agy) way(h *Hook) way {
+	step, ok := sys.Uint(strings.TrimPrefix(h.Watch.Asked, "s"))
+	if !ok || h.Watch.File == "" {
+		return nil
 	}
-	return ""
+	app := filepath.Dir(filepath.Dir(h.Watch.File))
+	s, ask, err := ways.FindAgy(hostCtx(), app, h.Watch.Pid, strings.TrimSuffix(filepath.Base(h.Watch.File), ".db"), step)
+	if err != nil {
+		h.log("agy server not reached err=" + cleanID(err.Error()))
+		return nil
+	}
+	return agyWay{s, ask}
 }
+
+type agyWay struct {
+	s   *ways.Agy
+	ask ways.AgyAsk
+}
+
+func (a agyWay) takes() []string {
+	switch {
+	case !a.ask.Waits:
+	case a.ask.Kind == ways.Permission:
+		return []string{"allow", "deny", "deny_reason"}
+	case a.ask.Kind == ways.Question:
+		return []string{"answer", "deny"}
+	}
+	return nil
+}
+
+func (a agyWay) hand(c choice) handed { return handedAs(a.s.Hand(hostCtx(), a.ask, c.asChoice())) }
 
 // --- what is known of its sessions ---------------------------------------------------------------
 

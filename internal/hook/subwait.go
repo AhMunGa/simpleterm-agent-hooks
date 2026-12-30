@@ -537,7 +537,7 @@ func (h *Hook) follow(f follow) {
 				stands = at
 			}
 			if at.Sub(stands) >= sure {
-				h.tellWindow(f.kind, f.match)
+				h.tellWindow(f.kind, f.match, f.window)
 				f.rid, stands, said = h.Rid, time.Time{}, time.Time{}
 				_ = sys.Remove(f.near)
 			}
@@ -630,21 +630,6 @@ func (h *Hook) callsOver(pre string, toolEnd bool) {
 			_ = sys.Remove(f)
 		}
 	}
-}
-
-// tellWindow sends the request of a window that is open now, and keeps it as a wait that match
-// ends (keepAlert). A question, as every request whose hook waits for no answer: a permission is
-// one that takes it (if/event-v2-request).
-func (h *Hook) tellWindow(kind, match string) {
-	h.Now = time.Now().Unix()
-	h.TS, h.Rid = h.Now, wire.RandHex(8)
-	// The links as they are now: the app may have connected since the call.
-	h.refreshLinks()
-	h.ask(h.agent().sees(h), kind)
-	h.flush()
-	h.log(kind+" rid="+h.Rid, "open")
-	h.keepAlert(h.Rid, match)
-	h.deliver(&Job{Ev: h.newEvent("question", h.Rid), Scope: "all", Hold: h.holdRelays("question", h.Rid)})
 }
 
 // --- reading an agent's record -----------------------------------------------------------------

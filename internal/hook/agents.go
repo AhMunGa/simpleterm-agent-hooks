@@ -136,8 +136,8 @@ type answers interface {
 	others(h *Hook, id string) (ids, settle []string)
 	// cut is what became of a request whose hook the agent ended: "terminal" (answered there) or "gone".
 	cut() string
-	// give is the text that gives it a decision, "" when it has none for it.
-	give(h *Hook, c choice) string
+	// way is how a decision on this event's request reaches it, nil: it is answered in the agent's window alone.
+	way(h *Hook) way
 	// undecided is what it is told by a run that decides nothing, "": nothing.
 	undecided(h *Hook) string
 	// sequences: it passes the terminal sequences of a hook's answer on. signals: it tells the terminal its state
@@ -398,7 +398,7 @@ func (script) questions() askFields                        { return usualQuestio
 func (script) others(*Hook, string) (ids, settle []string) { return nil, nil }
 func (script) cut() string                                 { return "gone" }
 func (script) shown(*Hook, int, string) standing           { return untold{} }
-func (script) give(*Hook, choice) string                   { return "" }
+func (script) way(h *Hook) way                             { return hookReply{h, func(choice) string { return "" }} }
 
 func (script) version(*Hook) (v, src string)                                     { return "", "" }
 func (script) config() (name, usual string)                                      { return "", "" }

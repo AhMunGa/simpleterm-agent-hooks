@@ -5,9 +5,9 @@ Hooks that connect a coding agent on your server to the SimpleTerm iPad/phone SS
 - **Alerts**: end-to-end encrypted notifications when the agent finishes, asks a question,
   hits an error, or needs a permission.
 - **Approvals and answers**: approve or deny a permission request from the app, with a reason or
-  for a scope the agent suggested, answer an agent's question, approve a plan. The hook waits for
-  your answer and hands it to the agent. If no answer comes, the agent's own prompt in the
-  terminal stays in charge.
+  for a scope the agent suggested, answer an agent's question, approve a plan, also with the app closed
+  (from the lock screen or a watch). Your answer goes to the agent for that very request. What the agent
+  allows by itself asks nobody, and an answer that comes too late does nothing ([how](#how-an-answer-reaches-the-agent)).
 - **What is asked**: the command, the diff, the URL, the questions and their choices, the plan, and
   which answers the agent takes from a hook (event format v2, see below).
 - **Status badges** (Claude Code): the terminal tab shows running, waiting for approval, or done.
@@ -29,12 +29,12 @@ it, and it ends by itself. OpenCode and Claude Code get a module of ours too, fo
 |---|---|---|---|---|
 | Claude Code | permission, question, plan, done, error, sign-in | allow, allow for a suggested scope, deny, deny with a reason, answer a question, approve a plan (default or accept edits) or ask for changes; the terminal prompt stays open, first answer wins (waits up to 540 s) | yes | context; 5-hour, 7-day and per-model limits by [asking Claude Code](#asking-the-agent-for-its-limits) |
 | Codex | permission, plan, done, sign-in | allow, deny, deny with a reason: in the connected app, or from another device when no app is connected (Codex hides its prompt while a hook waits, up to 60 s) | Codex sends OSC 7501 itself | context, limits (the rollout and [asking Codex](#asking-the-agent-for-its-limits)), plan |
-| GitHub Copilot CLI | permission and question (alerts), plan, done, error, sign-in | not yet: its permission hook also runs for calls that never prompt, so it is not used until those can be told apart | no | premium requests, chat and completions quota (from its session events and its own cache) |
-| Antigravity CLI (`agy`) | question, plan, done, error, sign-in; every prompt for an approval, a sub-agent's too | opt-in (`agy_wait`, only while the app is not connected): allow, deny, deny with a reason, approve a plan | agy sends OSC 7501 itself | limits by [asking agy](#asking-the-agent-for-its-limits) (1.5.22 and later) |
-| Grok Build | permission, question and plan (alerts), idle question, done, error, sign-in | no: a Grok hook can block but not approve | no | session tokens |
+| GitHub Copilot CLI | permission, question (alert), plan, done, error, sign-in | in tmux, herdr, Zellij and Orca: allow, deny; the terminal prompt stays open, first answer wins (waits up to 540 s). In a plain tab its prompts are alerts | no | premium requests, chat and completions quota (from its session events and its own cache) |
+| Antigravity CLI (`agy`) | question, plan, done, error, sign-in; every prompt for an approval, a sub-agent's too | allow, deny, deny with a reason, answer a question; the terminal prompt stays open, first answer wins (waits up to 540 s) | agy sends OSC 7501 itself | limits by [asking agy](#asking-the-agent-for-its-limits) (1.5.22 and later) |
+| Grok Build | permission, question, plan (alert), idle question, done, error, sign-in | allow, deny, deny with a reason, answer a question; the terminal prompt stays open, first answer wins (waits up to 540 s) | no | session tokens |
 | OpenCode 2.x | permission, question (input form, alert), done, error, sign-in | allow, always (the pattern), deny, deny with a reason; device or terminal, first answer wins | the TUI sends OSC 7501 itself | no |
 
-"Alert only" means the device shows that the agent is waiting; you answer in the terminal.
+An alert shows that the agent is waiting; you answer it in the terminal.
 Codex's "Implement this plan?" alert closes on the device when the picker closes: the hook watches its own pane in
 tmux or herdr when it runs in the Codex screen, the session's next hook ends it, and answer 2 ends it through the
 approved plan it reads; in a plain tab, in Zellij and under Codex's shared server, 3 and Esc end it at the session's next prompt.
@@ -43,6 +43,31 @@ read: there the session's next hook ends it ([Known limitations](#known-limitati
 Which answers a request takes is in the request itself (`req.can`, see [Event format v2](#event-format-v2)):
 the app never shows a button the agent would not take.
 Windows: see [Windows](#windows).
+
+### How an answer reaches the agent
+
+An agent's own rules come first: a call that it allows by itself is never held up and never told to a device. Only once its
+own prompt is on the screen, or would be next, does a request go out, and it takes one answer, from whoever is first. How
+the answer gets there differs:
+
+| Agent | Your answer goes | An answer that comes too late |
+|---|---|---|
+| Claude Code, Codex, OpenCode | as the output of the hook that the agent runs for the request | the hook has ended by then |
+| Antigravity CLI | to agy's own server on this machine (`127.0.0.1`, with the token that agy keeps in a file for you alone), for the conversation and the step that asks | agy refuses it: that step asks nothing any more |
+| Grok Build | to Grok's own background service on this machine (a socket for you alone), under the id of the request | Grok answers that the request is over |
+| Copilot CLI | as one key in its pane, `1` (this once) or Esc, typed by the command of tmux, herdr, Zellij or Orca | no key is typed |
+
+Copilot CLI takes no answer from another program, and its hook for a permission runs before its rules, for calls they allow as
+well. A key names no request, so it is typed only when all of this holds, looked at twice: Copilot's record has this request
+open and no other call at work, Copilot and not a shell has the terminal, and its pane shows this request with its choices and
+`1` as a plain "Yes". Enter is never typed. Several calls in one answer of the model are therefore answered in the terminal, and
+so is everything in a plain tab: no program can see what it shows.
+
+What an agent does not take from outside stays an alert: Copilot's questions, the review of a plan in Copilot, Grok and Antigravity,
+and OpenCode's input forms. What a sub-agent asks goes to the connected app alone; its session's alert says that it waits.
+The services of Antigravity and Grok are theirs, not a documented interface: where an update changes them, the prompt in the
+terminal stays as it was and the alert has no buttons. On a Windows server, Copilot and Grok send alerts alone for now: Grok's
+service is not reached there, and nothing tells yet whether Copilot has the terminal.
 
 ## Requirements
 
@@ -129,11 +154,11 @@ program is missing, fails or crashes, and Antigravity's `PreToolUse` then answer
 - **Claude Code** loads a plugin in `~/.claude/skills` with no install step (`/plugin` shows it as `skills-dir`). An
   administrator can shut that place (`strictPluginOnlyCustomization`, `strictKnownMarketplaces`).
 - **Grok Build** also runs the hooks of Claude Code's settings and installed plugins, but does not look in
-  `~/.claude/skills`, so nothing comes twice. It has no hook that can approve a permission: its permission waits
-  are alerts only.
+  `~/.claude/skills`, so nothing comes twice. None of its hooks can approve a permission, so an answer goes to its background
+  service ([how](#how-an-answer-reaches-the-agent)).
 - **GitHub Copilot CLI**: its permission hook runs for every tool call, also for those that never prompt
-  (read-only commands, already allowed ones), so it is not registered yet and Copilot's permission prompts are
-  alerts: answer them in the terminal. Errors that Copilot retries are no alerts; the turn that ends on one is.
+  (read-only commands, already allowed ones), so it is not registered; what asks is read from its session's record.
+  Errors that Copilot retries are no alerts; the turn that ends on one is.
 - **OpenCode 2.x** runs plugins in a shared background service, so ours sends alerts to linked devices but writes
   nothing to the terminal. `index.js` runs in that service. `tui.js` runs in every OpenCode TUI and tells the service
   which session the TUI shows, with that terminal tab's SimpleTerm marker and its tmux, screen, herdr or Zellij
@@ -167,16 +192,11 @@ agy shows one prompt after the other: each is told as it comes to the front. It 
 every multiplexer and on every system, whatever agy shows on the screen and whatever status line
 you have; the screen is never read. A call agy allows by itself sends nothing. Where the store cannot
 be read, the multiplexer is asked for what agy told it of itself (Zellij: `zellij action list-panes`;
-tmux 3.7 and later: `#{pane_pb_state}`). To answer from the device
-(`run_command`, `write_file`, `edit_file`, `call_mcp_tool`, and `read_file` of a path outside the
-workspace folders: agy asks before those reads only), set `agy_wait` (seconds, at most 110) in
-`~/.simpleterm/agent-hook.conf`: such a call then first asks the SSH tunnel whether
-the app is connected, and only when it is not, waits that long for an answer from another device
-before agy's permission policy runs; the terminal shows no prompt meanwhile. With no answer the
-policy decides as usual. While the app is connected, agy shows its own prompt and the app answers
-it there. A plan for review (agy writes `plan.md` with `RequestFeedback`) is an alert, not a
-`done`; with `agy_wait` and no app connected, the `Stop` hook waits for an approval from a device
-(a v2 relay) and agy goes on with the plan in the same turn.
+tmux 3.7 and later: `#{pane_pb_state}`).
+
+The prompt can be answered from a device while it stands (`agy_wait`, up to 540 seconds), a question too: the answer goes to
+agy's own server for that step ([how](#how-an-answer-reaches-the-agent)), and agy says "Answered from another device." A plan
+for review (agy writes `plan.md` with `RequestFeedback`) is an alert, not a `done`: you review it in agy.
 
 **Signing in over SSH.** With SSH variables set, agy keeps its sign-in in a file instead of the
 keychain (measured), so on a server you reach by SSH you sign in to agy there once.
@@ -254,14 +274,13 @@ app.
 | Codex `SessionStart` (resumed or forked session), `PostCompact` | none (context) | none |
 | Codex `SubagentStart`, `SubagentStop` | `sub_start`, `sub_stop` (SSH tunnel only) | none |
 | Codex `SessionEnd` | `state` `ended` (SSH tunnel only) and the session record's `.ended`. Codex runs it when it exits normally (`/quit`, Ctrl+D, Ctrl+C, the end of `codex exec`), not when killed by a signal (an SSH drop); by default (its shared daemon) only when the conversation is closed there, about 30 minutes later, or the daemon stops. It gives the hook 3 seconds at most | none |
-| agy `PreToolUse` `run_command`, `write_file`, `edit_file`, `call_mcp_tool`, `read_file` outside the workspace (only with `agy_wait` and no app connected) | `permission` | none |
-| any other call, or the same calls without that, when agy's own prompt opens | `question`, ended when the prompt closed | none |
-| agy `PreToolUse` `ask_question` | `question` | none |
+| agy's own prompt opens for a call (the hook of its `PreToolUse` looks on) | `permission` (waits up to 540 s, ended when the prompt closed); a `question` with nothing to decide when `agy_wait` is 0 or its server is not reached | none |
+| agy `ask_question` | `question` you can answer on every device | none |
 | agy `PreToolUse`/`PostToolUse` `write_file` of a plan for review | none (the next `Stop` is the review) | none |
 | agy `PreInvocation` (the first of a turn, `invocationNum` 0) | `state` `running` (SSH tunnel only) | none |
 | agy `Stop` (fully idle) | `done` or `error` (`auth` for a refused sign-in); after a plan for review a `question` (plan) | none |
 | agy `Stop` (not fully idle: a background command or a schedule left) | `state` `background` or `scheduled` (SSH tunnel only) | none |
-| Grok `Notification` `permission_prompt` (a plan's review while its call of `exit_plan_mode` is open), `elicitation_dialog`, `idle_prompt` | `question`, with what is asked from the `PreToolUse` before it (`idle_prompt` once, for a turn whose end no hook told, and to the SSH tunnel only) | none |
+| Grok `Notification` `permission_prompt` (a plan's review while its call of `exit_plan_mode` is open), `elicitation_dialog`, `idle_prompt` | `permission` for a prompt and `question` for a question, both with what Grok's background service says is asked, waiting up to 540 s; a `question` with nothing to decide for a plan, or where the service is not reached (what is asked is from the `PreToolUse` before it; `idle_prompt` once, for a turn whose end no hook told, and to the SSH tunnel only) | none |
 | Grok `SessionStart` | `state` `idle` with the model the session starts on (SSH tunnel only) | none |
 | Grok `SessionEnd`, `SubagentStart`, `SubagentStop` | `state` (SSH tunnel only) | none |
 | Grok `Stop` (`end_turn`) / `StopFailure` | `done` (none with `backgroundTasks` or `sessionCrons`, same rules as Claude) / `error` or `auth` | none |
@@ -271,7 +290,7 @@ app.
 | OpenCode turn interrupted (Esc: `session.execution.interrupted` of the session itself; the plugin runs the hook with `StopCancelled`) | `state` `idle` (`turn.end: interrupt`), as Claude Code's Esc; no `done` | none |
 | OpenCode child session started / ended | `sub_start`, `sub_stop` (SSH tunnel only) | none |
 | OpenCode 2.x input form | `question` | none |
-| Copilot `notification` (permission prompt, question) | `question` (an alert), with what is asked from its request in the session's `events.jsonl` | none |
+| Copilot `notification` (permission prompt, question) | `permission` (waits up to 540 s) for a prompt in a pane that a key can be typed into, else a `question` with nothing to decide; what is asked is from its request in the session's `events.jsonl` | none |
 | Copilot `preToolUse` `exit_plan_mode` | `question` (plan) | none |
 | Copilot `agentStop` | `done` (none while background shells or subagents run, as for Claude Code; after a turn a `/every` or `/after` schedule started, none while a schedule is left, and the last one to the SSH tunnel only); a subagent's own stop: `state` `sub_stop` | none |
 | Copilot `errorOccurred` of a model call (every try) | none at once; from the turn's first one the hook reads Copilot's own record (`<COPILOT_HOME or ~/.copilot>/session-state/<sessionId>/events.jsonl`) from the turn's `user.message` for 120 s at most, and the turn's `session.error` (its `originatingMessageId` is that message's id) is one `error` (`auth` for a refused sign-in). Nothing when a retry fixed it | none |
@@ -824,7 +843,7 @@ approval (the same request, card and notification buttons, with `app` `script` a
 
 | Command | What it does |
 |---|---|
-| `simpleterm-hook doctor [--json] [--send-test]` | says why no alert arrives: the program, every link (it asks each whether it takes this server), how each agent is connected, the usage asks, the terminal tab; it warns of a tmux package that can abort its server on a pane read (`tmux`, `el10_capture_pane_crash`, below). `--send-test` also sends a test alert |
+| `simpleterm-hook doctor [--json] [--send-test [--to <link>[,<link>]]]` | says why no alert arrives: the program, every link (it asks each whether it takes this server), how each agent is connected, the usage asks, the terminal tab; it warns of a tmux package that can abort its server on a pane read (`tmux`, `el10_capture_pane_crash`, below). `--send-test` also sends a test alert, to every device or, with `--to`, only to the links whose id begins so (at least 8 characters; the app checks its own device this way) |
 | `simpleterm-hook setup [--json] [--if-on]` | connects every coding agent of this host ([What setup does](#what-setup-does)); `--if-on`: only where SimpleTerm is on already |
 | `simpleterm-hook status [--json]` | how each agent is connected; asks Codex itself whether it runs our hooks |
 | `simpleterm-hook remove [--json]` | takes SimpleTerm out of every agent |
@@ -884,10 +903,10 @@ they are.
 the app sends only the keys it changes and never the file's bytes. Each key is one of
 [Configuration](#configuration), its value what the app
 writes: `usage` `0` or `1`, a word key `on` or `off`, seconds without leading zeros within the app's range
-(`claude_wait`, `codex_wait`, `opencode_wait` 0-540, `agy_wait` 0-110, the others 0-86400). `poll_wait` is no
+(the six `_wait` keys 0-540, the others 0-86400). `poll_wait` is no
 key since 0.19.0 and `bg_done_after` none since 0.21.1 (`invalid-key`): a line of them stays as any line the hooks do not read.
 The keys change one after another in the order of the program's key table (`usage`, `usage_ask`,
-`claude_wait`, `codex_wait`, `opencode_wait`, `agy_wait`, `codex_goal_check`, `done_delay`, `ask_delay`, `relay_cooldown`), all or none, as the app's rules say
+`claude_wait`, `codex_wait`, `opencode_wait`, `agy_wait`, `grok_wait`, `copilot_wait`, `codex_goal_check`, `done_delay`, `ask_delay`, `relay_cooldown`), all or none, as the app's rules say
 (SimpleTerm `if/hook-conf-file#writing`, its write vectors W1-W26 in
 [tests/fixtures/conf/write-vectors.json](tests/fixtures/conf/write-vectors.json)): a key's first line in
 the first 4096 bytes (the part the hooks read) becomes `key=value` with an LF, a comment on it moving to a
@@ -1223,10 +1242,12 @@ and a sign-in the vendor refused is not sent a second time.
 `~/.simpleterm/agent-hook.conf`, all optional:
 
 ```
-claude_wait=540   # seconds a Claude Code permission waits for a device, at most 540
-codex_wait=60     # the same for Codex
+claude_wait=540   # seconds a request of Claude Code can be answered from a device, at most 540; 0: only an alert
+codex_wait=60     # the same for Codex, whose prompt shows in the terminal only after it
 opencode_wait=540 # the same for OpenCode
-agy_wait=0        # the same for Antigravity (commands, file writes and edits, reads outside the workspace, MCP calls); 0 (off) by default, at most 110
+agy_wait=540      # the same for Antigravity CLI
+grok_wait=540     # the same for Grok Build
+copilot_wait=540  # the same for Copilot CLI
 usage=1           # 0: send no context or rate limits
 usage_ask=on      # off: never ask an agent for its limits
 codex_goal_check=5 # seconds to wait for a Codex /goal's next turn before sending done
@@ -1353,8 +1374,10 @@ Windows: which tab looks at a tmux, herdr or Zellij pane, and the watch on the C
 
 ## Known limitations
 
-- **Copilot CLI answers come from the terminal.** Until its permission hook can tell a call that
-  will prompt from one that will not, the plugin does not register it; Copilot's prompts are alerts.
+- **Copilot CLI in a plain tab** takes answers in its terminal alone, and so does a prompt of several calls at once
+  ([why](#how-an-answer-reaches-the-agent)): start it in tmux, herdr, Zellij or Orca to answer from a closed app.
+- **Grok Build and Copilot CLI on Windows** send alerts alone: Grok's background service is behind a named pipe there, which
+  the program does not open yet, and no key is typed for Copilot before it can be told who has the terminal.
 - **OpenCode 2.x questions are alerts** (its input forms are answered over its HTTP server, which a
   plugin cannot reach yet), and OpenCode's last message is not in a turn's end.
 - **Claude Code MCP forms** are alerts without the server's name (the `Notification` has none).
@@ -1449,9 +1472,11 @@ plugins/                               what each agent is given, one folder per 
 cmd/simpleterm-hook/                   the program's commands
 internal/hook/                         what a hook does; usage asks; simpleterm ask. agents.go: what the engine asks of an
                                        agent; agent_*.go: one agent each, all that differs between them (a new agent
-                                       is a file and a line in agents.go); subwait.go: a sub-agent's request
+                                       is a file and a line in agents.go); subwait.go: a sub-agent's request; way.go: how a
+                                       decision reaches an agent (a hook's output, a server of the agent's, a key in its pane)
+internal/ways/                         the agents' own servers that take an answer for one request: agy.go, grok.go
 internal/wire/, jsonx/, text/          the event format and its encryption; JSON; reading a message's text
-internal/links/, tabid/, usage/        link files and HTTP; the terminal tab; limits and their cache
+internal/links/, tabid/, usage/        link files and HTTP; the terminal tab, and typing into a pane (keys.go); limits and their cache
 internal/ctl/                          ctl: OpenCode's background service for the app
 internal/watch/, fsevents/             watch: a repository's changes; macOS's file events without cgo
 internal/host/                         host: a Windows server's ports and numbers for the app

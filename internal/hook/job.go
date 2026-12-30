@@ -28,8 +28,9 @@ type Job struct {
 	Skip       []string // send to the relays (a request's alert): the link ids its tunnels left out
 	File, Text string   // send: written once a link took the event
 	To         []Addressed
-	A          []string // the job's words, as its kind has them (a file, a rid, a version)
-	N          int64    // the job's number, as its kind has it (seconds, a size, a time)
+	A          []string     // the job's words, as its kind has them (a file, a rid, a version)
+	P          []wire.Param // offer: what its request has besides
+	N          int64        // the job's number, as its kind has it (seconds, a size, a time)
 }
 
 // route is the route of a send to the relays alone: the request that sends it asked the
@@ -176,6 +177,8 @@ func (j *Job) do() {
 		h.goWithCall(j.A[0])
 	case "follow":
 		h.goOn(j.A[0])
+	case "offer":
+		h.offered(j.A[0], j.A[1], j.P)
 	case "subover":
 		h.subOver(j.A[0], j.A[1])
 	case "done":

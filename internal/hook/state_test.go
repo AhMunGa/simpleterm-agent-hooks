@@ -27,7 +27,8 @@ func TestSendTestPlace(t *testing.T) {
 	for k, id := range ids {
 		linkFile(t, h.linkDir(), id, s.URL, k >= 2)
 	}
-	out := TestLinks(true)
+	every := func(string) bool { return true }
+	out := TestLinks(every)
 	if len(out) != len(ids) {
 		t.Fatalf("%+v", out)
 	}
@@ -54,8 +55,15 @@ func TestSendTestPlace(t *testing.T) {
 			}
 		}
 	}
+	// Only the device that checks hears of it: every link is asked, its own alone gets the alert.
+	for _, r := range TestLinks(func(link string) bool { return link == idT }) {
+		if own := r.Link == idT[:8]; r.State != "ok" || own != (r.Test == "sent") {
+			t.Errorf("%+v", r)
+		}
+	}
+	sentPlain(t, plain, idT[:8], "test")
 	// Without --send-test nothing is sent.
-	if out := TestLinks(false); len(out) != len(ids) || out[0].Test != "" {
+	if out := TestLinks(func(string) bool { return false }); len(out) != len(ids) || out[0].Test != "" {
 		t.Errorf("%+v", out)
 	}
 	if fs, _ := filepath.Glob(filepath.Join(plain, "*")); len(fs) != 0 {

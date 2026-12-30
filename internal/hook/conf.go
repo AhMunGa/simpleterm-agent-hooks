@@ -57,7 +57,9 @@ var confKeys = [...]confKey{
 	{name: "claude_wait", def: "540", hi: 540, cap: true},
 	{name: "codex_wait", def: "60", hi: 540, cap: true},
 	{name: "opencode_wait", def: "540", hi: 540, cap: true},
-	{name: "agy_wait", def: "0", hi: 110, cap: true}, // its hook's timeout is 120 s
+	{name: "agy_wait", def: "540", hi: 540, cap: true},
+	{name: "grok_wait", def: "540", hi: 540, cap: true},
+	{name: "copilot_wait", def: "540", hi: 540, cap: true},
 	{name: "codex_goal_check", def: "5", hi: day},
 	{name: "done_delay", hi: day}, // 3 on Claude Code and Grok Build, 0 on the others (doneDelay)
 	{name: "ask_delay", def: "2", hi: day},
@@ -199,7 +201,7 @@ func (h *Hook) confSecs(name string) int64 {
 }
 
 // waitCap is how long a request of the agent waits for a device (<agent>_wait, 540 seconds at
-// most; agy 110).
+// most). Only Codex shows no window of its own meanwhile, so its default is short.
 func (h *Hook) waitCap() int64 { return h.confSecs(h.agent().waitKey()) }
 
 // pollStep is one long poll's seconds: the most a tunnel or the relay holds a poll before it

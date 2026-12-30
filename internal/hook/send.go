@@ -474,30 +474,6 @@ func testInt(name string, def int64) int64 {
 	return def
 }
 
-// tunnelProbe is true if a tunnel answered (if/ssh-tunnel-http#probe): HTTP 404 with
-// error unknown, and not shown:false, to a decision poll of an unknown rid.
-func (h *Hook) tunnelProbe() bool {
-	h.allow(5*time.Second + runLimit)
-	tunnels, _ := h.loadLinks()
-	got := make([]bool, len(tunnels))
-	var wg sync.WaitGroup
-	for k, l := range tunnels {
-		wg.Go(func() {
-			code, resp := l.Do(context.Background(), "GET", "/v1/decision?rid="+wire.RandHex(8)+"&wait=0", "", 5*time.Second, 4096)
-			h.log("probe link="+l.Short(), "http="+code3(code))
-			g := jsonx.GetMap(resp, "error", "shown")
-			got[k] = code == 404 && g["error"] == "unknown" && g["shown"] != "false"
-		})
-	}
-	wg.Wait()
-	for _, g := range got {
-		if g {
-			return true
-		}
-	}
-	return false
-}
-
 // --- states ---------------------------------------------------------------------
 
 // stNotified is no state of the session: its agent runs its Notification hook now, at the moment when it puts its own

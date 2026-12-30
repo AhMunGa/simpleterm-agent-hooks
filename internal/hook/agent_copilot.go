@@ -11,6 +11,7 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/fault"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
@@ -35,9 +36,11 @@ func (copilot) asks(h *Hook) (may []subAsker) {
 			// What it asks for stands there by kind and field; the notification has a sentence.
 			h.addFacts(jsonx.Facts(line))
 		}
+		w := Watch{Pid: pid, At: h.Start, File: rec, Off: size - int64(len(s)), Asked: req}
 		if found && subs && wire.IsID(id) {
-			may = []subAsker{{id: id, kind: sys.Line(h.run(sidKey(id)+".subof"), 3),
-				w: Watch{Pid: pid, At: h.Start, File: rec, Off: size - int64(len(s)), Asked: req}}}
+			may = []subAsker{{id: id, kind: sys.Line(h.run(sidKey(id)+".subof"), 3), w: w}}
+		} else if found {
+			h.Watch = w
 		}
 		return found
 	})
@@ -65,7 +68,13 @@ func (copilot) window(_ *Hook, w *Watch) window {
 }
 
 func (copilot) ends(h *Hook) ending { return endsUsual(h) }
-func (copilot) handed(*Hook) string { return "n" }
+
+func (copilot) handed(h *Hook) string {
+	if id := jsonx.Map(h.facts())[wire.CopilotAsk+"toolCallId"].V; id != "" {
+		return "c " + id
+	}
+	return "n"
+}
 
 // doing: Esc cancels a request and its turn with no hook; the session's events say so [measured 1.0.129].
 func (copilot) keepsTurns() bool { return false }
@@ -258,10 +267,14 @@ func (copilot) on(h *Hook) {
 			return
 		}
 		h.whoAsks()
-		if id := jsonx.Map(h.facts())[wire.CopilotAsk+"toolCallId"].V; match == "n" && id != "" {
-			match = "c " + id
+		if match == "n" {
+			match = h.agent().handed(h)
 		}
 		h.MsgF = h.Last
+		if h.NType == "permission_prompt" && h.Linked && h.Watch.File != "" {
+			h.offer("cop_notif", match)
+			return
+		}
 		h.ask(byForm, "cop_notif")
 		h.keepAlert(h.Rid, match)
 		h.alert("question")
@@ -315,14 +328,125 @@ func (copilot) on(h *Hook) {
 
 // --- its answers --------------------------------------------------------------------------------
 
-func (copilot) waitKey() string                             { return "claude_wait" }
+func (copilot) waitKey() string                             { return "copilot_wait" }
 func (copilot) undecided(*Hook) string                      { return "" }
 func (copilot) sequences() bool                             { return false }
 func (copilot) questions() askFields                        { return usualQuestions }
 func (copilot) others(*Hook, string) (ids, settle []string) { return nil, nil }
 func (copilot) cut() string                                 { return "gone" }
 func (copilot) shown(*Hook, int, string) standing           { return untold{} }
-func (copilot) give(*Hook, choice) string                   { return "" }
+
+// way: Copilot CLI opens no way in for another program. Its permissionRequest hook runs before its rules do, for calls they
+// allow as well and with nothing that tells them apart [measured 1.0.129], so it is not held; the answer to one request
+// (session.permissions.handlePendingPermissionRequest) is there for its own process, --ui-server and its extensions alone.
+// So the answer is a key in its pane, "1" (Yes, once) or Esc, where the pane's multiplexer types one.
+func (copilot) way(h *Hook) way {
+	pane := h.tab().Typing()
+	f := jsonx.Map(h.facts())
+	what := ""
+	for _, k := range [...]string{"url", "fullCommandText", "fileName", "path", "toolName"} { // (a command that opens a URL asks for that)
+		first(&what, jsonx.Decode(f[wire.CopilotAsk+k].V))
+	}
+	if pane == nil || h.Watch.File == "" || h.Watch.Asked == "" || what == "" {
+		return nil
+	}
+	rec, req, call := h.Watch.File, h.Watch.Asked, f[wire.CopilotAsk+"toolCallId"].V
+	k := &keyWay{h: h, pid: h.Watch.Pid, pane: pane,
+		alone: func() bool { return readCopilotCalls(rec).alone(req, call) },
+		over: func() (allowed, ok bool) {
+			how := readCopilotCalls(rec).over[req]
+			return strings.HasPrefix(how, "approved"), how != ""
+		},
+		asks: func(screen string) bool { return copilotShows(screen, what) },
+		keys: map[string]tabid.Key{"allow": tabid.KeyOne, "deny": tabid.KeyEsc}}
+	// No button that would do nothing: another call is at work, or the pane cannot be reached (its multiplexer's command is
+	// not on the agent's PATH, say). What it shows is looked at when a decision comes.
+	if !k.alone() {
+		return nil
+	} else if k.screen() == "" {
+		h.log("no way into the pane")
+		return nil
+	}
+	return k
+}
+
+// copilotCalls are the calls at work in a session and its requests, by its events.
+type copilotCalls struct {
+	work, open map[string]bool
+	over       map[string]string // how a request ended
+	read       bool
+}
+
+func readCopilotCalls(rec string) copilotCalls {
+	c := copilotCalls{work: map[string]bool{}, open: map[string]bool{}, over: map[string]string{}}
+	s, size := lastOf(rec)
+	c.read = size > 0
+	sys.Lines(s, func(l string) {
+		if !strings.Contains(l, "\"tool.execution_") && !strings.Contains(l, "\"permission.") && !strings.Contains(l, "\"abort\"") {
+			return
+		}
+		g := jsonx.GetMap(l, "type", "data.toolCallId", "data.requestId", "data.result.kind")
+		switch call, req := g["data.toolCallId"], g["data.requestId"]; g["type"] {
+		case "tool.execution_start":
+			c.work[call] = true
+		case "tool.execution_complete":
+			delete(c.work, call)
+		case "permission.requested":
+			c.open[req] = true
+		case "permission.completed":
+			delete(c.open, req)
+			how := g["data.result.kind"]
+			first(&how, "over")
+			c.over[req] = how
+		case "abort":
+			clear(c.work)
+		}
+	})
+	return c
+}
+
+// alone: the request is open and no other call is at work: of several in one answer, all are written down before the first
+// window, and the next window stands a moment after the one before.
+func (c copilotCalls) alone(req, call string) bool {
+	if !c.read || !c.open[req] || len(c.open) != 1 {
+		return false
+	}
+	for id := range c.work {
+		if id != call {
+			return false
+		}
+	}
+	return true
+}
+
+var (
+	reCopilotLine = regexp.MustCompile("[\\s│┃─╭╮╰╯]+")
+	reCopilotPick = regexp.MustCompile("(?m)^[ │┃]*(❯?) *([1-9])[.] (.*?)[ │┃]*$")
+)
+
+// copilotShows tells whether a screen has the request what, by its own words, and below it the choices, where 1 allows it
+// this once ("Yes" and no more) and is a choice: with the last one marked, what is typed are words for the model.
+func copilotShows(screen, what string) bool {
+	flat := func(s string) string { return reCopilotLine.ReplaceAllString(s, "") }
+	w := []rune(flat(what))
+	w = w[:min(len(w), 60)]
+	from, marked, last := -1, 0, 0
+	for _, m := range reCopilotPick.FindAllStringSubmatchIndex(screen, -1) {
+		n := int(screen[m[4]] - '0')
+		if n == 1 {
+			from, marked, last = -1, 0, 0
+			if screen[m[6]:m[7]] == "Yes" {
+				from = m[0]
+			}
+		} else if n != last+1 {
+			from = -1
+		}
+		if last = n; m[2] < m[3] {
+			marked = n
+		}
+	}
+	return len(w) > 0 && from >= 0 && marked > 0 && marked < last && strings.Contains(flat(screen[:from]), string(w))
+}
 
 // --- what is known of its sessions ---------------------------------------------------------------
 

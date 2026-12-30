@@ -430,12 +430,9 @@ func (x *specer) req(rk string) []int {
 	case "oc_form":
 		win, tool, wait = "question", "question", "none"
 		asID(x.fs("request_id"))
-	case "agy_tool", "agy_ask", "agy_seen":
-		// agy_seen: agy's own window is open (its hook looked), answered there alone.
-		tool, wait = x.fs("toolCall.name"), "hidden"
-		if rk != "agy_tool" {
-			wait = "none"
-		}
+	case "agy_seen":
+		// agy's own window is open (its hook looked).
+		tool, wait = x.fs("toolCall.name"), "none"
 		switch tool {
 		case "run_command":
 			win = "shell"
@@ -448,12 +445,8 @@ func (x *specer) req(rk string) []int {
 		case "ask_question":
 			win = "question"
 		}
-		if rk == "agy_tool" {
-			can = []string{"allow", "deny", "deny_reason"}
-		}
 	case "agy_plan":
-		win, tool, wait = "plan", x.fs("plan.toolCall.name"), x.p["wait"]
-		can = []string{"plan_approve"}
+		win, tool, wait = "plan", x.fs("plan.toolCall.name"), "none"
 	case "cop_notif":
 		// The kind is in the request's own event (copilotOpen). Without one it is any other window, with the
 		// notification's text.
@@ -487,6 +480,7 @@ func (x *specer) req(rk string) []int {
 	case "grok_notif":
 		wait, tool = "none", x.fs("pre.toolName")
 		asID(x.fs("pre.toolUseId"))
+		asID(x.fs("pre.interactionId")) // (one call may ask twice)
 		t := x.p["ntype"]
 		switch {
 		case t == "plan" || tool == "exit_plan_mode":
@@ -505,6 +499,11 @@ func (x *specer) req(rk string) []int {
 			win = "mcp"
 		}
 	}
+	// The agent's own window stands and a decision can be handed to it beside that: what it takes, by its way
+	// (if/event-decision#ways).
+	if v := x.p["can"]; v != "" {
+		can, wait = strings.Fields(v), "shared"
+	}
 	if id == "" {
 		id = "st-" + x.p["rid"]
 	}
@@ -512,7 +511,7 @@ func (x *specer) req(rk string) []int {
 	x.put("req.id", 's', id)
 	nid := ""
 	switch rk {
-	case "agy_tool", "agy_ask", "agy_seen":
+	case "agy_seen":
 		nid = x.fr("stepIdx")
 	case "agy_plan":
 		nid = x.fr("plan.stepIdx")
@@ -661,7 +660,7 @@ func (x *specer) ask(rk, win, tool string) {
 		}
 	case "oc_form":
 		x.askQs("form.fields", qFields{"description", "title", "type", "options", "label", "description", "multiselect"}, false)
-	case "agy_tool", "agy_ask", "agy_seen":
+	case "agy_seen":
 		switch win {
 		case "shell":
 			x.askShell(x.fs("toolCall.args.CommandLine"), "")
@@ -677,7 +676,7 @@ func (x *specer) ask(rk, win, tool string) {
 		case "mcp":
 			x.askMcp(x.fs("toolCall.args.ServerName"), x.fs("toolCall.args.ToolName"), x.fs("toolCall.args.Arguments"))
 		case "question":
-			x.askQs("toolCall.args.questions", qFields{"question", "header", "is_multi_select", "options", "label", "description", ""}, false)
+			x.askQs("toolCall.args.questions", qFields{"question", "header", "is_multi_select", "options", "label", "description", ""}, x.p["can"] != "")
 		}
 	case "agy_plan":
 		x.o("req.ask")
@@ -729,7 +728,7 @@ func (x *specer) ask(rk, win, tool string) {
 		case win == "mcp":
 			x.askMcp(x.ms, x.mt, x.fs("pre.toolInput"))
 		case win == "question" && x.has("pre.toolInput.questions.0.question"):
-			x.askQs("pre.toolInput.questions", grokQ, false)
+			x.askQs("pre.toolInput.questions", grokQ, x.p["can"] != "")
 		default:
 			x.askText(x.fs("message"))
 		}

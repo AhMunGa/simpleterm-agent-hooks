@@ -47,8 +47,8 @@ func tilde(p string) string {
 	return p
 }
 
-// Examine runs the checks. sendTest also sends a test alert to every link.
-func Examine(sendTest bool) Doctor {
+// Examine runs the checks. test says which links are also sent a test alert.
+func Examine(test func(link string) bool) Doctor {
 	s := setup.Status()
 	d := Doctor{V: 1, Version: version.Version, OS: platform(), OK: true, Agents: s.Agents, Conf: hook.Settings()}
 	for k := range d.Agents {
@@ -97,7 +97,7 @@ func Examine(sendTest bool) Doctor {
 	if len(d.Agents) == 0 {
 		add("agents", "warn", "none_found", "")
 	}
-	d.Links = hook.TestLinks(sendTest)
+	d.Links = hook.TestLinks(test)
 	up := 0
 	for _, l := range d.Links {
 		if l.State == "ok" {

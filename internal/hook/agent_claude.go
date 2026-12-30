@@ -494,6 +494,8 @@ func (claude) shown(h *Hook, pid int, _ string) standing {
 // reason is read as script output and ignored [measured].
 const claudeDeny = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). To tell you how to proceed, the user said:\\n"
 
+func (a claude) way(h *Hook) way { return hookReply{h, func(c choice) string { return a.give(h, c) }} }
+
 func (claude) give(h *Hook, c choice) string {
 	switch c.act {
 	case "allow":

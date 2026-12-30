@@ -271,6 +271,8 @@ type kind struct {
 	every time.Duration
 	// front asks whether somebody has the pane in front, where clients does not tell it (Tab.Front).
 	front func(pane string) Sign
+	// typing is the way to type into the pane (Tab.Typing); nil where there is none.
+	typing func(pane string) *Typing
 }
 
 // kinds are the multiplexers in the order that decides when the ancestors do not: herdr
@@ -295,13 +297,7 @@ func init() {
 				sock, _, _ := strings.Cut(d.env("TMUX"), ",")
 				d.tmuxClients(sock, d.env("TMUX_PANE"))
 			},
-			screen: func(pane string) []string {
-				sock, _, _ := strings.Cut(os.Getenv("TMUX"), ",")
-				if sock == "" || os.Getenv("TMUX_PANE") != pane {
-					return nil
-				}
-				return []string{Tool("tmux"), "-u", "-S", sock, "capture-pane", "-p", "-t", pane}
-			},
+			screen: tmuxShows,
 			told: func(pane string) []string {
 				sock, _, _ := strings.Cut(os.Getenv("TMUX"), ",")
 				if sock == "" || os.Getenv("TMUX_PANE") != pane {
@@ -309,8 +305,9 @@ func init() {
 				}
 				return []string{Tool("tmux"), "-S", sock, "display-message", "-p", "-t", pane, "#{pane_pb_state}"}
 			},
-			says:  tmuxSaid,
-			every: time.Second,
+			says:   tmuxSaid,
+			every:  time.Second,
+			typing: tmuxTyping,
 		},
 		{
 			name: "screen",
@@ -326,11 +323,10 @@ func init() {
 			},
 			server:  func(d *detector, pid int) bool { sub, _ := d.herdrArgs(pid); return sub == "server" },
 			clients: func(d *detector) { d.herdrClients(d.env("HERDR_SESSION")) },
-			screen: func(pane string) []string {
-				return []string{Tool("herdr"), "pane", "read", pane, "--source", "visible", "--format", "text"}
-			},
-			every: 2 * time.Second,
-			front: herdrFront,
+			screen:  herdrShows,
+			every:   2 * time.Second,
+			front:   herdrFront,
+			typing:  herdrTyping,
 		},
 		{
 			// Zellij (0.46.1, measured) gives a pane its number and its session's name and id. The
@@ -354,9 +350,10 @@ func init() {
 			// No screen: dump-screen prints where the user has scrolled to, without the lines
 			// below (with --full too), and nothing says that a pane is scrolled. What is not on
 			// it may still be there. What an agent told of itself stands there either way.
-			told:  func(string) []string { return []string{Tool("zellij"), "action", "list-panes", "--json", "--all"} },
-			says:  zellijSaid,
-			every: 2 * time.Second,
+			told:   func(string) []string { return []string{Tool("zellij"), "action", "list-panes", "--json", "--all"} },
+			says:   zellijSaid,
+			every:  2 * time.Second,
+			typing: zellijTyping,
 		},
 		{
 			// Orca (1.4.316, measured) names a pane by its tab and its leaf in one key, too long for
@@ -380,6 +377,7 @@ func init() {
 				b := sys.Base(p)
 				return b == "orca-ide" || b == "orcad"
 			},
+			typing: orcaTyping,
 		},
 	}
 }

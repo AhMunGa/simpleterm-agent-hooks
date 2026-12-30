@@ -4,12 +4,14 @@ import (
 	"io"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/ways"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
@@ -53,14 +55,165 @@ func (grok) watch(h *Hook) Watch {
 	return Watch{Pid: pid, At: h.Start}
 }
 
-// Nothing shows it: the end of the call, or of its turn, tells that it was answered.
-func (grok) window(*Hook, *Watch) window { return noWindow() }
-func (grok) sees(*Hook) basis            { return byForm }
+// window: Grok's daemon has the request open as long as its window stands (grokHosted). Without it nothing shows the window:
+// the end of the call, or of its turn, tells that it was answered.
+func (grok) window(h *Hook, w *Watch) window {
+	if w.File == "" {
+		return noWindow()
+	}
+	return window{every: lookEvery, misses: 1, lost: 5, look: func(bool) see {
+		g := h.grokHost(w.File)
+		if g == nil {
+			return seeLost
+		}
+		open, err := g.Open()
+		if err != nil {
+			g.Close()
+			h.host = nil
+			return seeLost
+		}
+		if slices.ContainsFunc(open, func(a ways.GrokAsk) bool { return a.ID == w.Asked }) {
+			return seeMine
+		}
+		return seeNone
+	}}
+}
+
+// grokHost is the daemon behind socket that has the session of the request, kept while this process goes with it.
+func (h *Hook) grokHost(socket string) *ways.Grok {
+	if h.host == nil {
+		h.host, _ = ways.FindGrok(hostCtx(), []string{socket}, h.RawSid)
+	}
+	return h.host
+}
+
+// way: the daemon takes the answer for the request by its id, wherever the window is.
+func (grok) way(h *Hook) way {
+	if h.Watch.File == "" {
+		return nil
+	}
+	g := h.grokHost(h.Watch.File)
+	if g == nil {
+		return nil
+	}
+	open, _ := g.Open()
+	for _, a := range open {
+		if a.ID == h.Watch.Asked {
+			return grokWay{g, a}
+		}
+	}
+	return nil
+}
+
+type grokWay struct {
+	g   *ways.Grok
+	ask ways.GrokAsk
+}
+
+func (g grokWay) takes() []string {
+	switch g.ask.Kind {
+	case ways.Permission:
+		return []string{"allow", "deny", "deny_reason"}
+	case ways.Question:
+		return []string{"answer", "deny"}
+	}
+	return nil
+}
+
+func (g grokWay) hand(c choice) handed { return handedAs(g.g.Hand(hostCtx(), g.ask, c.asChoice())) }
+
+// grokHosted tells of the requests that Grok's daemon has open in this session and that nobody was told of: the notification
+// names none, the daemon has each whole. false: no daemon was reached, or it has none of that kind (a plan).
+func (h *Hook) grokHosted(kind ways.Kind) (told bool) {
+	if !wire.IsID(h.RawSid) {
+		return false
+	}
+	pid, above := agentPid()
+	above = append(above, pid)
+	for t, p := procs(), pid; len(above) < 8 && p > 1; {
+		q, ok := t.Get(p)
+		if !ok {
+			break
+		}
+		p = q.Ppid
+		above = append(above, p)
+	}
+	sockets := ways.GrokSockets(usage.AccountOf(h.Agent).Dir, above)
+	for _, s := range sockets {
+		g, err := ways.FindGrok(hostCtx(), []string{s}, h.RawSid)
+		if err != nil {
+			continue
+		}
+		defer g.Close()
+		tellsSoon(func(bool) bool {
+			open, err := g.Open()
+			for _, a := range open {
+				if a.Kind != kind || !sys.Take(h.run("grokask."+wire.Key(a.ID)), h.Rid+"\n", func(string) bool { return false }) {
+					continue
+				}
+				c := *h
+				c.jobs, c.Rid = nil, wire.RandHex(8)
+				c.Watch = Watch{Pid: pid, At: h.Start, File: s, Asked: a.ID}
+				c.ToolUseID = a.Call
+				// A sub-agent's: the hook before its call named the same call.
+				for _, id := range h.subIDs() {
+					if a.Call != "" && jsonx.Map(h.keptFacts(grokPre(id), time.Hour))["pre.toolUseId"].V == a.Call {
+						by := h.grokSub(id, c.Watch)
+						c.SubID, c.SubType, c.SubName, c.AwSid = by.id, by.kind, by.name, sidKey(by.id)
+					}
+				}
+				c.Facts = append(slices.Clone(h.facts()), grokFacts(a)...)
+				c.offer("grok_notif", c.agent().handed(&c), wire.Param{K: "ntype", V: h.NType})
+				h.jobs = append(h.jobs, c.jobs...)
+				told = true
+			}
+			return told || err != nil
+		})
+		return told
+	}
+	return false
+}
+
+// grokFacts are a request of the daemon's as the hook of its call has it (toolName, toolInput), for the event.
+func grokFacts(a ways.GrokAsk) (f []jsonx.Line) {
+	add := func(p, v string) {
+		if v != "" {
+			f = append(f, jsonx.Line{P: "pre." + p, T: 's', V: jsonx.TextAll(v)})
+		}
+	}
+	tool := map[string]string{"shell": "run_terminal_command", "edit": "edit_file", "read": "read_file"}[a.What]
+	if a.What == "mcp" {
+		tool = a.Fields["server"] + "__" + a.Fields["name"]
+	}
+	first(&tool, a.Fields["tool"])
+	if a.Kind == ways.Question {
+		tool = "ask_user_question"
+	}
+	add("toolName", tool)
+	add("interactionId", a.ID)
+	for k, q := range a.Questions {
+		p := "toolInput.questions." + itoa(int64(k))
+		add(p+".question", q.Prompt)
+		if q.AllowMultiple {
+			f = append(f, jsonx.Line{P: "pre." + p + ".multi_select", T: 'r', V: "true"})
+		}
+		for n, o := range q.Options {
+			add(p+".options."+itoa(int64(n))+".label", o.Label)
+		}
+	}
+	add("toolInput.command", a.Fields["command"])
+	add("toolInput.path", a.Fields["path"])
+	return f
+}
+func (grok) sees(*Hook) basis { return byForm }
 
 func (grok) ends(h *Hook) ending { return endsUsual(h) }
 
 func (grok) handed(h *Hook) string {
-	if h.Watch.Blind && h.Watch.Asked != "" {
+	switch {
+	case h.Watch.File != "" && h.ToolUseID != "":
+		return "c " + h.ToolUseID // (grokHosted)
+	case h.Watch.Blind && h.Watch.Asked != "":
 		return "c " + h.Watch.Asked // (grokCalls)
 	}
 	return "n"
@@ -209,8 +362,13 @@ func (grok) on(h *Hook) {
 			// The review of a plan comes as one too: it is the prompt of a call that is open.
 			if h.keptCall("grokcall.exit_plan_mode") != "n" {
 				nt, call = "plan", "exit_plan_mode"
+			} else if h.MsgF = h.Last; h.Linked && h.grokHosted(ways.Permission) {
+				return
 			}
 		case "elicitation_dialog":
+			if h.MsgF = h.Last; h.Linked && h.grokHosted(ways.Question) {
+				return
+			}
 			call = "ask_user_question"
 		case "idle_prompt":
 			if !h.turnOpen() {
@@ -310,14 +468,15 @@ func (h *Hook) grokOpenCalls() map[string]bool {
 
 // --- its answers --------------------------------------------------------------------------------
 
-func (grok) waitKey() string                             { return "claude_wait" }
-func (grok) undecided(*Hook) string                      { return "" }
-func (grok) sequences() bool                             { return false }
-func (grok) questions() askFields                        { return usualQuestions }
+func (grok) waitKey() string        { return "grok_wait" }
+func (grok) undecided(*Hook) string { return "" }
+func (grok) sequences() bool        { return false }
+func (grok) questions() askFields {
+	return askFields{path: "pre.toolInput.questions", q: "question", label: "label", free: true}
+}
 func (grok) others(*Hook, string) (ids, settle []string) { return nil, nil }
 func (grok) cut() string                                 { return "gone" }
 func (grok) shown(*Hook, int, string) standing           { return untold{} }
-func (grok) give(*Hook, choice) string                   { return "" }
 
 // --- what is known of its sessions ---------------------------------------------------------------
 
