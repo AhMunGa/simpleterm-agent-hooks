@@ -37,10 +37,11 @@ const help = `usage: simpleterm-hook <command>
   ctl <command> --agent opencode --b64 <request>
                                              drive the agent's own control server for the app
                                              (simpleterm-hook ctl help)
-  setup [--json] [--if-on]                   connect every coding agent of this host with SimpleTerm
-                                             (again: mend it; --if-on: only where it is on)
+  setup [--json] [--if-on | --agent <name>]  connect every coding agent of this host with SimpleTerm
+                                             (again: mend it; --if-on: only where it is on;
+                                             --agent: this one alone, as status --json names it)
   status [--json]                            how each agent is connected
-  remove [--json]                            take SimpleTerm out of every agent again
+  remove [--json] [--agent <name>]           take SimpleTerm out of every agent again, or out of one
   image preview [--max <px>] [<file>]        a smaller copy of an image file, for the app
                                              (no file: the requests on standard input)
   watch                                      tell the app that a git repository changed, until
@@ -153,41 +154,53 @@ func adminCmd(a []string) int {
 
 // setupCmd is setup, status and remove: how the coding agents of this host are connected.
 func setupCmd(a []string) int {
-	flags := "json"
-	if a[0] == "setup" {
+	flags, values := "json", "agent"
+	switch a[0] {
+	case "setup":
 		flags += " if-on"
+	case "status":
+		values = ""
 	}
-	f, ok := options(a[1:], flags, "")
-	if !ok {
+	f, ok := options(a[1:], flags, values)
+	one, isOne := f["agent"]
+	if !ok || isOne && f["if-on"] != "" {
 		return misuse()
 	}
 	var r setup.Report
-	switch a[0] {
-	case "status":
-		r = setup.Status()
-	case "remove":
-		r = setup.Remove()
+	done := func() bool { return r.Done(a[0]) }
+	switch {
+	case isOne:
+		r = setup.One(one, a[0] == "setup")
+		done = func() bool { return r.DoneOne(one, a[0] == "setup") }
 	default:
-		// (Where nobody turned SimpleTerm on, --if-on leaves no file and no folder.)
-		ifOn, on := f["if-on"] != "", setup.Switch()
-		if p := (admin.Reply{}); !ifOn || on != nil && *on {
-			if p = admin.Prepare(); !p.OK() {
-				detail, _ := p.Body["detail"].(string)
-				r = setup.Refused(p.Err, detail)
-				break
-			}
-		}
-		r = setup.Run(ifOn)
+		r = setupAll(a[0], f["if-on"] != "")
 	}
 	if f["json"] != "" {
 		fmt.Println(usage.JSON(r))
 	} else {
 		r.Print(os.Stdout, a[0])
 	}
-	if !r.Done(a[0]) {
+	if !done() {
 		return 1
 	}
 	return 0
+}
+
+func setupAll(command string, ifOn bool) setup.Report {
+	switch command {
+	case "status":
+		return setup.Status()
+	case "remove":
+		return setup.Remove()
+	}
+	// (Where nobody turned SimpleTerm on, --if-on leaves no file and no folder.)
+	if on := setup.Switch(); !ifOn || on != nil && *on {
+		if p := admin.Prepare(); !p.OK() {
+			detail, _ := p.Body["detail"].(string)
+			return setup.Refused(p.Err, detail)
+		}
+	}
+	return setup.Run(ifOn)
 }
 
 // imageCmd is "image preview [--max <px>] [<file>]". With a file it writes that file's
@@ -375,8 +388,8 @@ func main() {
 				hook.Skip(agent, mode, os.Stdin)
 				return
 			}
-			// The same where SimpleTerm was turned off: a session that was open then still has the hooks.
-			if setup.Silent() {
+			// The same where SimpleTerm was turned off, or taken out of this agent: a session that was open then still has the hooks.
+			if setup.Silent(hook.AppOf(agent)) {
 				hook.Skip(agent, mode, os.Stdin)
 				return
 			}

@@ -456,7 +456,7 @@ func TestIfOn(t *testing.T) {
 	if r.On == nil || *r.On || slices.ContainsFunc(r.Agents, func(a Agent) bool { return a.State != Missing }) {
 		t.Errorf("turned on again by itself: %+v", r)
 	}
-	if !Silent() {
+	if !Silent("claude-code") {
 		t.Error("a hook that is still run would speak")
 	}
 }
@@ -978,7 +978,7 @@ func TestCodexKeepsOurs(t *testing.T) {
 		want(t, r, all)
 		var b strings.Builder
 		r.Print(&b, "remove")
-		if r.Done("remove") || strings.Contains(b.String(), "is out of every") || !Silent() {
+		if r.Done("remove") || strings.Contains(b.String(), "is out of every") || !Silent("claude-code") {
 			t.Errorf("%q: %s", c.mode, b.String())
 		}
 		if a := Look()[1]; a.Agent != "codex" || a.State != Half {
@@ -1367,5 +1367,53 @@ func TestLockIsRenewed(t *testing.T) {
 	free()
 	if sys.IsFile(p) {
 		t.Error("still held")
+	}
+}
+
+// One agent alone: out of it, the others stay; no update brings it back, and it comes back alone.
+func TestOne(t *testing.T) {
+	for _, a := range agents {
+		t.Run(a.app(), func(t *testing.T) {
+			h := everyone(t)
+			if r := One(a.app(), false); r.OK || r.Error != "off" {
+				t.Fatalf("SimpleTerm is not on here: %+v", r)
+			}
+			want(t, Run(false), nil)
+			out := map[string]string{a.app(): Off + " taken-out"}
+			r := One(a.app(), false)
+			want(t, r, out)
+			if !r.DoneOne(a.app(), false) || r.DoneOne("codex", false) != (a.app() == "codex") {
+				t.Errorf("%+v", r)
+			}
+			for _, b := range agents {
+				if Silent(b.app()) != (b.app() == a.app()) {
+					t.Errorf("%s: silent %v", b.app(), Silent(b.app()))
+				}
+			}
+			was := tree(t, h)
+			want(t, One(a.app(), false), out)
+			want(t, Run(true), out)
+			for p, s := range tree(t, h) {
+				if was[p] != s {
+					t.Errorf("an update wrote %s", p)
+				}
+			}
+			r = One(a.app(), true)
+			want(t, r, nil)
+			if !r.DoneOne(a.app(), true) || Silent(a.app()) {
+				t.Errorf("%+v", r)
+			}
+			// Out again, and back with their own setup.
+			want(t, One(a.app(), false), out)
+			want(t, Run(false), nil)
+			_ = One(a.app(), false)
+			if r := Remove(); !r.Done("remove") {
+				t.Errorf("%+v", r)
+			}
+		})
+	}
+	_ = everyone(t)
+	if r := One("gemini", true); r.OK || r.Error != "bad-agent" {
+		t.Errorf("%+v", r)
 	}
 }

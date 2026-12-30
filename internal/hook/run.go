@@ -34,6 +34,14 @@ func New(agent, mode string) *Hook {
 	return h
 }
 
+// AppOf is the app value of an agent's events, "" for one it does not know.
+func AppOf(agent string) string {
+	if a := agents[agent]; a != nil {
+		return a.app()
+	}
+	return ""
+}
+
 // Skip is a hook whose plugin needs a newer program (hook <agent>@<version>): it reads the
 // event to its end, so the agent's write does not fail, and prints only the answer Antigravity
 // gets from every run (allow leaves a tool call to its own policy). No alert, record or decision.
