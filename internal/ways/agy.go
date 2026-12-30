@@ -40,7 +40,9 @@ type AgyAsk struct {
 	Waits bool
 	Kind  Kind
 	// Asked is a digest of what is asked: a step can ask more than once, for something else each time.
-	Asked      string
+	Asked string
+	// Action is what it is asked for, by agy's own word: "command", and "unsandboxed" for one outside its sandbox.
+	Action     string
 	trajectory string
 	step       int64
 	questions  []agyQuestion
@@ -131,8 +133,12 @@ func (a *Agy) Ask(ctx context.Context, step int64) (ask AgyAsk, err error) {
 	}
 	ask = AgyAsk{Waits: s.Status == "CORTEX_STEP_STATUS_WAITING", trajectory: s.Metadata.Source.Trajectory, step: step}
 	var what struct {
-		Permission *json.RawMessage `json:"permission"`
-		Question   *struct {
+		Permission *struct {
+			Resource struct {
+				Action string `json:"action"`
+			} `json:"resource"`
+		} `json:"permission"`
+		Question *struct {
 			Questions []agyQuestion `json:"questions"`
 		} `json:"askQuestion"`
 	}
@@ -147,7 +153,7 @@ func (a *Agy) Ask(ctx context.Context, step int64) (ask AgyAsk, err error) {
 	ask.Asked = hex.EncodeToString(sum[:8])
 	switch {
 	case what.Permission != nil:
-		ask.Kind = Permission
+		ask.Kind, ask.Action = Permission, what.Permission.Resource.Action
 	case what.Question != nil && len(what.Question.Questions) > 0:
 		ask.Kind, ask.questions = Question, what.Question.Questions
 	}

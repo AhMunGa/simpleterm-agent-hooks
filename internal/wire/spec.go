@@ -164,8 +164,12 @@ func (x *specer) askText(t string) {
 // each is what p has under name, or that of every one of its Edits, which are told together.
 func (x *specer) each(p, name string) string {
 	var all []string
-	for k := 0; x.has(p + ".Edits." + strconv.Itoa(k) + "." + name); k++ {
-		all = append(all, x.fs(p+".Edits."+strconv.Itoa(k)+"."+name))
+	for k := 0; ; k++ {
+		e := p + ".Edits." + strconv.Itoa(k) + "."
+		if !x.has(e+"Target") && !x.has(e+"Replacement") {
+			break
+		}
+		all = append(all, x.fs(e+name))
 	}
 	if len(all) == 0 {
 		return x.fs(p + "." + name)
@@ -193,11 +197,12 @@ func (x *specer) askAll(prefix string, but ...string) bool {
 	return len(ks) > 0
 }
 
-// shows tells whether what is asked, as it was written (asked), says what an answer would let happen.
+// shows tells whether what is asked, as it was written (asked), says what an answer would let happen. The tool of a server
+// is nothing without what goes into it.
 func (x *specer) shows(asked []jsonx.Line) bool {
 	return !x.vague && slices.ContainsFunc(asked, func(l jsonx.Line) bool {
 		switch l.P {
-		case "req.ask.cmd", "req.ask.path", "req.ask.url", "req.ask.tool", "req.ask.text", "req.ask.qs.0.q":
+		case "req.ask.cmd", "req.ask.path", "req.ask.url", "req.ask.args", "req.ask.text", "req.ask.qs.0.q":
 			return l.V != ""
 		}
 		return false
@@ -715,7 +720,7 @@ func (x *specer) ask(rk, win, tool string) {
 	case "agy_seen":
 		switch win {
 		case "shell":
-			x.askShell(x.fs("toolCall.args.CommandLine"), "")
+			x.askShell(x.fs("toolCall.args.CommandLine"), x.fs("asks.action"))
 		case "edit":
 			x.askPath(x.fs("toolCall.args.Path"))
 			if tool == "edit_file" {
@@ -726,7 +731,11 @@ func (x *specer) ask(rk, win, tool string) {
 		case "read":
 			x.askPath(x.fs("toolCall.args.Path"))
 		case "mcp":
-			x.askMcp(x.fs("toolCall.args.ServerName"), x.fs("toolCall.args.ToolName"), x.fs("toolCall.args.Arguments"))
+			args := x.fs("toolCall.args.Arguments")
+			if args == "" {
+				args = "{}" // (the call is here whole: it has none)
+			}
+			x.askMcp(x.fs("toolCall.args.ServerName"), x.fs("toolCall.args.ToolName"), args)
 		case "question":
 			x.askQs("toolCall.args.questions", qFields{"question", "header", "is_multi_select", "options", "label", "description", ""}, x.p["can"] != "")
 		default:
@@ -749,7 +758,8 @@ func (x *specer) ask(rk, win, tool string) {
 		case "web":
 			x.askWeb(x.fs(CopilotAsk+"url"), "")
 		case "mcp":
-			x.askMcp(x.fs(CopilotAsk+"serverName"), x.fs(CopilotAsk+"toolName"), x.fs(CopilotAsk+"args"))
+			// (permissionRequest's name has the server before it, "db-put", promptRequest's has not.)
+			x.askMcp(x.fs(CopilotAsk+"serverName"), x.first("data.promptRequest.toolName", CopilotAsk+"toolName"), x.fs(CopilotAsk+"args"))
 		case "question":
 			if v := x.fs("pre.toolArgs.message"); v != "" {
 				t = v
@@ -780,7 +790,11 @@ func (x *specer) ask(rk, win, tool string) {
 			x.askShell(x.fs("pre.toolInput.command"), x.fs("pre.toolInput.description"))
 		case win == "edit" || win == "read":
 			x.askPath(x.first("pre.toolInput.file_path", "pre.toolInput.path", "pre.toolInput.target_file"))
-			x.changePatch(x.fs("pre.toolInput.diff"))
+			if old, new := x.fs("pre.toolInput.before"), x.fs("pre.toolInput.after"); old != "" {
+				x.changeReplace(old, new, "")
+			} else if new != "" {
+				x.changeWrite(new)
+			}
 		case win == "web":
 			x.askWeb(x.fs("pre.toolInput.url"), x.fs("pre.toolInput.prompt"))
 		case win == "mcp":

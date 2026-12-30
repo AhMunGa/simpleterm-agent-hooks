@@ -13860,6 +13860,8 @@ def t_cli(s):
         s.check("cli %s with bad input: 0" % " ".join(a), p.returncode == 0, "%s %r" % (p.returncode, p.stderr[-300:]))
     # Per-agent setup/remove switch + hook active-vs-silent E2E check (at end so earlier no-link checks stay untouched).
     s.setup([(LINK_A, {"push": "disabled"})], conf={"done_delay": 0})
+    for d in AGENT_DIRS:  # (what a case before this one left there would be set up as well)
+        shutil.rmtree(s.home / d, ignore_errors=True)
     (s.home / ".claude").mkdir(parents=True, exist_ok=True)
     rc, out, _ = s.cli("setup", "--json")
     s.check("cli setup --json before agent switch: 0", rc == 0 and json.loads(out)["ok"], out[:200])

@@ -413,6 +413,10 @@ func (agy) way(h *Hook) way {
 		h.log("agy server not reached err=" + cleanID(err.Error()))
 		return nil
 	}
+	// A step may ask for its command, and then to run it outside the sandbox: the card says which.
+	if ask.Action != "" && ask.Action != "command" {
+		h.addFacts([]jsonx.Line{{P: "asks.action", T: 's', V: jsonx.Esc(ask.Action)}})
+	}
 	return agyWay{s, ask}
 }
 

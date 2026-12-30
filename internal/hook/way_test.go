@@ -41,6 +41,45 @@ const copScreen = `
 
 const copWhat = "cp /dev/null /private/tmp/stoa/rcz/ra/copilot-zellij/proj/allow"
 
+// A server's tool: its title and what goes into it (1.0.129).
+const copTool = `
+ ! slow_read: (MCP: probe) · awaiting approval
+╭──────────────────────────────────────────────╮
+│ slow_read                                    │
+│ ──────────────────────────────────────────── │
+│ ╭──────────────────────────────────────────╮ │
+│ │ {                                        │ │
+│ │   "path": "a b",                         │ │
+│ │   "seconds": 0                           │ │
+│ │ }                                        │ │
+│ ╰──────────────────────────────────────────╯ │
+│                                              │
+│ Do you want to use this tool?                │
+│                                              │
+│ ❯ 1. Yes                                     │
+│   2. Yes, and don't ask again for tool       │
+│   3. No, and tell Copilot what to do         │
+╰──────────────────────────────────────────────╯
+`
+
+func TestCopilotShows(t *testing.T) {
+	for _, c := range []struct {
+		screen string
+		words  []string
+		want   bool
+	}{
+		{copScreen, []string{copWhat, ""}, true},
+		{copTool, []string{"slow_read", `{"path":"a b","seconds":0}`}, true},
+		{copTool, []string{"slow_read", `{"path":"a b","seconds":9}`}, false},
+		{copTool, []string{"other_read", `{"path":"a b","seconds":0}`}, false},
+		{copScreen, []string{"slow_read", ""}, false},
+	} {
+		if got := copilotShows(c.screen, c.words...); got != c.want {
+			t.Errorf("%q: %v", c.words, got)
+		}
+	}
+}
+
 func (s *copilotStand) add(lines ...string) {
 	f, err := os.OpenFile(s.rec, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -219,17 +258,25 @@ func TestAnswerableShowsItself(t *testing.T) {
 		shows map[string]string // nil: no answer is offered
 	}{
 		"grok, a command of two lines": {"grok_notif", grokOne("shell", "command", "a\nb \"c\""), map[string]string{"req.win": "shell", "req.ask.cmd": `a\nb \"c\"`}},
-		"grok, a change": {"grok_notif", grokOne("edit", "path", "/w/a", "diff", "-x\n+y\n"),
-			map[string]string{"req.win": "edit", "req.ask.path": "/w/a", "req.ask.change.form": "patch", "req.ask.change.text": `-x\n+y\n`}},
+		"grok, a change": {"grok_notif", grokOne("edit", "path", "/w/a", "before", "x\n", "after", "y\n"),
+			map[string]string{"req.win": "edit", "req.ask.path": "/w/a", "req.ask.change.form": "replace", "req.ask.change.old": `x\n`, "req.ask.change.new": `y\n`}},
+		"grok, a new file":                  {"grok_notif", grokOne("edit", "path", "/w/a", "after", "y"), map[string]string{"req.ask.change.form": "write", "req.ask.change.content": "y"}},
 		"grok, a file to delete is no edit": {"grok_notif", grokOne("delete", "path", "/w/a"), map[string]string{"req.win": "other", "req.tool": "delete_file", "req.ask.text": "/w/a"}},
 		"grok, an address":                  {"grok_notif", grokOne("fetch", "url", "https://e.test"), map[string]string{"req.win": "web", "req.ask.url": "https://e.test"}},
 		"grok, a search":                    {"grok_notif", grokOne("search", "query", "go"), map[string]string{"req.tool": "web_search", "req.ask.text": "go"}},
 		"grok, a server's tool": {"grok_notif", grokOne("mcp", "server", "db", "name", "put", "args", `{"k":"v"}`),
 			map[string]string{"req.win": "mcp", "req.ask.server": "db", "req.ask.tool": "put", "req.ask.args": `{\"k\":\"v\"}`}},
-		"grok, a tool by its title":      {"grok_notif", grokOne("other", "name", "Goal", "title", "Set a goal"), map[string]string{"req.tool": "Goal", "req.ask.text": "Set a goal"}},
-		"grok, nothing but its sentence": {"grok_notif", append(jsonx.Facts(`{"message":"Tool permission requested"}`), grokOne("other")...), nil},
-		"agy, several edits": {"agy_seen", agyOne(`{"toolCall":{"name":"edit_file","args":{"Path":"/w/a","Edits":[{"Target":"a","Replacement":"b"},{"Target":"c","Replacement":"d"}]}}}`),
-			map[string]string{"req.ask.path": "/w/a", "req.ask.change.old": `a\n…\nc`, "req.ask.change.new": `b\n…\nd`}},
+		"grok, a server's tool without arguments":  {"grok_notif", grokOne("mcp", "server", "db", "name", "list"), map[string]string{"req.ask.tool": "list", "req.ask.args": "{}"}},
+		"grok, a server's tool under another name": {"grok_notif", grokOne("other", "name", "db__put"), nil},
+		"copilot, a server's tool": {"cop_notif", cop(`{"kind":"mcp","serverName":"db","toolName":"put","args":{"k":"v"}}`),
+			map[string]string{"req.win": "mcp", "req.ask.server": "db", "req.ask.tool": "put", "req.ask.args": `{\"k\":\"v\"}`}},
+		"copilot, a server's tool whose arguments are not told": {"cop_notif", cop(`{"kind":"mcp","serverName":"db","toolName":"put"}`), nil},
+		"grok, a tool by its title":                             {"grok_notif", grokOne("other", "name", "Goal", "title", "Set a goal"), map[string]string{"req.tool": "Goal", "req.ask.text": "Set a goal"}},
+		"grok, nothing but its sentence":                        {"grok_notif", append(jsonx.Facts(`{"message":"Tool permission requested"}`), grokOne("other")...), nil},
+		"agy, a command outside its sandbox": {"agy_seen", agyOne(`{"toolCall":{"name":"run_command","args":{"CommandLine":"ls"}},"asks":{"action":"unsandboxed"}}`),
+			map[string]string{"req.ask.cmd": "ls", "req.ask.desc": "unsandboxed"}},
+		"agy, several edits": {"agy_seen", agyOne(`{"toolCall":{"name":"edit_file","args":{"Path":"/w/a","Edits":[{"Target":"a"},{"Target":"c","Replacement":"d"}]}}}`),
+			map[string]string{"req.ask.path": "/w/a", "req.ask.change.old": `a\n…\nc`, "req.ask.change.new": `\n…\nd`}},
 		"agy, a tool without a form here": {"agy_seen", agyOne(`{"toolCall":{"name":"schedule","args":{"Prompt":"check","CronExpression":"* * * * *","toolSummary":"x"}}}`),
 			map[string]string{"req.tool": "schedule", "req.ask.text": `CronExpression: * * * * *\nPrompt: check`}},
 		"agy, a call that says nothing": {"agy_seen", agyOne(`{"toolCall":{"name":"odd"}}`), nil},

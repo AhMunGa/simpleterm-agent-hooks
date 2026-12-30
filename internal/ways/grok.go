@@ -31,8 +31,8 @@ type GrokAsk struct {
 	Session string
 	Kind    Kind
 	Call    string // the id of the tool call
-	// What: shell, edit, delete, read, fetch, search, mcp or other, with what is asked in Fields (tool, command, path, diff, url,
-	// query, title, server, name, args).
+	// What: shell, edit, delete, read, fetch, search, mcp or other, with what is asked in Fields (tool, command, path, before,
+	// after, url, query, title, server, name, args).
 	What      string
 	Fields    map[string]string
 	Questions []GrokQuestion
@@ -259,18 +259,19 @@ func grokAsk(session string, raw json.RawMessage) (a GrokAsk, ok bool) {
 		return a, true
 	}
 	a.Kind, a.Call, a.Fields["tool"] = Permission, i.ExecApproval.ToolCallID, i.ExecApproval.HookToolName
-	// One of the operation's fields has the details, under its own name.
+	// One of the operation's fields has the details, under its own name. (A change is its before and after: diffString is the new
+	// text alone.)
 	for name, what := range map[string]string{"shell": "shell", "write": "edit", "delete": "delete", "read": "read", "mcp": "mcp", "tool": "other", "task": "other"} {
 		var d struct {
-			Command, Path, DiffString, Title, Description, ToolName, ProviderIdentifier string
-			Args                                                                        json.RawMessage
+			Command, Path, Before, After, Title, Description, ToolName, ProviderIdentifier string
+			Args                                                                           json.RawMessage
 		}
 		b, is := i.ExecApproval.Operation[name]
 		if !is || json.Unmarshal(b, &d) != nil {
 			continue
 		}
 		a.What = what
-		for k, v := range map[string]string{"command": d.Command, "path": d.Path, "diff": d.DiffString, "title": d.Title + d.Description,
+		for k, v := range map[string]string{"command": d.Command, "path": d.Path, "before": d.Before, "after": d.After, "title": d.Title + d.Description,
 			"server": d.ProviderIdentifier, "name": d.ToolName, "args": string(d.Args)} { // (one of title and description, by the kind)
 			if v != "" {
 				a.Fields[k] = v

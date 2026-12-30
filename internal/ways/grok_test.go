@@ -60,7 +60,7 @@ func newGrokStand(t *testing.T, ids ...string) *grokStand {
 
 // grokOthers are requests of other kinds, by their messages in the program (AgentHostApproval*Details, WebFetchRequestQuery).
 var grokOthers = map[string]string{
-	"write": `{"interactionId":%q,"execApproval":{"toolCallId":"c1","operation":{"type":"WRITE","write":{"path":"/w/a","isNewFile":true,"diffString":"+x\n"}}}}`,
+	"write": `{"interactionId":%q,"execApproval":{"toolCallId":"c1","operation":{"type":"WRITE","write":{"path":"/w/a","diffString":"two","before":"one\n","after":"two\n"}}}}`,
 	"gone":  `{"interactionId":%q,"execApproval":{"toolCallId":"c2","operation":{"type":"DELETE","delete":{"path":"/w/b"}}}}`,
 	"mcp":   `{"interactionId":%q,"execApproval":{"toolCallId":"c3","operation":{"type":"MCP","mcp":{"toolName":"put","providerIdentifier":"db","args":{"k":1}}}}}`,
 	"tool":  `{"interactionId":%q,"execApproval":{"toolCallId":"c4","operation":{"type":"TOOL","tool":{"toolName":"Goal","title":"Set a goal"}}}}`,
@@ -227,7 +227,7 @@ func sameJSON(a, b string) bool {
 // Every kind says what an answer would let happen, and takes it in its own form; a form of an MCP server takes none.
 func TestGrokKinds(t *testing.T) {
 	for _, c := range []struct{ id, what, field, value, yes, no string }{
-		{"write", "edit", "diff", "+x\n", `{"execApproval":{"approved":true}}`, `{"execApproval":{"approved":false,"reason":"no"}}`},
+		{"write", "edit", "before", "one\n", `{"execApproval":{"approved":true}}`, `{"execApproval":{"approved":false,"reason":"no"}}`},
 		{"gone", "delete", "path", "/w/b", `{"execApproval":{"approved":true}}`, `{"execApproval":{"approved":false,"reason":"no"}}`},
 		{"mcp", "mcp", "args", `{"k":1}`, `{"execApproval":{"approved":true}}`, `{"execApproval":{"approved":false,"reason":"no"}}`},
 		{"tool", "other", "title", "Set a goal", `{"execApproval":{"approved":true}}`, `{"execApproval":{"approved":false,"reason":"no"}}`},

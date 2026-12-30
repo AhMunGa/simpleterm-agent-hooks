@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -344,11 +345,15 @@ func (copilot) way(h *Hook) way {
 	pane := h.tab().Typing()
 	f := jsonx.Map(h.facts())
 	what := ""
-	for _, k := range [...]string{"url", "fullCommandText", "fileName", "path", "toolName"} { // (a command that opens a URL asks for that)
+	for _, k := range [...]string{"url", "fullCommandText", "fileName", "path", "toolTitle", "toolName"} { // (a command that opens a URL asks for that)
 		first(&what, jsonx.Decode(f[wire.CopilotAsk+k].V))
 	}
 	if pane == nil || h.Watch.File == "" || h.Watch.Asked == "" || what == "" {
 		return nil
+	}
+	args := jsonx.Decode(f[wire.CopilotAsk+"args"].V) // a tool's, which its window shows below the name
+	if args == "{}" {
+		args = ""
 	}
 	rec, req, call := h.Watch.File, h.Watch.Asked, f[wire.CopilotAsk+"toolCallId"].V
 	k := &keyWay{h: h, pid: h.Watch.Pid, pane: pane,
@@ -357,7 +362,7 @@ func (copilot) way(h *Hook) way {
 			how := readCopilotCalls(rec).over[req]
 			return strings.HasPrefix(how, "approved"), how != ""
 		},
-		asks: func(screen string) bool { return copilotShows(screen, what) },
+		asks: func(screen string) bool { return copilotShows(screen, what, args) },
 		keys: map[string]tabid.Key{"allow": tabid.KeyOne, "deny": tabid.KeyEsc}}
 	// No button that would do nothing: another call is at work, or the pane cannot be reached (its multiplexer's command is
 	// not on the agent's PATH, say). What it shows is looked at when a decision comes.
@@ -424,12 +429,10 @@ var (
 	reCopilotPick = regexp.MustCompile("(?m)^[ │┃]*(❯?) *([1-9])[.] (.*?)[ │┃]*$")
 )
 
-// copilotShows tells whether a screen has the request what, by its own words, and below it the choices, where 1 allows it
+// copilotShows tells whether a screen has the request, by all of its words that are given, and below them the choices, where 1 allows it
 // this once ("Yes" and no more) and is a choice: with the last one marked, what is typed are words for the model.
-func copilotShows(screen, what string) bool {
+func copilotShows(screen string, words ...string) bool {
 	flat := func(s string) string { return reCopilotLine.ReplaceAllString(s, "") }
-	w := []rune(flat(what))
-	w = w[:min(len(w), 60)]
 	from, marked, last := -1, 0, 0
 	for _, m := range reCopilotPick.FindAllStringSubmatchIndex(screen, -1) {
 		n := int(screen[m[4]] - '0')
@@ -445,7 +448,14 @@ func copilotShows(screen, what string) bool {
 			marked = n
 		}
 	}
-	return len(w) > 0 && from >= 0 && marked > 0 && marked < last && strings.Contains(flat(screen[:from]), string(w))
+	if from < 0 || marked == 0 || marked == last {
+		return false
+	}
+	above := flat(screen[:from])
+	return !slices.ContainsFunc(words, func(s string) bool {
+		w := []rune(flat(s))
+		return !strings.Contains(above, string(w[:min(len(w), 60)]))
+	})
 }
 
 // --- what is known of its sessions ---------------------------------------------------------------

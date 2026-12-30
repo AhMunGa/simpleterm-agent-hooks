@@ -164,7 +164,8 @@ func GetMap(s string, want ...string) map[string]string {
 }
 
 var spans = map[string]bool{"tool_input": true, "tool_input.questions": true, "requested_schema": true,
-	"toolCall.args.Arguments": true, "toolInput": true, "toolArgs": true, "metadata.input": true}
+	"toolCall.args.Arguments": true, "toolInput": true, "toolArgs": true, "metadata.input": true,
+	"data.permissionRequest.args": true}
 
 func isSpan(p string) bool {
 	if spans[p] {

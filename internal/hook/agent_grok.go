@@ -205,7 +205,9 @@ func grokFacts(a ways.GrokAsk) (f []jsonx.Line) {
 	tool := grokTools[a.What]
 	if a.What == "mcp" {
 		tool = a.Fields["server"] + "__" + a.Fields["name"]
-		f = append(f, jsonx.Line{P: "pre.toolInput", T: 'j', V: jsonx.Esc(a.Fields["args"])})
+		args := a.Fields["args"]
+		first(&args, "{}") // (the daemon leaves out what is empty)
+		f = append(f, jsonx.Line{P: "pre.toolInput", T: 'j', V: jsonx.Esc(args)})
 	}
 	first(&tool, a.Fields["name"])
 	first(&tool, a.Fields["tool"])
@@ -221,7 +223,7 @@ func grokFacts(a ways.GrokAsk) (f []jsonx.Line) {
 			add(p+".options."+itoa(int64(n))+".label", o.Label)
 		}
 	}
-	for _, k := range [...]string{"command", "path", "diff", "url", "query", "title"} {
+	for _, k := range [...]string{"command", "path", "before", "after", "url", "query", "title"} {
 		add("toolInput."+k, a.Fields[k])
 	}
 	return f
