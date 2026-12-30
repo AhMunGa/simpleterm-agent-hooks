@@ -37,7 +37,7 @@ type Event struct {
 
 func (h *Hook) newEvent(ev, rid string) *Event {
 	return &Event{Rid: rid, Ev: ev, TS: itoa(h.TS), Spec: h.Spec, MsgF: h.MsgF, TitleF: h.TitleF, NoMsg: h.NoMsg,
-		XFlags: h.XFlags, UsageV1: h.UsageV1, UsageV2: h.UsageV2, WaitOv: h.WaitOv}
+		XFlags: h.XFlags, UsageV1: h.UsageV1, UsageV2: h.UsageV2}
 }
 
 // plain is the event's plaintext for one link, every event made by wire.Build: the v1 fields

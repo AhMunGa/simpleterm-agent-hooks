@@ -3,9 +3,7 @@ package ways
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -33,11 +31,14 @@ type GrokAsk struct {
 	Session string
 	Kind    Kind
 	Call    string // the id of the tool call
-	Asked   string // a digest of what is asked
-	// What: shell, edit, read, web, mcp or other, with what is asked in Fields (tool, command, folder, path, title, server, args).
+	// What: shell, edit, delete, read, fetch, search, mcp or other, with what is asked in Fields (tool, command, path, diff, url,
+	// query, title, server, name, args).
 	What      string
 	Fields    map[string]string
 	Questions []GrokQuestion
+	// Grok asks for some of these as a query of its own, whose answer goes by its kind and carries its number.
+	query  string
+	number int64
 }
 
 // GrokQuestion is one of a request's questions.
@@ -50,6 +51,7 @@ type GrokQuestion struct {
 
 // Grok is a daemon that has a session, and what waits there, which it tells as it changes.
 type Grok struct {
+	Socket  string
 	session string
 	c       *http.Client
 	stop    context.CancelFunc
@@ -89,26 +91,35 @@ func grokOwn(f string) bool {
 	return err == nil && (sys.Windows || st.Mode()&os.ModeSocket != 0) && sys.Private(st)
 }
 
-// FindGrok is the daemon among sockets that has the session. Close ends it.
-func FindGrok(ctx context.Context, sockets []string, session string) (*Grok, error) {
-	err := errors.New("no daemon")
-	for _, s := range sockets {
-		var g *Grok
-		if g, err = openGrok(ctx, s, session); err == nil {
-			return g, nil
+// FindGrok are the daemons behind sockets that have the session, asked side by side: one that does not answer (it was
+// stopped, say) holds up none. Close ends each.
+func FindGrok(ctx context.Context, sockets []string, session string) (out []*Grok) {
+	found := make([]*Grok, len(sockets))
+	var wg sync.WaitGroup
+	for k, s := range sockets {
+		wg.Go(func() { found[k], _ = OpenGrok(ctx, s, session) })
+	}
+	wg.Wait()
+	for _, g := range found {
+		if g != nil {
+			out = append(out, g)
 		}
 	}
-	return nil, err
+	return out
 }
 
-func openGrok(ctx context.Context, socket, session string) (*Grok, error) {
+// OpenGrok is the daemon behind socket, which has the session.
+func OpenGrok(ctx context.Context, socket, session string) (*Grok, error) {
+	if !grokOwn(socket) {
+		return nil, errors.New("not the user's own")
+	}
 	var p http.Protocols
 	p.SetUnencryptedHTTP2(true)
 	run, stop := context.WithCancel(context.WithoutCancel(ctx))
-	g := &Grok{session: session, stop: stop, first: make(chan struct{}),
+	g := &Grok{Socket: socket, session: session, stop: stop, first: make(chan struct{}),
 		c: direct(&http.Transport{Protocols: &p, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return dialGrok(ctx, socket) }})}
 	go g.listen(run)
-	wait, done := context.WithTimeout(ctx, callFor)
+	wait, done := context.WithTimeout(ctx, openFor)
 	defer done()
 	select {
 	case <-g.first:
@@ -214,6 +225,9 @@ func frame(b []byte) []byte {
 }
 
 func grokAsk(session string, raw json.RawMessage) (a GrokAsk, ok bool) {
+	type web struct {
+		Args struct{ URL, SearchTerm, ToolCallID string }
+	}
 	var i struct {
 		InteractionID string
 		ExecApproval  *struct {
@@ -222,41 +236,42 @@ func grokAsk(session string, raw json.RawMessage) (a GrokAsk, ok bool) {
 			Operation    map[string]json.RawMessage
 		}
 		InteractionQuery struct {
+			ID                          int64
 			AskQuestionInteractionQuery *struct {
 				Args       struct{ Questions []GrokQuestion }
 				ToolCallID string
 			}
+			WebFetchRequestQuery, WebSearchRequestQuery *web
 		}
 	}
 	if json.Unmarshal(raw, &i) != nil || i.InteractionID == "" {
 		return a, false
 	}
-	var flat bytes.Buffer
-	if json.Compact(&flat, raw) != nil {
-		return a, false
-	}
-	sum := sha256.Sum256(flat.Bytes())
-	a = GrokAsk{ID: i.InteractionID, Session: session, Asked: hex.EncodeToString(sum[:8]), What: "other", Fields: map[string]string{}}
+	a = GrokAsk{ID: i.InteractionID, Session: session, What: "other", Fields: map[string]string{}, number: i.InteractionQuery.ID}
 	if q := i.InteractionQuery.AskQuestionInteractionQuery; q != nil && len(q.Args.Questions) > 0 {
 		a.Kind, a.Call, a.What, a.Questions = Question, q.ToolCallID, "question", q.Args.Questions
+	} else if q := i.InteractionQuery.WebFetchRequestQuery; q != nil {
+		a.Kind, a.Call, a.What, a.query, a.Fields["url"] = Permission, q.Args.ToolCallID, "fetch", "webFetchRequestResponse", q.Args.URL
+	} else if q := i.InteractionQuery.WebSearchRequestQuery; q != nil {
+		a.Kind, a.Call, a.What, a.query, a.Fields["query"] = Permission, q.Args.ToolCallID, "search", "webSearchRequestResponse", q.Args.SearchTerm
 	}
 	if i.ExecApproval == nil {
 		return a, true
 	}
 	a.Kind, a.Call, a.Fields["tool"] = Permission, i.ExecApproval.ToolCallID, i.ExecApproval.HookToolName
 	// One of the operation's fields has the details, under its own name.
-	for name, what := range map[string]string{"shell": "shell", "write": "edit", "delete": "edit", "read": "read", "mcp": "mcp", "tool": "other", "task": "other"} {
+	for name, what := range map[string]string{"shell": "shell", "write": "edit", "delete": "delete", "read": "read", "mcp": "mcp", "tool": "other", "task": "other"} {
 		var d struct {
-			Command, WorkingDirectory, Path, Reason, Title, ToolName, ProviderIdentifier string
-			Args                                                                         json.RawMessage
+			Command, Path, DiffString, Title, Description, ToolName, ProviderIdentifier string
+			Args                                                                        json.RawMessage
 		}
 		b, is := i.ExecApproval.Operation[name]
 		if !is || json.Unmarshal(b, &d) != nil {
 			continue
 		}
 		a.What = what
-		for k, v := range map[string]string{"command": d.Command, "folder": d.WorkingDirectory, "path": d.Path, "title": d.Title,
-			"server": d.ProviderIdentifier, "name": d.ToolName, "args": string(d.Args)} {
+		for k, v := range map[string]string{"command": d.Command, "path": d.Path, "diff": d.DiffString, "title": d.Title + d.Description,
+			"server": d.ProviderIdentifier, "name": d.ToolName, "args": string(d.Args)} { // (one of title and description, by the kind)
 			if v != "" {
 				a.Fields[k] = v
 			}
@@ -271,7 +286,14 @@ func (a GrokAsk) answer(c Choice) map[string]any {
 	if c.Reason != "" {
 		no["reason"] = c.Reason
 	}
+	to := func(query string, result any) map[string]any {
+		return map[string]any{"interactionResponse": map[string]any{"id": a.number, query: result}}
+	}
 	switch {
+	case a.query != "" && c.Allow:
+		return to(a.query, map[string]any{"approved": map[string]any{}})
+	case a.query != "":
+		return to(a.query, map[string]any{"rejected": no})
 	case a.Kind == Permission:
 		no["approved"] = c.Allow
 		return map[string]any{"execApproval": no}
@@ -299,7 +321,7 @@ func (a GrokAsk) answer(c Choice) map[string]any {
 		}
 		result = map[string]any{"success": map[string]any{"answers": said}}
 	}
-	return map[string]any{"interactionResponse": map[string]any{"askQuestionInteractionResponse": map[string]any{"result": result}}}
+	return to("askQuestionInteractionResponse", map[string]any{"result": result})
 }
 
 // Hand gives request a its answer.

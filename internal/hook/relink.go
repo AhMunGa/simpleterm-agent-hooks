@@ -148,7 +148,6 @@ type replayed struct {
 	a     answer
 	nonce string
 	meta  wire.Meta
-	dec   bool
 }
 
 // relink starts the look for new tunnels while the request waits; grace: the request waits
@@ -194,7 +193,7 @@ func (r *request) replay(l *links.Link) {
 	h.TS = h.Now
 	h.respec()
 	e := h.newEvent(r.ev, h.Rid)
-	e.WaitOv, e.Replay, e.Nonce, e.WaitSec = "", true, newNonce(), r.waitSec()
+	e.Replay, e.Nonce, e.WaitSec = true, newNonce(), r.waitSec()
 	e.Waited = max(h.Now-h.Start, 1)
 	k := &reqLink{l: l, rid: h.Rid, inflight: true}
 	r.links = append(r.links, k)
@@ -220,7 +219,7 @@ func (r *request) replay(l *links.Link) {
 				a = h.post(r.ctx, l, r.ev, body, 5*time.Second)
 			}
 		}
-		r.replays <- replayed{k, a, e.Nonce, meta, true}
+		r.replays <- replayed{k, a, e.Nonce, meta}
 	}()
 }
 
@@ -228,7 +227,7 @@ func (r *request) replay(l *links.Link) {
 func (r *request) replayDone(d replayed) {
 	d.k.inflight = false
 	d.k.meta = d.meta
-	r.note(d.k, d.a, d.nonce, d.dec)
+	r.note(d.k, d.a, d.nonce)
 	if !d.k.l.Tunnel {
 		r.relaySaid(d.k)
 		return

@@ -19,7 +19,6 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
-	"github.com/AhMunGa/simpleterm-agent-hooks/internal/ways"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
@@ -58,7 +57,6 @@ type Hook struct {
 	XFlags           string
 	Fault            fault.Fault // how the turn failed, for its event (failed)
 	UsageV1, UsageV2 string
-	WaitOv           string
 	StForce          bool // a session's start, a turn's and an OpenCode View send their state though it went last
 
 	// What the waits look at: the request's fingerprint, its tool, the notification's
@@ -104,7 +102,7 @@ type Hook struct {
 	BeganSign tabid.Sign
 	Al        alertState
 
-	host      *ways.Grok // the daemon that has the request this process goes with
+	kept      any // what its agent keeps open while this process goes with a request
 	procs     *tabid.Look
 	input     string
 	logged    int32 // atomic: links are sent to side by side

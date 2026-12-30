@@ -7268,6 +7268,7 @@ class AgyServer:
     def __init__(self, store, sid):
         import http.server
         self.store, self.sid, self.asks, self.given, self.refused = store, sid, {}, [], 0
+        self.then = {}  # what a step asks for next, once it was allowed
         me = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -7313,7 +7314,13 @@ class AgyServer:
             self.refused += 1
             return 500, {"code": "unknown"}
         self.given.append((i["stepIndex"], self.asks[i["stepIndex"]], i["permission"]))
-        self.done(i["stepIndex"], AgyStore.DONE if i["permission"]["allow"] else AgyStore.FAILED)
+        idx = i["stepIndex"]
+        if i["permission"]["allow"] and idx in self.then:
+            self.asks.pop(idx)
+            threading.Timer(0.3, self.store.step, (self.sid, idx, AgyStore.WORKS)).start()  # (the store follows a little later)
+            threading.Timer(0.6, self.ask, (idx, self.then.pop(idx))).start()
+        else:
+            self.done(idx, AgyStore.DONE if i["permission"]["allow"] else AgyStore.FAILED)
         return 200, {}
 
     def close(self):
@@ -7374,6 +7381,20 @@ def t_agy_answer(s):
         late("answered at the terminal", 30, lambda i: srv.done(i, AgyStore.DONE), "terminal")
         late("cancelled at the terminal", 31, lambda i: srv.done(i, AgyStore.CANCELED), "terminal")
         late("the step asks for something else by now", 32, lambda i: srv.asks.update({i: "rm -rf /"}), "terminal")
+
+        # One step asks twice, and the device answers both: the second is a request of its own.
+        n = len(srv.given)
+        s.setup([(LINK_A, {"push": "sent", "decision": "allow", "after": 1})])
+        store.step("an-1", 35, AgyStore.WORKS)
+        srv.then[35] = "npm publish"
+        call(35, "npm test")
+        srv.ask(35, "npm test")
+        wait_for(lambda: len(srv.given) == n + 2, 25)
+        s.settle("the waits beside agy's windows")
+        rec = ingests(s, "permission")
+        s.check("agy answer: the second window of a step is told of after a device answered the first",
+                [g[1] for g in srv.given[n:]] == ["npm test", "npm publish"] and len(rec) == 2 and len({r["body"]["rid"] for r in rec}) == 2
+                and outs() == ["applied", "applied"], "%s %s %s" % (srv.given[n:], len(rec), outs()))
 
         # No wait set: the same window is an alert, answered at the terminal.
         s.setup([(LINK_A, {"push": "sent", "decision": "allow", "after": 0})], conf={"agy_wait": 0})

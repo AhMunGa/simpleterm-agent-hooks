@@ -226,9 +226,10 @@ func (h *Hook) hold(id string) {
 	if h.AwSid == "" {
 		return
 	}
+	was := h.Follows // (a process that goes with the window already goes on with it)
 	h.Follows, h.holds = selfPid(), true
 	h.writeWait(h.Rid, id, h.agent().handed(h), h.tunnelWaits(h.Rid))
-	h.Follows, h.holds, h.held = 0, false, true
+	h.Follows, h.holds, h.held = was, false, true
 }
 
 // heldEnded tells whether the request that hold kept is over already: its session went on (its sub-agent

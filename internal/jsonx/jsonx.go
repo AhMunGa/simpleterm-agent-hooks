@@ -265,6 +265,19 @@ func Esc(t string) string {
 	return b.String()
 }
 
+// Lines is Esc for a text of several lines: its line breaks and tabs stay.
+func Lines(t string) string {
+	ls := strings.Split(strings.ReplaceAll(t, "\r\n", "\n"), "\n")
+	for k, l := range ls {
+		ps := strings.Split(l, "\t")
+		for n, p := range ps {
+			ps[n] = Esc(p)
+		}
+		ls[k] = strings.Join(ps, "\\t")
+	}
+	return strings.Join(ls, "\\n")
+}
+
 // hex4 reads four hex digits at s[i:]; -1 when they are not there.
 func hex4(s string, i int) int {
 	if i+4 > len(s) {

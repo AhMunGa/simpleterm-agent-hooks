@@ -63,6 +63,10 @@ open and no other call at work, Copilot and not a shell has the terminal, and it
 `1` as a plain "Yes". Enter is never typed. Several calls in one answer of the model are therefore answered in the terminal, and
 so is everything in a plain tab: no program can see what it shows.
 
+An answer is offered only where the alert says what it would let happen: the command, the file and its change, the address, or
+what goes into the tool, as the agent itself tells it for that request. Where all there is is "permission requested", so is the alert,
+without buttons.
+
 What an agent does not take from outside stays an alert: Copilot's questions, the review of a plan in Copilot, Grok and Antigravity,
 and OpenCode's input forms. What a sub-agent asks goes to the connected app alone; its session's alert says that it waits.
 The services of Antigravity and Grok are theirs, not a documented interface: where an update changes them, the prompt in the

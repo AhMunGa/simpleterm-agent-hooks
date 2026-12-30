@@ -202,7 +202,7 @@ func (h *Hook) answeredLocally(base string, since int64, fp string) bool {
 		switch {
 		case !ok || t < since:
 		case f[1] == "turn":
-			done = done || h.AgentID == ""
+			done = done || (h.AgentID == "" && h.SubID == "")
 		case len(f) > 2:
 			done = done || (f[1] == "tool" && f[2] == fp)
 		}

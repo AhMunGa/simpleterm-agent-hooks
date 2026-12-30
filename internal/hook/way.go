@@ -135,6 +135,7 @@ func (h *Hook) offered(kind, match string, extra []wire.Param) {
 func (h *Hook) tellWindow(kind, match string, v window, extra ...wire.Param) {
 	h.Now = testInt("NOW", time.Now().Unix())
 	h.TS = testInt("TS", h.Now)
+	h.held = false // (the window before, which this process went with, was a request of its own)
 	if h.RidUsed {
 		h.Rid = wire.RandHex(8)
 	}
@@ -153,6 +154,9 @@ func (h *Hook) tellWindow(kind, match string, v window, extra ...wire.Param) {
 	}
 	h.ask(h.agent().sees(h), kind, extra...)
 	h.flush()
+	if h.Spec.S("req.wait") != "shared" {
+		by = nil // (nothing could be shown of it: wire's shows)
+	}
 	if by == nil {
 		h.log(kind+" rid="+h.Rid, "open")
 		h.keepAlert(h.Rid, match)
@@ -164,10 +168,8 @@ func (h *Hook) tellWindow(kind, match string, v window, extra ...wire.Param) {
 	if h.Spec.S("req.win") == "question" {
 		ev = "question"
 	}
-	h.Start, h.held = h.Now, false
-	follows := h.Follows
+	h.Start = h.Now
 	h.waitBy(ev, "shared", by, &beside{v: v})
-	h.Follows = follows
 	h.flush()
 }
 

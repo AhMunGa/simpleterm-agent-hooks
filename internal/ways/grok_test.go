@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -57,11 +58,26 @@ func newGrokStand(t *testing.T, ids ...string) *grokStand {
 	return s
 }
 
+// grokOthers are requests of other kinds, by their messages in the program (AgentHostApproval*Details, WebFetchRequestQuery).
+var grokOthers = map[string]string{
+	"write": `{"interactionId":%q,"execApproval":{"toolCallId":"c1","operation":{"type":"WRITE","write":{"path":"/w/a","isNewFile":true,"diffString":"+x\n"}}}}`,
+	"gone":  `{"interactionId":%q,"execApproval":{"toolCallId":"c2","operation":{"type":"DELETE","delete":{"path":"/w/b"}}}}`,
+	"mcp":   `{"interactionId":%q,"execApproval":{"toolCallId":"c3","operation":{"type":"MCP","mcp":{"toolName":"put","providerIdentifier":"db","args":{"k":1}}}}}`,
+	"tool":  `{"interactionId":%q,"execApproval":{"toolCallId":"c4","operation":{"type":"TOOL","tool":{"toolName":"Goal","title":"Set a goal"}}}}`,
+	"fetch": `{"interactionId":%q,"interactionQuery":{"id":3,"webFetchRequestQuery":{"args":{"url":"https://e.test/x","toolCallId":"c5"}}}}`,
+	"find":  `{"interactionId":%q,"interactionQuery":{"id":4,"webSearchRequestQuery":{"args":{"searchTerm":"go 1.27","toolCallId":"c6"}}}}`,
+	"form":  `{"interactionId":%q,"mcpElicitation":{"message":"?"}}`,
+}
+
 func (s *grokStand) list() []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var is []string
 	for _, id := range s.open {
+		if raw := grokOthers[id]; raw != "" {
+			is = append(is, fmt.Sprintf(raw, id))
+			continue
+		}
 		if strings.HasPrefix(id, "q") {
 			is = append(is, fmt.Sprintf(`{"interactionId":%q,"interactionQuery":{"askQuestionInteractionQuery":{"args":{"title":"T","questions":[
 				{"id":"c","prompt":"Which color?","options":[{"id":"r","label":"red"},{"id":"b","label":"blue"}]},
@@ -122,12 +138,12 @@ func (s *grokStand) serve(w http.ResponseWriter, r *http.Request) {
 
 func openStand(t *testing.T, s *grokStand) *Grok {
 	t.Helper()
-	g, err := FindGrok(context.Background(), GrokSockets(filepath.Dir(filepath.Dir(s.sock)), []int{7}), grokSession)
-	if err != nil {
-		t.Fatal(err)
+	gs := FindGrok(context.Background(), GrokSockets(filepath.Dir(filepath.Dir(s.sock)), []int{7}), grokSession)
+	if len(gs) != 1 || gs[0].Socket != s.sock {
+		t.Fatalf("%+v", gs)
 	}
-	t.Cleanup(g.Close)
-	return g
+	t.Cleanup(gs[0].Close)
+	return gs[0]
 }
 
 func eventually(t *testing.T, what string, is func() bool) {
@@ -144,7 +160,7 @@ func TestGrokAnswersOneRequest(t *testing.T) {
 	g := openStand(t, s)
 	open, err := g.Open()
 	if err != nil || len(open) != 2 || open[0].Kind != Permission || open[0].What != "shell" || open[0].Call != "call-one:host:1" ||
-		open[0].Fields["command"] != "cp a one:host:1" || open[0].Fields["folder"] != "/w" {
+		open[0].Fields["command"] != "cp a one:host:1" {
 		t.Fatalf("%v %+v", err, open)
 	}
 	if got := g.Hand(context.Background(), open[1], Choice{Reason: "not now"}); got != Took {
@@ -194,11 +210,59 @@ func TestGrokQuestions(t *testing.T) {
 		t.Fatal(got)
 	}
 	for k, want := range []string{
-		`{"askQuestionInteractionResponse":{"result":{"success":{"answers":[{"freeformText":"green","questionId":"c","selectedOptionIds":[]},{"freeformText":"","questionId":"s","selectedOptionIds":["1","2"]}]}}}}`,
-		`{"askQuestionInteractionResponse":{"result":{"rejected":{"reason":"later"}}}}`,
+		`{"id":0,"askQuestionInteractionResponse":{"result":{"success":{"answers":[{"freeformText":"green","questionId":"c","selectedOptionIds":[]},{"freeformText":"","questionId":"s","selectedOptionIds":["1","2"]}]}}}}`,
+		`{"id":0,"askQuestionInteractionResponse":{"result":{"rejected":{"reason":"later"}}}}`,
 	} {
-		if b, _ := json.Marshal(s.given[k]["interactionResponse"]); string(b) != want {
+		if b, _ := json.Marshal(s.given[k]["interactionResponse"]); !sameJSON(string(b), want) {
 			t.Errorf("gave %s\nwant %s", b, want)
+		}
+	}
+}
+
+func sameJSON(a, b string) bool {
+	var x, y any
+	return json.Unmarshal([]byte(a), &x) == nil && json.Unmarshal([]byte(b), &y) == nil && reflect.DeepEqual(x, y)
+}
+
+// Every kind says what an answer would let happen, and takes it in its own form; a form of an MCP server takes none.
+func TestGrokKinds(t *testing.T) {
+	for _, c := range []struct{ id, what, field, value, yes, no string }{
+		{"write", "edit", "diff", "+x\n", `{"execApproval":{"approved":true}}`, `{"execApproval":{"approved":false,"reason":"no"}}`},
+		{"gone", "delete", "path", "/w/b", `{"execApproval":{"approved":true}}`, `{"execApproval":{"approved":false,"reason":"no"}}`},
+		{"mcp", "mcp", "args", `{"k":1}`, `{"execApproval":{"approved":true}}`, `{"execApproval":{"approved":false,"reason":"no"}}`},
+		{"tool", "other", "title", "Set a goal", `{"execApproval":{"approved":true}}`, `{"execApproval":{"approved":false,"reason":"no"}}`},
+		{"fetch", "fetch", "url", "https://e.test/x", `{"interactionResponse":{"id":3,"webFetchRequestResponse":{"approved":{}}}}`,
+			`{"interactionResponse":{"id":3,"webFetchRequestResponse":{"rejected":{"reason":"no"}}}}`},
+		{"find", "search", "query", "go 1.27", `{"interactionResponse":{"id":4,"webSearchRequestResponse":{"approved":{}}}}`,
+			`{"interactionResponse":{"id":4,"webSearchRequestResponse":{"rejected":{"reason":"no"}}}}`},
+		{"form", "other", "", "", "", ""},
+	} {
+		for _, allow := range []bool{true, false} {
+			s := newGrokStand(t, c.id)
+			g := openStand(t, s)
+			open, _ := g.Open()
+			if len(open) != 1 || open[0].What != c.what || open[0].Fields[c.field] != c.value || (open[0].Kind == Permission) != (c.yes != "") {
+				t.Fatalf("%s: %+v", c.id, open)
+			}
+			want, how := c.no, Choice{Reason: "no"}
+			if allow {
+				want, how = c.yes, Choice{Allow: true}
+			}
+			got := g.Hand(context.Background(), open[0], how)
+			if want == "" {
+				if got != Not || len(s.given) != 0 {
+					t.Errorf("%s: %v %v", c.id, got, s.given)
+				}
+				continue
+			}
+			if got != Took {
+				t.Fatalf("%s: %v", c.id, got)
+			}
+			delete(s.given[0], "sessionId")
+			delete(s.given[0], "interactionId")
+			if b, _ := json.Marshal(s.given[0]); !sameJSON(string(b), want) {
+				t.Errorf("%s gave %s\nwant %s", c.id, b, want)
+			}
 		}
 	}
 }
@@ -231,7 +295,7 @@ func TestGrokDaemonEnds(t *testing.T) {
 	if got := g.Hand(context.Background(), open[0], Choice{Allow: true}); got != Not {
 		t.Error(got)
 	}
-	if _, err := FindGrok(context.Background(), []string{s.sock}, grokSession); err == nil {
+	if gs := FindGrok(context.Background(), []string{s.sock}, grokSession); len(gs) != 0 {
 		t.Error("found behind a socket nobody listens on")
 	}
 }
@@ -239,12 +303,27 @@ func TestGrokDaemonEnds(t *testing.T) {
 func TestGrokSockets(t *testing.T) {
 	s := newGrokStand(t)
 	home := filepath.Dir(filepath.Dir(s.sock))
-	if _, err := FindGrok(context.Background(), []string{s.sock}, "00000000-0000-4000-8000-000000000000"); err == nil {
+	if gs := FindGrok(context.Background(), []string{s.sock}, "00000000-0000-4000-8000-000000000000"); len(gs) != 0 {
 		t.Error("a daemon without the session was taken")
 	}
+	// One that listens and never answers (stopped with Ctrl+Z) holds up nobody: the other is found all the same.
+	mute, err := net.Listen("unix", filepath.Join(home, "agent-host", "daemon-9.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mute.Close()
+	_ = os.Chmod(mute.Addr().String(), 0o600)
+	t0 := time.Now()
+	if gs := FindGrok(context.Background(), []string{mute.Addr().String(), s.sock}, grokSession); len(gs) != 1 || time.Since(t0) > openFor+time.Second {
+		t.Errorf("beside a mute one: %d in %v", len(gs), time.Since(t0))
+	}
+	_ = mute.Close()
 	_ = os.Chmod(s.sock, 0o666)
 	if got := GrokSockets(home, nil); len(got) != 0 {
 		t.Errorf("a socket open to others: %v", got)
+	}
+	if _, err := OpenGrok(context.Background(), s.sock, grokSession); err == nil {
+		t.Error("a socket open to others was opened")
 	}
 	_ = os.Chmod(s.sock, 0o600)
 	_ = os.WriteFile(filepath.Join(home, "agent-host", "daemon-8.sock"), nil, 0o600)

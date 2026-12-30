@@ -57,6 +57,9 @@ var ErrGone = errors.New("gone")
 // callFor is how long one call to an agent on this machine may take.
 const callFor = 5 * time.Second
 
+// openFor is how long a server may take to say what is open: the hook that asks has an alert to send all the same.
+const openFor = 2 * time.Second
+
 // readPrivate reads a small file of the user's own that is closed to others: it names a server and what opens it.
 func readPrivate(path string) ([]byte, error) {
 	st, err := os.Lstat(path)

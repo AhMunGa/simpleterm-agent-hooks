@@ -1,6 +1,7 @@
 package wire
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -49,6 +50,7 @@ type specer struct {
 	out    []jsonx.Line
 	scopes []scope
 	ms, mt string // the MCP server and tool of mcpSplit
+	vague  bool   // what is asked is told in the agent's words alone (askSaid)
 }
 
 // IsID is the id format of SimpleTerm if/event-v2#fields.
@@ -157,6 +159,49 @@ func (x *specer) askText(t string) {
 		x.o("req.ask")
 		x.sk("req.ask.text", t)
 	}
+}
+
+// each is what p has under name, or that of every one of its Edits, which are told together.
+func (x *specer) each(p, name string) string {
+	var all []string
+	for k := 0; x.has(p + ".Edits." + strconv.Itoa(k) + "." + name); k++ {
+		all = append(all, x.fs(p+".Edits."+strconv.Itoa(k)+"."+name))
+	}
+	if len(all) == 0 {
+		return x.fs(p + "." + name)
+	}
+	return strings.Join(all, "\\n…\\n")
+}
+
+// askSaid is the agent's own sentence for a request whose content it does not tell ("Tool permission requested").
+func (x *specer) askSaid(t string) { x.askText(t); x.vague = true }
+
+// askAll tells of a tool that has no form here by all of its input under prefix, a line for each value; false: there is none.
+func (x *specer) askAll(prefix string, but ...string) bool {
+	var ks []string
+	for p, l := range x.f {
+		k, ok := strings.CutPrefix(p, prefix)
+		if top, _, _ := strings.Cut(k, "."); ok && l.T != 'j' && l.V != "" && l.V != "null" && !slices.Contains(but, top) {
+			ks = append(ks, k)
+		}
+	}
+	slices.Sort(ks)
+	for n, k := range ks {
+		ks[n] = k + ": " + x.f[prefix+k].V
+	}
+	x.askText(strings.Join(ks, "\\n"))
+	return len(ks) > 0
+}
+
+// shows tells whether what is asked, as it was written (asked), says what an answer would let happen.
+func (x *specer) shows(asked []jsonx.Line) bool {
+	return !x.vague && slices.ContainsFunc(asked, func(l jsonx.Line) bool {
+		switch l.P {
+		case "req.ask.cmd", "req.ask.path", "req.ask.url", "req.ask.tool", "req.ask.text", "req.ask.qs.0.q":
+			return l.V != ""
+		}
+		return false
+	})
 }
 
 // mcpSplit reads mcp__<server>__<tool> (Claude, Codex) or <server>__<tool>
@@ -493,15 +538,22 @@ func (x *specer) req(rk string) []int {
 			win = "edit"
 		case tool == "web_fetch":
 			win = "web"
+		case tool == "delete_file" || tool == "web_search":
+			// (win "other": its tool and what it is for say it)
 		case tool == "read_file":
 			win = "read"
 		case tool != "" && x.mcpSplit(tool, ""):
 			win = "mcp"
 		}
 	}
+	// What it asks for comes first: nobody is offered an answer to what the request cannot show.
+	mark := len(x.out)
+	x.ask(rk, win, tool)
+	asked := slices.Clone(x.out[mark:])
+	x.out = x.out[:mark]
 	// The agent's own window stands and a decision can be handed to it beside that: what it takes, by its way
 	// (if/event-decision#ways).
-	if v := x.p["can"]; v != "" {
+	if v := x.p["can"]; v != "" && x.shows(asked) {
 		can, wait = strings.Fields(v), "shared"
 	}
 	if id == "" {
@@ -522,7 +574,7 @@ func (x *specer) req(rk string) []int {
 	x.put("req.win", 's', win)
 	x.sk("req.tool", tool)
 	x.put("req.wait", 's', wait)
-	x.ask(rk, win, tool)
+	x.out = append(x.out, asked...)
 	// What may be decided: the full list; Build narrows it per link.
 	x.ids("req.can", can)
 	if len(x.scopes) > 0 {
@@ -667,7 +719,7 @@ func (x *specer) ask(rk, win, tool string) {
 		case "edit":
 			x.askPath(x.fs("toolCall.args.Path"))
 			if tool == "edit_file" {
-				x.changeReplace(x.fs("toolCall.args.Target"), x.fs("toolCall.args.Replacement"), "")
+				x.changeReplace(x.each("toolCall.args", "Target"), x.each("toolCall.args", "Replacement"), "")
 			} else {
 				x.changeWrite(x.fs("toolCall.args.Content"))
 			}
@@ -677,6 +729,8 @@ func (x *specer) ask(rk, win, tool string) {
 			x.askMcp(x.fs("toolCall.args.ServerName"), x.fs("toolCall.args.ToolName"), x.fs("toolCall.args.Arguments"))
 		case "question":
 			x.askQs("toolCall.args.questions", qFields{"question", "header", "is_multi_select", "options", "label", "description", ""}, x.p["can"] != "")
+		default:
+			x.askAll("toolCall.args.", "toolSummary", "WaitMsBeforeAsync")
 		}
 	case "agy_plan":
 		x.o("req.ask")
@@ -689,6 +743,7 @@ func (x *specer) ask(rk, win, tool string) {
 			x.askShell(x.fs(CopilotAsk+"fullCommandText"), x.fs(CopilotAsk+"intention"))
 		case "edit":
 			x.askPath(x.fs(CopilotAsk + "fileName"))
+			x.changePatch(x.fs(CopilotAsk + "diff"))
 		case "read":
 			x.askPath(x.fs(CopilotAsk + "path"))
 		case "web":
@@ -707,7 +762,9 @@ func (x *specer) ask(rk, win, tool string) {
 			x.put("req.ask.qs.0.free", 'r', "false")
 			x.a("req.ask.qs.0.opts")
 		default:
-			x.askText(t)
+			if !x.askAll(CopilotAsk, "toolCallId", "canOfferSessionApproval") {
+				x.askSaid(t)
+			}
 		}
 	case "cop_plan":
 		x.askText(x.fs("toolArgs.summary"))
@@ -723,14 +780,17 @@ func (x *specer) ask(rk, win, tool string) {
 			x.askShell(x.fs("pre.toolInput.command"), x.fs("pre.toolInput.description"))
 		case win == "edit" || win == "read":
 			x.askPath(x.first("pre.toolInput.file_path", "pre.toolInput.path", "pre.toolInput.target_file"))
+			x.changePatch(x.fs("pre.toolInput.diff"))
 		case win == "web":
 			x.askWeb(x.fs("pre.toolInput.url"), x.fs("pre.toolInput.prompt"))
 		case win == "mcp":
 			x.askMcp(x.ms, x.mt, x.fs("pre.toolInput"))
 		case win == "question" && x.has("pre.toolInput.questions.0.question"):
 			x.askQs("pre.toolInput.questions", grokQ, x.p["can"] != "")
+		case x.p["can"] != "" && x.first("pre.toolInput.path", "pre.toolInput.query", "pre.toolInput.title") != "":
+			x.askText(x.first("pre.toolInput.path", "pre.toolInput.query", "pre.toolInput.title"))
 		default:
-			x.askText(x.fs("message"))
+			x.askSaid(x.fs("message"))
 		}
 	}
 }

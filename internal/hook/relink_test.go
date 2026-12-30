@@ -245,7 +245,7 @@ func TestReplay(t *testing.T) {
 	plain := t.TempDir()
 	t.Setenv("SIMPLETERM_HOOK_TEST_PLAIN", plain)
 	srv := newTunnel(t, plain, true)
-	relay := &reqLink{l: askLink(false), waiting: true, took: true, ans: answer{code: 200, push: "sent"}, dec: true, ev: &Event{}}
+	relay := &reqLink{l: askLink(false), waiting: true, took: true, ans: answer{code: 200, push: "sent"}, ev: &Event{}}
 	r, cancel := askRequest(t, relay)
 	defer cancel()
 	r.relink(true)

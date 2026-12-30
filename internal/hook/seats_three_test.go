@@ -70,7 +70,7 @@ func TestSeatLostWhileItWaits(t *testing.T) {
 			seatProcs(t, func(int) string { return "codex" }, func() int { return 0 })
 			putSeat(h, seat{agent: "claude-code", sid: "s1", marker: "-", seen: h.Now, at: h.Now, sign: tabid.Person})
 			ra.set(func(f *fakeLink) { f.answer = "{\"ok\":true,\"push\":\"limited\"}" })
-			r.askRelays(route{}, "")
+			r.askRelays(route{})
 			r.replayDone(<-r.replays)
 			if how == "its bell is turned off" {
 				costAlerts(t, h, "v=1\nclaude-code\ts1\t-\tnone\t5\t"+itoa(h.Now)+"\n")

@@ -10,6 +10,8 @@ import (
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/ways"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
 // A pane with Copilot CLI in it, as its record and its screen tell of it (1.0.129), and what was typed there.
@@ -195,5 +197,75 @@ func TestBeside(t *testing.T) {
 		if saw = c.s; (b.answered() != "") != c.over {
 			t.Errorf("%v: over %v", c.s, !c.over)
 		}
+	}
+}
+
+// A request is offered an answer only where it shows what the answer would let happen, in the words of who will do it.
+func TestAnswerableShowsItself(t *testing.T) {
+	grokOne := func(what string, kv ...string) []jsonx.Line {
+		a := ways.GrokAsk{ID: "i1", Kind: ways.Permission, What: what, Fields: map[string]string{}}
+		for k := 0; k < len(kv); k += 2 {
+			a.Fields[kv[k]] = kv[k+1]
+		}
+		return grokFacts(a)
+	}
+	agyOne := func(s string) []jsonx.Line { return jsonx.Facts(s) }
+	cop := func(req string) []jsonx.Line {
+		return jsonx.Facts(`{"data":{"requestId":"r1","permissionRequest":` + req + `}}`)
+	}
+	for name, c := range map[string]struct {
+		kind  string
+		facts []jsonx.Line
+		shows map[string]string // nil: no answer is offered
+	}{
+		"grok, a command of two lines": {"grok_notif", grokOne("shell", "command", "a\nb \"c\""), map[string]string{"req.win": "shell", "req.ask.cmd": `a\nb \"c\"`}},
+		"grok, a change": {"grok_notif", grokOne("edit", "path", "/w/a", "diff", "-x\n+y\n"),
+			map[string]string{"req.win": "edit", "req.ask.path": "/w/a", "req.ask.change.form": "patch", "req.ask.change.text": `-x\n+y\n`}},
+		"grok, a file to delete is no edit": {"grok_notif", grokOne("delete", "path", "/w/a"), map[string]string{"req.win": "other", "req.tool": "delete_file", "req.ask.text": "/w/a"}},
+		"grok, an address":                  {"grok_notif", grokOne("fetch", "url", "https://e.test"), map[string]string{"req.win": "web", "req.ask.url": "https://e.test"}},
+		"grok, a search":                    {"grok_notif", grokOne("search", "query", "go"), map[string]string{"req.tool": "web_search", "req.ask.text": "go"}},
+		"grok, a server's tool": {"grok_notif", grokOne("mcp", "server", "db", "name", "put", "args", `{"k":"v"}`),
+			map[string]string{"req.win": "mcp", "req.ask.server": "db", "req.ask.tool": "put", "req.ask.args": `{\"k\":\"v\"}`}},
+		"grok, a tool by its title":      {"grok_notif", grokOne("other", "name", "Goal", "title", "Set a goal"), map[string]string{"req.tool": "Goal", "req.ask.text": "Set a goal"}},
+		"grok, nothing but its sentence": {"grok_notif", append(jsonx.Facts(`{"message":"Tool permission requested"}`), grokOne("other")...), nil},
+		"agy, several edits": {"agy_seen", agyOne(`{"toolCall":{"name":"edit_file","args":{"Path":"/w/a","Edits":[{"Target":"a","Replacement":"b"},{"Target":"c","Replacement":"d"}]}}}`),
+			map[string]string{"req.ask.path": "/w/a", "req.ask.change.old": `a\n…\nc`, "req.ask.change.new": `b\n…\nd`}},
+		"agy, a tool without a form here": {"agy_seen", agyOne(`{"toolCall":{"name":"schedule","args":{"Prompt":"check","CronExpression":"* * * * *","toolSummary":"x"}}}`),
+			map[string]string{"req.tool": "schedule", "req.ask.text": `CronExpression: * * * * *\nPrompt: check`}},
+		"agy, a call that says nothing": {"agy_seen", agyOne(`{"toolCall":{"name":"odd"}}`), nil},
+		"copilot, a change": {"cop_notif", cop(`{"kind":"write","fileName":"/w/a","diff":"+x\n"}`),
+			map[string]string{"req.win": "edit", "req.ask.path": "/w/a", "req.ask.change.text": `+x\n`}},
+		"copilot, another kind": {"cop_notif", cop(`{"kind":"memory","toolCallId":"c","fact":"uses Go"}`), map[string]string{"req.ask.text": `fact: uses Go\nkind: memory`}},
+		"copilot, no record":    {"cop_notif", jsonx.Facts(`{"message":"Copilot needs you"}`), nil},
+	} {
+		sp := wire.MakeSpec(c.facts, []wire.Param{{K: "rkind", V: c.kind}, {K: "rid", V: "0123456789abcdef"}, {K: "ntype", V: "permission_prompt"}, {K: "can", V: "allow deny"}})
+		wait := "shared"
+		if c.shows == nil {
+			wait = "none"
+		}
+		if got := sp.S("req.wait"); got != wait || (sp.S("req.can.0") == "allow") != (c.shows != nil) {
+			t.Errorf("%s: wait %s, can %q", name, got, sp.S("req.can.0"))
+		}
+		for k, v := range c.shows {
+			if got := sp.S(k); got != v {
+				t.Errorf("%s: %s is %q, want %q", name, k, got, v)
+			}
+		}
+	}
+}
+
+// The turn of the session may end while a sub-agent's window stands: that ends no request of the sub-agent's.
+func TestTurnEndsBesideASubAgent(t *testing.T) {
+	h := &Hook{Agent: "copilot", StDir: t.TempDir(), Sid: "s"}
+	if err := os.MkdirAll(h.runDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	h.noteTurn()
+	if !h.answeredLocally("", 0, "fp") {
+		t.Error("the session's own request stands after its turn")
+	}
+	h.SubID = "sub-1"
+	if h.answeredLocally("", 0, "fp") {
+		t.Error("a sub-agent's request ended with its session's turn")
 	}
 }

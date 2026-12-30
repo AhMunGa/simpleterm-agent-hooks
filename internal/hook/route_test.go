@@ -789,19 +789,4 @@ func TestHiddenRoutes(t *testing.T) {
 			t.Errorf("relay %+v", g)
 		}
 	})
-	t.Run("relay mode", func(t *testing.T) {
-		ra, rb := newFake(t), newFake(t)
-		r, _, cancel := routeRequest(t, "relay", map[string]*fakeLink{"ra": ra}, "t1")
-		defer cancel()
-		r.sendAll()
-		r.replayDone(<-r.replays)
-		cancel()
-		r2, _, cancel2 := routeRequest(t, "relay", map[string]*fakeLink{"rb": rb})
-		defer cancel2()
-		r2.sendAll()
-		r2.replayDone(<-r2.replays)
-		if g, g2 := ra.got("/v1/ingest"), rb.got("/v1/ingest"); len(g) != 1 || !fast(g[0].body) || len(g2) != 1 || fast(g2[0].body) {
-			t.Errorf("after a probe of the tunnels: fast %+v; none to probe: none %+v", g, g2)
-		}
-	})
 }

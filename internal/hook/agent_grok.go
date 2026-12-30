@@ -69,7 +69,7 @@ func (grok) window(h *Hook, w *Watch) window {
 		open, err := g.Open()
 		if err != nil {
 			g.Close()
-			h.host = nil
+			h.kept = nil
 			return seeLost
 		}
 		if slices.ContainsFunc(open, func(a ways.GrokAsk) bool { return a.ID == w.Asked }) {
@@ -81,10 +81,15 @@ func (grok) window(h *Hook, w *Watch) window {
 
 // grokHost is the daemon behind socket that has the session of the request, kept while this process goes with it.
 func (h *Hook) grokHost(socket string) *ways.Grok {
-	if h.host == nil {
-		h.host, _ = ways.FindGrok(hostCtx(), []string{socket}, h.RawSid)
+	if g, ok := h.kept.(*ways.Grok); ok {
+		return g
 	}
-	return h.host
+	g, err := ways.OpenGrok(hostCtx(), socket, h.RawSid)
+	if err != nil {
+		return nil
+	}
+	h.kept = g
+	return g
 }
 
 // way: the daemon takes the answer for the request by its id, wherever the window is.
@@ -124,7 +129,7 @@ func (g grokWay) hand(c choice) handed { return handedAs(g.g.Hand(hostCtx(), g.a
 
 // grokHosted tells of the requests that Grok's daemon has open in this session and that nobody was told of: the notification
 // names none, the daemon has each whole. false: no daemon was reached, or it has none of that kind (a plan).
-func (h *Hook) grokHosted(kind ways.Kind) (told bool) {
+func (h *Hook) grokHosted(kind ways.Kind) bool {
 	if !wire.IsID(h.RawSid) {
 		return false
 	}
@@ -138,57 +143,72 @@ func (h *Hook) grokHosted(kind ways.Kind) (told bool) {
 		p = q.Ppid
 		above = append(above, p)
 	}
-	sockets := ways.GrokSockets(usage.AccountOf(h.Agent).Dir, above)
-	for _, s := range sockets {
-		g, err := ways.FindGrok(hostCtx(), []string{s}, h.RawSid)
-		if err != nil {
-			continue
+	hosts := ways.FindGrok(hostCtx(), ways.GrokSockets(usage.AccountOf(h.Agent).Dir, above), h.RawSid)
+	defer func() {
+		for _, g := range hosts {
+			g.Close()
 		}
-		defer g.Close()
-		tellsSoon(func(bool) bool {
-			open, err := g.Open()
+	}()
+	stands, told := false, false // (one that was told of already is what a notification that comes again is about)
+	if len(hosts) == 0 {
+		return false
+	}
+	tellsSoon(func(bool) bool {
+		for _, g := range hosts {
+			open, _ := g.Open()
 			for _, a := range open {
-				if a.Kind != kind || !sys.Take(h.run("grokask."+wire.Key(a.ID)), h.Rid+"\n", func(string) bool { return false }) {
+				if a.Kind != kind {
 					continue
 				}
-				c := *h
-				c.jobs, c.Rid = nil, wire.RandHex(8)
-				c.Watch = Watch{Pid: pid, At: h.Start, File: s, Asked: a.ID}
-				c.ToolUseID = a.Call
-				// A sub-agent's: the hook before its call named the same call.
-				for _, id := range h.subIDs() {
-					if a.Call != "" && jsonx.Map(h.keptFacts(grokPre(id), time.Hour))["pre.toolUseId"].V == a.Call {
-						by := h.grokSub(id, c.Watch)
-						c.SubID, c.SubType, c.SubName, c.AwSid = by.id, by.kind, by.name, sidKey(by.id)
-					}
+				stands = true
+				if sys.Take(h.run("grokask."+wire.Key(a.ID)), h.Rid+"\n", func(string) bool { return false }) {
+					h.grokOffer(a, g.Socket, pid)
+					told = true
 				}
-				c.Facts = append(slices.Clone(h.facts()), grokFacts(a)...)
-				c.offer("grok_notif", c.agent().handed(&c), wire.Param{K: "ntype", V: h.NType})
-				h.jobs = append(h.jobs, c.jobs...)
-				told = true
 			}
-			return told || err != nil
-		})
+		}
 		return told
-	}
-	return false
+	})
+	return stands
 }
 
-// grokFacts are a request of the daemon's as the hook of its call has it (toolName, toolInput), for the event.
+// grokOffer tells of request a, which the daemon behind socket has open.
+func (h *Hook) grokOffer(a ways.GrokAsk, socket string, pid int) {
+	c := *h
+	c.jobs, c.Rid = nil, wire.RandHex(8)
+	c.Watch = Watch{Pid: pid, At: h.Start, File: socket, Asked: a.ID}
+	c.ToolUseID = a.Call
+	// A sub-agent's: the hook before its call named the same call.
+	for _, id := range h.subIDs() {
+		if a.Call != "" && jsonx.Map(h.keptFacts(grokPre(id), time.Hour))["pre.toolUseId"].V == a.Call {
+			by := h.grokSub(id, c.Watch)
+			c.SubID, c.SubType, c.SubName, c.AwSid = by.id, by.kind, by.name, sidKey(by.id)
+		}
+	}
+	c.Facts = append(slices.Clone(h.facts()), grokFacts(a)...)
+	c.offer("grok_notif", c.agent().handed(&c), wire.Param{K: "ntype", V: h.NType})
+	h.jobs = append(h.jobs, c.jobs...)
+}
+
+// grokTools are the names the hooks of these calls have.
+var grokTools = map[string]string{"shell": "run_terminal_command", "edit": "edit_file", "delete": "delete_file", "read": "read_file",
+	"fetch": "web_fetch", "search": "web_search", "question": "ask_user_question"}
+
+// grokFacts are a request of the daemon's as the hook of its call has it (toolName, toolInput), for the event. What is shown is
+// what the daemon will do: nothing of it is taken from elsewhere.
 func grokFacts(a ways.GrokAsk) (f []jsonx.Line) {
 	add := func(p, v string) {
 		if v != "" {
-			f = append(f, jsonx.Line{P: "pre." + p, T: 's', V: jsonx.TextAll(v)})
+			f = append(f, jsonx.Line{P: "pre." + p, T: 's', V: jsonx.Lines(v)})
 		}
 	}
-	tool := map[string]string{"shell": "run_terminal_command", "edit": "edit_file", "read": "read_file"}[a.What]
+	tool := grokTools[a.What]
 	if a.What == "mcp" {
 		tool = a.Fields["server"] + "__" + a.Fields["name"]
+		f = append(f, jsonx.Line{P: "pre.toolInput", T: 'j', V: jsonx.Esc(a.Fields["args"])})
 	}
+	first(&tool, a.Fields["name"])
 	first(&tool, a.Fields["tool"])
-	if a.Kind == ways.Question {
-		tool = "ask_user_question"
-	}
 	add("toolName", tool)
 	add("interactionId", a.ID)
 	for k, q := range a.Questions {
@@ -201,10 +221,12 @@ func grokFacts(a ways.GrokAsk) (f []jsonx.Line) {
 			add(p+".options."+itoa(int64(n))+".label", o.Label)
 		}
 	}
-	add("toolInput.command", a.Fields["command"])
-	add("toolInput.path", a.Fields["path"])
+	for _, k := range [...]string{"command", "path", "diff", "url", "query", "title"} {
+		add("toolInput."+k, a.Fields[k])
+	}
 	return f
 }
+
 func (grok) sees(*Hook) basis { return byForm }
 
 func (grok) ends(h *Hook) ending { return endsUsual(h) }
@@ -355,7 +377,8 @@ func (grok) on(h *Hook) {
 		}
 	case evNotice:
 		defer h.sendState(stNotified, nil)
-		// Grok asks in its own prompt and takes no answer from a hook: alerts only.
+		// Grok asks in its own prompt and takes no answer from a hook: its daemon has the request, and takes one (grokHosted).
+		// Where that is not reached, and for the review of a plan, there is an alert alone.
 		nt, call := h.NType, ""
 		switch nt {
 		case "permission_prompt":
