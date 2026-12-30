@@ -7220,7 +7220,7 @@ def t_agy_window(s):
         time.sleep(1)
         s.check("agy window: of the two that wait the one in front is told, which asked first", cmds() == ["npm test"] and not ends(), "%s %s" % (cmds(), ends()))
         store.step("aw-3", 12, W.DONE)
-        wait_for(lambda: len(cmds()) == 2, 20)
+        wait_for(lambda: len(cmds()) == 2 and ends(), 20)  # (two processes tell them, in either order)
         s.check("agy window: the other comes to the front as it is answered", cmds() == ["npm test", "rm -rf dist"] and ends() == ["terminal"], "%s %s" % (cmds(), ends()))
         store.step("aw-3", 11, W.DONE)
         wait_for(lambda: len(ends()) == 2, 20)
