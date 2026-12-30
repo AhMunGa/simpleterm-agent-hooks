@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,62 @@ func TestAgyStores(t *testing.T) {
 		steps, all, id := agyStores(c.tpath)
 		if steps != c.steps || all != c.all || id != c.id {
 			t.Errorf("%q: %q %q %q", c.tpath, steps, all, id)
+		}
+	}
+}
+
+// Which window is in front, as it was measured (1.6.5): steps that wait, when each asked, and what was answered before.
+func TestAgyFirst(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		asks []agyAsk
+		want int64
+	}{
+		{"none", nil, 0},
+		{"answered", []agyAsk{{6, 10, 20}}, 0},
+		{"one", []agyAsk{{6, 10, 0}}, 6},
+		{"the first that asked", []agyAsk{{11, 957, 0}, {12, 956, 0}}, 12},
+		{"the first that asked, a lower one", []agyAsk{{21, 42, 0}, {22, 618, 0}}, 21},
+		{"after an answer the lowest", []agyAsk{{6, 10, 50}, {7, 13, 0}, {8, 11, 0}, {9, 14, 0}}, 7},
+		{"after an answer one that asked since", []agyAsk{{6, 10, 50}, {7, 63, 0}, {8, 61, 0}}, 8},
+		{"after an answer one that waited, before one that asked since", []agyAsk{{6, 10, 50}, {7, 63, 0}, {8, 11, 0}}, 8},
+		{"a call that asks again", []agyAsk{{6, 10, 50}, {6, 70, 0}, {7, 12, 0}}, 7},
+		{"no times", []agyAsk{{9, 0, 0}, {8, 0, 0}}, 8},
+	} {
+		front, ok := agyFirst(c.asks)
+		if front.step != c.want || ok != (c.want != 0) {
+			t.Errorf("%s: %d %v", c.name, front.step, ok)
+		}
+	}
+}
+
+func TestAgyAsks(t *testing.T) {
+	part := func(f byte, b string) string { return string([]byte{f<<3 | 2, byte(len(b))}) + b }
+	state := func(status byte, s, ns string) string {
+		return part(1, string([]byte{8, status})+part(2, "\x08"+s+"\x10"+ns))
+	}
+	// (Measured: to come, at work, waits.)
+	real := "\xd2\x01\x36" + "\n\x10\x08\x01\x12\x0c\x08\xa2\xaf\xd2\xd9\x06\x10\xf0\xda\xf1\x87\x02" + "\n\x10\x08\x02\x12\x0c\x08\xa2\xaf\xd2\xd9\x06\x10\xe0\x9f\xbe\x88\x02" +
+		"\n\x10\x08\x09\x12\x0c\x08\xa2\xaf\xd2\xd9\x06\x10\xd0\x89\x84\xa3\x02"
+	all := func(states string) string {
+		return "\x08\x01\x0d1234" + "\xd2\x01" + string([]byte{byte(len(states))}) + states + "\xa2\x02\x01x"
+	}
+	for _, c := range []struct {
+		name, meta string
+		status     int64
+		want       []agyAsk
+	}{
+		{"measured", real, agyWaits, []agyAsk{{3, 1798608802*1e9 + 610338000, 0}}},
+		{"asked twice", all(state(2, "\x01", "\x05") + state(9, "\x02", "\x06") + state(2, "\x03", "\x07") + state(9, "\x04", "\x08")), agyWaits,
+			[]agyAsk{{3, 2e9 + 6, 3e9 + 7}, {3, 4e9 + 8, 0}}},
+		{"answered", all(state(9, "\x02", "\x06") + state(3, "\x03", "\x07")), agyDone, []agyAsk{{3, 2e9 + 6, 3e9 + 7}}},
+		{"never asked", all(state(2, "\x01", "\x05")), agyDone, nil},
+		{"no times", "", agyWaits, []agyAsk{{3, 0, 0}}},
+		{"not a message", "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff", agyWaits, []agyAsk{{3, 0, 0}}},
+		{"cut", real[:20], agyWaits, []agyAsk{{3, 0, 0}}},
+	} {
+		if got := agyAsks(3, c.status, c.meta); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}
 }

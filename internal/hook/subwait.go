@@ -613,9 +613,9 @@ func (h *Hook) goWithCall(slot string) {
 	key, _ := h.session()
 	near := h.run("up." + key + "." + call)
 	defer sys.Remove(near)
-	for {
+	for start := time.Now(); ; {
 		h.follow(follow{window: v, self: h.Follows, pid: h.Watch.Pid, near: near, over: func() bool { return !mine() || (v.over != nil && v.over()) }})
-		if v.again == nil || !v.again() || !mine() || (h.Watch.Pid > 0 && !alive(h.Watch.Pid)) {
+		if v.again == nil || !v.again() || !mine() || time.Since(start) >= testSeconds("PW_LIFE", subLife.Seconds()) || (h.Watch.Pid > 0 && !alive(h.Watch.Pid)) {
 			return
 		}
 		h.flush() // (the end of the window before goes out while the call runs on)

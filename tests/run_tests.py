@@ -3744,7 +3744,7 @@ class AgyStore:
 
     def __init__(self, root):
         self.root = Path(root) / "antigravity-cli"
-        self.dbs = {}
+        self.dbs, self.states = {}, {}
         (self.root / "conversations").mkdir(parents=True, exist_ok=True)
         self.all = self._open(self.root / "conversation_summaries.db",
                               "create table if not exists `conversation_summaries` (`conversation_id` text,`title` text NOT NULL DEFAULT \"\","
@@ -3770,7 +3770,19 @@ class AgyStore:
             self.dbs[conv] = self._open(self.root / "conversations" / (conv + ".db"),
                                         "create table if not exists `steps` (`idx` integer,`step_type` integer NOT NULL DEFAULT 0,"
                                         "`status` integer NOT NULL DEFAULT 0,`metadata` blob,`step_payload` blob,PRIMARY KEY (`idx`))")
-        self.dbs[conv].execute("insert or replace into steps values (?, 21, ?, zeroblob(300), zeroblob(9000))", (idx, status))
+        # When each of its states began, as agy keeps it: metadata field 26, a list (1) of a status (1) and a time (2).
+        def num(n):
+            out = b""
+            while n > 127:
+                out, n = out + bytes([n & 127 | 128]), n >> 7
+            return out + bytes([n])
+
+        def part(field, b):
+            return num(field << 3 | 2) + num(len(b)) + b
+        at = time.time_ns()
+        was = self.states.setdefault((conv, idx), [])
+        was.append(part(1, b"\x08" + num(status) + part(2, b"\x08" + num(at // 10**9) + b"\x10" + num(at % 10**9))))
+        self.dbs[conv].execute("insert or replace into steps values (?, 21, ?, ?, zeroblob(9000))", (idx, status, part(1, b"\x08\x01") + part(26, b"".join(was))))
 
     def works(self, conv, goes=True):
         self.all.execute("insert or replace into conversation_summaries values (?, 't', ?, 0)",
@@ -7201,20 +7213,34 @@ def t_agy_window(s):
             store.step("aw-3", idx, W.WORKS)
         for idx, cmd in ((11, "rm -rf dist"), (12, "npm test"), (10, "ls")):
             call("aw-3", idx, cmd)
-        store.step("aw-3", 11, W.WAITS)
         store.step("aw-3", 12, W.WAITS)
+        store.step("aw-3", 11, W.WAITS)
         store.step("aw-3", 10, W.DONE)
-        wait_for(lambda: len(cmds()) >= 2, 20)
-        s.check("agy window: of three calls side by side the two that wait are told", sorted(cmds()) == ["npm test", "rm -rf dist"] and not ends(),
-                "%s %s" % (cmds(), ends()))
-        store.step("aw-3", 11, W.DONE)
-        wait_for(ends, 20)
-        time.sleep(0.6)
-        s.check("agy window: the answer to one leaves the other", ends() == ["terminal"], str(ends()))
+        wait_for(cmds, 20)
+        time.sleep(1)
+        s.check("agy window: of the two that wait the one in front is told, which asked first", cmds() == ["npm test"] and not ends(), "%s %s" % (cmds(), ends()))
         store.step("aw-3", 12, W.DONE)
+        wait_for(lambda: len(cmds()) == 2, 20)
+        s.check("agy window: the other comes to the front as it is answered", cmds() == ["npm test", "rm -rf dist"] and ends() == ["terminal"], "%s %s" % (cmds(), ends()))
+        store.step("aw-3", 11, W.DONE)
         wait_for(lambda: len(ends()) == 2, 20)
         s.settle("the looks at three calls")
         s.check("agy window: both have their end", ends() == ["terminal"] * 2, str(ends()))
+        # Of several behind the one that is answered the first call comes next, whichever of them asked first.
+        setup()
+        for idx in (20, 21, 22):
+            store.step("aw-7", idx, W.WORKS)
+        for idx in (22, 21, 20):
+            store.step("aw-7", idx, W.WAITS)
+        for idx in (20, 21, 22):
+            call("aw-7", idx, "make %d" % idx)
+        for n, idx in enumerate((22, 20, 21), 1):
+            wait_for(lambda: len(cmds()) == n, 20)
+            store.step("aw-7", idx, W.DONE)
+        wait_for(lambda: len(ends()) == 3, 20)
+        s.settle("the looks at three windows")
+        s.check("agy window: three windows, one after the other, each the one in front", cmds() == ["make 22", "make 20", "make 21"] and ends() == ["terminal"] * 3,
+                "%s %s" % (cmds(), ends()))
 
         # One call may ask more than once (a file outside the workspace, then the command).
         setup()

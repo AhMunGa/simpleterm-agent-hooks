@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"encoding/binary"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -52,6 +53,129 @@ func agyStep(store string, idx int64) (status int64, err error) {
 	return status, err
 }
 
+// agyAsk is a step that asked the person: when its window came to wait, and when it was answered (0: it waits). Nanoseconds.
+type agyAsk struct{ step, asked, left int64 }
+
+// agyBeside is how many calls of one answer are looked at on either side of one.
+const agyBeside = 16
+
+// agyFront is the step whose window is in front, of those around idx that wait: agy shows one window at a time and no word of
+// it says whose. ok is false where none waits.
+func agyFront(store string, idx int64) (front agyAsk, ok bool, err error) {
+	err = sqlite.Read(store, func(d *sqlite.DB) error {
+		var all []agyAsk
+		for n := max(idx-agyBeside, 0); n <= idx+agyBeside; n++ {
+			r, err := d.Row("steps", n, "status", "metadata")
+			if errors.Is(err, sqlite.ErrNone) {
+				if n > idx {
+					break
+				}
+				continue
+			} else if err != nil {
+				return err
+			}
+			all = append(all, agyAsks(n, r[0].Int, r[1].Text)...)
+		}
+		front, ok = agyFirst(all)
+		return nil
+	})
+	return front, ok, err
+}
+
+// agyFirst is the one in front of asks. When a window is answered, the lowest step of those that wait by then takes its place [measured
+// 1.6.5: 32 of 32]. Before that it is the first that asked, as a rule: of calls that asked within some milliseconds of each other
+// agy may show another one first (2 of 17). Both wait then, so what is told is true; that a key of the app answers the
+// very call its card names, the app sees to.
+func agyFirst(asks []agyAsk) (front agyAsk, ok bool) {
+	var last int64
+	for _, a := range asks {
+		last = max(last, a.left)
+	}
+	behind := func(a agyAsk) bool { return a.asked <= last }
+	for _, a := range asks {
+		switch {
+		case a.left != 0:
+			continue
+		case !ok, behind(a) && !behind(front),
+			behind(a) == behind(front) && (behind(a) && a.step < front.step || !behind(a) && a.asked < front.asked):
+			front, ok = a, true
+		}
+	}
+	return front, ok
+}
+
+// agyAsks are the waits of a step by its metadata: field 26 has a list (1) of its statuses (1) and when each began (2: seconds 1,
+// nanoseconds 2). One whose status says that it waits is there also where that cannot be read.
+func agyAsks(step, status int64, meta string) (asks []agyAsk) {
+	protoEach(meta, func(f int, _ uint64, states string) {
+		if f != 26 {
+			return
+		}
+		protoEach(states, func(f int, _ uint64, state string) {
+			var is uint64
+			var at int64
+			protoEach(state, func(f int, n uint64, s string) {
+				if f == 1 {
+					is = n
+				} else if f == 2 {
+					protoEach(s, func(f int, n uint64, _ string) {
+						if f == 1 {
+							at += int64(n) * 1e9
+						} else if f == 2 {
+							at += int64(n)
+						}
+					})
+				}
+			})
+			if n := len(asks); n > 0 && asks[n-1].left == 0 {
+				asks[n-1].left = at
+			}
+			if is == agyWaits {
+				asks = append(asks, agyAsk{step: step, asked: at})
+			}
+		})
+	})
+	if n := len(asks); status == agyWaits && (n == 0 || asks[n-1].left != 0) {
+		asks = append(asks, agyAsk{step: step})
+	}
+	return asks
+}
+
+// protoEach gives the fields of a protobuf message, a number or bytes each, up to what makes no sense.
+func protoEach(b string, f func(field int, n uint64, s string)) {
+	for b != "" {
+		key, k := binary.Uvarint([]byte(b[:min(len(b), binary.MaxVarintLen64)]))
+		if k <= 0 {
+			return
+		}
+		b = b[k:]
+		var n uint64
+		var s string
+		size := 0
+		switch key & 7 {
+		case 0, 2:
+			if n, k = binary.Uvarint([]byte(b[:min(len(b), binary.MaxVarintLen64)])); k <= 0 {
+				return
+			}
+			b = b[k:]
+			if key&7 == 2 {
+				size = int(min(n, 1<<30))
+			}
+		case 1:
+			size = 8
+		case 5:
+			size = 4
+		default:
+			return
+		}
+		if size > len(b) {
+			return
+		}
+		s, b = b[:size], b[size:]
+		f(int(key>>3), n, s)
+	}
+}
+
 // agyRests tells whether the conversation is in no turn; ok is false where nothing tells. It is written up to a
 // second after the turn's last step, or its first.
 func agyRests(all, id string) (rests, ok bool) {
@@ -80,27 +204,48 @@ func agyPace(age time.Duration) time.Duration {
 // agyWindow goes with one call of agy, by the status of its step. agy runs the calls of one answer side by side, and their
 // hooks come in any order: each has its own, and only its own step ends it.
 type agyWindow struct {
-	h     *Hook
-	store string
-	step  int64
-	now   int64 // its status at the last look
-	place placeLook
-	lost  bool // the store cannot be read
-	among bool // and another call was open beside it
-	since time.Time
+	h      *Hook
+	store  string
+	step   int64
+	now    int64 // its status at the last look that told it
+	place  placeLook
+	failed int  // looks in a row that could not read the store
+	among  bool // and another call was open beside it
+	since  time.Time
 }
 
+// agySettle is how long after a window asked another call beside it, which asked before it, may still be on its way into the store.
+const agySettle = 50 * time.Millisecond
+
 func (a *agyWindow) look(told bool) see {
-	var err error
-	if a.now, err = agyStep(a.store, a.step); err == nil {
-		if a.lost = false; a.now == agyWaits {
+	now, err := agyStep(a.store, a.step)
+	if err == nil {
+		a.now, a.failed = now, 0
+		switch {
+		case now != agyWaits:
+			return seeNone
+		case told:
 			return seeMine
 		}
-		return seeNone
+		// The window of another call may stand before it: it is told once its own is in front.
+		front, ok, err := agyFront(a.store, a.step)
+		switch {
+		case err != nil, ok && front.asked != 0 && time.Since(time.Unix(0, front.asked)) < agySettle:
+			return seeMaybe
+		case ok && front.step != a.step:
+			return seeOther
+		}
+		return seeMine
 	}
-	if !a.lost {
-		a.lost = true
+	if a.failed++; a.failed == 1 {
 		a.h.log("agy store not read err=" + cleanID(err.Error()))
+	}
+	// (One read may fail while agy writes: what is told stands, and nothing new is.)
+	if a.failed < agyLost {
+		if told {
+			return seeLost
+		}
+		return seeNone
 	}
 	// What its place was told by agy names no call: it is this one's where no other is open, once the hooks of the calls
 	// beside it had their time.
@@ -122,8 +267,13 @@ func (a *agyWindow) over() bool {
 	case agyDone, agyInvalid, agyCanceled, agyFailed:
 		return true
 	}
-	return a.lost && time.Since(a.since) > testSeconds("PW_FIRST", 10)
+	return a.lost() && time.Since(a.since) > testSeconds("PW_FIRST", 10)
 }
+
+// agyLost is after how many reads in a row that failed the store counts as one that cannot be read.
+const agyLost = 3
+
+func (a *agyWindow) lost() bool { return a.failed >= agyLost }
 
 // placeLook asks the program that agy runs in what agy told it of itself (tabid.Tab.Told).
 type placeLook struct {

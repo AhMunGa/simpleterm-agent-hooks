@@ -85,7 +85,7 @@ func (agy) window(h *Hook, w *Watch) window {
 	a := &agyWindow{h: h, store: w.File, step: step, place: placeLook{t: h.tab(), was: seeLost}, since: time.Now()}
 	return window{first: subLife, misses: 1, lost: 10, kind: "agy_seen", match: "c " + w.Asked,
 		every: func(age time.Duration) time.Duration { return min(agyPace(age), testSeconds("PW_EVERY", 1)) },
-		look:  a.look, over: a.over, again: func() bool { return !a.lost && !a.over() && a.now != agyWaits }}
+		look:  a.look, over: a.over, again: func() bool { return !a.lost() && !a.over() && a.now != agyWaits }}
 }
 
 // --- its events ---------------------------------------------------------------------------------

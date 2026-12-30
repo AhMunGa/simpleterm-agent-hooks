@@ -13,7 +13,7 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 ## Unreleased
 
 - **Antigravity CLI: every approval it asks for is an alert,** also in a plain tab, in Orca, on Windows and under a status line of your own.
-- **Antigravity CLI: several approvals at once are each told,** and each ends with its own answer; one no longer hides the next.
+- **Antigravity CLI: several approvals at once are each told as they come to the front,** and each ends with its own answer; one no longer hides the next.
 - **Antigravity CLI: "No, cancel" at an approval shows the session at rest at once,** no longer as working until the next prompt.
 
 ## 0.21.6 - 2026-12-29

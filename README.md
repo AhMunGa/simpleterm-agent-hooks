@@ -162,7 +162,8 @@ before agy decides whether to ask. agy's own store tells: the database of the co
 (`~/.gemini/antigravity-cli/conversations/<id>.db`) has the status of each call, also that it waits
 for you. The hook goes with a call there until it is over (four looks a second at first, then one, a few
 hundred bytes each; read only, without a lock): a prompt that opens is an alert within half a second,
-answered in the terminal, and the alert ends when the prompt closes. It is the same in a plain tab, in
+answered in the terminal, and the alert ends when the prompt closes. Of several calls that ask at once
+agy shows one prompt after the other: each is told as it comes to the front. It is the same in a plain tab, in
 every multiplexer and on every system, whatever agy shows on the screen and whatever status line
 you have; the screen is never read. A call agy allows by itself sends nothing. Where the store cannot
 be read, the multiplexer is asked for what agy told it of itself (Zellij: `zellij action list-panes`;
