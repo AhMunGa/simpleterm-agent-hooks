@@ -10,11 +10,12 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
   the section becomes the release's notes (scripts/release-notes.py), and release-binaries.yml refuses a tag without it.
 -->
 
-## Unreleased
+## 0.21.7 - 2026-12-30
 
 - **Antigravity CLI: every approval it asks for is an alert,** also in a plain tab, in Orca, on Windows and under a status line of your own.
 - **Antigravity CLI: several approvals at once are each told as they come to the front,** and each ends with its own answer; one no longer hides the next.
 - **Antigravity CLI: "No, cancel" at an approval shows the session at rest at once,** no longer as working until the next prompt.
+- **Turn one coding agent off and leave the others on:** `simpleterm-hook remove --agent codex`, and `setup --agent codex` for on again.
 
 ## 0.21.6 - 2026-12-29
 

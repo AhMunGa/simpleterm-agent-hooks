@@ -3,6 +3,7 @@ package setup
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 )
 
@@ -27,6 +28,8 @@ var says = map[string]string{
 	"busy":           "another setup is running",
 	"failed":         "a file could not be read or written",
 	"no-home":        "there is no home folder",
+	"bad-agent":      "that is no coding agent it knows",
+	offHere:          "SimpleTerm is off here: run simpleterm-hook setup first",
 }
 
 func say(code string) string {
@@ -48,6 +51,22 @@ func (r Report) Done(command string) bool {
 		}
 	}
 	return true
+}
+
+// DoneOne is Done of One: whether the agent app is as it was asked.
+func (r Report) DoneOne(app string, on bool) bool {
+	if !r.OK {
+		return false
+	}
+	k := slices.IndexFunc(r.Agents, func(a Agent) bool { return a.Agent == app })
+	if k < 0 {
+		return !on
+	}
+	a := r.Agents[k]
+	if on {
+		return a.State == On || a.State == Off && a.Why == ""
+	}
+	return a.State == Off && (a.Why == "" || a.Why == why(errTakenOut)) || a.State == Missing && a.Why == ""
 }
 
 // Print writes the report for people.
@@ -74,9 +93,9 @@ func (r Report) Print(w io.Writer, command string) {
 		if command == "setup" {
 			_, _ = fmt.Fprintln(w, "A session that is open now is connected once you start it again.")
 		}
-	case command == "remove" && r.Done(command):
+	case command == "remove" && r.On != nil && !*r.On && r.Done(command):
 		_, _ = fmt.Fprintln(w, "SimpleTerm is out of every coding agent of this host.")
-	case command == "remove":
+	case command == "remove" && r.On != nil && !*r.On:
 		_, _ = fmt.Fprintln(w, "SimpleTerm is off here, but it could not be taken out of every agent. What is left does nothing.")
 	default:
 		_, _ = fmt.Fprintln(w, "No coding agent is connected with SimpleTerm.")
@@ -84,7 +103,7 @@ func (r Report) Print(w io.Writer, command string) {
 	for _, a := range r.Agents {
 		switch {
 		case a.State == Off && a.Why == why(errTakenOut):
-			_, _ = fmt.Fprintln(w, names[a.Agent]+": off, you took SimpleTerm out of it. simpleterm-hook setup puts it back.")
+			_, _ = fmt.Fprintln(w, names[a.Agent]+": off, SimpleTerm was taken out of it. simpleterm-hook setup --agent "+a.Agent+" puts it back.")
 		case a.State == Off && command != "remove":
 			_, _ = fmt.Fprintln(w, names[a.Agent]+": off, you turned its hooks off in the agent.")
 		case a.State == On && a.Why != "":

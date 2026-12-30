@@ -89,14 +89,17 @@ var (
 	errIncomplete = errors.New("not all of it is there")
 	errPartOff    = errors.New("some of our hooks are turned off in the agent")
 	errTakenOut   = errors.New("its user took ours out of the agent")
+	errOffHere    = errors.New("SimpleTerm is off on this host")
 )
+
+const offHere = "off"
 
 // words are the codes of why, in the order in which they are told where more than one holds.
 var words = []struct {
 	err  error
 	word string
 }{{errNotOurs, "not-ours"}, {errNoCommand, "no-command"}, {errCommand, "command-failed"}, {errOldPlugin, "old-plugin"},
-	{errApproval, "not-approved"}, {errIncomplete, "incomplete"}, {errPartOff, "partly-off"}, {errTakenOut, "taken-out"}, {sys.ErrSymlink, "symlink"}, {sys.ErrNotFile, "not-a-file"},
+	{errApproval, "not-approved"}, {errIncomplete, "incomplete"}, {errPartOff, "partly-off"}, {errTakenOut, "taken-out"}, {errOffHere, offHere}, {sys.ErrSymlink, "symlink"}, {sys.ErrNotFile, "not-a-file"},
 	{sys.ErrNotOwn, "not-own"}, {sys.ErrBusy, "busy"}}
 
 // why is the word for what kept an agent from on.
@@ -273,16 +276,17 @@ func Run(ifOn bool) Report {
 		// not get to that ours had been taken out of, which their user has back with this.
 		if !ifOn {
 			for _, r := range h.rec.Places {
-				if p := (&place{byName(r.Agent), h, r.Dir, r}); p.takenOut() {
+				if p := (&place{byName(r.Agent), h, r.Dir, r}); p.takenOut() || r.Out {
 					r.Put = false
+					r.Out = false
 				}
 			}
 		}
 		if err := h.turn(true); err != nil {
 			return nil, err
 		}
-		// A folder that is gone took ours with it.
-		h.rec.Places = slices.DeleteFunc(h.rec.Places, func(r *placed) bool { return !sys.IsDir(r.Dir) })
+		// A folder that is gone took ours with it, unless an installed agent was opted out before its folder existed.
+		h.prune()
 		bad := map[string]error{}
 		for _, a := range agents {
 			// (One that was installed and never started has no folder yet.)
@@ -326,7 +330,60 @@ func Remove() Report {
 	})
 }
 
-// change runs one of the two alone on this host and tells how the agents are then.
+// One is setup or remove for one agent (app), where SimpleTerm is on: the others stay as they are. Taken out so, it
+// is as if its user had done it in the agent: an update leaves it out, and it comes back with this or with their
+// own setup.
+func One(app string, on bool) Report {
+	h, ok := here()
+	if !ok {
+		return Refused("no-home", "")
+	}
+	a := byName(app)
+	if a == nil {
+		return Refused("bad-agent", "")
+	}
+	if !h.isOn() {
+		return Refused(offHere, "")
+	}
+	return h.change(func() (map[string]error, error) {
+		if !h.isOn() {
+			return nil, errOffHere // turned off while this one waited
+		}
+		if on {
+			h.prune()
+		}
+		var bad error
+		for _, p := range h.places(a, !on || !a.found(h) && a.hasCommand()) {
+			if on {
+				if p.takenOut() || p.rec.Out {
+					p.rec.Put = false
+					p.rec.Out = false
+				}
+				bad = errors.Join(bad, p.put())
+				continue
+			}
+			err := errors.Join(p.take(), h.takeOldOf(p))
+			if err == nil && (sys.IsDir(p.dir) || samePath(p.dir, a.dir(h)) && (a.found(h) || a.hasCommand())) {
+				p.rec.Out = true
+				p.keep()
+			}
+			bad = errors.Join(bad, err)
+		}
+		return map[string]error{app: bad}, h.save()
+	})
+}
+
+func (h *host) prune() {
+	h.rec.Places = slices.DeleteFunc(h.rec.Places, func(r *placed) bool {
+		if sys.IsDir(r.Dir) {
+			return false
+		}
+		a := byName(r.Agent)
+		return !(r.Out && samePath(r.Dir, a.dir(h)) && (a.found(h) || a.hasCommand()))
+	})
+}
+
+// change runs one of them alone on this host and tells how the agents are then.
 func (h *host) change(do func() (map[string]error, error)) Report {
 	if err := sys.MkPrivate(h.st, filepath.Join(h.st, "run")); err != nil {
 		return refusedBy(err)
@@ -345,7 +402,7 @@ func (h *host) change(do func() (map[string]error, error)) Report {
 	for k := range r.Agents {
 		if g := &r.Agents[k]; bad[g.Agent] != nil {
 			g.Why = why(bad[g.Agent])
-			if g.State == On {
+			if g.State == On || g.State == Off {
 				g.State = Half
 			}
 		}
@@ -391,9 +448,20 @@ func Switch() *bool {
 	return h.rec.On
 }
 
-// Silent: SimpleTerm was turned off here, so a hook that an agent still runs does nothing: one of a
-// session that was open then, or of an agent that did not let go of ours.
-func Silent() bool {
-	on := Switch()
-	return on != nil && !*on
+// Silent: SimpleTerm was turned off here, or taken out of this agent (app), so a hook that it still runs does
+// nothing: one of a session that was open then, or of an agent that did not let go of ours.
+func Silent(app string) bool {
+	h, ok := here()
+	if !ok || h.rec.On == nil {
+		return false
+	}
+	if !*h.rec.On {
+		return true
+	}
+	a := byName(app)
+	if a == nil {
+		return false
+	}
+	at := h.places(a, false)
+	return len(at) > 0 && !slices.ContainsFunc(at, func(p *place) bool { return !p.takenOut() })
 }

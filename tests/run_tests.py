@@ -13771,10 +13771,10 @@ def t_cli(s):
     s.check("cli version", s.cli("version")[:2] == (0, "simpleterm-hook %s\n" % v), str(s.cli("version")))
     s.check("cli version --json: the version and the caps of the admin commands",
             json.loads(s.cli("version", "--json")[1]) == {"v": 1, "version": v,
-                                                           "caps": ["admin-v1", "state", "agents", "link", "conf", "alerts"]})
+                                                           "caps": ["admin-v1", "state", "agents", "agent-switch", "link", "conf", "alerts"]})
     s.check("cli help", s.cli("help")[0] == 0 and "usage vendor" in s.cli("help")[1])
     for a in ((), ("bogus",), ("usage",), ("usage", "ask"), ("usage", "ask", "--agent", "copilot"), ("usage", "read", "--agent", "x"),
-              ("status", "--x"), ("remove", "now"), ("setup", "--x"), ("scan",), ("self-update", "--check", "--rollback"), ("image",), ("image", "bogus"), ("image", "preview", "--max", "x"),
+              ("status", "--x"), ("status", "--agent", "codex"), ("remove", "now"), ("setup", "--x"), ("setup", "--if-on", "--agent", "codex"), ("scan",), ("self-update", "--check", "--rollback"), ("image",), ("image", "bogus"), ("image", "preview", "--max", "x"),
               ("image", "preview", "--max", "9"), ("image", "preview", "a.png", "b.png"), ("image", "preview", "--json"),
               ("state", "--x"), ("setup", "now"), ("link",), ("link", "get"), ("link", "put", "v=1"), ("conf",), ("conf", "get"),
               ("alerts", "set", "x"), ("reinstall", "set")):
@@ -13786,6 +13786,27 @@ def t_cli(s):
     for a in (("hook",), ("hook", "bogus"), ("hook", "claude", "bogus"), ("hook", "agy", "bogus")):
         p = s.proc_run([str(BIN)] + list(a), input=b"\xff{not json", env=s.env(), cwd=str(s.tmp), timeout=30)
         s.check("cli %s with bad input: 0" % " ".join(a), p.returncode == 0, "%s %r" % (p.returncode, p.stderr[-300:]))
+    # Per-agent setup/remove switch + hook active-vs-silent E2E check (at end so earlier no-link checks stay untouched).
+    s.setup([(LINK_A, {"push": "disabled"})], conf={"done_delay": 0})
+    (s.home / ".claude").mkdir(parents=True, exist_ok=True)
+    rc, out, _ = s.cli("setup", "--json")
+    s.check("cli setup --json before agent switch: 0", rc == 0 and json.loads(out)["ok"], out[:200])
+    s.run("claude", cc_event("sw-active", "Stop", stop_hook_active=False, last_assistant_message="active", background_tasks=[], session_crons=[]))
+    s.check("cli hook claude before remove --agent: delivers event", bool(wait_for(lambda: ingests(s), 15)), str(ingests(s))[:200])
+    s.settle("before remove --agent")
+    before_silent = len(ingests(s))
+    rc, out, _ = s.cli("remove", "--agent", "claude-code", "--json")
+    rep = json.loads(out) if out.strip().startswith("{") else {}
+    cc = [a for a in rep.get("agents", []) if a.get("agent") == "claude-code"]
+    s.check("cli remove --agent claude-code: off + taken-out", rc == 0 and cc and cc[0]["state"] == "off" and cc[0].get("why") == "taken-out", out[:300])
+    s.run("claude", cc_event("sw-silent", "Stop", stop_hook_active=False, last_assistant_message="done", background_tasks=[], session_crons=[]))
+    time.sleep(0.5)
+    s.check("cli hook claude after remove --agent: silent (no new ingest)", len(ingests(s)) == before_silent, str(ingests(s)[before_silent:])[:200])
+    rc, out, _ = s.cli("setup", "--agent", "claude-code", "--json")
+    rep = json.loads(out) if out.strip().startswith("{") else {}
+    cc = [a for a in rep.get("agents", []) if a.get("agent") == "claude-code"]
+    s.check("cli setup --agent claude-code: on again", rc == 0 and cc and cc[0]["state"] == "on", out[:300])
+    s.cli("remove", "--json")
 
 
 

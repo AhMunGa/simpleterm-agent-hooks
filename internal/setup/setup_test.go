@@ -456,7 +456,7 @@ func TestIfOn(t *testing.T) {
 	if r.On == nil || *r.On || slices.ContainsFunc(r.Agents, func(a Agent) bool { return a.State != Missing }) {
 		t.Errorf("turned on again by itself: %+v", r)
 	}
-	if !Silent() {
+	if !Silent("claude-code") {
 		t.Error("a hook that is still run would speak")
 	}
 }
@@ -978,7 +978,7 @@ func TestCodexKeepsOurs(t *testing.T) {
 		want(t, r, all)
 		var b strings.Builder
 		r.Print(&b, "remove")
-		if r.Done("remove") || strings.Contains(b.String(), "is out of every") || !Silent() {
+		if r.Done("remove") || strings.Contains(b.String(), "is out of every") || !Silent("claude-code") {
 			t.Errorf("%q: %s", c.mode, b.String())
 		}
 		if a := Look()[1]; a.Agent != "codex" || a.State != Half {
@@ -1368,4 +1368,230 @@ func TestLockIsRenewed(t *testing.T) {
 	if sys.IsFile(p) {
 		t.Error("still held")
 	}
+}
+
+// One agent alone: out of it, the others stay; no update brings it back, and it comes back alone.
+func TestOne(t *testing.T) {
+	for _, a := range agents {
+		t.Run(a.app(), func(t *testing.T) {
+			h := everyone(t)
+			if r := One(a.app(), false); r.OK || r.Error != "off" {
+				t.Fatalf("SimpleTerm is not on here: %+v", r)
+			}
+			want(t, Run(false), nil)
+			out := map[string]string{a.app(): Off + " taken-out"}
+			r := One(a.app(), false)
+			want(t, r, out)
+			if !r.DoneOne(a.app(), false) || r.DoneOne("codex", false) != (a.app() == "codex") {
+				t.Errorf("%+v", r)
+			}
+			for _, b := range agents {
+				if Silent(b.app()) != (b.app() == a.app()) {
+					t.Errorf("%s: silent %v", b.app(), Silent(b.app()))
+				}
+			}
+			was := tree(t, h)
+			want(t, One(a.app(), false), out)
+			want(t, Run(true), out)
+			for p, s := range tree(t, h) {
+				if was[p] != s {
+					t.Errorf("an update wrote %s", p)
+				}
+			}
+			r = One(a.app(), true)
+			want(t, r, nil)
+			if !r.DoneOne(a.app(), true) || Silent(a.app()) {
+				t.Errorf("%+v", r)
+			}
+			// Out again, and back with their own setup.
+			want(t, One(a.app(), false), out)
+			want(t, Run(false), nil)
+			_ = One(a.app(), false)
+			if r := Remove(); !r.Done("remove") {
+				t.Errorf("%+v", r)
+			}
+		})
+	}
+	_ = everyone(t)
+	if r := One("gemini", true); r.OK || r.Error != "bad-agent" {
+		t.Errorf("%+v", r)
+	}
+}
+
+func TestOneEdgeCases(t *testing.T) {
+	t.Run("codex-without-trusted-hash", func(t *testing.T) {
+		h := everyone(t)
+		// Codex config has no trusted_hash yet (missing / not-approved); remove --agent still holds taken-out.
+		t.Setenv("SETUP_TEST_CODEX", "refuse")
+		_ = Run(false) // Codex ends Half/not-approved without trusted_hash
+		t.Setenv("SETUP_TEST_CODEX", "")
+		r := One("codex", false)
+		out := map[string]string{"codex": Off + " taken-out"}
+		want(t, r, out)
+		if !r.DoneOne("codex", false) || !Silent("codex") {
+			t.Fatalf("expected taken-out silent codex: %+v", r)
+		}
+		// Even if config.toml is wiped of hooks.state and setup --if-on runs, codex stays opted out.
+		put(t, h.in(".codex", "config.toml"), "# mine\nmodel = 'x'\n")
+		want(t, Run(true), out)
+	})
+
+	t.Run("all-off-remove-fails-not-off", func(t *testing.T) {
+		h := everyone(t)
+		want(t, Run(false), nil)
+		// Disable plugin in Codex AND break codex command so remove fails.
+		conf := h.in(".codex", "config.toml")
+		cur, _, _ := read(conf)
+		put(t, conf, cur+"\nBROKEN\n[plugins.\""+codexID+"\"]\nenabled = false\n")
+		r := One("codex", false)
+		if r.DoneOne("codex", false) {
+			t.Fatalf("failed remove --agent reported done: %+v", r)
+		}
+		var got Agent
+		for _, a := range r.Agents {
+			if a.Agent == "codex" {
+				got = a
+			}
+		}
+		if got.State != Half || got.Why != "command-failed" {
+			t.Fatalf("expected Half + command-failed, got %+v", got)
+		}
+	})
+
+	t.Run("taken-out-then-foreign-file-fails-setup", func(t *testing.T) {
+		h := everyone(t)
+		want(t, Run(false), nil)
+		want(t, One("claude-code", false), map[string]string{"claude-code": Off + " taken-out"})
+		// User places their own file in our folder while opted out.
+		put(t, h.in(".claude", "skills", "simpleterm", "MINE.md"), "theirs")
+		r := One("claude-code", true)
+		if r.DoneOne("claude-code", true) {
+			t.Fatalf("setup --agent onto foreign folder reported done: %+v", r)
+		}
+		var got Agent
+		for _, a := range r.Agents {
+			if a.Agent == "claude-code" {
+				got = a
+			}
+		}
+		if got.State == Off || got.Why != "not-ours" {
+			t.Fatalf("expected non-Off + not-ours, got %+v", got)
+		}
+	})
+
+	t.Run("absent-agent-not-done-on-setup", func(t *testing.T) {
+		h := everyone(t)
+		_ = os.RemoveAll(h.in(".copilot"))
+		if r := Run(false); !r.OK {
+			t.Fatalf("Run failed: %+v", r)
+		}
+		r := One("copilot-cli", true)
+		if r.DoneOne("copilot-cli", true) {
+			t.Fatalf("setup --agent on absent agent reported done: %+v", r)
+		}
+		if !r.DoneOne("copilot-cli", false) {
+			t.Fatalf("remove --agent on absent agent should be done: %+v", r)
+		}
+	})
+
+	t.Run("binary-without-config-dir-stays-opted-out", func(t *testing.T) {
+		h := everyone(t)
+		_ = os.RemoveAll(h.in(".claude"))
+		bin := h.in(".local", "bin", "claude")
+		if sys.Windows {
+			bin += ".exe"
+		}
+		put(t, bin, "#!/bin/sh\n")
+		_ = os.Chmod(bin, 0o700)
+		if r := Run(false); !r.OK {
+			t.Fatalf("Run failed: %+v", r)
+		}
+		// Remove .claude dir and opt out while ~/.local/bin/claude still exists.
+		_ = os.RemoveAll(h.in(".claude"))
+		want(t, One("claude-code", false), map[string]string{"claude-code": Off + " taken-out"})
+		want(t, Run(true), map[string]string{"claude-code": Off + " taken-out"})
+	})
+
+	t.Run("print-last-agent-removed-not-error", func(t *testing.T) {
+		h := everyone(t)
+		for _, p := range []string{".codex", ".gemini", ".grok", ".copilot", ".config"} {
+			_ = os.RemoveAll(h.in(p))
+		}
+		find = func(string) string { return "" }
+		_ = Run(false)
+		r := One("claude-code", false)
+		var b strings.Builder
+		r.Print(&b, "remove")
+		if strings.Contains(b.String(), "SimpleTerm is off here") {
+			t.Fatalf("false remove-all error printed on remove --agent: %s", b.String())
+		}
+		if !strings.Contains(b.String(), "No coding agent is connected with SimpleTerm.") {
+			t.Fatalf("expected neutral summary, got: %s", b.String())
+		}
+	})
+
+	t.Run("never-started-command-only-stays-opted-out", func(t *testing.T) {
+		h := everyone(t)
+		// Copilot installed on PATH (hasCommand == true) without ~/.copilot folder yet.
+		_ = os.RemoveAll(h.in(".copilot"))
+		t.Setenv("SETUP_TEST_COPILOT", "GitHub Copilot CLI 0.1.0")
+		copBin := filepath.Join(h.home, "bin", "copilot")
+		if sys.Windows {
+			copBin += ".exe"
+		}
+		self, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if os.Link(self, copBin) != nil {
+			b, rerr := os.ReadFile(self)
+			if rerr != nil {
+				t.Fatal(rerr)
+			}
+			put(t, copBin, string(b))
+			_ = os.Chmod(copBin, 0o700)
+		}
+		prev := find
+		find = func(n string) string {
+			if n == "copilot" {
+				return copBin
+			}
+			return prev(n)
+		}
+		want(t, Run(false), nil)
+		// remove --agent deletes our empty ~/.copilot dir (Made contains "."); Out must still hold!
+		out := map[string]string{"copilot-cli": Off + " taken-out"}
+		want(t, One("copilot-cli", false), out)
+		if sys.IsDir(h.in(".copilot")) {
+			t.Fatal("expected empty ~/.copilot created by setup to be removed")
+		}
+		// Look() and setup --if-on must keep copilot-cli opted out instead of reinstalling it.
+		var sawCopilot *Agent
+		for _, a := range Look() {
+			if a.Agent == "copilot-cli" {
+				cp := a
+				sawCopilot = &cp
+			}
+		}
+		if sawCopilot == nil || sawCopilot.State != Off || sawCopilot.Why != "taken-out" {
+			t.Fatalf("Look() dropped or misreported never-started opted-out copilot-cli: %+v", sawCopilot)
+		}
+		want(t, Run(true), out)
+		if sys.IsDir(h.in(".copilot")) {
+			t.Fatal("setup --if-on reinstalled opted-out copilot-cli")
+		}
+		// Explicit setup --agent brings it back.
+		r := One("copilot-cli", true)
+		want(t, r, nil)
+		if !r.DoneOne("copilot-cli", true) {
+			t.Fatalf("setup --agent copilot-cli failed: %+v", r)
+		}
+		// If opt-out persists and the binary is later uninstalled, setup --agent must prune and NOT recreate empty dir.
+		want(t, One("copilot-cli", false), out)
+		find = prev
+		r = One("copilot-cli", true)
+		if r.DoneOne("copilot-cli", true) || sys.IsDir(h.in(".copilot")) {
+			t.Fatalf("uninstalled opted-out copilot-cli was recreated or reported done: %+v", r)
+		}
+	})
 }

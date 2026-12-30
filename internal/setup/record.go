@@ -43,6 +43,8 @@ type placed struct {
 	Approved string `json:"approved,omitempty"`
 	// Put: a run ended with all of ours there (takenOut).
 	Put bool `json:"put,omitempty"`
+	// Out: remove --agent took ours out of this place alone (takenOut).
+	Out bool `json:"out,omitempty"`
 	// Off: ours was turned off in Codex when remove took it out, and its setting with it (codex.forget).
 	Off bool `json:"off,omitempty"`
 }
@@ -128,7 +130,7 @@ func (p *place) keep() {
 // there or all says so, and the ones where the record has something, as long as they are there.
 func (h *host) places(a agent, all bool) (out []*place) {
 	now := h.place(a, a.dir(h))
-	if all || a.found(h) || slices.Contains(h.rec.Places, now.rec) && sys.IsDir(now.dir) {
+	if all || a.found(h) || slices.Contains(h.rec.Places, now.rec) && (sys.IsDir(now.dir) || h.isOn() && now.rec.Out) {
 		out = append(out, now)
 	}
 	for _, r := range h.rec.Places {
@@ -267,7 +269,9 @@ func sweep(dir string, files []file) {
 // agent's own command or by hand. It stays so until they turn SimpleTerm on again (Run). A run that broke off
 // did not put all of it there. An agent whose folder a run found gone is forgotten, and one that comes back is new.
 // Where every hook is off in the agent too, that counts: setup could not bring ours back there.
-func (p *place) takenOut() bool { return p.h.isOn() && p.rec.Put && p.gone(p) && p.off(p) != allOff }
+func (p *place) takenOut() bool {
+	return p.h.isOn() && (p.rec.Put || p.rec.Out) && p.gone(p) && p.off(p) != allOff
+}
 
 // standing is how one place is.
 type standing struct {
@@ -354,6 +358,7 @@ func (p *place) put() error {
 		return errNotOurs
 	}
 	p.adopt()
+	p.rec.Out = false
 	p.rec.Put = p.rec.Put && p.look().state == On
 	var write []file
 	for _, f := range p.files() {
@@ -410,6 +415,7 @@ func (p *place) put() error {
 		}
 	}
 	p.rec.Put = true
+	p.rec.Out = false
 	return p.h.save()
 }
 
@@ -450,6 +456,7 @@ func (p *place) take() error {
 	sweep(p.dir, p.all())
 	p.adopt() // (~/.simpleterm was deleted by hand, and the record with it)
 	p.rec.Put = false
+	p.rec.Out = false
 	err := p.forget(p)
 	for _, f := range slices.Backward(p.all()) {
 		err = errors.Join(err, p.drop(f))

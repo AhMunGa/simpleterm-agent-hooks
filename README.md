@@ -60,13 +60,13 @@ One line. The SimpleTerm app does the same when you turn it on for a server.
 macOS, Linux and the BSDs:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/AhMunGa/simpleterm-agent-hooks/v0.21.6/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/AhMunGa/simpleterm-agent-hooks/v0.21.7/scripts/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/AhMunGa/simpleterm-agent-hooks/v0.21.6/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/AhMunGa/simpleterm-agent-hooks/v0.21.7/scripts/install.ps1 | iex
 ```
 
 The script takes the file for your system from the newest [release](https://github.com/AhMunGa/simpleterm-agent-hooks/releases),
@@ -828,6 +828,7 @@ approval (the same request, card and notification buttons, with `app` `script` a
 | `simpleterm-hook setup [--json] [--if-on]` | connects every coding agent of this host ([What setup does](#what-setup-does)); `--if-on`: only where SimpleTerm is on already |
 | `simpleterm-hook status [--json]` | how each agent is connected; asks Codex itself whether it runs our hooks |
 | `simpleterm-hook remove [--json]` | takes SimpleTerm out of every agent |
+| `simpleterm-hook setup\|remove --agent <name> [--json]` | the same for one agent (`claude-code`, `codex`, …), where SimpleTerm is on; the others stay as they are |
 | `simpleterm-hook usage read [--json] [--agent <name>]` | the limits known on this host and the context of the open sessions; asks nobody |
 | `simpleterm-hook usage ask --agent <claude\|codex\|agy>` | asks the agent now, under the same conditions as at a turn's end |
 | `simpleterm-hook usage vendor --agent <claude\|codex\|grok\|agy>` | asks the vendor's usage address with the agent's sign-in on this host (agy: asks agy) |
@@ -850,7 +851,7 @@ by comparing versions:
 
 ```
 $ simpleterm-hook version --json
-{"v":1,"version":"0.21.3","caps":["admin-v1","state","agents","link","conf","alerts"]}
+{"v":1,"version":"0.21.3","caps":["admin-v1","state","agents","agent-switch","link","conf","alerts"]}
 ```
 
 | Cap | Commands |
@@ -858,6 +859,7 @@ $ simpleterm-hook version --json
 | `admin-v1` | the frame above |
 | `state` | `state [--json]` |
 | `agents` | `setup`, `status`, `remove`, each with `--json`; `agents` and `setup` in `state` |
+| `agent-switch` | `setup` and `remove` with `--agent <name>` |
 | `link` | `link put`, `link set`, `link rm` |
 | `conf` | `conf set` |
 | `alerts` | `alerts set` |
@@ -901,8 +903,9 @@ writes nothing (`changed`: `false`).
 it, and Codex runs it), `half` (some of it, or another form of it: `setup` mends that), `missing`, `off` (the user turned
 our hooks, or all hooks, off in the agent: `setup` writes nothing there and asks the agent nothing, and it is no failure) or
 `unknown` (its files could not be read). With `on`, `why` is absent or `partly-off` (some of our hooks are turned off in
-Codex or Grok Build). With `off` it is absent, or `taken-out`: all of ours was there and the user took it out of the agent;
-`setup --if-on` leaves it so, and `setup` puts it back. With the others it is what keeps the agent from `on`: `incomplete`, `not-approved` (Codex does not run our hooks),
+Codex or Grok Build). With `off` it is absent, or `taken-out`: all of ours was there and the user took it out of the agent,
+there or with `remove --agent`; `setup --if-on` leaves it so, and `setup` puts it back. A hook that such an agent still
+runs in a session open since before does nothing. With the others it is what keeps the agent from `on`: `incomplete`, `not-approved` (Codex does not run our hooks),
 `no-command` (its command was not found, also not by the user's own shell), `command-failed`,
 `not-ours` (something of the user's is at our path or has our name: it is left alone), `old-plugin`, a word of **Errors** (`permission`, `no-space`,
 `read-only`, `symlink`, `not-a-file`, `not-own`). An agent with more than one folder on record is `on` when it is in each.
