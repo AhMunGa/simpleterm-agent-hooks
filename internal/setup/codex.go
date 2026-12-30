@@ -280,6 +280,9 @@ func (c codex) gone(p *place) bool {
 	if err != nil {
 		return false
 	}
+	if p.rec.Out {
+		return !market && !plugin
+	}
 	if market {
 		return !plugin
 	}

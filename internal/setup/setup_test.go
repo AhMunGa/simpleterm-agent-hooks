@@ -1417,3 +1417,116 @@ func TestOne(t *testing.T) {
 		t.Errorf("%+v", r)
 	}
 }
+
+func TestOneEdgeCases(t *testing.T) {
+	t.Run("codex-without-trusted-hash", func(t *testing.T) {
+		h := everyone(t)
+		// Codex config has no trusted_hash yet (missing / not-approved); remove --agent still holds taken-out.
+		t.Setenv("SETUP_TEST_CODEX", "refuse")
+		_ = Run(false) // Codex ends Half/not-approved without trusted_hash
+		t.Setenv("SETUP_TEST_CODEX", "")
+		r := One("codex", false)
+		out := map[string]string{"codex": Off + " taken-out"}
+		want(t, r, out)
+		if !r.DoneOne("codex", false) || !Silent("codex") {
+			t.Fatalf("expected taken-out silent codex: %+v", r)
+		}
+		// Even if config.toml is wiped of hooks.state and setup --if-on runs, codex stays opted out.
+		put(t, h.in(".codex", "config.toml"), "# mine\nmodel = 'x'\n")
+		want(t, Run(true), out)
+	})
+
+	t.Run("all-off-remove-fails-not-off", func(t *testing.T) {
+		h := everyone(t)
+		want(t, Run(false), nil)
+		// Disable plugin in Codex AND break codex command so remove fails.
+		conf := h.in(".codex", "config.toml")
+		cur, _, _ := read(conf)
+		put(t, conf, cur+"\nBROKEN\n[plugins.\""+codexID+"\"]\nenabled = false\n")
+		r := One("codex", false)
+		if r.DoneOne("codex", false) {
+			t.Fatalf("failed remove --agent reported done: %+v", r)
+		}
+		var got Agent
+		for _, a := range r.Agents {
+			if a.Agent == "codex" {
+				got = a
+			}
+		}
+		if got.State != Half || got.Why != "command-failed" {
+			t.Fatalf("expected Half + command-failed, got %+v", got)
+		}
+	})
+
+	t.Run("taken-out-then-foreign-file-fails-setup", func(t *testing.T) {
+		h := everyone(t)
+		want(t, Run(false), nil)
+		want(t, One("claude-code", false), map[string]string{"claude-code": Off + " taken-out"})
+		// User places their own file in our folder while opted out.
+		put(t, h.in(".claude", "skills", "simpleterm", "MINE.md"), "theirs")
+		r := One("claude-code", true)
+		if r.DoneOne("claude-code", true) {
+			t.Fatalf("setup --agent onto foreign folder reported done: %+v", r)
+		}
+		var got Agent
+		for _, a := range r.Agents {
+			if a.Agent == "claude-code" {
+				got = a
+			}
+		}
+		if got.State == Off || got.Why != "not-ours" {
+			t.Fatalf("expected non-Off + not-ours, got %+v", got)
+		}
+	})
+
+	t.Run("absent-agent-not-done-on-setup", func(t *testing.T) {
+		h := everyone(t)
+		_ = os.RemoveAll(h.in(".copilot"))
+		if r := Run(false); !r.OK {
+			t.Fatalf("Run failed: %+v", r)
+		}
+		r := One("copilot-cli", true)
+		if r.DoneOne("copilot-cli", true) {
+			t.Fatalf("setup --agent on absent agent reported done: %+v", r)
+		}
+		if !r.DoneOne("copilot-cli", false) {
+			t.Fatalf("remove --agent on absent agent should be done: %+v", r)
+		}
+	})
+
+	t.Run("binary-without-config-dir-stays-opted-out", func(t *testing.T) {
+		h := everyone(t)
+		_ = os.RemoveAll(h.in(".claude"))
+		bin := h.in(".local", "bin", "claude")
+		if sys.Windows {
+			bin += ".exe"
+		}
+		put(t, bin, "#!/bin/sh\n")
+		_ = os.Chmod(bin, 0o700)
+		if r := Run(false); !r.OK {
+			t.Fatalf("Run failed: %+v", r)
+		}
+		// Remove .claude dir and opt out while ~/.local/bin/claude still exists.
+		_ = os.RemoveAll(h.in(".claude"))
+		want(t, One("claude-code", false), map[string]string{"claude-code": Off + " taken-out"})
+		want(t, Run(true), map[string]string{"claude-code": Off + " taken-out"})
+	})
+
+	t.Run("print-last-agent-removed-not-error", func(t *testing.T) {
+		h := everyone(t)
+		for _, p := range []string{".codex", ".gemini", ".grok", ".copilot", ".config"} {
+			_ = os.RemoveAll(h.in(p))
+		}
+		find = func(string) string { return "" }
+		_ = Run(false)
+		r := One("claude-code", false)
+		var b strings.Builder
+		r.Print(&b, "remove")
+		if strings.Contains(b.String(), "SimpleTerm is off here") {
+			t.Fatalf("false remove-all error printed on remove --agent: %s", b.String())
+		}
+		if !strings.Contains(b.String(), "No coding agent is connected with SimpleTerm.") {
+			t.Fatalf("expected neutral summary, got: %s", b.String())
+		}
+	})
+}

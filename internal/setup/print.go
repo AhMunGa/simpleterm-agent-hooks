@@ -55,9 +55,18 @@ func (r Report) Done(command string) bool {
 
 // DoneOne is Done of One: whether the agent app is as it was asked.
 func (r Report) DoneOne(app string, on bool) bool {
-	return r.OK && !slices.ContainsFunc(r.Agents, func(a Agent) bool {
-		return a.Agent == app && (on && a.State != On && a.State != Off || !on && a.State != Off && a.State != Missing)
-	})
+	if !r.OK {
+		return false
+	}
+	k := slices.IndexFunc(r.Agents, func(a Agent) bool { return a.Agent == app })
+	if k < 0 {
+		return !on
+	}
+	a := r.Agents[k]
+	if on {
+		return a.State == On || a.State == Off && a.Why == ""
+	}
+	return a.State == Off && (a.Why == "" || a.Why == why(errTakenOut)) || a.State == Missing && a.Why == ""
 }
 
 // Print writes the report for people.
@@ -84,9 +93,9 @@ func (r Report) Print(w io.Writer, command string) {
 		if command == "setup" {
 			_, _ = fmt.Fprintln(w, "A session that is open now is connected once you start it again.")
 		}
-	case command == "remove" && r.Done(command):
+	case command == "remove" && r.On != nil && !*r.On && r.Done(command):
 		_, _ = fmt.Fprintln(w, "SimpleTerm is out of every coding agent of this host.")
-	case command == "remove":
+	case command == "remove" && r.On != nil && !*r.On:
 		_, _ = fmt.Fprintln(w, "SimpleTerm is off here, but it could not be taken out of every agent. What is left does nothing.")
 	default:
 		_, _ = fmt.Fprintln(w, "No coding agent is connected with SimpleTerm.")

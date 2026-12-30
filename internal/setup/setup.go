@@ -276,16 +276,19 @@ func Run(ifOn bool) Report {
 		// not get to that ours had been taken out of, which their user has back with this.
 		if !ifOn {
 			for _, r := range h.rec.Places {
-				if p := (&place{byName(r.Agent), h, r.Dir, r}); p.takenOut() {
+				if p := (&place{byName(r.Agent), h, r.Dir, r}); p.takenOut() || r.Out {
 					r.Put = false
+					r.Out = false
 				}
 			}
 		}
 		if err := h.turn(true); err != nil {
 			return nil, err
 		}
-		// A folder that is gone took ours with it.
-		h.rec.Places = slices.DeleteFunc(h.rec.Places, func(r *placed) bool { return !sys.IsDir(r.Dir) })
+		// A folder that is gone took ours with it, unless an installed binary was opted out before its folder existed.
+		h.rec.Places = slices.DeleteFunc(h.rec.Places, func(r *placed) bool {
+			return !sys.IsDir(r.Dir) && !(r.Out && byName(r.Agent).found(h))
+		})
 		bad := map[string]error{}
 		for _, a := range agents {
 			// (One that was installed and never started has no folder yet.)
@@ -351,12 +354,16 @@ func One(app string, on bool) Report {
 		var bad error
 		for _, p := range h.places(a, !on || !a.found(h) && a.hasCommand()) {
 			if on {
+				if p.takenOut() || p.rec.Out {
+					p.rec.Put = false
+					p.rec.Out = false
+				}
 				bad = errors.Join(bad, p.put())
 				continue
 			}
 			err := errors.Join(p.take(), h.takeOldOf(p))
-			if err == nil && sys.IsDir(p.dir) {
-				p.rec.Put = true
+			if err == nil && (sys.IsDir(p.dir) || a.found(h)) {
+				p.rec.Out = true
 				p.keep()
 			}
 			bad = errors.Join(bad, err)
@@ -384,7 +391,7 @@ func (h *host) change(do func() (map[string]error, error)) Report {
 	for k := range r.Agents {
 		if g := &r.Agents[k]; bad[g.Agent] != nil {
 			g.Why = why(bad[g.Agent])
-			if g.State == On {
+			if g.State == On || g.State == Off {
 				g.State = Half
 			}
 		}
