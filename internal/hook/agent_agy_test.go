@@ -1,111 +1,162 @@
 package hook
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 )
 
-// Screens of Antigravity CLI 1.6.3 with a sub-agent's window, 45, 60 and 110 columns wide [measured].
-var agyStrips = []struct{ screen, cmd string }{
-	{`
-  도우미에게 맡깁니다.
-
-● Spawned 1 subagent (ctrl+o to expand)
-
-  도우미가 끝냈습니다.
-
- ┃ self: 의존성 설치 needs approval for
- ┃ Bash
- ┃ ───────────────────────────────────────
- ┃
- ┃ npm install left-pad --save-dev
- ┃
- ┃ ctrl+k approve · alt+j manage
-─────────────────────────────────────────────
->
-─────────────────────────────────────────────
-  ● Agent(self: 의존성 설치)  Blocked... · 1s
-─────────────────────────────────────────────
-? for shortcuts  ⚑ 1 needs you · alt+[ agents`, "npm install left-pad --save-dev"},
-	{`> 도우미실행 해줘
-
-  도우미에게 맡깁니다.
-
-● Spawned 1 subagent (ctrl+o to expand)
-
-  도우미가 끝냈습니다.
-
- ┃ self: 의존성 설치 needs approval for Bash
- ┃ ────────────────────────────────────────────────────────────────────────────────────────────────────────
- ┃
- ┃ npm install left-pad --save-dev
- ┃
- ┃ ctrl+k approve · alt+j manage
-──────────────────────────────────────────────────────────────────────────────────────────────────────────────
->
-──────────────────────────────────────────────────────────────────────────────────────────────────────────────
-  ● Agent(self: 의존성 설치) · Gemini 4 Neon  Blocked · Bash · 1s
-──────────────────────────────────────────────────────────────────────────────────────────────────────────────
-? for shortcuts                     Gemini 4 Neon · high · 1 subagent · /agents · ⚑ 1 needs you · alt+[ agents`, "npm install left-pad --save-dev"},
-	{`
-  도우미가 끝냈습니다.
-
- ┃ self: 정리 needs approval for Bash
- ┃ ───────────────────────────────────────
- ┃
- ┃ for d in build dist .dart_tool coverage
- ┃ tmp; do echo "$d를 지웁니다"; rm -rf
- ┃ "$HOME/shop/$d"; done && find . -name
- ┃ "*.orig" -newer cart.py -not -path
- ┃ "./.git/*" -print -delete && npm install
- ┃ left-pad --save-dev
- ┃
- ┃ ctrl+k approve · alt+j manage
-─────────────────────────────────────────────
->
-─────────────────────────────────────────────
-  ● Agent(self: 정리)  Blocked · Bash · 1s
-─────────────────────────────────────────────
-? for shortcuts  ⚑ 1 needs you · alt+[ agents`, `for d in build dist .dart_tool coverage tmp; do echo "$d를 지웁니다"; rm -rf "$HOME/shop/$d"; done && find . -name "*.orig" -newer cart.py -not -path "./.git/*" -print -delete && npm install left-pad --save-dev`},
-	{`  도우미에게 맡깁니다.
-
-● Spawned 1 subagent (ctrl+o to expand)
-
-  도우미가 끝냈습니다.
-
- ┃ self: 커밋 needs approval for Bash
- ┃ ──────────────────────────────────────────────────────
- ┃
- ┃ git commit --allow-empty -m "fix: \"인용\" 처리
- ┃
- ┃ 둘째 줄 C:\\work" && echo 'install'
- ┃
- ┃ ctrl+k approve · alt+j manage
-────────────────────────────────────────────────────────────
->
-────────────────────────────────────────────────────────────
-  ● Agent(self: 커밋)  Blocked · Bash · 1s
-────────────────────────────────────────────────────────────
-? for shortcuts			⚑ 1 needs you · alt+[ agents`, "git commit --allow-empty -m \"fix: \\\"인용\\\" 처리\n\n둘째 줄 C:\\\\work\" && echo 'install'"},
+func TestAgyStores(t *testing.T) {
+	app := filepath.Join(string(filepath.Separator)+"home", "u", ".gemini", "antigravity-cli")
+	at := func(p ...string) string { return filepath.Join(append([]string{app}, p...)...) }
+	for _, c := range []struct{ tpath, steps, all, id string }{
+		{at("brain", "c-1", ".system_generated", "logs", "transcript_full.jsonl"), at("conversations", "c-1.db"), at("conversation_summaries.db"), "c-1"},
+		{at("brain", "c-1", ".system_generated", "logs", "transcript.jsonl"), at("conversations", "c-1.db"), at("conversation_summaries.db"), "c-1"},
+		{at("elsewhere", "c-1", ".system_generated", "logs", "transcript_full.jsonl"), "", "", ""},
+		{filepath.Join(string(filepath.Separator)+"x", "t.jsonl"), "", "", ""},
+		{"t.jsonl", "", "", ""},
+		{"", "", "", ""},
+	} {
+		steps, all, id := agyStores(c.tpath)
+		if steps != c.steps || all != c.all || id != c.id {
+			t.Errorf("%q: %q %q %q", c.tpath, steps, all, id)
+		}
+	}
 }
 
-func TestAgyStrip(t *testing.T) {
-	for k, x := range agyStrips {
-		a := agyScreen(x.screen)
-		if !a.ok || !a.open || !a.sub || agyKey(a.what) != agyKey(x.cmd) {
-			t.Errorf("%d: %+v, want %q", k, a, noBlanks(x.cmd))
+// Which window is in front, as it was measured (1.6.5): steps that wait, when each asked, and what was answered before.
+func TestAgyFirst(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		asks []agyAsk
+		want int64
+	}{
+		{"none", nil, 0},
+		{"answered", []agyAsk{{6, 10, 20}}, 0},
+		{"one", []agyAsk{{6, 10, 0}}, 6},
+		{"the first that asked", []agyAsk{{11, 957, 0}, {12, 956, 0}}, 12},
+		{"the first that asked, a lower one", []agyAsk{{21, 42, 0}, {22, 618, 0}}, 21},
+		{"after an answer the lowest", []agyAsk{{6, 10, 50}, {7, 13, 0}, {8, 11, 0}, {9, 14, 0}}, 7},
+		{"after an answer one that asked since", []agyAsk{{6, 10, 50}, {7, 63, 0}, {8, 61, 0}}, 8},
+		{"after an answer one that waited, before one that asked since", []agyAsk{{6, 10, 50}, {7, 63, 0}, {8, 11, 0}}, 8},
+		{"a call that asks again", []agyAsk{{6, 10, 50}, {6, 70, 0}, {7, 12, 0}}, 7},
+		{"no times", []agyAsk{{9, 0, 0}, {8, 0, 0}}, 8},
+	} {
+		front, ok := agyFirst(c.asks)
+		if front.step != c.want || ok != (c.want != 0) {
+			t.Errorf("%s: %d %v", c.name, front.step, ok)
 		}
-		for _, other := range []string{"npm install left-pad", "--save-dev", x.cmd + " && reboot"} {
-			if agyKey(a.what) == agyKey(other) {
-				t.Errorf("%d is taken for %q", k, other)
+	}
+}
+
+func TestAgyAsks(t *testing.T) {
+	part := func(f byte, b string) string { return string([]byte{f<<3 | 2, byte(len(b))}) + b }
+	state := func(status byte, s, ns string) string {
+		return part(1, string([]byte{8, status})+part(2, "\x08"+s+"\x10"+ns))
+	}
+	// (Measured: to come, at work, waits.)
+	real := "\xd2\x01\x36" + "\n\x10\x08\x01\x12\x0c\x08\xa2\xaf\xd2\xd9\x06\x10\xf0\xda\xf1\x87\x02" + "\n\x10\x08\x02\x12\x0c\x08\xa2\xaf\xd2\xd9\x06\x10\xe0\x9f\xbe\x88\x02" +
+		"\n\x10\x08\x09\x12\x0c\x08\xa2\xaf\xd2\xd9\x06\x10\xd0\x89\x84\xa3\x02"
+	all := func(states string) string {
+		return "\x08\x01\x0d1234" + "\xd2\x01" + string([]byte{byte(len(states))}) + states + "\xa2\x02\x01x"
+	}
+	for _, c := range []struct {
+		name, meta string
+		status     int64
+		want       []agyAsk
+	}{
+		{"measured", real, agyWaits, []agyAsk{{3, 1798608802*1e9 + 610338000, 0}}},
+		{"asked twice", all(state(2, "\x01", "\x05") + state(9, "\x02", "\x06") + state(2, "\x03", "\x07") + state(9, "\x04", "\x08")), agyWaits,
+			[]agyAsk{{3, 2e9 + 6, 3e9 + 7}, {3, 4e9 + 8, 0}}},
+		{"answered", all(state(9, "\x02", "\x06") + state(3, "\x03", "\x07")), agyDone, []agyAsk{{3, 2e9 + 6, 3e9 + 7}}},
+		{"never asked", all(state(2, "\x01", "\x05")), agyDone, nil},
+		{"no times", "", agyWaits, []agyAsk{{3, 0, 0}}},
+		{"not a message", "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff", agyWaits, []agyAsk{{3, 0, 0}}},
+		{"cut", real[:20], agyWaits, []agyAsk{{3, 0, 0}}},
+	} {
+		if got := agyAsks(3, c.status, c.meta); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// A window is told within a quarter of a second, and one that stands all night costs a look a second.
+func TestAgyPace(t *testing.T) {
+	var looks int
+	for age := time.Duration(0); age < time.Hour; age += agyPace(age) {
+		looks++
+		if d := agyPace(age); d > time.Second || age < 30*time.Second && d > 250*time.Millisecond {
+			t.Fatalf("%s after %s", d, age)
+		}
+	}
+	if looks > 3800 {
+		t.Errorf("%d looks an hour", looks)
+	}
+}
+
+// What a session does now, for an app that connects in the middle of it: by the store, whatever the hooks heard.
+func TestAgyDoing(t *testing.T) {
+	py := "python3"
+	if sys.Windows {
+		py = "python"
+	}
+	if _, err := exec.LookPath(py); err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal(err)
+		}
+		t.Skip("no Python")
+	}
+	for _, c := range []struct {
+		name, store, heard string
+		ago                int64
+		asks               bool
+		want               string
+	}{
+		{"a refused call ended its turn, and no hook told", "IDLE", "running", 50, false, "idle"},
+		{"its turn goes on", "RUNNING", "running", 50, false, "running+50"},
+		{"its turn has just begun, and the store is late", "IDLE", "running", 1, false, "running+1"},
+		{"it rests", "IDLE", "idle", 50, false, "idle+50"},
+		{"a sub-agent of one that rests asks", "IDLE", "idle", 50, true, "waiting+60"},
+		{"it asks", "RUNNING", "running", 50, true, "waiting+60"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := seatRun(t)
+			seatProcs(t, func(int) string { return "antigravity" }, func() int { return 0 })
+			h.Agent, h.AwSid, h.AwWho, h.Links = "agy", "s1", "m", nil
+			app := t.TempDir()
+			f := filepath.Join(app, "brain", "s1", ".system_generated", "logs", "transcript_full.jsonl")
+			putFile(t, f, "")
+			if out, err := exec.Command(py, "-I", "-c", "import sqlite3, sys\nc = sqlite3.connect(sys.argv[1])\n"+
+				"c.execute('create table conversation_summaries (conversation_id text, status text, primary key (conversation_id))')\n"+
+				"c.execute('insert into conversation_summaries values (?, ?)', ('s1', 'CASCADE_RUN_STATUS_' + sys.argv[2]))\nc.commit()",
+				filepath.Join(app, "conversation_summaries.db"), c.store).CombinedOutput(); err != nil {
+				t.Fatalf("%v %s", err, out)
 			}
-		}
-	}
-	// Answered: the strip is gone. The session's own window has none.
-	if a := agyScreen(strings.Replace(agyStrips[0].screen, "⚑ 1 needs you", "", 1)); a.open {
-		t.Errorf("no window: %+v", a)
-	}
-	if a := agyScreen("╭────╮\n│ Command │\n│ npm test │\n│ › 1. Yes │\n╰────╯\n esc to cancel   ⚑ 1 needs you\n"); !a.open || a.sub {
-		t.Errorf("the session's own: %+v", a)
+			if c.asks {
+				h.Tool = "run_command"
+				h.ask(byForm, "agy_perm")
+				h.wait("permission", "shared")
+				fs, _ := filepath.Glob(h.run("aw.agy.s1.m.*"))
+				if len(fs) != 1 {
+					t.Fatalf("%d records of the request", len(fs))
+				}
+				at := time.Unix(h.Now-60, 0)
+				_ = os.Chtimes(fs[0], at, at)
+			}
+			putFile(t, h.doingFile("s1"), c.heard+" "+itoa(h.Now-c.ago)+"\n")
+			putFile(t, filepath.Join(h.StDir, "sessions", "antigravity", "s1.json"), `{"v":1,"sid":"s1","tpath":"`+jsonx.Esc(f)+`"}`)
+			h.App, h.Al.Sid = "", ""
+			putSeat(h, seat{agent: "antigravity", sid: "s1", pid: 7, seen: h.Now, began: "terminal", marker: "-"})
+			if got, want := strings.Join(h.live(), ", "), "antigravity s1 "+c.want+" terminal -"; got != want {
+				t.Errorf("%q, want %q", got, want)
+			}
+		})
 	}
 }

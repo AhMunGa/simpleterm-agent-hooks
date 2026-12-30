@@ -32,6 +32,7 @@ import shutil
 import socketserver
 import signal
 import socket
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -3736,6 +3737,63 @@ def agy_input(tool="run_command", args=None, extra=None):
     return json.dumps(j)
 
 
+class AgyStore:
+    """What Antigravity CLI 1.6.5 keeps of its conversations while it goes on: a row for each step, with its status, in the database
+    of the conversation, and one for each conversation, with what it does, in another. Held open and written as agy does it."""
+    TO_COME, WORKS, DONE, INVALID, CANCELED, FAILED, WORDS, WAITS = 1, 2, 3, 4, 6, 7, 8, 9
+
+    def __init__(self, root):
+        self.root = Path(root) / "antigravity-cli"
+        self.dbs, self.states = {}, {}
+        (self.root / "conversations").mkdir(parents=True, exist_ok=True)
+        self.all = self._open(self.root / "conversation_summaries.db",
+                              "create table if not exists `conversation_summaries` (`conversation_id` text,`title` text NOT NULL DEFAULT \"\","
+                              "`status` text NOT NULL DEFAULT \"\",`has_waiting_steps` numeric NOT NULL DEFAULT false,PRIMARY KEY (`conversation_id`))")
+
+    @staticmethod
+    def _open(path, table):
+        c = sqlite3.connect(str(path), isolation_level=None)
+        c.execute("pragma journal_mode=wal")
+        c.execute(table)
+        return c
+
+    def record(self, conv):
+        """The path its hooks name: transcriptPath."""
+        f = self.root / "brain" / conv / ".system_generated" / "logs" / "transcript_full.jsonl"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.touch()
+        return str(f)
+
+    def step(self, conv, idx, status):
+        if conv not in self.dbs:
+            self.record(conv)
+            self.dbs[conv] = self._open(self.root / "conversations" / (conv + ".db"),
+                                        "create table if not exists `steps` (`idx` integer,`step_type` integer NOT NULL DEFAULT 0,"
+                                        "`status` integer NOT NULL DEFAULT 0,`metadata` blob,`step_payload` blob,PRIMARY KEY (`idx`))")
+        # When each of its states began, as agy keeps it: metadata field 26, a list (1) of a status (1) and a time (2).
+        def num(n):
+            out = b""
+            while n > 127:
+                out, n = out + bytes([n & 127 | 128]), n >> 7
+            return out + bytes([n])
+
+        def part(field, b):
+            return num(field << 3 | 2) + num(len(b)) + b
+        at = time.time_ns()
+        was = self.states.setdefault((conv, idx), [])
+        was.append(part(1, b"\x08" + num(status) + part(2, b"\x08" + num(at // 10**9) + b"\x10" + num(at % 10**9))))
+        self.dbs[conv].execute("insert or replace into steps values (?, 21, ?, ?, zeroblob(9000))", (idx, status, part(1, b"\x08\x01") + part(26, b"".join(was))))
+
+    def works(self, conv, goes=True):
+        self.all.execute("insert or replace into conversation_summaries values (?, 't', ?, 0)",
+                         (conv, "CASCADE_RUN_STATUS_" + ("RUNNING" if goes else "IDLE")))
+
+    def close(self):
+        for c in list(self.dbs.values()) + [self.all]:
+            c.close()
+        self.dbs = {}
+
+
 def agy_stop(**kw):
     j = {"conversationId": "conv-1", "workspacePaths": ["/w/agyproj"], "transcriptPath": "/x/t.jsonl", "modelName": "m",
          "executionNum": 2, "terminationReason": "NO_TOOL_CALL", "fullyIdle": True}
@@ -7073,7 +7131,7 @@ PW_FAKE = r"""#!/bin/sh
 # screens/last); FAIL exits 1, EMPTY prints nothing, HANG never answers and,
 # like a tmux server, another process keeps its stdout open. Every read's arguments go to args.
 d=${0%/*}
-case " $* " in *" capture-pane "* | *" pane read "* | *" list-panes "*) ;; *) exit 1 ;; esac
+case " $* " in *" capture-pane "* | *" pane read "* | *" list-panes "* | *pane_pb_state*) ;; *) exit 1 ;; esac
 printf '%s\n' "$*" >>"$d/args"
 n=$(cat "$d/n" 2>/dev/null)
 n=$((${n:-0} + 1))
@@ -7097,149 +7155,192 @@ PW_NEAR = [
 ]
 
 
-AGY_WINDOW = ("● Bash(npm test)\n\n╭──────────────────────────────────────╮\n│ Command                              │\n│   npm test                           │\n"
-              "│ Do you want to run it?               │\n│ › 1. Yes                             │\n│   2. No                              │\n"
-              "╰──────────────────────────────────────╯\n esc to cancel                    ⚑ 1 needs you\n")
-# A sub-agent's: a strip above the input, in the session's own pane (1.6.3).
-AGY_STRIP = ("● Bash(npm test)\n\n  Running…\n\n ┃ self: Codebase Researcher needs approval for\n ┃ Bash\n ┃ ──────────────\n ┃\n ┃ %s\n ┃\n ┃ ctrl+k approve · alt+j manage\n"
-             "> \n ? for shortcuts                    ⚑ 1 needs you\n")
-AGY_WORK = "● Bash(npm test)\n\n  Running…\n\n> \n esc to cancel\n"
-
-
 def t_agy_window(s):
-    """SimpleTerm if/hook-events#agy-window: agy's PreToolUse runs before it is known whether agy asks. In a tmux,
-    herdr or Zellij pane the hook looks at its own pane from the call on: a window is one question a phone can only show, ended
-    when it closed; a call agy allows by itself, or a window quoted above the input, is nothing."""
-    chain = {100: {"ppid": 90, "comm": "sh"}, 90: {"ppid": 80, "comm": "agy", "args": "agy"},
-             80: {"ppid": 70, "comm": "-zsh"}, 70: {"ppid": 1, "comm": "tmux", "args": "tmux new -s w"}}
-    tm_env = {"TMUX": str(s.tmp / "tmux-sock") + ",4242,0", "TMUX_PANE": "%5"}
+    """SimpleTerm if/hook-events#agy-window: agy's PreToolUse runs before it is known whether agy asks, and no hook tells that it does. Its own
+    store does: the hook goes with each call by the status of its step. A step that waits is one question a phone can only show, ended when it
+    waits no more; a call agy allows by itself is nothing. The same with no multiplexer, and nothing of the screen is asked for."""
+    W = AgyStore
+    store = AgyStore(s.tmp / "agy-win")
 
-    def call(name, screens, last, sid, args=None, tool="run_command", first="2", idx=3, every="0.2", root=None):
-        top, root = root or sid, s.tmp / "aw" / name
-        if not root.exists():
-            tab_bin(root, procs=chain)
-            write(root / "tmux", PW_FAKE).chmod(0o755)
-            for k, scr in enumerate(screens, 1):
-                write(root / "screens" / str(k), scr)
-            write(root / "screens" / "last", last)
-        env = dict(tm_env, SIMPLETERM_HOOK_TEST="1", SIMPLETERM_HOOK_TEST_IDBIN=str(root), SIMPLETERM_HOOK_TEST_IDPPID="100",
-                   SIMPLETERM_HOOK_TEST_PW_EVERY=every, SIMPLETERM_HOOK_TEST_PW_FIRST=first)
-        return s.run("agy", agy_input(tool, args, {"conversationId": sid, "rootConversationId": top, "stepIdx": idx}), env, args=("PreToolUse",))
+    def call(sid, idx, cmd="npm test", tool="run_command", args=None, root=None, **env):
+        return s.run("agy", agy_input(tool, args or {"CommandLine": cmd}, {"conversationId": sid, "rootConversationId": root or sid, "stepIdx": idx,
+                                                                           "transcriptPath": store.record(sid)}),
+                     dict({"SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_PW_EVERY": "0.1"}, **env), args=("PreToolUse",))
 
-    def setup():
-        s.setup([(LINK_A, {"push": "sent"})])
+    def setup(**kw):
+        s.setup([(LINK_A, dict({"push": "sent"}, **kw))])
+
+    def cmds():
+        return [((r.get("plain_json") or {}).get("req") or {}).get("ask", {}).get("cmd") for r in ingests(s, "question") if not held(r)]
 
     def ends():
         return [((r.get("plain_json") or {}).get("res") or {}).get("out") for r in ingests(s, "resolved")]
 
-    setup()
-    rc, out, err, el = call("open", [AGY_WORK, AGY_WINDOW, AGY_WINDOW], AGY_WORK, "aw-1")
-    s.check("agy window: the hook answers at once, agy decides", out.strip() == '{"decision":"allow"}' and el < 3, "%s %.2fs" % (out, el))
-    rec = wait_for(lambda: ingests(s, "question"), 20)
-    wait_for(ends, 20)
-    s.settle("the look at agy's window")
-    p = rec[0].get("plain_json") or {} if rec else {}
-    req = p.get("req") or {}
-    s.check("agy window: one question that names the command, answered in the terminal alone",
-            len(ingests(s, "question")) == 1 and req.get("win") == "shell" and (req.get("ask") or {}).get("cmd") == "npm test"
-            and req.get("wait") == "none" and "nonce" not in p and p.get("pane") == "%5", str(p)[:400])
-    s.check("agy window: its end once it closed", ends() == ["terminal"], str(ends()))
-    s.check("agy window: the screen never reaches the log", "npm test" not in s.log_text(), s.log_text()[-300:])
+    try:
+        setup()
+        store.step("aw-1", 3, W.WORKS)
+        rc, out, err, el = call("aw-1", 3)
+        s.check("agy window: the hook answers at once, agy decides", out.strip() == '{"decision":"allow"}' and el < 3, "%s %.2fs" % (out, el))
+        store.step("aw-1", 3, W.WAITS)
+        rec = wait_for(lambda: ingests(s, "question"), 20)
+        p = rec[0].get("plain_json") or {} if rec else {}
+        req = p.get("req") or {}
+        s.check("agy window: one question that names the command, answered in the terminal alone, in a tab without a multiplexer",
+                len(ingests(s, "question")) == 1 and req.get("win") == "shell" and (req.get("ask") or {}).get("cmd") == "npm test"
+                and req.get("wait") == "none" and "nonce" not in p and not p.get("mux"), str(p)[:400])
+        time.sleep(1)
+        s.check("agy window: it stands for as long as the step waits", not ends(), str(ends()))
+        store.step("aw-1", 3, W.WORKS)
+        wait_for(ends, 20)
+        store.step("aw-1", 3, W.DONE)
+        s.settle("the look at agy's step")
+        s.check("agy window: its end once it was answered", ends() == ["terminal"], str(ends()))
+        s.check("agy window: its command never reaches the log", "npm test" not in s.log_text(), s.log_text()[-300:])
 
-    setup()
-    call("allowed", [], AGY_WORK, "aw-2")
-    s.settle("the look at a call agy allowed")
-    s.check("agy window: a call agy allows by itself is nothing", not ingests(s), str(ingests(s))[:200])
+        for name, states in (("a call agy allows by itself", (W.WORKS, W.DONE)), ("a call that fails", (W.WORKS, W.FAILED)),
+                             ("a call the tool does not take", (W.INVALID,)), ("a call that was cancelled", (W.CANCELED,))):
+            setup()
+            for st in states:
+                store.step("aw-2", 4, st)
+                call("aw-2", 4)
+                time.sleep(0.3)
+            s.settle("the look at " + name)
+            s.check("agy window: %s is nothing" % name, not ingests(s), str(ingests(s))[:200])
 
-    setup()
-    call("quoted", [], AGY_WINDOW + "\n  That is the window.\n\n> \n  ? for shortcuts\n", "aw-3")
-    s.settle("the look at a quoted window")
-    s.check("agy window: one quoted in the conversation is nothing", not ingests(s), str(ingests(s))[:200])
+        # The calls of one answer run side by side, and their hooks come in any order (1.6.5): each window is its own call's.
+        setup()
+        for idx in (10, 11, 12):
+            store.step("aw-3", idx, W.WORKS)
+        for idx, cmd in ((11, "rm -rf dist"), (12, "npm test"), (10, "ls")):
+            call("aw-3", idx, cmd)
+        store.step("aw-3", 12, W.WAITS)
+        store.step("aw-3", 11, W.WAITS)
+        store.step("aw-3", 10, W.DONE)
+        wait_for(cmds, 20)
+        time.sleep(1)
+        s.check("agy window: of the two that wait the one in front is told, which asked first", cmds() == ["npm test"] and not ends(), "%s %s" % (cmds(), ends()))
+        store.step("aw-3", 12, W.DONE)
+        wait_for(lambda: len(cmds()) == 2 and ends(), 20)  # (two processes tell them, in either order)
+        s.check("agy window: the other comes to the front as it is answered", cmds() == ["npm test", "rm -rf dist"] and ends() == ["terminal"], "%s %s" % (cmds(), ends()))
+        store.step("aw-3", 11, W.DONE)
+        wait_for(lambda: len(ends()) == 2, 20)
+        s.settle("the looks at three calls")
+        s.check("agy window: both have their end", ends() == ["terminal"] * 2, str(ends()))
+        # Of several behind the one that is answered the first call comes next, whichever of them asked first.
+        setup()
+        for idx in (20, 21, 22):
+            store.step("aw-7", idx, W.WORKS)
+        for idx in (22, 21, 20):
+            store.step("aw-7", idx, W.WAITS)
+        for idx in (20, 21, 22):
+            call("aw-7", idx, "make %d" % idx)
+        for n, idx in enumerate((22, 20, 21), 1):
+            wait_for(lambda: len(cmds()) == n, 20)
+            store.step("aw-7", idx, W.DONE)
+        wait_for(lambda: len(ends()) == 3, 20)
+        s.settle("the looks at three windows")
+        s.check("agy window: three windows, one after the other, each the one in front", cmds() == ["make 22", "make 20", "make 21"] and ends() == ["terminal"] * 3,
+                "%s %s" % (cmds(), ends()))
 
-    setup()
-    call("next", [AGY_WORK] * 5, AGY_WINDOW, "aw-4", first="30")
-    s.run("agy", json.dumps({"conversationId": "aw-4", "workspacePaths": ["/w/agyproj"], "invocationNum": 1}), args=("PreInvocation",))
-    s.settle("the look after the next model call")
-    s.check("agy window: the next model call ends the look", not ingests(s, "question"), str(ingests(s))[:200])
+        # One call may ask more than once (a file outside the workspace, then the command).
+        setup()
+        for st in (W.WAITS, W.WORKS, W.WAITS, W.DONE):
+            had = len(cmds())
+            store.step("aw-4", 5, st)
+            if st == W.WAITS and not had:
+                call("aw-4", 5)
+            wait_for(lambda: len(cmds()) > had if st == W.WAITS else len(ends()) == had, 20)
+        s.settle("the look at a call that asks twice")
+        s.check("agy window: a call that asks twice is told twice", len(cmds()) == 2 and ends() == ["terminal"] * 2, "%s %s" % (cmds(), ends()))
 
-    # Two calls of one answer run one after the other: the first was allowed, the window is the second's.
-    def cmds():
-        return [((r.get("plain_json") or {}).get("req") or {}).get("ask", {}).get("cmd") for r in ingests(s, "question")]
+        # The hook that comes next says that the calls before it are over, also where what went with one was killed.
+        setup()
+        store.step("aw-5", 6, W.WAITS)
+        call("aw-5", 6)
+        wait_for(cmds, 20)
+        s.run("agy", json.dumps({"conversationId": "aw-5", "workspacePaths": ["/w/agyproj"], "invocationNum": 1}), args=("PreInvocation",))
+        s.settle("the look after the next model call")
+        s.check("agy window: the next model call ends it", len(cmds()) == 1 and ends() == ["terminal"], "%s %s" % (cmds(), ends()))
 
-    setup()
-    call("two", [AGY_WINDOW] * 6, AGY_WORK, "aw-5", {"CommandLine": "ls"}, idx=4, every="1")
-    call("two", [], AGY_WORK, "aw-5", {"CommandLine": "npm test"}, idx=5, every="1")
-    s.settle("the looks of two calls")
-    s.check("agy window: of two calls the last one's is told", cmds() == ["npm test"], str(cmds()))
+        # Any tool may ask.
+        setup()
+        store.step("aw-6", 7, W.WAITS)
+        call("aw-6", 7, tool="run_workflow", args={"Name": "deploy"})
+        wait_for(lambda: ingests(s, "question"), 20)
+        store.step("aw-6", 7, W.DONE)
+        s.settle("the look at a workflow")
+        got = [((r.get("plain_json") or {}).get("req") or {}).get("win") for r in ingests(s, "question")]
+        s.check("agy window: a tool that is not known asks too", got == ["other"] and ends() == ["terminal"], "%s %s" % (got, ends()))
 
-    # Both ask: the second's hook ends the first's question, though a window is open all the time.
-    setup()
-    call("both", [], AGY_WINDOW, "aw-6", {"CommandLine": "rm -rf dist"}, idx=4)
-    wait_for(lambda: len(cmds()) == 1, 20)
-    call("both", [], AGY_WINDOW, "aw-6", {"CommandLine": "npm test"}, idx=5)
-    wait_for(lambda: len(cmds()) == 2, 20)
-    s.check("agy window: the next call ends the question before it", cmds() == ["rm -rf dist", "npm test"] and ends() == ["terminal"],
-            "%s %s" % (cmds(), ends()))
-    s.run("agy", json.dumps({"conversationId": "aw-6", "workspacePaths": ["/w/agyproj"], "invocationNum": 1}), args=("PreInvocation",))
-    s.settle("the look at the second call's window")
-    s.check("agy window: the next model call ends the last one", ends() == ["terminal", "terminal"], str(ends()))
+        # A sub-agent's call: told as its session's, whose own turn end, which comes meanwhile, does not take the look away.
+        # A sub-agent raises no alert: the app's tunnel alone gets it.
+        setup(kind="tunnel")
+        store.step("aw-8-sub", 2, W.WAITS)
+        call("aw-8-sub", 2, root="aw-8")
+        s.run("agy", json.dumps({"conversationId": "aw-8", "rootConversationId": "aw-8", "workspacePaths": ["/w/agyproj"], "fullyIdle": False,
+                                 "terminationReason": "NO_TOOL_CALL", "error": ""}), args=("Stop",))
+        wait_for(lambda: len(cmds()) == 1, 20)
+        store.step("aw-8-sub", 2, W.DONE)
+        wait_for(lambda: len(ends()) == 2, 20)
+        s.settle("the look at a sub-agent's step")
+        asked = [r.get("plain_json") or {} for r in ingests(s, "question") if not held(r)]
+        s.check("agy window: a sub-agent's is its session's, with who asks, and has its end",
+                [(a.get("sid"), (a.get("sub") or {}).get("id"), a["req"]["ask"].get("cmd")) for a in asked] == [("aw-8", "aw-8-sub", "npm test")]
+                and ends() == ["terminal"] * 2, "%s %s" % (str(asked)[:400], ends()))
+    finally:
+        store.close()
 
-    # A sub-agent's call (1.6.3 names its session): told as its session's, and the session's own turn end, which comes
-    # while the window stands, does not take the look away. A sub-agent raises no alert: the app's tunnel alone gets it.
-    s.setup([(LINK_A, {"push": "sent", "kind": "tunnel"})])
-    call("helper", [AGY_WORK] * 3 + [AGY_STRIP % "npm\n┃ test"] * 6, AGY_WORK, "aw-8-sub", root="aw-8")
-    s.run("agy", json.dumps({"conversationId": "aw-8", "rootConversationId": "aw-8", "workspacePaths": ["/w/agyproj"], "fullyIdle": False,
-                             "terminationReason": "NO_TOOL_CALL", "error": ""}), args=("Stop",))
-    wait_for(ends, 30)
-    s.settle("the look at a sub-agent's window")
-    asked = [r.get("plain_json") or {} for r in ingests(s, "question") if not held(r)]
-    s.check("agy window: a sub-agent's is its session's, with who asks, and has its end",
-            [(a.get("sid"), (a.get("sub") or {}).get("id"), a["req"]["ask"].get("cmd")) for a in asked] == [("aw-8", "aw-8-sub", "npm test")]
-            and ends() == ["terminal"] * 2, "%s %s" % (str(asked)[:400], ends()))
 
-    # Zellij prints where the user has scrolled to, but keeps what agy says of itself (OSC 7501).
+def t_agy_place(s):
+    """Where agy's store cannot be read, what agy told the multiplexer of itself is asked for (tmux 3.7 and later: its progress; Zellij: its
+    state): one call's window where no other call is open, for it names none. herdr 0.9.5 and a plain tab keep nothing of it."""
+    tmux = {100: {"ppid": 90, "comm": "sh"}, 90: {"ppid": 80, "comm": "agy", "args": "agy"},
+            80: {"ppid": 70, "comm": "-zsh"}, 70: {"ppid": 1, "comm": "tmux", "args": "tmux new -s w"}}
+    zellij = merged(tmux, {70: {"ppid": 1, "comm": "zellij", "args": "zellij --server /tmp/z/w"}})
+    herdr = merged(tmux, {70: {"ppid": 1, "comm": "herdr", "args": "herdr server"}})
+    tm_env = {"TMUX": str(s.tmp / "tmux-sock") + ",4242,0", "TMUX_PANE": "%5"}
+    zj_env = {"ZELLIJ": "0", "ZELLIJ_PANE_ID": "5"}
+
     def panes(state, msg="Approve RunCommand: npm test"):
         said = [{"id": "sub", "app": "antigravity", "state": "Blocked"}, {"id": None, "app": "antigravity", "state": state, "kind": "Permission", "msg": msg}]
         return json.dumps([{"id": 5, "is_plugin": True, "program_status": []}, {"id": 4, "is_plugin": False, "program_status": said[1:]},
                            {"id": 5, "is_plugin": False, "program_status": said}])
 
-    setup()
-    root = s.tmp / "aw" / "zellij"
-    tab_bin(root, procs=merged(chain, {70: {"ppid": 1, "comm": "zellij", "args": "zellij --server /tmp/z/w"}}))
-    write(root / "zellij", PW_FAKE).chmod(0o755)
-    for k, scr in enumerate([panes("Working"), panes("Blocked"), panes("Blocked")], 1):
-        write(root / "screens" / str(k), scr)
-    write(root / "screens" / "last", panes("Working"))
-    s.run("agy", agy_input("run_command", None, {"conversationId": "aw-8", "stepIdx": 3}),
-          {"ZELLIJ": "0", "ZELLIJ_PANE_ID": "5", "SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_IDBIN": str(root), "SIMPLETERM_HOOK_TEST_IDPPID": "100",
-           "SIMPLETERM_HOOK_TEST_PW_EVERY": "0.2", "SIMPLETERM_HOOK_TEST_PW_FIRST": "2"}, args=("PreToolUse",))
-    wait_for(ends, 20)
-    s.settle("the look at agy's window in Zellij")
-    p = (ingests(s, "question") or [{}])[0].get("plain_json") or {}
-    s.check("agy window: in Zellij by what agy told it", p.get("mux") == "zellij" and p.get("pane") == "terminal_5" and ends() == ["terminal"],
-            "%s %s" % (str(p)[:300], ends()))
-    # A sub-agent's window is none of the session's own call there either (1.6.3: "Approve subagent action").
-    for top, sid, want in (("aw-9", "aw-9", []), ("aw-9", "aw-9-sub", ["aw-9-sub"])):
-        s.setup([(LINK_A, {"push": "sent", "kind": "tunnel"})])
-        write(root / "screens" / "last", panes("Blocked", "Approve subagent action"))
-        for k in (1, 2, 3):
-            write(root / "screens" / str(k), panes("Blocked", "Approve subagent action"))
-        s.run("agy", agy_input("run_command", None, {"conversationId": sid, "rootConversationId": top, "stepIdx": 3}),
-              {"ZELLIJ": "0", "ZELLIJ_PANE_ID": "5", "SIMPLETERM_HOOK_TEST": "1", "SIMPLETERM_HOOK_TEST_IDBIN": str(root), "SIMPLETERM_HOOK_TEST_IDPPID": "100",
-               "SIMPLETERM_HOOK_TEST_PW_EVERY": "0.2", "SIMPLETERM_HOOK_TEST_PW_FIRST": "2"}, args=("PreToolUse",))
-        wait_for(lambda: [r for r in ingests(s, "question") if not held(r)], 6 if want else 3)
-        got = [((r.get("plain_json") or {}).get("sub") or {}).get("id") for r in ingests(s, "question") if not held(r)]
-        write(root / "screens" / "last", panes("Working"))
-        s.run("agy", json.dumps({"conversationId": sid, "rootConversationId": top, "workspacePaths": ["/w/agyproj"], "fullyIdle": True,
-                                 "terminationReason": "NO_TOOL_CALL", "error": ""}), args=("Stop",))
-        s.settle("the look in Zellij at a sub-agent's window")
-        s.check("agy window: in Zellij a sub-agent's is %s" % ("its own" if want else "not the session's call's"), got == want, str(got))
+    def ends():
+        return [((r.get("plain_json") or {}).get("res") or {}).get("out") for r in ingests(s, "resolved")]
 
-    setup()
-    call("closed", [AGY_WINDOW, AGY_WINDOW], "FAIL", "aw-7")
-    wait_for(ends, 20)
-    s.settle("the look at a pane that closed")
-    s.check("agy window: its pane closed with it", len(cmds()) == 1 and ends() == ["gone"], "%s %s" % (cmds(), ends()))
+    def case(name, chain, tool, env, says, last, idx=(3,), sid="ap-1", root=None, tunnel=False, want=1):
+        s.setup([(LINK_A, {"push": "sent", **({"kind": "tunnel"} if tunnel else {})})])
+        at = s.tmp / "ap" / name.replace(" ", "-")
+        tab_bin(at, procs=chain)
+        write(at / tool, PW_FAKE).chmod(0o755)
+        for k, scr in enumerate(says, 1):
+            write(at / "screens" / str(k), scr)
+        write(at / "screens" / "last", last)
+        for i in idx:
+            s.run("agy", agy_input("run_command", None, {"conversationId": sid, "rootConversationId": root or sid, "stepIdx": i}),
+                  dict(env, SIMPLETERM_HOOK_TEST="1", SIMPLETERM_HOOK_TEST_IDBIN=str(at), SIMPLETERM_HOOK_TEST_IDPPID="100",
+                       SIMPLETERM_HOOK_TEST_PW_EVERY="0.2", SIMPLETERM_HOOK_TEST_PW_FIRST="4"), args=("PreToolUse",))
+        if want:
+            wait_for(ends, 25)
+        s.settle("the look at " + name)
+        got = [r.get("plain_json") or {} for r in ingests(s, "question") if not held(r)]
+        s.check("agy place: " + name, len(got) == want and (not want or set(ends()) == {"terminal"}), "%s %s %s" % (str(got)[:300], ends(), s.log_text()[-300:]))
+        return got, (at / "args").read_text() if (at / "args").exists() else ""
+
+    got, args = case("tmux tells by the progress", tmux, "tmux", tm_env, ["hidden\n", "paused\n", "paused\n"], "hidden\n")
+    s.check("agy place: tmux is asked for that alone, never for the screen", "pane_pb_state" in args and "capture-pane" not in args
+            and got and got[0].get("pane") == "%5", args[:200])
+    case("an older tmux tells nothing", tmux, "tmux", tm_env, [], "\n", want=0)
+    case("two calls are open and nothing says whose it is", tmux, "tmux", tm_env, [], "paused\n", idx=(3, 4), want=0)
+    got, args = case("Zellij tells by the state", zellij, "zellij", zj_env, [panes("Working"), panes("Blocked"), panes("Blocked")], panes("Working"))
+    s.check("agy place: Zellij's pane is named", bool(got) and got[0].get("mux") == "zellij" and got[0].get("pane") == "terminal_5", str(got)[:300])
+    # 1.6.3: "Approve subagent action".
+    sub = panes("Blocked", "Approve subagent action")
+    case("a sub-agent's window is not the session's call", zellij, "zellij", zj_env, [], sub, want=0)
+    case("a sub-agent's window is its own call's", zellij, "zellij", zj_env, [sub, sub, sub], panes("Working"), sid="ap-1-sub", root="ap-1", tunnel=True)
+    got, args = case("herdr is not asked", herdr, "herdr", {"HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p2"}, [], "⚑ 1 needs you\n", want=0)
+    s.check("agy place: ... not for its screen either", not args, args[:200])
 
 
 def t_plan_watch(s):
@@ -9334,36 +9435,34 @@ class SubOpenCode(SubAgent):
 
 
 class SubAgy(SubAgent):
-    """Antigravity CLI 1.6.3: a hook before every call, none for a window: the pane shows it, a sub-agent's as a strip with its command."""
+    """Antigravity CLI 1.6.5: a hook before every call, none for a window. Its store tells, for each conversation of its own, which step waits."""
     name = "agy"
     subs = ("sa-sub", "sa-sub2")
-    chain = {100: {"ppid": 90, "comm": "sh"}, 90: {"ppid": 80, "comm": "agy", "args": "agy"}, 80: {"ppid": 70, "comm": "-zsh"},
-             70: {"ppid": 1, "comm": "tmux", "args": "tmux new -s w"}}
 
     def begin(self):
-        tab_bin(self.dir, procs=self.chain)
-        write(self.dir / "tmux", PW_FAKE).chmod(0o755)
-        self.shown()
-        self.extra.update(TMUX=str(self.s.tmp / "tmux-sock") + ",4242,0", TMUX_PANE="%5", SIMPLETERM_HOOK_TEST_IDBIN=str(self.dir),
-                          SIMPLETERM_HOOK_TEST_IDPPID="100")
+        self.store = AgyStore(self.dir)
+        self.at = {}
 
-    def shown(self):
-        front = self.open[0] if self.open else ""
-        write(self.dir / "screens" / "last", AGY_WORK if front == "" else AGY_WINDOW if front is None
-              else AGY_STRIP % self.cmd[front].replace("\n", "\n┃ "))
-
-    def call(self, who, cmd):
-        self.hook(agy_input("run_command", {"CommandLine": cmd}, {"conversationId": who or "sa-main", "rootConversationId": "sa-main", "stepIdx": self.n}),
-                  args=("PreToolUse",))
+    def call(self, who, cmd, status):
+        conv = who or "sa-main"
+        self.at[who] = self.n
+        self.store.step(conv, self.n, AgyStore.WORKS)
+        self.hook(agy_input("run_command", {"CommandLine": cmd}, {"conversationId": conv, "rootConversationId": "sa-main", "stepIdx": self.n,
+                                                                  "transcriptPath": self.store.record(conv)}), args=("PreToolUse",))
+        self.store.step(conv, self.n, status)
 
     def asks(self, who, cmd):
-        self.call(who, cmd)
+        self.call(who, cmd, AgyStore.WAITS)
 
     def works(self, who, cmd):
         super().works(who, cmd)
-        self.call(who, cmd)
+        self.call(who, cmd, AgyStore.WORKS)
+
+    def answered(self, who, yes):
+        self.store.step(who or "sa-main", self.at[who], AgyStore.WORKS if yes else AgyStore.FAILED)
 
     def ran(self, who):
+        self.store.step(who or "sa-main", self.at[who], AgyStore.DONE)
         self.hook({"conversationId": who or "sa-main", "rootConversationId": "sa-main", "workspacePaths": ["/w/p"], "invocationNum": 1}, args=("PreInvocation",))
 
     def ends(self, who):
@@ -9377,9 +9476,9 @@ class SubAgy(SubAgent):
         self.hook({"conversationId": "sa-main", "rootConversationId": "sa-main", "workspacePaths": ["/w/p"], "invocationNum": 0, "initialNumSteps": 1,
                    "lastUserInput": "and now?"}, args=("PreInvocation",))
 
-    def kill(self):
-        super().kill()
-        shutil.rmtree(self.dir / "screens")  # (its pane is gone)
+    def quit(self):
+        super().quit()
+        self.store.close()
 
 
 class SubGrok(SubAgent):
@@ -9570,11 +9669,10 @@ def sub_two(a, w, check):
     a.sub(B)
     a.ask(A, "npm ci")
     a.ask(B, "make all")
-    wait_for(lambda: w.asked() and (len(w.told()) >= 2 or a.name == "agy"), 8)
+    wait_for(lambda: w.asked() and len(w.told()) >= 2, 8)
     time.sleep(0.6)
-    # (Antigravity shows one window at a time, and tells of the one behind once it stands.)
-    first, both = ("npm ci", A), sorted([("npm ci", A), ("make all", B)])
-    check("the session alerts once", w.asked() == [SUB_HELD] and (w.told() == [first] if a.name == "agy" else sorted(w.told()) == both))
+    both = sorted([("npm ci", A), ("make all", B)])
+    check("the session alerts once", w.asked() == [SUB_HELD] and sorted(w.told()) == both)
     a.allow(A)
     a.ran(A)
     wait_for(lambda: len(w.ends(w.tctl)) >= 1 and len(w.told()) >= 2, 8)
@@ -10068,6 +10166,24 @@ def t_stop_records(s):
             s.check("stop by the record: %s, a turn that ends ends its watch" % name, wait_for(lambda: not watched(), 10), "")
             s.settle("its sends")
             s.check("stop by the record: %s, that one is done" % name, len(ingests(s, "done", ctl=tctl)) == 1, str(states()))
+        # "No, cancel" in Antigravity CLI leaves a step like one that failed: its store says that the conversation rests.
+        tctl("/_ctl/reset", {})
+        store = AgyStore(s.tmp / "agy-no")
+        try:
+            rec = Path(store.record("stop-n"))
+            add_lines(rec, agy("DONE", "USER_INPUT"))
+            store.works("stop-n", False)  # (it is late with the turn that begins)
+            s.run("agy", json.dumps(dict(ag, conversationId="stop-n", transcriptPath=str(rec))), args=("PreInvocation",))
+            time.sleep(1)
+            store.works("stop-n")
+            add_lines(rec, agy("ERROR"))
+            time.sleep(4)
+            s.check("stop by the store: a step that failed ends no turn", states() == [("running", None)] and watched(), str(states()))
+            store.works("stop-n", False)
+            s.check("stop by the store: a refused call does, once", wait_for(lambda: states() == [("running", None), ("idle", "interrupt")], 20), str(states()))
+            s.check("stop by the store: its watch is over", wait_for(lambda: not watched(), 10), "")
+        finally:
+            store.close()
     finally:
         tun.terminate()
         tun.wait(5)
@@ -15491,7 +15607,7 @@ TESTS = [t_vectors, t_background, t_allow_deny, t_codex_allow, t_invalid_dmac, t
          t_usage_claude, t_usage_window, t_claude_context, t_usage_claude_big, t_usage_claude_huge, t_usage_relay_policy, t_usage_delivery, t_usage_codex, t_notify,
          t_notify_no_tty, t_agy, t_agy_schedule, t_grok, t_opencode_sh, t_auth_end, t_auth_end_state, t_opencode_js, t_opencode_schedule,
          t_opencode_automation, t_opencode_tui, t_opencode_tabs, t_opencode_tab_events,
-         t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_agy_window, t_plan_approved, t_v2_link_waits, t_v2_window, t_v2_not_sent,
+         t_v2_fixtures, t_v2_dext_vector, t_v2_decisions, t_v2_param_keys, t_v2_input_drain, t_v2_usage, t_v2_usage_ask, t_v2_usage_ask_gate, t_v2_usage_ask_refresh, t_usage_ask_refresh_vectors, t_conf_vectors, t_v2_n10, t_v2_link_results, t_relay_wait_ends, t_wait_ends_alert, t_plan_watch, t_agy_window, t_agy_place, t_plan_approved, t_v2_link_waits, t_v2_window, t_v2_not_sent,
          t_v2_state, t_v2_state_turns, t_sub_sessions, t_sub_claude, t_claude_untold, t_card_done, t_card_done_at_once, t_done_waits, t_stop_records, t_sub_codex, t_sub_opencode, t_sub_agy, t_sub_grok, t_sub_copilot, t_v2_sessions, t_v2_mux, t_v2_tab, t_v2_opencode_js, t_copilot, t_copilot_schedules,
          t_v2_versions, t_v2_claude_question_once, t_alerts_vectors, t_alerts_file, t_alerts_relay, t_relay_cost,
          t_ask_remote, t_ask_devices, t_ask_choices, t_ask_timeout, t_ask_signal, t_ask_unreachable, t_ask_args, t_ask_tty,
@@ -15510,7 +15626,7 @@ WIN_SKIP = {
     "t_v2_usage_ask": "its stand-in agents are #!/bin/sh scripts",
     "t_v2_usage_ask_gate": "its stand-in agents are #!/bin/sh scripts (native-install links)",
     "t_v2_usage_ask_refresh": "its stand-in agents are #!/bin/sh scripts",
-    "t_agy_window": "its tmux and ps stand-ins are #!/bin/sh scripts with POSIX process data (tab_bin)",
+    "t_agy_place": "its tmux and ps stand-ins are #!/bin/sh scripts with POSIX process data (tab_bin)",
     "t_plan_watch": "its tmux, herdr and ps stand-ins are #!/bin/sh scripts with POSIX process data (tab_bin)",
     "t_plan_approved": "its tmux, herdr and ps stand-ins are #!/bin/sh scripts with POSIX process data (tab_bin)",
     "t_v2_tab": "its ps, tmux and herdr stand-ins are #!/bin/sh scripts with POSIX process data (tab_bin)",

@@ -298,6 +298,8 @@ type window struct {
 	first       time.Duration
 	over        func() bool
 	kind, match string
+	// again: the call goes on after its window was answered, and may ask once more; nil: none does.
+	again func() bool
 }
 
 // ending is what an event ends, and how: "terminal" or "gone".
