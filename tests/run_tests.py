@@ -13779,23 +13779,6 @@ def t_cli(s):
               ("state", "--x"), ("setup", "now"), ("link",), ("link", "get"), ("link", "put", "v=1"), ("conf",), ("conf", "get"),
               ("alerts", "set", "x"), ("reinstall", "set")):
         s.check("cli misuse %s: 2, nothing on stdout" % " ".join(a), s.cli(*a)[:2] == (2, ""), str(s.cli(*a))[:200])
-    # Per-agent setup/remove switch + hook silence on opted-out agent.
-    s.setup([(LINK_A, {"push": "disabled"})], conf={"done_delay": 0})
-    (s.home / ".claude").mkdir(parents=True, exist_ok=True)
-    rc, out, _ = s.cli("setup", "--json")
-    s.check("cli setup --json before agent switch: 0", rc == 0 and json.loads(out)["ok"], out[:200])
-    rc, out, _ = s.cli("remove", "--agent", "claude-code", "--json")
-    rep = json.loads(out) if out.strip().startswith("{") else {}
-    cc = [a for a in rep.get("agents", []) if a.get("agent") == "claude-code"]
-    s.check("cli remove --agent claude-code: off + taken-out", rc == 0 and cc and cc[0]["state"] == "off" and cc[0].get("why") == "taken-out", out[:300])
-    s.run("claude", cc_event("sw-silent", "Stop", stop_hook_active=False, last_assistant_message="done", background_tasks=[], session_crons=[]))
-    time.sleep(0.5)
-    s.check("cli hook claude after remove --agent: silent (no ingest)", not ingests(s), str(ingests(s))[:200])
-    rc, out, _ = s.cli("setup", "--agent", "claude-code", "--json")
-    rep = json.loads(out) if out.strip().startswith("{") else {}
-    cc = [a for a in rep.get("agents", []) if a.get("agent") == "claude-code"]
-    s.check("cli setup --agent claude-code: on again", rc == 0 and cc and cc[0]["state"] == "on", out[:300])
-    s.cli("remove", "--json")
     rc, out, err = s.cli("ask", "Deploy?")
     s.check("cli ask: nobody can answer here (no link, no terminal): 4 at once, never a yes",
             rc == 4 and out == "" and "nobody can answer" in err, "%s %r %r" % (rc, out, err))
@@ -13803,6 +13786,27 @@ def t_cli(s):
     for a in (("hook",), ("hook", "bogus"), ("hook", "claude", "bogus"), ("hook", "agy", "bogus")):
         p = s.proc_run([str(BIN)] + list(a), input=b"\xff{not json", env=s.env(), cwd=str(s.tmp), timeout=30)
         s.check("cli %s with bad input: 0" % " ".join(a), p.returncode == 0, "%s %r" % (p.returncode, p.stderr[-300:]))
+    # Per-agent setup/remove switch + hook active-vs-silent E2E check (at end so earlier no-link checks stay untouched).
+    s.setup([(LINK_A, {"push": "disabled"})], conf={"done_delay": 0})
+    (s.home / ".claude").mkdir(parents=True, exist_ok=True)
+    rc, out, _ = s.cli("setup", "--json")
+    s.check("cli setup --json before agent switch: 0", rc == 0 and json.loads(out)["ok"], out[:200])
+    s.run("claude", cc_event("sw-active", "Stop", stop_hook_active=False, last_assistant_message="active", background_tasks=[], session_crons=[]))
+    s.check("cli hook claude before remove --agent: delivers event", bool(wait_for(lambda: ingests(s), 15)), str(ingests(s))[:200])
+    s.settle("before remove --agent")
+    before_silent = len(ingests(s))
+    rc, out, _ = s.cli("remove", "--agent", "claude-code", "--json")
+    rep = json.loads(out) if out.strip().startswith("{") else {}
+    cc = [a for a in rep.get("agents", []) if a.get("agent") == "claude-code"]
+    s.check("cli remove --agent claude-code: off + taken-out", rc == 0 and cc and cc[0]["state"] == "off" and cc[0].get("why") == "taken-out", out[:300])
+    s.run("claude", cc_event("sw-silent", "Stop", stop_hook_active=False, last_assistant_message="done", background_tasks=[], session_crons=[]))
+    time.sleep(0.5)
+    s.check("cli hook claude after remove --agent: silent (no new ingest)", len(ingests(s)) == before_silent, str(ingests(s)[before_silent:])[:200])
+    rc, out, _ = s.cli("setup", "--agent", "claude-code", "--json")
+    rep = json.loads(out) if out.strip().startswith("{") else {}
+    cc = [a for a in rep.get("agents", []) if a.get("agent") == "claude-code"]
+    s.check("cli setup --agent claude-code: on again", rc == 0 and cc and cc[0]["state"] == "on", out[:300])
+    s.cli("remove", "--json")
 
 
 

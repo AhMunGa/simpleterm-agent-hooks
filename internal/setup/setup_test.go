@@ -1529,4 +1529,69 @@ func TestOneEdgeCases(t *testing.T) {
 			t.Fatalf("expected neutral summary, got: %s", b.String())
 		}
 	})
+
+	t.Run("never-started-command-only-stays-opted-out", func(t *testing.T) {
+		h := everyone(t)
+		// Copilot installed on PATH (hasCommand == true) without ~/.copilot folder yet.
+		_ = os.RemoveAll(h.in(".copilot"))
+		t.Setenv("SETUP_TEST_COPILOT", "GitHub Copilot CLI 0.1.0")
+		copBin := filepath.Join(h.home, "bin", "copilot")
+		if sys.Windows {
+			copBin += ".exe"
+		}
+		self, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if os.Link(self, copBin) != nil {
+			b, rerr := os.ReadFile(self)
+			if rerr != nil {
+				t.Fatal(rerr)
+			}
+			put(t, copBin, string(b))
+			_ = os.Chmod(copBin, 0o700)
+		}
+		prev := find
+		find = func(n string) string {
+			if n == "copilot" {
+				return copBin
+			}
+			return prev(n)
+		}
+		want(t, Run(false), nil)
+		// remove --agent deletes our empty ~/.copilot dir (Made contains "."); Out must still hold!
+		out := map[string]string{"copilot-cli": Off + " taken-out"}
+		want(t, One("copilot-cli", false), out)
+		if sys.IsDir(h.in(".copilot")) {
+			t.Fatal("expected empty ~/.copilot created by setup to be removed")
+		}
+		// Look() and setup --if-on must keep copilot-cli opted out instead of reinstalling it.
+		var sawCopilot *Agent
+		for _, a := range Look() {
+			if a.Agent == "copilot-cli" {
+				cp := a
+				sawCopilot = &cp
+			}
+		}
+		if sawCopilot == nil || sawCopilot.State != Off || sawCopilot.Why != "taken-out" {
+			t.Fatalf("Look() dropped or misreported never-started opted-out copilot-cli: %+v", sawCopilot)
+		}
+		want(t, Run(true), out)
+		if sys.IsDir(h.in(".copilot")) {
+			t.Fatal("setup --if-on reinstalled opted-out copilot-cli")
+		}
+		// Explicit setup --agent brings it back.
+		r := One("copilot-cli", true)
+		want(t, r, nil)
+		if !r.DoneOne("copilot-cli", true) {
+			t.Fatalf("setup --agent copilot-cli failed: %+v", r)
+		}
+		// If opt-out persists and the binary is later uninstalled, setup --agent must prune and NOT recreate empty dir.
+		want(t, One("copilot-cli", false), out)
+		find = prev
+		r = One("copilot-cli", true)
+		if r.DoneOne("copilot-cli", true) || sys.IsDir(h.in(".copilot")) {
+			t.Fatalf("uninstalled opted-out copilot-cli was recreated or reported done: %+v", r)
+		}
+	})
 }

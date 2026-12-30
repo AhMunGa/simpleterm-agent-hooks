@@ -285,10 +285,8 @@ func Run(ifOn bool) Report {
 		if err := h.turn(true); err != nil {
 			return nil, err
 		}
-		// A folder that is gone took ours with it, unless an installed binary was opted out before its folder existed.
-		h.rec.Places = slices.DeleteFunc(h.rec.Places, func(r *placed) bool {
-			return !sys.IsDir(r.Dir) && !(r.Out && byName(r.Agent).found(h))
-		})
+		// A folder that is gone took ours with it, unless an installed agent was opted out before its folder existed.
+		h.prune()
 		bad := map[string]error{}
 		for _, a := range agents {
 			// (One that was installed and never started has no folder yet.)
@@ -351,6 +349,9 @@ func One(app string, on bool) Report {
 		if !h.isOn() {
 			return nil, errOffHere // turned off while this one waited
 		}
+		if on {
+			h.prune()
+		}
 		var bad error
 		for _, p := range h.places(a, !on || !a.found(h) && a.hasCommand()) {
 			if on {
@@ -362,13 +363,23 @@ func One(app string, on bool) Report {
 				continue
 			}
 			err := errors.Join(p.take(), h.takeOldOf(p))
-			if err == nil && (sys.IsDir(p.dir) || a.found(h)) {
+			if err == nil && (sys.IsDir(p.dir) || samePath(p.dir, a.dir(h)) && (a.found(h) || a.hasCommand())) {
 				p.rec.Out = true
 				p.keep()
 			}
 			bad = errors.Join(bad, err)
 		}
 		return map[string]error{app: bad}, h.save()
+	})
+}
+
+func (h *host) prune() {
+	h.rec.Places = slices.DeleteFunc(h.rec.Places, func(r *placed) bool {
+		if sys.IsDir(r.Dir) {
+			return false
+		}
+		a := byName(r.Agent)
+		return !(r.Out && samePath(r.Dir, a.dir(h)) && (a.found(h) || a.hasCommand()))
 	})
 }
 

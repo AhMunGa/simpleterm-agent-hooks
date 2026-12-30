@@ -130,7 +130,7 @@ func (p *place) keep() {
 // there or all says so, and the ones where the record has something, as long as they are there.
 func (h *host) places(a agent, all bool) (out []*place) {
 	now := h.place(a, a.dir(h))
-	if all || a.found(h) || slices.Contains(h.rec.Places, now.rec) && sys.IsDir(now.dir) {
+	if all || a.found(h) || slices.Contains(h.rec.Places, now.rec) && (sys.IsDir(now.dir) || h.isOn() && now.rec.Out) {
 		out = append(out, now)
 	}
 	for _, r := range h.rec.Places {
