@@ -340,9 +340,10 @@ func (copilot) shown(*Hook, int, string) standing           { return untold{} }
 // way: Copilot CLI opens no way in for another program. Its permissionRequest hook runs before its rules do, for calls they
 // allow as well and with nothing that tells them apart [measured 1.0.129], so it is not held; the answer to one request
 // (session.permissions.handlePendingPermissionRequest) is there for its own process, --ui-server and its extensions alone.
-// So the answer is a key in its pane, "1" (Yes, once) or Esc, where the pane's multiplexer types one.
+// So the answer is a key in its pane, "1" (Yes, once) or Esc, where something types one there: the pane's multiplexer, on
+// Windows the console it is in, wherever that is.
 func (copilot) way(h *Hook) way {
-	pane := h.tab().Typing()
+	pane := h.tab().Typing(h.Watch.Pid, testSeconds("PW_READ", 5))
 	f := jsonx.Map(h.facts())
 	what := ""
 	for _, k := range [...]string{"url", "fullCommandText", "fileName", "path", "toolTitle", "toolName"} { // (a command that opens a URL asks for that)
@@ -368,7 +369,7 @@ func (copilot) way(h *Hook) way {
 	// not on the agent's PATH, say). What it shows is looked at when a decision comes.
 	if !k.alone() {
 		return nil
-	} else if k.screen() == "" {
+	} else if pane.Screen() == "" {
 		h.log("no way into the pane")
 		return nil
 	}
@@ -425,7 +426,8 @@ func (c copilotCalls) alone(req, call string) bool {
 }
 
 var (
-	reCopilotLine = regexp.MustCompile("[\\s│┃─╭╮╰╯]+")
+	// (What a Windows console keeps of a character beyond U+FFFF is U+FFFD.)
+	reCopilotLine = regexp.MustCompile("[\\s│┃─╭╮╰╯\\x{FFFD}\\x{10000}-\\x{10FFFF}]+")
 	reCopilotPick = regexp.MustCompile("(?m)^[ │┃]*(❯?) *([1-9])[.] (.*?)[ │┃]*$")
 )
 

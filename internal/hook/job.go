@@ -95,26 +95,14 @@ func startChild(dir string, in *os.File, args ...string) error {
 	if err != nil {
 		return err
 	}
-	mk := func() *exec.Cmd {
+	return sys.StartAway(func() *exec.Cmd {
 		c := exec.Command(exe, args...)
 		c.Dir = dir
 		if in != nil {
 			c.Stdin = in
 		}
-		sys.Detach(c)
 		return c
-	}
-	c := mk()
-	if err = c.Start(); err != nil {
-		c = mk()
-		if !sys.DetachAgain(c) {
-			return err
-		}
-		if err = c.Start(); err != nil {
-			return err
-		}
-	}
-	return c.Process.Release()
+	})
 }
 
 // RunJobs is the child: simpleterm-hook __bg <file>.

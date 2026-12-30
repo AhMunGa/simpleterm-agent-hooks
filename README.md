@@ -29,7 +29,7 @@ it, and it ends by itself. OpenCode and Claude Code get a module of ours too, fo
 |---|---|---|---|---|
 | Claude Code | permission, question, plan, done, error, sign-in | allow, allow for a suggested scope, deny, deny with a reason, answer a question, approve a plan (default or accept edits) or ask for changes; the terminal prompt stays open, first answer wins (waits up to 540 s) | yes | context; 5-hour, 7-day and per-model limits by [asking Claude Code](#asking-the-agent-for-its-limits) |
 | Codex | permission, plan, done, sign-in | allow, deny, deny with a reason: in the connected app, or from another device when no app is connected (Codex hides its prompt while a hook waits, up to 60 s) | Codex sends OSC 7501 itself | context, limits (the rollout and [asking Codex](#asking-the-agent-for-its-limits)), plan |
-| GitHub Copilot CLI | permission, question (alert), plan, done, error, sign-in | in tmux, herdr, Zellij and Orca: allow, deny; the terminal prompt stays open, first answer wins (waits up to 540 s). In a plain tab its prompts are alerts | no | premium requests, chat and completions quota (from its session events and its own cache) |
+| GitHub Copilot CLI | permission, question (alert), plan, done, error, sign-in | in tmux, herdr, Zellij and Orca, on Windows in a plain tab too: allow, deny; the terminal prompt stays open, first answer wins (waits up to 540 s). In a plain tab on macOS and Linux its prompts are alerts | no | premium requests, chat and completions quota (from its session events and its own cache) |
 | Antigravity CLI (`agy`) | question, plan, done, error, sign-in; every prompt for an approval, a sub-agent's too | allow, deny, deny with a reason, answer a question; the terminal prompt stays open, first answer wins (waits up to 540 s) | agy sends OSC 7501 itself | limits by [asking agy](#asking-the-agent-for-its-limits) (1.5.22 and later) |
 | Grok Build | permission, question, plan (alert), idle question, done, error, sign-in | allow, deny, deny with a reason, answer a question; the terminal prompt stays open, first answer wins (waits up to 540 s) | no | session tokens |
 | OpenCode 2.x | permission, question (input form, alert), done, error, sign-in | allow, always (the pattern), deny, deny with a reason; device or terminal, first answer wins | the TUI sends OSC 7501 itself | no |
@@ -54,14 +54,15 @@ the answer gets there differs:
 |---|---|---|
 | Claude Code, Codex, OpenCode | as the output of the hook that the agent runs for the request | the hook has ended by then |
 | Antigravity CLI | to agy's own server on this machine (`127.0.0.1`, with the token that agy keeps in a file for you alone), for the conversation and the step that asks | agy refuses it: that step asks nothing any more |
-| Grok Build | to Grok's own background service on this machine (a socket for you alone), under the id of the request | Grok answers that the request is over |
-| Copilot CLI | as one key in its pane, `1` (this once) or Esc, typed by the command of tmux, herdr, Zellij or Orca | no key is typed |
+| Grok Build | to Grok's own background service on this machine (a socket, on Windows a named pipe, for you alone), under the id of the request | Grok answers that the request is over |
+| Copilot CLI | as one key in its pane, `1` (this once) or Esc, typed by the command of tmux, herdr, Zellij or Orca, on Windows into the console that it runs in | no key is typed |
 
 Copilot CLI takes no answer from another program, and its hook for a permission runs before its rules, for calls they allow as
 well. A key names no request, so it is typed only when all of this holds, looked at twice: Copilot's record has this request
 open and no other call at work, Copilot and not a shell has the terminal, and its pane shows this request with its choices and
 `1` as a plain "Yes". Enter is never typed. Several calls in one answer of the model are therefore answered in the terminal, and
-so is everything in a plain tab: no program can see what it shows.
+so is everything in a plain tab on macOS and Linux: no program can see what it shows. Windows lets a program of yours look into the
+console of another and type there, whichever terminal or multiplexer shows it, so an answer reaches Copilot in a plain tab as well.
 
 An answer is offered only where the alert says what it would let happen: the command, the file and its change, the address, or
 what goes into the tool, as the agent itself tells it for that request. Where all there is is "permission requested", so is the alert,
@@ -70,8 +71,7 @@ without buttons.
 What an agent does not take from outside stays an alert: Copilot's questions, the review of a plan in Copilot, Grok and Antigravity,
 and OpenCode's input forms. What a sub-agent asks goes to the connected app alone; its session's alert says that it waits.
 The services of Antigravity and Grok are theirs, not a documented interface: where an update changes them, the prompt in the
-terminal stays as it was and the alert has no buttons. On a Windows server, Copilot and Grok send alerts alone for now: Grok's
-service is not reached there, and nothing tells yet whether Copilot has the terminal.
+terminal stays as it was and the alert has no buttons.
 
 ## Requirements
 
@@ -1376,12 +1376,16 @@ Claude Code 2.1.332 runs Git Bash (`bash.exe -c`), Codex 0.172.0 Windows PowerSh
 reads no sign-in from the Windows credential store: sign in once inside an SSH session (`agy`). Not on
 Windows: which tab looks at a tmux, herdr or Zellij pane, and the watch on the Codex plan picker.
 
+Answers from a device were measured with Antigravity CLI 1.6.6, Grok Build 2.0.31 and Copilot CLI 1.0.129 on Windows Server
+2025 over its own OpenSSH, in a plain tab, psmux 3.4.0 (tmux), herdr 0.9.5, Zellij 0.46.2 and Orca 1.4.328. Grok Build and
+Copilot CLI start each hook in a job object that ends with it; what the hook leaves to the background is therefore started
+outside that job, under the shell above the agent.
+
 ## Known limitations
 
-- **Copilot CLI in a plain tab** takes answers in its terminal alone, and so does a prompt of several calls at once
-  ([why](#how-an-answer-reaches-the-agent)): start it in tmux, herdr, Zellij or Orca to answer from a closed app.
-- **Grok Build and Copilot CLI on Windows** send alerts alone: Grok's background service is behind a named pipe there, which
-  the program does not open yet, and no key is typed for Copilot before it can be told who has the terminal.
+- **Copilot CLI in a plain tab on macOS and Linux** takes answers in its terminal alone ([why](#how-an-answer-reaches-the-agent)):
+  start it in tmux, herdr, Zellij or Orca to answer from a closed app. A prompt of several calls at once is answered in the
+  terminal everywhere.
 - **OpenCode 2.x questions are alerts** (its input forms are answered over its HTTP server, which a
   plugin cannot reach yet), and OpenCode's last message is not in a turn's end.
 - **Claude Code MCP forms** are alerts without the server's name (the `Notification` has none).

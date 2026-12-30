@@ -272,7 +272,7 @@ type kind struct {
 	// front asks whether somebody has the pane in front, where clients does not tell it (Tab.Front).
 	front func(pane string) Sign
 	// typing is the way to type into the pane (Tab.Typing); nil where there is none.
-	typing func(pane string) *Typing
+	typing func(pane string) *byCommand
 }
 
 // kinds are the multiplexers in the order that decides when the ancestors do not: herdr

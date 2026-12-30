@@ -19,9 +19,9 @@ import (
 )
 
 // Grok Build runs a session in a daemon of its own, one for each window or one that they share, and the window asks what
-// the daemon has open [measured 2.0.25]. The daemon listens on a socket that the user alone can open. It tells every
-// request that waits in a session, whole and under an id, and takes the answer for that id: ACCEPTED, or ALREADY_RESOLVED
-// and NOT_FOUND for one that is over. A hook's "allow" is none (its own guide says so: 10-hooks.md).
+// the daemon has open [measured 2.0.25; on Windows 2.0.31]. The daemon listens on a socket, on Windows a named pipe, that the
+// user alone can open. It tells every request that waits in a session, whole and under an id, and takes the answer for that
+// id: ACCEPTED, or ALREADY_RESOLVED and NOT_FOUND for one that is over. A hook's "allow" is none (its own guide says so: 10-hooks.md).
 
 const grokService = "http://grok/agent.v1.AgentHostService/"
 
@@ -85,7 +85,7 @@ func GrokSockets(home string, above []int) (out []string) {
 	return there
 }
 
-// grokOwn tells whether f is a way in that only the user has.
+// grokOwn tells whether f is a way in that only the user has: the socket, or on Windows the file that names the pipe.
 func grokOwn(f string) bool {
 	st, err := os.Lstat(f)
 	return err == nil && (sys.Windows || st.Mode()&os.ModeSocket != 0) && sys.Private(st)

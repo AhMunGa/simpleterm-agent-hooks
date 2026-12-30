@@ -175,7 +175,7 @@ func (h *Hook) tellWindow(kind, match string, v window, extra ...wire.Param) {
 
 // --- a key in the agent's pane --------------------------------------------------------------------
 
-// keyWay types one key into the pane of an agent that has no other way in. Nothing names the request a key is for, so it goes
+// keyWay types one key into the pane, on Windows the console, of an agent that has no other way in. Nothing names the request a key is for, so it goes
 // only where nothing else can take it: the agent's own record has this request open and no other call at work, so no other
 // window can come up in its place; the agent, and no shell, has the terminal; and the pane shows this request with its
 // choices. Then one key, never Enter, and the record says what became of it.
@@ -189,16 +189,7 @@ type keyWay struct {
 	// asks tells whether a screen shows the request with its choices.
 	asks func(screen string) bool
 	keys map[string]tabid.Key // by decision
-	pane *tabid.Typing
-}
-
-// screen is what the pane shows, "" where that cannot be read.
-func (k *keyWay) screen() string {
-	out, err := sys.Output(testSeconds("PW_READ", 5), k.pane.Shows[0], k.pane.Shows[1:]...)
-	if err != nil {
-		return ""
-	}
-	return k.pane.Screen(out)
+	pane tabid.Typing
 }
 
 // keyTook is how long the agent may take to write down what became of a key.
@@ -236,14 +227,18 @@ func (k *keyWay) hand(c choice) handed {
 	if how, ok := may(); !ok {
 		return how
 	}
-	if !k.asks(k.screen()) {
-		return not("the pane does not show the request")
+	// (A look can fall into the middle of a redraw.)
+	for end := time.Now().Add(testSeconds("PW_SHOWN", 2)); !k.asks(k.pane.Screen()); pause(0, 50*time.Millisecond) {
+		if time.Now().After(end) {
+			return not("the pane does not show the request")
+		} else if how, ok := may(); !ok {
+			return how
+		}
 	}
 	if how, ok := may(); !ok {
 		return how
 	}
-	cmd := k.pane.Press(key)
-	if _, err := sys.Output(testSeconds("PW_READ", 5), cmd[0], cmd[1:]...); err != nil {
+	if err := k.pane.Press(key); err != nil {
 		return not("it could not be typed")
 	}
 	for end := time.Now().Add(keyTook); time.Now().Before(end); pause(0, 50*time.Millisecond) {

@@ -1,5 +1,3 @@
-//go:build !windows
-
 package hook
 
 import (
@@ -9,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/jsonx"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/tabid"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/ways"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
@@ -17,7 +16,8 @@ import (
 // A pane with Copilot CLI in it, as its record and its screen tell of it (1.0.129), and what was typed there.
 type copilotStand struct {
 	t             *testing.T
-	rec, typed    string
+	rec           string
+	typed         []tabid.Key
 	screen        string
 	front         bool
 	onRead, onKey func()
@@ -73,6 +73,8 @@ func TestCopilotShows(t *testing.T) {
 		{copTool, []string{"slow_read", `{"path":"a b","seconds":9}`}, false},
 		{copTool, []string{"other_read", `{"path":"a b","seconds":0}`}, false},
 		{copScreen, []string{"slow_read", ""}, false},
+		// A Windows console keeps no character beyond U+FFFF.
+		{strings.Replace(copScreen, "proj/allow", "proj/\uFFFDallow", 1), []string{strings.Replace(copWhat, "proj/allow", "proj/\U0001F600allow", 1), ""}, true},
 	} {
 		if got := copilotShows(c.screen, c.words...); got != c.want {
 			t.Errorf("%q: %v", c.words, got)
@@ -103,33 +105,45 @@ func settled(req, how string) string {
 
 func newCopilotStand(t *testing.T) (*copilotStand, *keyWay) {
 	h := &Hook{Agent: "copilot", StDir: t.TempDir()}
-	s := &copilotStand{t: t, rec: filepath.Join(t.TempDir(), "events.jsonl"), typed: filepath.Join(t.TempDir(), "typed"), screen: copScreen, front: true}
+	s := &copilotStand{t: t, rec: filepath.Join(t.TempDir(), "events.jsonl"), screen: copScreen, front: true}
 	s.add(start("c1"), requested("r1", "c1"))
-	was := front
-	front = func(int) bool { return s.front }
-	t.Cleanup(func() { front = was })
+	was, wasTest := front, sys.Testing
+	front, sys.Testing = func(int) bool { return s.front }, true
+	t.Cleanup(func() { front, sys.Testing = was, wasTest })
+	t.Setenv("SIMPLETERM_HOOK_TEST", "1")
+	t.Setenv("SIMPLETERM_HOOK_TEST_PW_SHOWN", "0.1")
 	return s, &keyWay{h: h, pid: 7,
 		alone: func() bool { return readCopilotCalls(s.rec).alone("r1", "c1") },
 		over: func() (bool, bool) {
 			how := readCopilotCalls(s.rec).over["r1"]
 			return strings.HasPrefix(how, "approved"), how != ""
 		},
-		asks: func(screen string) bool {
-			if s.onRead != nil {
-				s.onRead()
-			}
-			return copilotShows(screen, copWhat)
-		},
+		asks: func(screen string) bool { return copilotShows(screen, copWhat) },
 		keys: map[string]tabid.Key{"allow": tabid.KeyOne, "deny": tabid.KeyEsc},
-		pane: &tabid.Typing{Shows: []string{"true"}, Screen: func(string) string { return s.screen }, Press: func(k tabid.Key) []string {
-			if s.onKey != nil {
-				s.onKey()
-			}
-			return []string{"sh", "-c", `printf %s "$1" >>"$2"`, "sh", string(k), s.typed}
-		}}}
+		pane: s}
 }
 
-func (s *copilotStand) keys() string { b, _ := os.ReadFile(s.typed); return string(b) }
+// Screen and Press: it is the pane too.
+func (s *copilotStand) Screen() string {
+	if s.onRead != nil {
+		s.onRead()
+	}
+	return s.screen
+}
+
+func (s *copilotStand) Press(k tabid.Key) error {
+	if s.typed = append(s.typed, k); s.onKey != nil {
+		s.onKey()
+	}
+	return nil
+}
+
+func (s *copilotStand) keys() (all string) {
+	for _, k := range s.typed {
+		all += string(k)
+	}
+	return all
+}
 
 func TestKeyGoesToItsRequest(t *testing.T) {
 	for act, c := range map[string]struct{ how, key string }{"allow": {"approved", "1"}, "deny": {"cancelled", "\x1b"}} {
@@ -188,6 +202,23 @@ func TestNoKey(t *testing.T) {
 	}
 	if got := strings.Join(k.takes(), " "); got != "allow deny" {
 		t.Errorf("takes %q", got)
+	}
+}
+
+// A look that falls into the middle of a redraw is no answer: the next one has the request again.
+func TestKeyBesideARedraw(t *testing.T) {
+	s, k := newCopilotStand(t)
+	looks := 0
+	s.onRead = func() {
+		if looks++; looks == 1 {
+			s.screen = strings.SplitAfter(copScreen, "Do you want")[0]
+		} else {
+			s.screen = copScreen
+		}
+	}
+	s.onKey = func() { s.add(settled("r1", "approved")) }
+	if got := k.hand(choice{act: "allow"}); got != handedOver || s.keys() != "1" || looks != 2 {
+		t.Errorf("%v, typed %q after %d looks", got, s.keys(), looks)
 	}
 }
 

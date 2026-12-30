@@ -18,6 +18,8 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
 - **New settings `grok_wait` and `copilot_wait`:** how long a request can be answered from a device; 0 leaves the alert alone.
 - **Checking alerts on one device no longer sends a test alert to your others:** `doctor --send-test --to <link>` names whom it is for.
 - **Grok Build: each request says exactly what it asks for and who asks,** also with several at once or a sub-agent at work.
+- **On a Windows server you answer all six agents from the lock screen or a watch too,** Copilot CLI even in a plain tab.
+- **Grok Build on Windows: its alerts arrive.** Grok ended them together with the hook that was to send them.
 
 ## 0.21.7 - 2026-12-30
 
