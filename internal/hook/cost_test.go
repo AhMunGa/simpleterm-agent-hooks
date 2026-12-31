@@ -251,7 +251,7 @@ func TestLevelRequest(t *testing.T) {
 	if left := r.relays(route{}, r.holds()); len(left) != 0 {
 		t.Errorf("left %v", left)
 	}
-	r.askRelays(route{}, "")
+	r.askRelays(route{})
 	if r.relaysOver("terminal", nil) || ra.n() != 0 || k["ra"].ev != nil || sys.IsFile(r.h.owedFile(r.h.Rid)) {
 		t.Errorf("sent %d; %+v", ra.n(), k["ra"])
 	}
@@ -540,7 +540,7 @@ func TestServiceDisabled(t *testing.T) {
 				}
 			}
 			r.links, r.deadline = []*reqLink{k}, time.Now().Add(4*time.Second)
-			r.askRelays(route{}, "")
+			r.askRelays(route{})
 			if began == "after" && (s.n() != 0 || k.mayShow()) {
 				t.Error("asked while it is off, or taken for one that shows it")
 			}

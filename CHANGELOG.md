@@ -10,6 +10,17 @@ How a release's section is written (python3 -I scripts/release-check.py checks i
   the section becomes the release's notes (scripts/release-notes.py), and release-binaries.yml refuses a tag without it.
 -->
 
+## Unreleased
+
+- **Approve Antigravity CLI, Grok Build and Copilot CLI from the lock screen or a watch** ([README](README.md#how-an-answer-reaches-the-agent)).
+- **Antigravity CLI and Grok Build: answer their questions from any device,** by a choice or in your own words.
+- **Antigravity CLI never waits for a device before its own rules run:** `agy_wait` now counts beside agy's prompt, 540 seconds by default.
+- **New settings `grok_wait` and `copilot_wait`:** how long a request can be answered from a device; 0 leaves the alert alone.
+- **Checking alerts on one device no longer sends a test alert to your others:** `doctor --send-test --to <link>` names whom it is for.
+- **Grok Build: each request says exactly what it asks for and who asks,** also with several at once or a sub-agent at work.
+- **On a Windows server you answer all six agents from the lock screen or a watch too,** Copilot CLI even in a plain tab.
+- **Grok Build on Windows: its alerts arrive.** Grok ended them together with the hook that was to send them.
+
 ## 0.21.7 - 2026-12-30
 
 - **Antigravity CLI: every approval it asks for is an alert,** also in a plain tab, in Orca, on Windows and under a status line of your own.

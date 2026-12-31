@@ -42,7 +42,7 @@ var workerTurns = map[string]struct{ start, prompt, ask, went, stop string }{
 	},
 	"agy": {
 		prompt: `{"conversationId":"wk","invocationNum":0,"initialNumSteps":1,"lastUserInput":"go on"}`,
-		ask:    `{"conversationId":"wk","toolCall":{"name":"ask_question","args":{"questions":[{"question":"Which one?"}]}}}`,
+		ask:    `{"conversationId":"wk","stepIdx":3,"toolCall":{"name":"ask_question","args":{"questions":[{"question":"Which one?"}]}}}`,
 		stop:   `{"conversationId":"wk","fullyIdle":true}`,
 	},
 	"grok": {

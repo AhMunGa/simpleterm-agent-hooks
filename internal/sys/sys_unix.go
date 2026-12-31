@@ -20,8 +20,15 @@ func Hidden(*exec.Cmd) {}
 // Detach makes c outlive this process, its session and its terminal.
 func Detach(c *exec.Cmd) { c.SysProcAttr = &syscall.SysProcAttr{Setsid: true} }
 
-// DetachAgain changes c for another start when the first one was refused.
-func DetachAgain(*exec.Cmd) bool { return false }
+// StartAway starts what mk makes, detached, so that it outlives this process.
+func StartAway(mk func() *exec.Cmd) error {
+	c := mk()
+	Detach(c)
+	if err := c.Start(); err != nil {
+		return err
+	}
+	return c.Process.Release()
+}
 
 // OwnGroup makes c the leader of a process group of its own.
 func OwnGroup(c *exec.Cmd) { c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} }

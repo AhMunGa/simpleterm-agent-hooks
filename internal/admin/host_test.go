@@ -363,7 +363,7 @@ func TestConfSet(t *testing.T) {
 		{"above the range", "{\"set\":{\"claude_wait\":\"541\"}}", "invalid-value", "claude_wait"},
 		{"a word of another case", "{\"set\":{\"usage_ask\":\"OFF\"}}", "invalid-value", "usage_ask"},
 		{"a line end in a value", "{\"set\":{\"usage_ask\":\"on\\nusage=0\"}}", "invalid-value", "usage_ask"},
-		{"all or nothing", "{\"set\":{\"claude_wait\":\"1\",\"agy_wait\":\"111\"}}", "invalid-value", "agy_wait"},
+		{"all or nothing", "{\"set\":{\"claude_wait\":\"1\",\"agy_wait\":\"541\"}}", "invalid-value", "agy_wait"},
 		{"poll_wait is no key since 0.19.0", "{\"set\":{\"poll_wait\":\"25\"}}", "invalid-key", "poll_wait"},
 		{"a number for a key the file does not have", "{\"set\":{\"nope\":5}}", "invalid-key", "nope"},
 		{"two values of another form: the first by name", "{\"set\":{\"usage_ask\":true,\"claude_wait\":1}}", "invalid-value", "claude_wait"},

@@ -37,7 +37,7 @@ type Event struct {
 
 func (h *Hook) newEvent(ev, rid string) *Event {
 	return &Event{Rid: rid, Ev: ev, TS: itoa(h.TS), Spec: h.Spec, MsgF: h.MsgF, TitleF: h.TitleF, NoMsg: h.NoMsg,
-		XFlags: h.XFlags, UsageV1: h.UsageV1, UsageV2: h.UsageV2, WaitOv: h.WaitOv}
+		XFlags: h.XFlags, UsageV1: h.UsageV1, UsageV2: h.UsageV2}
 }
 
 // plain is the event's plaintext for one link, every event made by wire.Build: the v1 fields
@@ -472,30 +472,6 @@ func testInt(name string, def int64) int64 {
 		return n
 	}
 	return def
-}
-
-// tunnelProbe is true if a tunnel answered (if/ssh-tunnel-http#probe): HTTP 404 with
-// error unknown, and not shown:false, to a decision poll of an unknown rid.
-func (h *Hook) tunnelProbe() bool {
-	h.allow(5*time.Second + runLimit)
-	tunnels, _ := h.loadLinks()
-	got := make([]bool, len(tunnels))
-	var wg sync.WaitGroup
-	for k, l := range tunnels {
-		wg.Go(func() {
-			code, resp := l.Do(context.Background(), "GET", "/v1/decision?rid="+wire.RandHex(8)+"&wait=0", "", 5*time.Second, 4096)
-			h.log("probe link="+l.Short(), "http="+code3(code))
-			g := jsonx.GetMap(resp, "error", "shown")
-			got[k] = code == 404 && g["error"] == "unknown" && g["shown"] != "false"
-		})
-	}
-	wg.Wait()
-	for _, g := range got {
-		if g {
-			return true
-		}
-	}
-	return false
 }
 
 // --- states ---------------------------------------------------------------------

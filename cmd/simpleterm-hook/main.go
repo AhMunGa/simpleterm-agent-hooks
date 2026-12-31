@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/usage"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/version"
 	"github.com/AhMunGa/simpleterm-agent-hooks/internal/watch"
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/wire"
 )
 
 const help = `usage: simpleterm-hook <command>
@@ -46,7 +48,9 @@ const help = `usage: simpleterm-hook <command>
                                              (no file: the requests on standard input)
   watch                                      tell the app that a git repository changed, until
                                              standard input ends (the folder comes on it)
-  doctor [--json] [--send-test]              find out why no alert arrives
+  doctor [--json] [--send-test [--to <link>[,<link>]]]
+                                             find out why no alert arrives; the test alert goes to
+                                             every device, or to the links that begin so
   self-update [--check|--rollback|--install]
   version [--json]                           (--json: with the caps of the commands below)
 
@@ -300,11 +304,17 @@ func run(a []string) int {
 	case "link", "conf", "alerts":
 		return adminCmd(a)
 	case "doctor":
-		f, ok := options(a[1:], "json send-test", "")
-		if !ok {
+		f, ok := options(a[1:], "json send-test", "to")
+		if !ok || f["to"] != "" && f["send-test"] == "" {
 			return misuse()
 		}
-		d := admin.Examine(f["send-test"] != "")
+		to := strings.Split(f["to"], ",")
+		if f["to"] != "" && slices.ContainsFunc(to, func(p string) bool { return !wire.IsHex(p, len(p)) || len(p) < 8 }) {
+			return misuse()
+		}
+		d := admin.Examine(func(link string) bool {
+			return f["send-test"] != "" && slices.ContainsFunc(to, func(p string) bool { return strings.HasPrefix(link, p) })
+		})
 		if f["json"] != "" {
 			fmt.Println(usage.JSON(d))
 			return 0

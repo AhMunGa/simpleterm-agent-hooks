@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -86,6 +87,14 @@ func (h *Hook) takeTasks(facts []jsonx.Line) {
 func (h *Hook) addFacts(ls []jsonx.Line) {
 	f := h.facts()
 	h.Facts = append(f[:len(f):len(f)], ls...)
+}
+
+// setFact gives a value of the event in place of the one it had, "" none.
+func (h *Hook) setFact(p, v string) {
+	h.Facts = slices.DeleteFunc(slices.Clone(h.facts()), func(l jsonx.Line) bool { return l.P == p })
+	if v != "" {
+		h.addFacts([]jsonx.Line{{P: p, T: 's', V: jsonx.Esc(v)}})
+	}
 }
 
 type factList struct {

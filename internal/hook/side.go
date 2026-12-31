@@ -254,14 +254,14 @@ func (r *request) ready() {
 // askRelays has the relay links asked that the levels and route rt leave, beside the loop, which takes what they say as
 // it comes (replayDone). What is asked is written down first. A link that is left out is not the request's: no send, no
 // wait, no end.
-func (r *request) askRelays(rt route, waitOv string) {
+func (r *request) askRelays(rt route) {
 	h := r.h
 	left := r.relays(rt, r.holds())
 	if len(left) == 0 {
 		return
 	}
 	r.bell = newBell()
-	e := r.event(h.Rid, true, waitOv, rt.fast)
+	e := r.event(h.Rid, rt.fast)
 	o := owed{Rid: h.Rid, Bell: r.bell, Until: r.deadline.Unix(), Sender: selfPid(), Agent: r.pid, Host: hostName()}
 	for _, k := range left {
 		k.ask(e, h.offFor(k.l))
@@ -277,7 +277,7 @@ func (r *request) askRelays(rt route, waitOv string) {
 
 // ask: the link is to be asked with e now, or once its relay is tried again (offFor).
 func (k *reqLink) ask(e *Event, off time.Duration) {
-	k.ev, k.rid, k.nonce, k.dec, k.took, k.tries, k.next = e, e.Rid, e.Nonce, true, false, 0, time.Now().Add(off)
+	k.ev, k.rid, k.nonce, k.took, k.tries, k.next = e, e.Rid, e.Nonce, false, 0, time.Now().Add(off)
 	k.unasked = off > 0
 }
 
@@ -313,7 +313,7 @@ func (r *request) askAgain() {
 			said := c.toRelays(r.ctx, e, ls, q, limit)
 			for _, k := range same {
 				a := said[k.l.ID]
-				r.replays <- replayed{k, a.answer, e.Nonce, a.meta, true}
+				r.replays <- replayed{k, a.answer, e.Nonce, a.meta}
 			}
 		}()
 		due = rest
@@ -360,11 +360,11 @@ func (r *request) listen(k *reqLink) {
 	if relay.Listens(k.l) {
 		w.Link = k.l
 	}
-	go func() {
+	r.ears.Go(func() {
 		if relay.Hear(r.ctx, w) {
 			say(rang{base: base, gone: true})
 		}
-	}()
+	})
 }
 
 // hear takes what was read there.
@@ -403,7 +403,7 @@ func (r *request) answers(all []relay.Answer) {
 // askAnew asks a relay link again whose answer id does not fit any more (reject): under a rid of its own from now on,
 // which is written down before.
 func (r *request) askAnew(k *reqLink, id string) {
-	k.ask(r.event(wire.RandHex(8), true, k.ev.WaitOv, false), 0)
+	k.ask(r.event(wire.RandHex(8), false), 0)
 	k.drop = &relay.Drop{Bell: r.bell, Link: k.l.ID, ID: id}
 	r.h.owing(r.h.Rid, func(o *owed) bool {
 		for n := range o.To {

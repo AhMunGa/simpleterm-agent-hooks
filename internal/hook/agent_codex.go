@@ -167,6 +167,8 @@ func (codex) others(*Hook, string) (ids, settle []string) { return nil, nil }
 func (codex) cut() string                                 { return "gone" }
 func (codex) shown(*Hook, int, string) standing           { return untold{} }
 
+func (a codex) way(h *Hook) way { return hookReply{h, func(c choice) string { return a.give(h, c) }} }
+
 func (codex) give(h *Hook, c choice) string {
 	switch c.act {
 	case "allow":

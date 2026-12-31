@@ -221,46 +221,31 @@
   ]
  },
  "agy_run_command": {
-  "plain": [
-   "relay1 permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"antigravity\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"approve run_command: make test\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"f3e001f9-7d64-4f02-b6fa-5cd414bbfb15\",\"basis\":\"told\",\"req\":{\"id\":\"st-0123456789abcdef\",\"win\":\"shell\",\"tool\":\"run_command\",\"wait\":\"hidden\",\"ask\":{\"cmd\":\"make test\"},\"can\":[\"allow\",\"deny\",\"deny_reason\"]},\"seat\":\"@SEAT@\",\"wait_sec\":5,\"ts\":1793232000,\"bell\":\"7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c\"}",
-   "relay2 permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"antigravity\",\"host\":\"box-b\",\"cwd\":\"api\",\"msg\":\"approve run_command: make test\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"f3e001f9-7d64-4f02-b6fa-5cd414bbfb15\",\"basis\":\"told\",\"req\":{\"id\":\"st-0123456789abcdef\",\"win\":\"shell\",\"tool\":\"run_command\",\"wait\":\"hidden\",\"ask\":{\"cmd\":\"make test\"},\"can\":[\"allow\",\"deny\",\"deny_reason\"]},\"seat\":\"@SEAT@\",\"wait_sec\":5,\"ts\":1793232000,\"bell\":\"7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c\"}"
-  ],
+  "plain": [],
   "stdout": [
    "{\"decision\":\"allow\"}"
   ]
  },
  "agy_write_file": {
-  "plain": [
-   "relay1 permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"antigravity\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"approve write_file: /home/me/work/api/hello.txt\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"f3e001f9-7d64-4f02-b6fa-5cd414bbfb15\",\"basis\":\"told\",\"req\":{\"id\":\"st-0123456789abcdef\",\"win\":\"edit\",\"tool\":\"write_file\",\"wait\":\"hidden\",\"ask\":{\"path\":\"/home/me/work/api/hello.txt\"},\"can\":[\"allow\",\"deny\",\"deny_reason\"]},\"seat\":\"@SEAT@\",\"wait_sec\":5,\"ts\":1793232000,\"bell\":\"7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c\"}",
-   "relay2 permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"antigravity\",\"host\":\"box-b\",\"cwd\":\"api\",\"msg\":\"approve write_file: /home/me/work/api/hello.txt\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"f3e001f9-7d64-4f02-b6fa-5cd414bbfb15\",\"basis\":\"told\",\"req\":{\"id\":\"st-0123456789abcdef\",\"win\":\"edit\",\"tool\":\"write_file\",\"wait\":\"hidden\",\"ask\":{\"path\":\"/home/me/work/api/hello.txt\"},\"can\":[\"allow\",\"deny\",\"deny_reason\"]},\"seat\":\"@SEAT@\",\"wait_sec\":5,\"ts\":1793232000,\"bell\":\"7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c\"}"
-  ],
+  "plain": [],
   "stdout": [
    "{\"decision\":\"allow\"}"
   ]
  },
  "agy_edit_file": {
-  "plain": [
-   "relay1 permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"antigravity\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"approve edit_file: /home/me/work/api/hello.txt\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"f3e001f9-7d64-4f02-b6fa-5cd414bbfb15\",\"basis\":\"told\",\"req\":{\"id\":\"st-0123456789abcdef\",\"win\":\"edit\",\"tool\":\"edit_file\",\"wait\":\"hidden\",\"ask\":{\"path\":\"/home/me/work/api/hello.txt\"},\"can\":[\"allow\",\"deny\",\"deny_reason\"]},\"seat\":\"@SEAT@\",\"wait_sec\":5,\"ts\":1793232000,\"bell\":\"7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c\"}",
-   "relay2 permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"antigravity\",\"host\":\"box-b\",\"cwd\":\"api\",\"msg\":\"approve edit_file: /home/me/work/api/hello.txt\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"f3e001f9-7d64-4f02-b6fa-5cd414bbfb15\",\"basis\":\"told\",\"req\":{\"id\":\"st-0123456789abcdef\",\"win\":\"edit\",\"tool\":\"edit_file\",\"wait\":\"hidden\",\"ask\":{\"path\":\"/home/me/work/api/hello.txt\"},\"can\":[\"allow\",\"deny\",\"deny_reason\"]},\"seat\":\"@SEAT@\",\"wait_sec\":5,\"ts\":1793232000,\"bell\":\"7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c\"}"
-  ],
+  "plain": [],
   "stdout": [
    "{\"decision\":\"allow\"}"
   ]
  },
  "agy_read_file": {
-  "plain": [
-   "relay1 permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"antigravity\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"approve read_file: /etc/hosts\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"f3e001f9-7d64-4f02-b6fa-5cd414bbfb15\",\"basis\":\"told\",\"req\":{\"id\":\"st-0123456789abcdef\",\"win\":\"read\",\"tool\":\"read_file\",\"wait\":\"hidden\",\"ask\":{\"path\":\"/etc/hosts\"},\"can\":[\"allow\",\"deny\",\"deny_reason\"]},\"seat\":\"@SEAT@\",\"wait_sec\":5,\"ts\":1793232000,\"bell\":\"7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c\"}",
-   "relay2 permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"antigravity\",\"host\":\"box-b\",\"cwd\":\"api\",\"msg\":\"approve read_file: /etc/hosts\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"f3e001f9-7d64-4f02-b6fa-5cd414bbfb15\",\"basis\":\"told\",\"req\":{\"id\":\"st-0123456789abcdef\",\"win\":\"read\",\"tool\":\"read_file\",\"wait\":\"hidden\",\"ask\":{\"path\":\"/etc/hosts\"},\"can\":[\"allow\",\"deny\",\"deny_reason\"]},\"seat\":\"@SEAT@\",\"wait_sec\":5,\"ts\":1793232000,\"bell\":\"7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c\"}"
-  ],
+  "plain": [],
   "stdout": [
    "{\"decision\":\"allow\"}"
   ]
  },
  "agy_mcp": {
-  "plain": [
-   "relay1 permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"antigravity\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"approve call_mcp_tool: stmcp/spike_write\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"f3e001f9-7d64-4f02-b6fa-5cd414bbfb15\",\"basis\":\"told\",\"req\":{\"id\":\"st-0123456789abcdef\",\"win\":\"mcp\",\"tool\":\"call_mcp_tool\",\"wait\":\"hidden\",\"ask\":{\"server\":\"stmcp\",\"tool\":\"spike_write\",\"args\":\"… 13 characters …\"},\"can\":[\"allow\",\"deny\",\"deny_reason\"]},\"seat\":\"@SEAT@\",\"wait_sec\":5,\"cut\":{\"req.ask.args\":17},\"ts\":1793232000,\"bell\":\"7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c\"}",
-   "relay2 permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"antigravity\",\"host\":\"box-b\",\"cwd\":\"api\",\"msg\":\"approve call_mcp_tool: stmcp/spike_write\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"f3e001f9-7d64-4f02-b6fa-5cd414bbfb15\",\"basis\":\"told\",\"req\":{\"id\":\"st-0123456789abcdef\",\"win\":\"mcp\",\"tool\":\"call_mcp_tool\",\"wait\":\"hidden\",\"ask\":{\"server\":\"stmcp\",\"tool\":\"spike_write\",\"args\":\"… 13 characters …\"},\"can\":[\"allow\",\"deny\",\"deny_reason\"]},\"seat\":\"@SEAT@\",\"wait_sec\":5,\"cut\":{\"req.ask.args\":17},\"ts\":1793232000,\"bell\":\"7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c\"}"
-  ],
+  "plain": [],
   "stdout": [
    "{\"decision\":\"allow\"}"
   ]
@@ -309,7 +294,7 @@
   "plain": [
    "relay1 question {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"question\",\"app\":\"copilot-cli\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"Edit file: /home/me/work/api/a.txt\",\"fmt\":2,\"pv\":\"@PV@\",\"av\":\"1.0.105\",\"sid\":\"246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a\",\"basis\":\"told\",\"req\":{\"id\":\"r1\",\"win\":\"edit\",\"wait\":\"none\",\"ask\":{\"path\":\"/home/me/work/api/a.txt\"}},\"seat\":\"@SEAT@\",\"ts\":1793232000}",
    "relay2 question {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"question\",\"app\":\"copilot-cli\",\"host\":\"box-b\",\"cwd\":\"api\",\"msg\":\"Edit file: /home/me/work/api/a.txt\",\"fmt\":2,\"pv\":\"@PV@\",\"av\":\"1.0.105\",\"sid\":\"246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a\",\"basis\":\"told\",\"req\":{\"id\":\"r1\",\"win\":\"edit\",\"wait\":\"none\",\"ask\":{\"path\":\"/home/me/work/api/a.txt\"}},\"seat\":\"@SEAT@\",\"ts\":1793232000}",
-   "tunnel question {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"question\",\"app\":\"copilot-cli\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"Edit file: /home/me/work/api/a.txt\",\"fmt\":2,\"pv\":\"@PV@\",\"av\":\"1.0.105\",\"avs\":\"env\",\"sid\":\"246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a\",\"dir\":\"/home/me/work/api\",\"tab\":{\"st\":\"b\"},\"tms\":1793232000123,\"basis\":\"told\",\"req\":{\"id\":\"r1\",\"win\":\"edit\",\"wait\":\"none\",\"ask\":{\"path\":\"/home/me/work/api/a.txt\"}},\"seat\":\"@SEAT@\",\"ts\":1793232000}"
+   "tunnel question {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"question\",\"app\":\"copilot-cli\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"Edit file: /home/me/work/api/a.txt\",\"fmt\":2,\"pv\":\"@PV@\",\"av\":\"1.0.105\",\"avs\":\"env\",\"sid\":\"246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a\",\"dir\":\"/home/me/work/api\",\"tab\":{\"st\":\"b\"},\"tms\":1793232000123,\"basis\":\"told\",\"req\":{\"id\":\"r1\",\"win\":\"edit\",\"wait\":\"none\",\"ask\":{\"path\":\"/home/me/work/api/a.txt\",\"change\":{\"form\":\"patch\",\"fmt\":\"unified\",\"text\":\"+a\"}}},\"seat\":\"@SEAT@\",\"ts\":1793232000}"
   ],
   "stdout": [
    ""
@@ -327,9 +312,9 @@
  },
  "copilot_notif_mcp": {
   "plain": [
-   "relay1 question {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"question\",\"app\":\"copilot-cli\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"Use MCP tool: stmcp/spike_write\",\"fmt\":2,\"pv\":\"@PV@\",\"av\":\"1.0.105\",\"sid\":\"246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a\",\"basis\":\"told\",\"req\":{\"id\":\"r1\",\"win\":\"mcp\",\"wait\":\"none\",\"ask\":{\"server\":\"stmcp\",\"tool\":\"spike_write\"}},\"seat\":\"@SEAT@\",\"ts\":1793232000}",
-   "relay2 question {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"question\",\"app\":\"copilot-cli\",\"host\":\"box-b\",\"cwd\":\"api\",\"msg\":\"Use MCP tool: stmcp/spike_write\",\"fmt\":2,\"pv\":\"@PV@\",\"av\":\"1.0.105\",\"sid\":\"246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a\",\"basis\":\"told\",\"req\":{\"id\":\"r1\",\"win\":\"mcp\",\"wait\":\"none\",\"ask\":{\"server\":\"stmcp\",\"tool\":\"spike_write\"}},\"seat\":\"@SEAT@\",\"ts\":1793232000}",
-   "tunnel question {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"question\",\"app\":\"copilot-cli\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"Use MCP tool: stmcp/spike_write\",\"fmt\":2,\"pv\":\"@PV@\",\"av\":\"1.0.105\",\"avs\":\"env\",\"sid\":\"246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a\",\"dir\":\"/home/me/work/api\",\"tab\":{\"st\":\"b\"},\"tms\":1793232000123,\"basis\":\"told\",\"req\":{\"id\":\"r1\",\"win\":\"mcp\",\"wait\":\"none\",\"ask\":{\"server\":\"stmcp\",\"tool\":\"spike_write\"}},\"seat\":\"@SEAT@\",\"ts\":1793232000}"
+   "relay1 question {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"question\",\"app\":\"copilot-cli\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"Use MCP tool: stmcp/spike_write\",\"fmt\":2,\"pv\":\"@PV@\",\"av\":\"1.0.105\",\"sid\":\"246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a\",\"basis\":\"told\",\"req\":{\"id\":\"r1\",\"win\":\"mcp\",\"wait\":\"none\",\"ask\":{\"server\":\"stmcp\",\"tool\":\"spike_write\",\"args\":\"… 7 characters …\"}},\"seat\":\"@SEAT@\",\"cut\":{\"req.ask.args\":9},\"ts\":1793232000}",
+   "relay2 question {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"question\",\"app\":\"copilot-cli\",\"host\":\"box-b\",\"cwd\":\"api\",\"msg\":\"Use MCP tool: stmcp/spike_write\",\"fmt\":2,\"pv\":\"@PV@\",\"av\":\"1.0.105\",\"sid\":\"246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a\",\"basis\":\"told\",\"req\":{\"id\":\"r1\",\"win\":\"mcp\",\"wait\":\"none\",\"ask\":{\"server\":\"stmcp\",\"tool\":\"spike_write\",\"args\":\"… 7 characters …\"}},\"seat\":\"@SEAT@\",\"cut\":{\"req.ask.args\":9},\"ts\":1793232000}",
+   "tunnel question {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"question\",\"app\":\"copilot-cli\",\"host\":\"dev-box\",\"cwd\":\"api\",\"msg\":\"Use MCP tool: stmcp/spike_write\",\"fmt\":2,\"pv\":\"@PV@\",\"av\":\"1.0.105\",\"avs\":\"env\",\"sid\":\"246c0f5b-8a7a-47f9-a1ef-8d3f2cf9653a\",\"dir\":\"/home/me/work/api\",\"tab\":{\"st\":\"b\"},\"tms\":1793232000123,\"basis\":\"told\",\"req\":{\"id\":\"r1\",\"win\":\"mcp\",\"wait\":\"none\",\"ask\":{\"server\":\"stmcp\",\"tool\":\"spike_write\",\"args\":\"{\\\"a\\\":1}\"}},\"seat\":\"@SEAT@\",\"ts\":1793232000}"
   ],
   "stdout": [
    ""
@@ -693,9 +678,7 @@
   ]
  },
  "agy_herdr": {
-  "plain": [
-   "relay2 permission {\"v\":1,\"rid\":\"0123456789abcdef\",\"ev\":\"permission\",\"app\":\"antigravity\",\"host\":\"box-b\",\"cwd\":\"api\",\"msg\":\"approve run_command: make test\",\"nonce\":\"ffeeddccbbaa99887766554433221100\",\"fmt\":2,\"pv\":\"@PV@\",\"sid\":\"f3e001f9-7d64-4f02-b6fa-5cd414bbfb15\",\"mux\":\"herdr\",\"pane\":\"w1:p3\",\"basis\":\"told\",\"req\":{\"id\":\"st-0123456789abcdef\",\"win\":\"shell\",\"tool\":\"run_command\",\"wait\":\"hidden\",\"ask\":{\"cmd\":\"make test\"},\"can\":[\"allow\",\"deny\",\"deny_reason\"]},\"seat\":\"@SEAT@\",\"wait_sec\":5,\"ts\":1793232000,\"bell\":\"7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c\"}"
-  ],
+  "plain": [],
   "stdout": [
    "{\"decision\":\"allow\"}"
   ]

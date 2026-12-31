@@ -190,6 +190,10 @@ func (p ocPending) answered() string {
 
 func (ocPending) leave(bool) {}
 
+func (a openCode) way(h *Hook) way {
+	return hookReply{h, func(c choice) string { return a.give(h, c) }}
+}
+
 // give: the plugin's bridge replies.
 func (openCode) give(_ *Hook, c choice) string {
 	switch c.act {

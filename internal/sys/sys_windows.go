@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -14,12 +15,16 @@ import (
 )
 
 const (
-	createNoWindow      = 0x08000000
-	createNewGroup      = 0x00000200
-	createBreakaway     = 0x01000000
-	processQueryLimited = 0x1000
-	stillActive         = 259
-	infoCommandLine     = 60
+	createNoWindow       = 0x08000000
+	createNewGroup       = 0x00000200
+	createBreakaway      = 0x01000000
+	processQueryLimited  = 0x1000
+	processDupHandle     = 0x0040
+	processCreateProcess = 0x0080
+	tokenIntegrity       = 25
+	jobProcesses         = 3
+	stillActive          = 259
+	infoCommandLine      = 60
 )
 
 // replacing tells whether the file that is to take path's place is beside it (replaceBytes): made in
@@ -54,14 +59,147 @@ func Detach(c *exec.Cmd) {
 	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow | createNewGroup | createBreakaway}
 }
 
-// DetachAgain: a job that allows no breakaway refuses the start; the child then
-// stays in it (Codex keeps the helpers of a hook that ended in time).
-func DetachAgain(c *exec.Cmd) bool {
-	if c.SysProcAttr == nil || c.SysProcAttr.CreationFlags&createBreakaway == 0 {
+// StartAway starts what mk makes, detached, so that it outlives this process and the agent's hook. A job that allows no
+// breakaway refuses that start. The child then goes under a process above this one that is not in the job (outOfJob): Grok
+// Build closes a hook's job as the hook ends, which ends all that is in it [measured 2.0.31], and Copilot CLI makes the same
+// job [1.0.129]. Without such a process it stays in the job (Codex keeps the helpers of a hook that ended in time).
+func StartAway(mk func() *exec.Cmd) error {
+	c := mk()
+	Detach(c)
+	err := c.Start()
+	if err != nil {
+		if h := outOfJob(); h != 0 {
+			defer syscall.CloseHandle(h)
+			c = mk()
+			OwnGroup(c)
+			c.SysProcAttr.ParentProcess = h
+			err = c.Start()
+		}
+	}
+	if err != nil {
+		c = mk()
+		OwnGroup(c)
+		err = c.Start()
+	}
+	if err != nil {
+		return err
+	}
+	return c.Process.Release()
+}
+
+// outOfJob is a process above this one to start a child under, so that the child is not in this one's job: the nearest that is
+// in no job at all (the shell that started the agent, say), else the nearest that is not in this one's, which may be in one
+// that ends with the agent (Grok Build's service is). 0: there is none. The child gets that process's rights, so it is one of
+// the same user with the same rights.
+func outOfJob() (best syscall.Handle) {
+	var job struct {
+		all, there uint32
+		ids        [1024]uintptr
+	}
+	if r, _, _ := jobInfo.Call(0, jobProcesses, uintptr(unsafe.Pointer(&job)), unsafe.Sizeof(job), 0); r == 0 {
+		return 0
+	}
+	self, err := syscall.GetCurrentProcess()
+	if err != nil {
+		return 0
+	}
+	mine, born := rightsOf(self), startOf(self)
+	if mine == "" {
+		return 0
+	}
+	for _, p := range above(Table(), os.Getpid()) {
+		h, err := syscall.OpenProcess(processCreateProcess|processDupHandle|processQueryLimited, false, uint32(p))
+		if err != nil {
+			break
+		}
+		// (A process id comes round: what started after its child is not its parent.)
+		at, in := startOf(h), int32(1)
+		if at == 0 || at > born || rightsOf(h) != mine {
+			_ = syscall.CloseHandle(h)
+			break
+		}
+		if r, _, _ := inJob.Call(uintptr(h), 0, uintptr(unsafe.Pointer(&in))); r != 0 && in == 0 {
+			if best != 0 {
+				_ = syscall.CloseHandle(best)
+			}
+			return h
+		}
+		if best == 0 && !slices.Contains(job.ids[:min(int(job.there), len(job.ids))], uintptr(p)) {
+			best = h
+		} else {
+			_ = syscall.CloseHandle(h)
+		}
+		born = at
+	}
+	return best
+}
+
+// above are the processes above pid, the nearest first, up to the system's own. A process id comes round, so a parent's can be
+// that of a process below: a walk that comes back to one it was at ends there.
+func above(t Procs, pid int) (out []int) {
+	for p := pid; ; {
+		q, ok := t.Get(p)
+		if !ok || q.Ppid <= 4 || q.Ppid == pid || slices.Contains(out, q.Ppid) {
+			return out
+		}
+		p = q.Ppid
+		out = append(out, p)
+	}
+}
+
+// startOf is when a process started, 0 where that is not told.
+func startOf(h syscall.Handle) int64 {
+	var at, end, kernel, user syscall.Filetime
+	if syscall.GetProcessTimes(h, &at, &end, &kernel, &user) != nil {
+		return 0
+	}
+	return at.Nanoseconds()
+}
+
+// rightsOf is a process's user and its integrity level (elevated, as usual, or shut in by a sandbox); "" where that is not told.
+func rightsOf(h syscall.Handle) string {
+	user, level := tokenOf(h)
+	if user == "" || level == "" {
+		return ""
+	}
+	return user + " " + level
+}
+
+// SameUser tells whether process pid runs as this one's user; false where that is not told.
+func SameUser(pid int) bool {
+	if pid <= 4 {
 		return false
 	}
-	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow | createNewGroup}
-	return true
+	self, err := syscall.GetCurrentProcess()
+	if err != nil {
+		return false
+	}
+	h, err := syscall.OpenProcess(processQueryLimited, false, uint32(pid))
+	if err != nil {
+		return false
+	}
+	defer syscall.CloseHandle(h)
+	mine, _ := tokenOf(self)
+	its, _ := tokenOf(h)
+	return mine != "" && its == mine
+}
+
+// tokenOf is a process's user and its integrity level, each as its SID, "" where it is not told.
+func tokenOf(h syscall.Handle) (user, level string) {
+	var t syscall.Token
+	if syscall.OpenProcessToken(h, syscall.TOKEN_QUERY, &t) != nil {
+		return "", ""
+	}
+	defer t.Close()
+	if u, err := t.GetTokenUser(); err == nil {
+		user, _ = u.User.Sid.String()
+	}
+	var b [16]uint64 // TOKEN_MANDATORY_LABEL and the SID it points to
+	var n uint32
+	if syscall.GetTokenInformation(t, tokenIntegrity, (*byte)(unsafe.Pointer(&b[0])), uint32(unsafe.Sizeof(b)), &n) == nil {
+		level, _ = (*syscall.SIDAndAttributes)(unsafe.Pointer(&b[0])).Sid.String()
+	}
+	return user, level
 }
 
 // OwnGroup makes c the leader of a process group of its own.
@@ -191,6 +329,11 @@ func (w *winProcs) Get(pid int) (Proc, bool) {
 	p, ok := w.all[pid]
 	return p, ok
 }
+
+var (
+	jobInfo = kernel.NewProc("QueryInformationJobObject")
+	inJob   = kernel.NewProc("IsProcessInJob")
+)
 
 var ntQuery = syscall.NewLazyDLL("ntdll.dll").NewProc("NtQueryInformationProcess")
 

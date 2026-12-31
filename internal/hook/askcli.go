@@ -465,8 +465,8 @@ func (a *asker) run(ctx context.Context, cancel func()) int {
 		r.relink(true)
 		// The tunnels answer at once; the relays' answers come into the wait (askRelays), so
 		// the question is on the terminal and the tunnels are waited on meanwhile.
-		r.pass(true, "")
-		r.askRelays(r.route(), "")
+		r.pass()
+		r.askRelays(r.route())
 		for _, k := range r.links {
 			r.poll(k)
 		}

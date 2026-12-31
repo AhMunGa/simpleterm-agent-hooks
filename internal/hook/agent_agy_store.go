@@ -205,6 +205,7 @@ func agyPace(age time.Duration) time.Duration {
 // hooks come in any order: each has its own, and only its own step ends it.
 type agyWindow struct {
 	h      *Hook
+	sure   bool // a question of the model's always asks: it is told of where nothing can be read as well
 	store  string
 	step   int64
 	now    int64 // its status at the last look that told it
@@ -212,6 +213,18 @@ type agyWindow struct {
 	failed int  // looks in a row that could not read the store
 	among  bool // and another call was open beside it
 	since  time.Time
+	past   time.Time // when a window of it was over that the store still had (again)
+}
+
+// agyLeaves is how long an answered window may still be on its way out of the store. What waits after that is the next one.
+const agyLeaves = 2 * time.Second
+
+// again: a window of the call is over, and the call may ask once more, for something else.
+func (a *agyWindow) again() bool {
+	if a.now == agyWaits {
+		a.past = time.Now()
+	}
+	return !a.lost() && !a.over()
 }
 
 // agySettle is how long after a window asked another call beside it, which asked before it, may still be on its way into the store.
@@ -223,9 +236,12 @@ func (a *agyWindow) look(told bool) see {
 		a.now, a.failed = now, 0
 		switch {
 		case now != agyWaits:
+			a.past = time.Time{}
 			return seeNone
 		case told:
 			return seeMine
+		case time.Since(a.past) < agyLeaves:
+			return seeNone
 		}
 		// The window of another call may stand before it: it is told once its own is in front.
 		front, ok, err := agyFront(a.store, a.step)
@@ -246,6 +262,9 @@ func (a *agyWindow) look(told bool) see {
 			return seeLost
 		}
 		return seeNone
+	}
+	if a.sure {
+		return seeMine
 	}
 	// What its place was told by agy names no call: it is this one's where no other is open, once the hooks of the calls
 	// beside it had their time.

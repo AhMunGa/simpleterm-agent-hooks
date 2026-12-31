@@ -504,9 +504,10 @@ func routeRequest(t *testing.T, mode string, ls map[string]*fakeLink, dead ...st
 	r, cancel := askRequest(t, rls...)
 	r.mode = mode
 	r.h.Links = h.Links
-	// Before the home folder goes: the sends and polls still under way end (they write the log).
+	// Before the home folder goes: the sends and polls still under way end (they write the log), and what listens.
 	t.Cleanup(func() {
 		cancel()
+		r.ears.Wait()
 		for _, k := range r.links {
 			switch {
 			case k.inflight:
@@ -787,21 +788,6 @@ func TestHiddenRoutes(t *testing.T) {
 		r.replayDone(<-r.replays)
 		if g := ra.calls("/v1/ingest"); len(g) != 1 || g[0].Fast || g[0].Wait == 0 || !k["ra"].waiting {
 			t.Errorf("relay %+v", g)
-		}
-	})
-	t.Run("relay mode", func(t *testing.T) {
-		ra, rb := newFake(t), newFake(t)
-		r, _, cancel := routeRequest(t, "relay", map[string]*fakeLink{"ra": ra}, "t1")
-		defer cancel()
-		r.sendAll()
-		r.replayDone(<-r.replays)
-		cancel()
-		r2, _, cancel2 := routeRequest(t, "relay", map[string]*fakeLink{"rb": rb})
-		defer cancel2()
-		r2.sendAll()
-		r2.replayDone(<-r2.replays)
-		if g, g2 := ra.got("/v1/ingest"), rb.got("/v1/ingest"); len(g) != 1 || !fast(g[0].body) || len(g2) != 1 || fast(g2[0].body) {
-			t.Errorf("after a probe of the tunnels: fast %+v; none to probe: none %+v", g, g2)
 		}
 	})
 }

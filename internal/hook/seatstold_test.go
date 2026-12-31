@@ -187,7 +187,7 @@ func TestNoSeat(t *testing.T) {
 	ra.set(func(f *fakeLink) { f.answer = "{\"ok\":true,\"push\":\"no-seat\"}" })
 	r, k, cancel := routeRequest(t, "shared", map[string]*fakeLink{"ra": ra})
 	defer cancel()
-	r.askRelays(route{}, "")
+	r.askRelays(route{})
 	for end := time.Now().Add(3 * time.Second); time.Now().Before(end) && !k["ra"].took; {
 		select {
 		case d := <-r.replays:
@@ -307,7 +307,7 @@ func TestEndUnwritten(t *testing.T) {
 	if err := os.Mkdir(r.h.owedFile(r.h.Rid), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	r.askRelays(route{}, "")
+	r.askRelays(route{})
 	r.replayDone(<-r.replays)
 	if !k["ra"].waiting {
 		t.Fatal("not asked")

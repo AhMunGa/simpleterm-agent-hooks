@@ -1,6 +1,9 @@
 package hook
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -158,5 +161,42 @@ func TestAgyDoing(t *testing.T) {
 				t.Errorf("%q, want %q", got, want)
 			}
 		})
+	}
+}
+
+// A step asks for its command, then to run it outside the sandbox, then for something else: each window is told by its own word.
+func TestAgyActionOfThisWindow(t *testing.T) {
+	const conv = "11111111-2222-4333-8444-555555555555"
+	action := ""
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if action == "gone" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"steps":[{"status":"CORTEX_STEP_STATUS_WAITING","metadata":{"sourceTrajectoryStepInfo":{"trajectoryId":"t","stepIndex":6}},`+
+			`"requestedInteraction":{"permission":{"resource":{"action":%q}}}}]}`, action)
+	}))
+	defer s.Close()
+	app := t.TempDir()
+	if err := os.Mkdir(filepath.Join(app, "daemon"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	server := fmt.Sprintf(`{"httpPort":%s,"csrfToken":"stand-in","pid":%d}`, s.URL[strings.LastIndexByte(s.URL, ':')+1:], os.Getpid())
+	if err := os.WriteFile(filepath.Join(app, "daemon", "cli_1.json"), []byte(server), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := &Hook{Agent: "antigravity", StDir: t.TempDir(), Facts: jsonx.Facts(`{"toolCall":{"name":"run_command","args":{"CommandLine":"ls"}}}`)}
+	h.Watch.File, h.Watch.Asked, h.Watch.Pid = filepath.Join(app, "conversations", conv+".db"), "s6", os.Getpid()
+	for _, c := range []struct{ action, told string }{
+		{"command", ""}, {"unsandboxed", "unsandboxed"}, {"a \"b\"", `a \"b\"`}, {"unsandboxed", "unsandboxed"}, {"command", ""}, {"unsandboxed", "unsandboxed"}, {"gone", ""},
+	} {
+		action = c.action
+		if by := (agy{}).way(h); (by == nil) != (action == "gone") {
+			t.Errorf("%s: %v", action, by)
+		}
+		f := jsonx.Map(h.facts())
+		if got := f["asks.action"].V; got != c.told || f["toolCall.args.CommandLine"].V != "ls" {
+			t.Errorf("%s is told as %q of %v", action, got, f)
+		}
 	}
 }

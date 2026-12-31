@@ -3,6 +3,7 @@ package hook
 import (
 	"context"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -57,8 +58,8 @@ type Last struct {
 }
 
 // TestLinks asks every link for a decision on a request that does not exist: one that is
-// reachable and takes this host says so. With test it also sends a test alert.
-func TestLinks(test bool) []LinkTest {
+// reachable and takes this host says so. One test is true of is also sent a test alert.
+func TestLinks(test func(link string) bool) []LinkTest {
 	h := New("notify", "")
 	if h == nil {
 		return []LinkTest{}
@@ -71,7 +72,8 @@ func TestLinks(test bool) []LinkTest {
 		}
 	}
 	out := make([]LinkTest, len(files))
-	if test && len(files) > 0 {
+	idOf := func(f string) string { return f[len(f)-37 : len(f)-5] }
+	if slices.ContainsFunc(files, func(f string) bool { return test(idOf(f)) }) {
 		// The test alert says where the doctor ran, as notify does (if/event-v2#script): made once,
 		// before the links are tried side by side (each a copy of this run).
 		h.setWorkDir()
@@ -79,7 +81,7 @@ func TestLinks(test bool) []LinkTest {
 	}
 	var wg sync.WaitGroup
 	for k, f := range files {
-		id := f[len(f)-37 : len(f)-5]
+		id := idOf(f)
 		t := &out[k]
 		t.Link, t.Kind = id[:8], "relay"
 		if tunnelKind(f) {
@@ -99,7 +101,7 @@ func TestLinks(test bool) []LinkTest {
 			t.State = "bad_file"
 			continue
 		}
-		wg.Go(func() { h.testLink(l, t, test) })
+		wg.Go(func() { h.testLink(l, t, test(id)) })
 	}
 	wg.Wait()
 	return out
