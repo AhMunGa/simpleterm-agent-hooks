@@ -360,11 +360,11 @@ func (r *request) listen(k *reqLink) {
 	if relay.Listens(k.l) {
 		w.Link = k.l
 	}
-	go func() {
+	r.ears.Go(func() {
 		if relay.Hear(r.ctx, w) {
 			say(rang{base: base, gone: true})
 		}
-	}()
+	})
 }
 
 // hear takes what was read there.

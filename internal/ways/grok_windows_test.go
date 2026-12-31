@@ -1,9 +1,11 @@
 package ways
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -19,10 +21,8 @@ import (
 const grokTemp = ""
 
 var (
-	kernel      = syscall.NewLazyDLL("kernel32.dll")
 	createPipe  = kernel.NewProc("CreateNamedPipeW")
 	connectPipe = kernel.NewProc("ConnectNamedPipe")
-	createEvent = kernel.NewProc("CreateEventW")
 )
 
 // pipeListener hands out the ends of a named pipe, one waiting at a time, as Grok's daemon does.
@@ -75,10 +75,13 @@ func (l *pipeListener) Accept() (net.Conn, error) {
 		}
 	}
 	n, err := l.make()
+	if err != nil {
+		return nil, err
+	}
 	l.mu.Lock()
 	l.next = n
 	l.mu.Unlock()
-	return pipeConn{os.NewFile(uintptr(h), l.path)}, err
+	return newPipeConn(h, l.path)
 }
 
 func (l *pipeListener) Close() error {
@@ -148,5 +151,87 @@ func TestGrokPipe(t *testing.T) {
 		t.Error("a pipe whose ends are all taken was opened")
 	} else if !errors.Is(err, context.DeadlineExceeded) {
 		t.Error(err)
+	}
+}
+
+// Both ways of a pipe at once, a time limit that ends one read and no other, and each way that it ends.
+func TestPipeConn(t *testing.T) {
+	name := pipeName(t.TempDir())
+	l, err := listenPipe(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = syscall.CloseHandle(l.next) }()
+	ends := func() (here, there net.Conn) {
+		t.Helper()
+		f := filepath.Join(t.TempDir(), "daemon-1.sock")
+		if err := os.WriteFile(f, fmt.Appendf(nil, "%s %d", name, os.Getpid()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := make(chan net.Conn, 1)
+		go func() {
+			c, _ := l.Accept()
+			got <- c
+		}()
+		here, err := dialGrok(context.Background(), f)
+		if there = <-got; err != nil || there == nil {
+			t.Fatal(err, there)
+		}
+		return here, there
+	}
+	here, there := ends()
+	big := bytes.Repeat([]byte("0123456789abcdef"), 40000)
+	var wg sync.WaitGroup
+	for _, c := range []net.Conn{here, there} {
+		wg.Go(func() {
+			if n, err := c.Write(big); n != len(big) || err != nil {
+				t.Error("wrote", n, err)
+			}
+		})
+		wg.Go(func() {
+			got := make([]byte, len(big))
+			if _, err := io.ReadFull(c, got); err != nil || !bytes.Equal(got, big) {
+				t.Error("read", err)
+			}
+		})
+	}
+	wg.Wait()
+	b := make([]byte, 8)
+	_ = here.SetReadDeadline(time.Now().Add(30 * time.Millisecond))
+	if n, err := here.Read(b); n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Error("past its time:", n, err)
+	}
+	// One that comes while a read waits ends that; without one it waits on.
+	_ = here.SetReadDeadline(time.Time{})
+	time.AfterFunc(30*time.Millisecond, func() { _ = here.SetDeadline(time.Now()) })
+	if _, err := here.Read(b); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Error("a time set meanwhile:", err)
+	}
+	_ = here.SetDeadline(time.Time{})
+	time.AfterFunc(30*time.Millisecond, func() { _, _ = there.Write([]byte("hi")) })
+	if n, err := here.Read(b); string(b[:n]) != "hi" || err != nil {
+		t.Errorf("%q %v", b[:n], err)
+	}
+	time.AfterFunc(30*time.Millisecond, func() { _ = there.Close() })
+	if n, err := here.Read(b); n != 0 || err != io.EOF {
+		t.Error("the other end closed:", n, err)
+	}
+	if _, err := here.Write(big); err == nil {
+		t.Error("wrote to nobody")
+	}
+	_ = here.Close()
+	here, there = ends()
+	defer there.Close()
+	time.AfterFunc(30*time.Millisecond, func() { _ = here.Close() })
+	if _, err := here.Read(b); !errors.Is(err, net.ErrClosed) {
+		t.Error("closed while it reads:", err)
+	}
+	for what, err := range map[string]error{"close": here.Close(), "deadline": here.SetDeadline(time.Now())} {
+		if !errors.Is(err, net.ErrClosed) {
+			t.Error(what, "after it was closed:", err)
+		}
+	}
+	if _, err := here.Write(b); !errors.Is(err, net.ErrClosed) {
+		t.Error("written after it was closed:", err)
 	}
 }

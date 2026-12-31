@@ -504,9 +504,10 @@ func routeRequest(t *testing.T, mode string, ls map[string]*fakeLink, dead ...st
 	r, cancel := askRequest(t, rls...)
 	r.mode = mode
 	r.h.Links = h.Links
-	// Before the home folder goes: the sends and polls still under way end (they write the log).
+	// Before the home folder goes: the sends and polls still under way end (they write the log), and what listens.
 	t.Cleanup(func() {
 		cancel()
+		r.ears.Wait()
 		for _, k := range r.links {
 			switch {
 			case k.inflight:

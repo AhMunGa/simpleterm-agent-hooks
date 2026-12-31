@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"os"
 	"strconv"
 	"strings"
 	"syscall"
@@ -21,7 +20,7 @@ const (
 	identification = 0x00010000
 )
 
-var pipeServer = syscall.NewLazyDLL("kernel32.dll").NewProc("GetNamedPipeServerProcessId")
+var pipeServer = kernel.NewProc("GetNamedPipeServerProcessId")
 
 func dialGrok(ctx context.Context, file string) (net.Conn, error) {
 	b, err := readPrivate(file)
@@ -49,7 +48,7 @@ func dialGrok(ctx context.Context, file string) (net.Conn, error) {
 				_ = syscall.CloseHandle(h)
 				return nil, errors.New("another program's pipe")
 			}
-			return pipeConn{os.NewFile(uintptr(h), path)}, nil
+			return newPipeConn(h, path)
 		}
 		if err != pipeBusy {
 			return nil, err
@@ -61,14 +60,3 @@ func dialGrok(ctx context.Context, file string) (net.Conn, error) {
 		}
 	}
 }
-
-// pipeConn is an end of a pipe as a connection.
-type pipeConn struct{ *os.File }
-
-type pipeAddr string
-
-func (pipeAddr) Network() string  { return "pipe" }
-func (a pipeAddr) String() string { return string(a) }
-
-func (c pipeConn) LocalAddr() net.Addr  { return pipeAddr(c.Name()) }
-func (c pipeConn) RemoteAddr() net.Addr { return pipeAddr(c.Name()) }

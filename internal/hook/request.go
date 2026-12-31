@@ -73,6 +73,7 @@ type request struct {
 	bell   string          // where their answers are left, "": it does not go to a relay for an answer
 	rung   chan rang       // what was read there
 	hears  map[string]bool // the relays that are listened to
+	ears   sync.WaitGroup  // those that listen
 	queue  []gotVerdict    // answers that wait for the loop
 	read   []string        // the ids of all that were judged
 	usedID string          // the one that was used
