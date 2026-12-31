@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -66,6 +67,55 @@ func TestRightsOf(t *testing.T) {
 	}
 	if rightsOf(0) != "" || startOf(0) != 0 {
 		t.Error("no process has rights")
+	}
+}
+
+// This process's user is its own and its parent's, and none that is the system's, gone or not told.
+func TestSameUser(t *testing.T) {
+	w := &winProcs{}
+	w.load()
+	system := 0
+	for pid, p := range w.all {
+		if strings.EqualFold(p.Comm, "services.exe") {
+			system = pid
+		}
+	}
+	if system == 0 {
+		t.Fatal("no process of the system's")
+	}
+	for pid, want := range map[int]bool{os.Getpid(): true, os.Getppid(): true, system: false, 4: false, 0: false, -1: false, 1 << 30: false} {
+		if got := SameUser(pid); got != want {
+			t.Errorf("process %d: %v", pid, got)
+		}
+	}
+}
+
+type fakeProcs struct {
+	Procs
+	up map[int]int
+}
+
+func (f fakeProcs) Get(pid int) (Proc, bool) {
+	p, ok := f.up[pid]
+	return Proc{Pid: pid, Ppid: p}, ok
+}
+
+// A process id that came round makes no walk without an end.
+func TestAbove(t *testing.T) {
+	for name, c := range map[string]struct {
+		up   map[int]int
+		want []int
+	}{
+		"up to the system's":     {map[int]int{100: 90, 90: 80, 80: 4}, []int{90, 80}},
+		"up to one that is gone": {map[int]int{100: 90, 90: 80}, []int{90, 80}},
+		"its own parent":         {map[int]int{100: 100}, nil},
+		"back to the start":      {map[int]int{100: 90, 90: 80, 80: 100}, []int{90, 80}},
+		"a ring above":           {map[int]int{100: 90, 90: 80, 80: 70, 70: 90}, []int{90, 80, 70}},
+		"nothing is told":        {nil, nil},
+	} {
+		if got := above(fakeProcs{up: c.up}, 100); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v", name, got)
+		}
 	}
 }
 

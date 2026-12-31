@@ -70,9 +70,13 @@ func GrokSockets(home string, above []int) (out []string) {
 	for _, p := range above {
 		out = append(out, filepath.Join(dir, "daemon-"+strconv.Itoa(p)+".sock"))
 	}
-	for _, g := range [...]string{filepath.Join(dir, "daemon*.sock"), filepath.Join(home, "leader*.sock.daemon"),
-		// A path that is too long for a socket has it in a folder of the user's own.
-		filepath.Join(os.TempDir(), "grok-"+strconv.Itoa(os.Getuid()), "daemon-*.sock")} {
+	globs := []string{filepath.Join(dir, "daemon*.sock"), filepath.Join(home, "leader*.sock.daemon")}
+	if !sys.Windows {
+		// A path that is too long for a socket has it in a folder of the user's own. (A pipe's file has no such limit, and
+		// nothing would say whose a folder of that name is there.)
+		globs = append(globs, filepath.Join(os.TempDir(), "grok-"+strconv.Itoa(os.Getuid()), "daemon-*.sock"))
+	}
+	for _, g := range globs {
 		fs, _ := filepath.Glob(g)
 		out = append(out, fs...)
 	}
@@ -85,10 +89,15 @@ func GrokSockets(home string, above []int) (out []string) {
 	return there
 }
 
-// grokOwn tells whether f is a way in that only the user has: the socket, or on Windows the file that names the pipe.
+// grokOwn tells whether f is a way in that only the user has: the socket, or on Windows the plain file that names the pipe.
 func grokOwn(f string) bool {
 	st, err := os.Lstat(f)
-	return err == nil && (sys.Windows || st.Mode()&os.ModeSocket != 0) && sys.Private(st)
+	if err != nil || !sys.Private(st) {
+		return false
+	} else if sys.Windows {
+		return st.Mode().IsRegular()
+	}
+	return st.Mode()&os.ModeSocket != 0
 }
 
 // FindGrok are the daemons behind sockets that have the session, asked side by side: one that does not answer (it was
@@ -116,8 +125,15 @@ func OpenGrok(ctx context.Context, socket, session string) (*Grok, error) {
 	var p http.Protocols
 	p.SetUnencryptedHTTP2(true)
 	run, stop := context.WithCancel(context.WithoutCancel(ctx))
-	g := &Grok{Socket: socket, session: session, stop: stop, first: make(chan struct{}),
-		c: direct(&http.Transport{Protocols: &p, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return dialGrok(ctx, socket) }})}
+	// (What it dials ends with run. The client itself lets go of an idle connection alone, which one is not yet as its call ends.)
+	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+		c, err := dialGrok(ctx, socket)
+		if err == nil {
+			context.AfterFunc(run, func() { _ = c.Close() })
+		}
+		return c, err
+	}
+	g := &Grok{Socket: socket, session: session, stop: stop, first: make(chan struct{}), c: direct(&http.Transport{Protocols: &p, DialContext: dial})}
 	go g.listen(run)
 	wait, done := context.WithTimeout(ctx, openFor)
 	defer done()

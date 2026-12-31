@@ -407,15 +407,17 @@ func (agy) way(h *Hook) way {
 	if !ok || h.Watch.File == "" {
 		return nil
 	}
+	// A step may ask for its command, and then to run it outside the sandbox: the card says which, of this window and not of
+	// the one before.
+	h.setFact("asks.action", "")
 	app := filepath.Dir(filepath.Dir(h.Watch.File))
 	s, ask, err := ways.FindAgy(hostCtx(), app, h.Watch.Pid, strings.TrimSuffix(filepath.Base(h.Watch.File), ".db"), step)
 	if err != nil {
 		h.log("agy server not reached err=" + cleanID(err.Error()))
 		return nil
 	}
-	// A step may ask for its command, and then to run it outside the sandbox: the card says which.
-	if ask.Action != "" && ask.Action != "command" {
-		h.addFacts([]jsonx.Line{{P: "asks.action", T: 's', V: jsonx.Esc(ask.Action)}})
+	if ask.Action != "command" {
+		h.setFact("asks.action", ask.Action)
 	}
 	return agyWay{s, ask}
 }

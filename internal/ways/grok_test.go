@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -28,6 +29,7 @@ type grokStand struct {
 	tell  chan struct{}
 	sock  string
 	srv   *http.Server
+	conns atomic.Int32 // open
 }
 
 const grokSession = "357ab2af-facf-4028-89f4-f41415707314"
@@ -49,7 +51,7 @@ func newGrokStand(t *testing.T, ids ...string) *grokStand {
 	var p http.Protocols
 	p.SetUnencryptedHTTP2(true)
 	s.srv = &http.Server{Protocols: &p, Handler: http.HandlerFunc(s.serve)}
-	go s.srv.Serve(l)
+	go s.srv.Serve(counted{l, &s.conns})
 	t.Cleanup(func() { _ = s.srv.Close() })
 	return s
 }
@@ -294,4 +296,68 @@ func TestGrokDaemonEnds(t *testing.T) {
 	if gs := FindGrok(context.Background(), []string{s.sock}, grokSession); len(gs) != 0 {
 		t.Error("found behind a socket nobody listens on")
 	}
+}
+
+// counted tells how many of a listener's connections are open.
+type counted struct {
+	net.Listener
+	open *atomic.Int32
+}
+
+type countedConn struct {
+	net.Conn
+	over func()
+}
+
+func (l counted) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	l.open.Add(1)
+	return countedConn{c, sync.OnceFunc(func() { l.open.Add(-1) })}, nil
+}
+
+func (c countedConn) Close() error { c.over(); return c.Conn.Close() }
+
+// A daemon that is let go of, answered or not, or that says nothing in time, keeps no connection of ours.
+func TestGrokLetsGo(t *testing.T) {
+	s := newGrokStand(t, "one:host:1")
+	for range 20 {
+		g := openStand(t, s)
+		open, _ := g.Open()
+		if len(open) == 1 {
+			g.Hand(context.Background(), open[0], Choice{Allow: true})
+		}
+		g.Close()
+	}
+	eventually(t, "closed, and still connected", func() bool { return s.conns.Load() == 0 })
+	mute := filepath.Join(filepath.Dir(s.sock), "daemon-6.sock")
+	l, err := listenGrok(mute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ends, came atomic.Int32
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			came.Add(1)
+			go func() { _, _ = io.Copy(io.Discard, c); _ = c.Close(); ends.Add(1) }()
+		}
+	}()
+	defer l.Close()
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if g, err := OpenGrok(context.Background(), mute, grokSession); err == nil {
+				g.Close()
+				t.Error("one that says nothing was taken")
+			}
+		})
+	}
+	wg.Wait()
+	eventually(t, "given up, and still connected", func() bool { return came.Load() == 8 && ends.Load() == 8 })
 }

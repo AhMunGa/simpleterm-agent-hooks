@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -349,7 +348,7 @@ func (copilot) way(h *Hook) way {
 	for _, k := range [...]string{"url", "fullCommandText", "fileName", "path", "toolTitle", "toolName"} { // (a command that opens a URL asks for that)
 		first(&what, jsonx.Decode(f[wire.CopilotAsk+k].V))
 	}
-	if pane == nil || h.Watch.File == "" || h.Watch.Asked == "" || what == "" {
+	if pane == nil || h.Watch.File == "" || h.Watch.Asked == "" || copilotFlat(what) == "" {
 		return nil
 	}
 	args := jsonx.Decode(f[wire.CopilotAsk+"args"].V) // a tool's, which its window shows below the name
@@ -431,10 +430,16 @@ var (
 	reCopilotPick = regexp.MustCompile("(?m)^[ │┃]*(❯?) *([1-9])[.] (.*?)[ │┃]*$")
 )
 
-// copilotShows tells whether a screen has the request, by all of its words that are given, and below them the choices, where 1 allows it
-// this once ("Yes" and no more) and is a choice: with the last one marked, what is typed are words for the model.
-func copilotShows(screen string, words ...string) bool {
-	flat := func(s string) string { return reCopilotLine.ReplaceAllString(s, "") }
+// copilotFlat is a text without what a window changes of it: its spaces, the lines around it, characters that a console drops.
+func copilotFlat(s string) string { return reCopilotLine.ReplaceAllString(s, "") }
+
+// copilotShows tells whether a screen has the request, by what it is for and, where they are given, its arguments, and below them the
+// choices, where 1 allows it this once ("Yes" and no more) and is a choice: with the last one marked, what is typed are words for the
+// model. A request of which nothing is left to look for is on no screen.
+func copilotShows(screen, what, args string) bool {
+	if copilotFlat(what) == "" {
+		return false
+	}
 	from, marked, last := -1, 0, 0
 	for _, m := range reCopilotPick.FindAllStringSubmatchIndex(screen, -1) {
 		n := int(screen[m[4]] - '0')
@@ -453,11 +458,12 @@ func copilotShows(screen string, words ...string) bool {
 	if from < 0 || marked == 0 || marked == last {
 		return false
 	}
-	above := flat(screen[:from])
-	return !slices.ContainsFunc(words, func(s string) bool {
-		w := []rune(flat(s))
-		return !strings.Contains(above, string(w[:min(len(w), 60)]))
-	})
+	above := copilotFlat(screen[:from])
+	has := func(s string) bool {
+		w := []rune(copilotFlat(s))
+		return strings.Contains(above, string(w[:min(len(w), 60)]))
+	}
+	return has(what) && has(args)
 }
 
 // --- what is known of its sessions ---------------------------------------------------------------

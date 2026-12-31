@@ -1379,7 +1379,8 @@ Windows: which tab looks at a tmux, herdr or Zellij pane, and the watch on the C
 Answers from a device were measured with Antigravity CLI 1.6.6, Grok Build 2.0.31 and Copilot CLI 1.0.129 on Windows Server
 2025 over its own OpenSSH, in a plain tab, psmux 3.4.0 (tmux), herdr 0.9.5, Zellij 0.46.2 and Orca 1.4.328. Grok Build and
 Copilot CLI start each hook in a job object that ends with it; what the hook leaves to the background is therefore started
-outside that job, under the shell above the agent.
+outside that job, under the shell above the agent. Before the hook tells Grok's pipe anything it looks at who serves it: the
+process that Grok's own file names, run by your own user.
 
 ## Known limitations
 

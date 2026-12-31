@@ -104,12 +104,10 @@ func outOfJob() (best syscall.Handle) {
 		return 0
 	}
 	mine, born := rightsOf(self), startOf(self)
-	for t, p := Table(), os.Getpid(); mine != ""; {
-		q, ok := t.Get(p)
-		if !ok || q.Ppid <= 4 || q.Ppid == p {
-			break
-		}
-		p = q.Ppid
+	if mine == "" {
+		return 0
+	}
+	for _, p := range above(Table(), os.Getpid()) {
 		h, err := syscall.OpenProcess(processCreateProcess|processDupHandle|processQueryLimited, false, uint32(p))
 		if err != nil {
 			break
@@ -136,6 +134,19 @@ func outOfJob() (best syscall.Handle) {
 	return best
 }
 
+// above are the processes above pid, the nearest first, up to the system's own. A process id comes round, so a parent's can be
+// that of a process below: a walk that comes back to one it was at ends there.
+func above(t Procs, pid int) (out []int) {
+	for p := pid; ; {
+		q, ok := t.Get(p)
+		if !ok || q.Ppid <= 4 || q.Ppid == pid || slices.Contains(out, q.Ppid) {
+			return out
+		}
+		p = q.Ppid
+		out = append(out, p)
+	}
+}
+
 // startOf is when a process started, 0 where that is not told.
 func startOf(h syscall.Handle) int64 {
 	var at, end, kernel, user syscall.Filetime
@@ -147,26 +158,48 @@ func startOf(h syscall.Handle) int64 {
 
 // rightsOf is a process's user and its integrity level (elevated, as usual, or shut in by a sandbox); "" where that is not told.
 func rightsOf(h syscall.Handle) string {
-	var t syscall.Token
-	if syscall.OpenProcessToken(h, syscall.TOKEN_QUERY, &t) != nil {
-		return ""
-	}
-	defer t.Close()
-	u, err := t.GetTokenUser()
-	if err != nil {
-		return ""
-	}
-	user, err := u.User.Sid.String()
-	var b [16]uint64 // TOKEN_MANDATORY_LABEL and the SID it points to
-	var n uint32
-	if err != nil || syscall.GetTokenInformation(t, tokenIntegrity, (*byte)(unsafe.Pointer(&b[0])), uint32(unsafe.Sizeof(b)), &n) != nil {
-		return ""
-	}
-	level, err := (*syscall.SIDAndAttributes)(unsafe.Pointer(&b[0])).Sid.String()
-	if err != nil {
+	user, level := tokenOf(h)
+	if user == "" || level == "" {
 		return ""
 	}
 	return user + " " + level
+}
+
+// SameUser tells whether process pid runs as this one's user; false where that is not told.
+func SameUser(pid int) bool {
+	if pid <= 4 {
+		return false
+	}
+	self, err := syscall.GetCurrentProcess()
+	if err != nil {
+		return false
+	}
+	h, err := syscall.OpenProcess(processQueryLimited, false, uint32(pid))
+	if err != nil {
+		return false
+	}
+	defer syscall.CloseHandle(h)
+	mine, _ := tokenOf(self)
+	its, _ := tokenOf(h)
+	return mine != "" && its == mine
+}
+
+// tokenOf is a process's user and its integrity level, each as its SID, "" where it is not told.
+func tokenOf(h syscall.Handle) (user, level string) {
+	var t syscall.Token
+	if syscall.OpenProcessToken(h, syscall.TOKEN_QUERY, &t) != nil {
+		return "", ""
+	}
+	defer t.Close()
+	if u, err := t.GetTokenUser(); err == nil {
+		user, _ = u.User.Sid.String()
+	}
+	var b [16]uint64 // TOKEN_MANDATORY_LABEL and the SID it points to
+	var n uint32
+	if syscall.GetTokenInformation(t, tokenIntegrity, (*byte)(unsafe.Pointer(&b[0])), uint32(unsafe.Sizeof(b)), &n) == nil {
+		level, _ = (*syscall.SIDAndAttributes)(unsafe.Pointer(&b[0])).Sid.String()
+	}
+	return user, level
 }
 
 // OwnGroup makes c the leader of a process group of its own.

@@ -64,20 +64,25 @@ const copTool = `
 
 func TestCopilotShows(t *testing.T) {
 	for _, c := range []struct {
-		screen string
-		words  []string
-		want   bool
+		screen, what, args string
+		want               bool
 	}{
-		{copScreen, []string{copWhat, ""}, true},
-		{copTool, []string{"slow_read", `{"path":"a b","seconds":0}`}, true},
-		{copTool, []string{"slow_read", `{"path":"a b","seconds":9}`}, false},
-		{copTool, []string{"other_read", `{"path":"a b","seconds":0}`}, false},
-		{copScreen, []string{"slow_read", ""}, false},
+		{copScreen, copWhat, "", true},
+		{copTool, "slow_read", `{"path":"a b","seconds":0}`, true},
+		{copTool, "slow_read", `{"path":"a b","seconds":9}`, false},
+		{copTool, "other_read", `{"path":"a b","seconds":0}`, false},
+		{copScreen, "slow_read", "", false},
+		// Nothing is left of these to look for: they are on no screen, whatever it asks.
+		{copScreen, "", "", false},
+		{copScreen, " \t\n", "", false},
+		{copScreen, "│ ╰─╯", "", false},
+		{copScreen, "\U0001F600 \U0001F680", "", false},
+		{copTool, "\U0001F600", `{"path":"a b","seconds":0}`, false},
 		// A Windows console keeps no character beyond U+FFFF.
-		{strings.Replace(copScreen, "proj/allow", "proj/\uFFFDallow", 1), []string{strings.Replace(copWhat, "proj/allow", "proj/\U0001F600allow", 1), ""}, true},
+		{strings.Replace(copScreen, "proj/allow", "proj/\uFFFDallow", 1), strings.Replace(copWhat, "proj/allow", "proj/\U0001F600allow", 1), "", true},
 	} {
-		if got := copilotShows(c.screen, c.words...); got != c.want {
-			t.Errorf("%q: %v", c.words, got)
+		if got := copilotShows(c.screen, c.what, c.args); got != c.want {
+			t.Errorf("%q %q: %v", c.what, c.args, got)
 		}
 	}
 }
@@ -118,7 +123,7 @@ func newCopilotStand(t *testing.T) (*copilotStand, *keyWay) {
 			how := readCopilotCalls(s.rec).over["r1"]
 			return strings.HasPrefix(how, "approved"), how != ""
 		},
-		asks: func(screen string) bool { return copilotShows(screen, copWhat) },
+		asks: func(screen string) bool { return copilotShows(screen, copWhat, "") },
 		keys: map[string]tabid.Key{"allow": tabid.KeyOne, "deny": tabid.KeyEsc},
 		pane: s}
 }

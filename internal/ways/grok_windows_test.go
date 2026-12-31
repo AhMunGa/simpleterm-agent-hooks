@@ -122,14 +122,23 @@ func TestGrokPipe(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for what, says := range map[string]string{
-		"another process's": fmt.Sprintf("%s %d", name, os.Getppid()), "no process": name, "nothing": "", "a pipe nobody has": fmt.Sprintf("%s-x %d", name, os.Getpid()),
-		"a path": fmt.Sprintf(`..\pipe\%s %d`, name, os.Getpid()),
+	for what, c := range map[string]struct {
+		says string
+		want error // nil: any
+	}{
+		"another process's": {fmt.Sprintf("%s %d", name, os.Getppid()), errOther}, "no process": {name, errNoPipe}, "nothing": {"", errNoPipe},
+		"a pipe nobody has": {fmt.Sprintf("%s-x %d", name, os.Getpid()), nil}, "a path": {fmt.Sprintf(`..\pipe\%s %d`, name, os.Getpid()), errNoPipe},
+		"the folder": {fmt.Sprintf(". %d", os.Getpid()), errNoPipe}, "the folder above": {fmt.Sprintf(".. %d", os.Getpid()), errNoPipe},
+		"dots": {fmt.Sprintf("... %d", os.Getpid()), errNoPipe}, "no name": {fmt.Sprintf(" %d", os.Getpid()), errNoPipe},
+		"the idle process's": {name + " 0", errNoPipe}, "the system's": {name + " 4", errNoPipe}, "less than none": {name + " -1", errNoPipe},
+		"a number too large": {name + " 4294967296", errNoPipe}, "a number and more": {fmt.Sprintf("%s %d x", name, os.Getpid()), errNoPipe},
 	} {
-		names(says)
-		if c, err := dialGrok(context.Background(), f); err == nil {
-			_ = c.Close()
+		names(c.says)
+		if got, err := dialGrok(context.Background(), f); err == nil {
+			_ = got.Close()
 			t.Error(what + " was opened")
+		} else if c.want != nil && !errors.Is(err, c.want) {
+			t.Errorf("%s: %v", what, err)
 		}
 	}
 	// One that listens and never answers holds up nobody.
@@ -151,6 +160,66 @@ func TestGrokPipe(t *testing.T) {
 		t.Error("a pipe whose ends are all taken was opened")
 	} else if !errors.Is(err, context.DeadlineExceeded) {
 		t.Error(err)
+	}
+}
+
+// A pipe that another user's process serves is not opened, though the file names both as they are: the system has some that anybody
+// may open.
+func TestGrokPipeOfAnotherUser(t *testing.T) {
+	f, asked := filepath.Join(t.TempDir(), "daemon-9.sock"), 0
+	for _, name := range []string{"lsass", "ntsvcs", "wkssvc", "srvsvc", "eventlog", "atsvc"} {
+		p, _ := syscall.UTF16PtrFromString(`\\.\pipe\` + name)
+		h, err := syscall.CreateFile(p, syscall.GENERIC_READ|syscall.GENERIC_WRITE, 0, nil, syscall.OPEN_EXISTING, sqosPresent|identification, 0)
+		if err != nil {
+			continue
+		}
+		var by uint32
+		r, _, _ := pipeServer.Call(uintptr(h), uintptr(unsafe.Pointer(&by)))
+		_ = syscall.CloseHandle(h)
+		if r == 0 || by <= 4 {
+			continue
+		}
+		if err := os.WriteFile(f, fmt.Appendf(nil, "%s %d\n", name, by), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := dialGrok(context.Background(), f)
+		if err == nil {
+			_ = c.Close()
+		}
+		if asked++; !errors.Is(err, errNotOurs) {
+			t.Errorf("%s of process %d: %v", name, by, err)
+		}
+	}
+	if asked == 0 {
+		t.Fatal("no pipe of the system's could be asked")
+	}
+}
+
+// Only what is in Grok's own folder names a pipe: the folder for temporary files can be everybody's. And only a plain file does.
+func TestGrokSocketsOnWindows(t *testing.T) {
+	s := newGrokStand(t, "one:host:1")
+	home, temp := filepath.Dir(filepath.Dir(s.sock)), t.TempDir()
+	t.Setenv("TMP", temp)
+	t.Setenv("TEMP", temp)
+	if got := os.TempDir(); got != temp {
+		t.Fatal(got)
+	}
+	planted := filepath.Join(temp, fmt.Sprintf("grok-%d", os.Getuid()), "daemon-7.sock")
+	b, err := os.ReadFile(s.sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, err := range []error{os.Mkdir(filepath.Dir(planted), 0o700), os.WriteFile(planted, b, 0o600), os.Mkdir(filepath.Join(home, "agent-host", "daemon-6.sock"), 0o700)} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := GrokSockets(home, []int{6, 7}); !slices.Equal(got, []string{s.sock}) {
+		t.Errorf("%v", got)
+	}
+	if g, err := OpenGrok(context.Background(), filepath.Join(home, "agent-host", "daemon-6.sock"), grokSession); err == nil {
+		g.Close()
+		t.Error("a folder was opened")
 	}
 }
 
@@ -200,6 +269,23 @@ func TestPipeConn(t *testing.T) {
 	_ = here.SetReadDeadline(time.Now().Add(30 * time.Millisecond))
 	if n, err := here.Read(b); n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Error("past its time:", n, err)
+	}
+	// Past its time nothing is read or written, though it could be at once, and what is there stays.
+	if _, err := there.Write([]byte("there")); err != nil {
+		t.Fatal(err)
+	}
+	_ = here.SetDeadline(time.Now().Add(-time.Second))
+	for range 20 {
+		if n, err := here.Read(b); n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatal("read past its time:", n, err)
+		}
+		if n, err := here.Write(b); n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatal("written past its time:", n, err)
+		}
+	}
+	_ = here.SetDeadline(time.Time{})
+	if n, err := here.Read(b); string(b[:n]) != "there" || err != nil {
+		t.Errorf("%q %v", b[:n], err)
 	}
 	// One that comes while a read waits ends that; without one it waits on.
 	_ = here.SetReadDeadline(time.Time{})

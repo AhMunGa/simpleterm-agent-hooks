@@ -9,10 +9,19 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 )
 
 // Grok's daemon listens on a named pipe here, which the user alone can open. The file where its socket is elsewhere names it,
-// "grok-agent-host-<32 hex digits> <process id of the daemon>" [measured 2.0.31].
+// "grok-agent-host-<32 hex digits> <process id of the daemon>" [measured 2.0.31]. Names of pipes and process ids are every
+// user's: what a daemon that ended has left can be another user's by now, so whoever serves the pipe is looked at.
+
+var (
+	errNoPipe  = errors.New("names no pipe")
+	errOther   = errors.New("another program's pipe")
+	errNotOurs = errors.New("another user's pipe")
+)
 
 const (
 	pipeBusy       = syscall.Errno(231)
@@ -29,8 +38,9 @@ func dialGrok(ctx context.Context, file string) (net.Conn, error) {
 	}
 	name, id, _ := strings.Cut(strings.TrimSpace(string(b)), " ")
 	pid, err := strconv.ParseUint(id, 10, 32)
-	if err != nil || name == "" || strings.ContainsAny(name, "\\/") {
-		return nil, errors.New("names no pipe")
+	// (Up to 4 it is the system's own. A name of dots alone is a path: "..".)
+	if err != nil || pid <= 4 || strings.Trim(name, ".") == "" || strings.ContainsAny(name, "\\/") {
+		return nil, errNoPipe
 	}
 	path := `\\.\pipe\` + name
 	p, err := syscall.UTF16PtrFromString(path)
@@ -42,11 +52,9 @@ func dialGrok(ctx context.Context, file string) (net.Conn, error) {
 		h, err := syscall.CreateFile(p, syscall.GENERIC_READ|syscall.GENERIC_WRITE, 0, nil, syscall.OPEN_EXISTING,
 			syscall.FILE_FLAG_OVERLAPPED|sqosPresent|identification, 0)
 		if err == nil {
-			// Whoever took the name after the daemon ended is not the daemon.
-			var by uint32
-			if r, _, _ := pipeServer.Call(uintptr(h), uintptr(unsafe.Pointer(&by))); r == 0 || uint64(by) != pid {
+			if err = servedBy(h, uint32(pid)); err != nil {
 				_ = syscall.CloseHandle(h)
-				return nil, errors.New("another program's pipe")
+				return nil, err
 			}
 			return newPipeConn(h, path)
 		}
@@ -59,4 +67,15 @@ func dialGrok(ctx context.Context, file string) (net.Conn, error) {
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
+}
+
+// servedBy is nil where process pid serves pipe h and runs as this user: whoever took the name after the daemon ended is not it.
+func servedBy(h syscall.Handle, pid uint32) error {
+	var by uint32
+	if r, _, _ := pipeServer.Call(uintptr(h), uintptr(unsafe.Pointer(&by))); r == 0 || by != pid {
+		return errOther
+	} else if !sys.SameUser(int(pid)) {
+		return errNotOurs
+	}
+	return nil
 }

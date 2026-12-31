@@ -100,6 +100,9 @@ func (c *pipeConn) call(w *pipeWay, b []byte, start func(syscall.Handle, []byte,
 	if len(b) == 0 {
 		return 0, nil
 	}
+	if _, over := w.left(); over { // (whatever is there to be read)
+		return 0, os.ErrDeadlineExceeded
+	}
 	o := &syscall.Overlapped{HEvent: w.done}
 	var pin runtime.Pinner // (Windows has both until the call is over)
 	pin.Pin(o)
@@ -121,20 +124,25 @@ func (c *pipeConn) call(w *pipeWay, b []byte, start func(syscall.Handle, []byte,
 	return int(n), why
 }
 
+// left is how many milliseconds a call may still take, and whether its time is over.
+func (w *pipeWay) left() (ms uint32, over bool) {
+	w.mu.Lock()
+	until := w.until
+	w.mu.Unlock()
+	if until.IsZero() {
+		return syscall.INFINITE, false
+	}
+	left := time.Until(until)
+	return uint32(min(max(left, 0)/time.Millisecond+1, 1<<30)), left <= 0
+}
+
 // wait is until the call under way is done (nil), or must be ended.
 func (c *pipeConn) wait(w *pipeWay) error {
 	on := [...]syscall.Handle{w.done, c.over, w.moved}
 	for {
-		w.mu.Lock()
-		until := w.until
-		w.mu.Unlock()
-		ms := uint32(syscall.INFINITE)
-		if !until.IsZero() {
-			left := time.Until(until)
-			if left <= 0 {
-				return os.ErrDeadlineExceeded
-			}
-			ms = uint32(min(left/time.Millisecond+1, 1<<30))
+		ms, over := w.left()
+		if over {
+			return os.ErrDeadlineExceeded
 		}
 		switch r, _, err := waitForAny.Call(uintptr(len(on)), uintptr(unsafe.Pointer(&on[0])), 0, uintptr(ms)); uint32(r) {
 		case 0:

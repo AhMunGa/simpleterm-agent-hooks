@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -40,6 +41,18 @@ func TestGrokSockets(t *testing.T) {
 		t.Errorf("beside a mute one: %d in %v", len(gs), time.Since(t0))
 	}
 	_ = mute.Close()
+	// One whose path was too long is in a folder of the user's own.
+	t.Setenv("TMPDIR", home)
+	far := filepath.Join(home, "grok-"+strconv.Itoa(os.Getuid()), "daemon-5.sock")
+	_ = os.Mkdir(filepath.Dir(far), 0o700)
+	l, err := listenGrok(far)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := GrokSockets(home, []int{7}); !slices.Equal(got, []string{s.sock, far}) {
+		t.Errorf("one in the folder for temporary files: %v", got)
+	}
+	_ = l.Close()
 	_ = os.Chmod(s.sock, 0o666)
 	if got := GrokSockets(home, nil); len(got) != 0 {
 		t.Errorf("a socket open to others: %v", got)
