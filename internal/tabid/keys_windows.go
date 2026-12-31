@@ -6,7 +6,8 @@ import "github.com/AhMunGa/simpleterm-agent-hooks/internal/sys"
 type byConsole int
 
 func consoleTyping(pid int) Typing {
-	if pid <= 0 {
+	// (A test's agent is in the console of whoever runs the test: that is looked at only where the test says so.)
+	if pid <= 0 || sys.Test() && sys.TestEnv("CONSOLE") != "on" {
 		return nil
 	}
 	return byConsole(pid)

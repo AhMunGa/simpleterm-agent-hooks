@@ -100,8 +100,8 @@ func Front(pid int) bool {
 	}) == nil
 }
 
-// ConsoleScreen is what the console of process pid shows now, a line each, "" where that cannot be read. A character beyond
-// U+FFFF is U+FFFD there.
+// ConsoleScreen is what the console of process pid shows now, a line each, "" where that cannot be read or is nothing (a hidden
+// console that nobody looks at). A character beyond U+FFFF is U+FFFD there.
 func ConsoleScreen(pid int) string {
 	var b strings.Builder
 	err := inConsole(pid, func(_, out syscall.Handle) error {
@@ -129,7 +129,7 @@ func ConsoleScreen(pid int) string {
 		}
 		return nil
 	})
-	if err != nil {
+	if err != nil || strings.TrimSpace(b.String()) == "" {
 		return ""
 	}
 	return b.String()

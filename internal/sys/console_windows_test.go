@@ -32,6 +32,14 @@ func TestConsoleStandIn(t *testing.T) {
 	in, out := open("CONIN$"), open("CONOUT$")
 	setMode, readKeys := kernel.NewProc("SetConsoleMode"), kernel.NewProc("ReadConsoleInputW")
 	_, _, _ = setMode.Call(uintptr(in), 0x208)
+	put := func(name string) { _ = os.WriteFile(filepath.Join(dir, name), nil, 0o600) }
+	put("blank")
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "looked")); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	w, n := utf16.Encode([]rune(standText)), uint32(0)
 	if err := syscall.WriteConsole(out, &w[0], uint32(len(w)), &n, nil); err != nil {
 		t.Fatal(err)
@@ -40,12 +48,12 @@ func TestConsoleStandIn(t *testing.T) {
 		for ; ; time.Sleep(20 * time.Millisecond) {
 			if _, err := os.Stat(filepath.Join(dir, "lines")); err == nil {
 				_, _, _ = setMode.Call(uintptr(in), 0x7)
-				_ = os.WriteFile(filepath.Join(dir, "lines.on"), nil, 0o600)
+				put("lines.on")
 				return
 			}
 		}
 	}()
-	_ = os.WriteFile(filepath.Join(dir, "up"), nil, 0o600)
+	put("up")
 	for {
 		var k keyRecord
 		if r, _, err := readKeys.Call(uintptr(in), uintptr(unsafe.Pointer(&k)), 1, uintptr(unsafe.Pointer(&n))); r == 0 {
@@ -80,8 +88,19 @@ func TestConsole(t *testing.T) {
 	there := func(name string) func() bool {
 		return func() bool { _, err := os.Stat(filepath.Join(dir, name)); return err == nil }
 	}
-	until("it did not start", there("up"))
 	pid := c.Process.Pid
+	put := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	until("it did not start", there("blank"))
+	if got := ConsoleScreen(pid); got != "" {
+		t.Errorf("a blank screen shows %q", got)
+	}
+	put("looked")
+	until("it wrote nothing", there("up"))
 	if got := ConsoleScreen(pid); !strings.HasPrefix(got, strings.ReplaceAll(standText, "\r", "")+"\n") {
 		t.Errorf("shows %q", got)
 	}
@@ -102,9 +121,7 @@ func TestConsole(t *testing.T) {
 			t.Errorf("%q was typed", k)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, "lines"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	put("lines")
 	until("it did not turn to lines", there("lines.on"))
 	if Front(pid) {
 		t.Error("whole lines are read there, as at a shell")
